@@ -70,7 +70,7 @@ const LIMIT = { text: 120, long: 300, detail: 2000, items: 64, limited: 16 } as 
 export function runnerText(v: unknown, max: number = LIMIT.text): string {
   if (typeof v !== 'string') return '';
   // eslint-disable-next-line no-control-regex
-  const clean = v.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁤⁦-⁯﻿]/g, ' ').replace(/\s+/g, ' ').trim();
+  const clean = v.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]/g, ' ').replace(/\s+/g, ' ').trim();
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
@@ -126,7 +126,7 @@ export function normalizeRunnerError(e: unknown): RunnerError {
     const detail = typeof o.detail === 'string' ? o.detail : '';
     // The detail may be several lines (a program's error output): keep lines, drop other controls.
     // eslint-disable-next-line no-control-regex
-    const clean = detail.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f​-‏‪-‮⁠-⁤⁦-⁯﻿]/g, '').trim();
+    const clean = detail.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]/g, '').trim();
     return { kind: runnerText(o.kind, 32), detail: clean.length > LIMIT.detail ? `${clean.slice(0, LIMIT.detail - 1)}…` : clean };
   }
   const text = e instanceof Error ? e.message : String(e);
