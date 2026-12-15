@@ -10,10 +10,13 @@ import type { ApprovalRequest } from '../terminal/approvalRequests';
 
 export interface ApprovalRequestListProps {
   items: ApprovalRequest[];
-  onOpen: (item: ApprovalRequest, opts: { focus: boolean }) => void;
+  /** commit=false: arrow/Tab skimming (no history); click and Enter commit. */
+  onOpen: (item: ApprovalRequest, opts: { focus: boolean; commit: boolean }) => void;
   kindLabel: (kind: ApprovalRequest['kind']) => string;
   emptyText: string;
   label: string;
+  /** The list emptied while focus was in it: put focus somewhere sensible (the tab button). */
+  onEmptiedWithFocus?: () => void;
 }
 
 const KIND_COLOR: Record<ApprovalRequest['kind'], string> = {
@@ -22,7 +25,7 @@ const KIND_COLOR: Record<ApprovalRequest['kind'], string> = {
   auth: '#a78bfa',
 };
 
-export function ApprovalRequestList({ items, onOpen, kindLabel, emptyText, label }: ApprovalRequestListProps) {
+export function ApprovalRequestList({ items, onOpen, kindLabel, emptyText, label, onEmptiedWithFocus }: ApprovalRequestListProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   // Index of the selected option at the last commit: where the selection goes when it disappears.
@@ -40,16 +43,25 @@ export function ApprovalRequestList({ items, onOpen, kindLabel, emptyText, label
   // The list changed under the selection (the user answered a request): keep a valid selection
   // at the same index and keep keyboard focus in the list. Never switches the main view.
   useLayoutEffect(() => {
-    if (selectedIndex < 0) return;
+    const active = document.activeElement;
+    const focusLost = !active || active === document.body;
+    if (selectedIndex < 0) {
+      // The listbox is gone (last request answered). If focus was in it, hand it to the tab
+      // button and forget it, so a later request never pulls focus back on its own.
+      if (focusInListRef.current) {
+        focusInListRef.current = false;
+        if (focusLost) onEmptiedWithFocus?.();
+      }
+      return;
+    }
     lastIndexRef.current = selectedIndex;
     const cur = items[selectedIndex];
     if (cur.terminalId === selectedId || selectedId == null) return;
     setSelectedId(cur.terminalId);
-    const active = document.activeElement;
-    if (focusInListRef.current && (!active || active === document.body)) optionEl(cur.terminalId)?.focus({ preventScroll: true });
+    if (focusInListRef.current && focusLost) optionEl(cur.terminalId)?.focus({ preventScroll: true });
   });
 
-  const select = useCallback((index: number, open: boolean) => {
+  const select = useCallback((index: number, open: boolean, commit: boolean) => {
     const item = items[index];
     if (!item) return;
     setSelectedId(item.terminalId);
@@ -57,7 +69,7 @@ export function ApprovalRequestList({ items, onOpen, kindLabel, emptyText, label
     const el = optionEl(item.terminalId);
     el?.focus({ preventScroll: true });
     el?.scrollIntoView?.({ block: 'nearest' });
-    if (open) onOpen(item, { focus: false });
+    if (open) onOpen(item, { focus: false, commit });
   }, [items, onOpen]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
@@ -76,9 +88,12 @@ export function ApprovalRequestList({ items, onOpen, kindLabel, emptyText, label
         break;
       case 'Enter':
         if (e.shiftKey) return;
+        // preventDefault: this keypress must not reach the terminal that takes focus next.
         e.preventDefault();
         e.stopPropagation();
-        onOpen(items[selectedIndex], { focus: true });
+        // A held Enter: the repeats would land in the terminal and could confirm a prompt there.
+        if (e.repeat) return;
+        onOpen(items[selectedIndex], { focus: true, commit: true });
         return;
       default:
         return;
@@ -86,7 +101,7 @@ export function ApprovalRequestList({ items, onOpen, kindLabel, emptyText, label
     // Handled here: no page scroll, and no app/window key handler reacts to it.
     e.preventDefault();
     e.stopPropagation();
-    if (target !== selectedIndex) select(target, true);
+    if (target !== selectedIndex) select(target, true, false);
   }, [items, selectedIndex, select, onOpen]);
 
   if (items.length === 0) {
@@ -126,7 +141,7 @@ export function ApprovalRequestList({ items, onOpen, kindLabel, emptyText, label
             tabIndex={selected ? 0 : -1}
             data-terminal-id={item.terminalId}
             className="approval-request-item"
-            onClick={() => select(index, true)}
+            onClick={() => select(index, true, true)}
             style={{
               padding: '5px 6px', borderRadius: 'var(--brutal-radius)', cursor: 'pointer',
               background: selected ? 'rgba(255,255,255,0.13)' : 'rgba(255,255,255,0.03)',

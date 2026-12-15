@@ -31,7 +31,7 @@ interface PromptLibraryPanelProps {
   /** Tabs waiting for the user across all projects, oldest first (App.tsx approvalRequests). */
   approvalRequests?: ApprovalRequest[];
   /** Switch the main view to that tab; focus=true also moves keyboard focus into it. */
-  onOpenApprovalRequest?: (item: ApprovalRequest, opts: { focus: boolean }) => void;
+  onOpenApprovalRequest?: (item: ApprovalRequest, opts: { focus: boolean; commit: boolean }) => void;
 }
 
 const EMPTY_APPROVALS: ApprovalRequest[] = [];
@@ -81,7 +81,12 @@ export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath, appro
   const { t, locale } = useTranslation();
   const [entries, setEntries] = useState<PromptEntry[]>([]);
   const [filterFav, setFilterFav] = useState(false);
-  const [filterScope, setFilterScope] = useState<PanelTab>('project');
+  // The panel mounts when it opens: start on the approval requests when one is waiting then.
+  // Requests arriving later never switch the tab.
+  const [filterScope, setFilterScope] = useState<PanelTab>(() => (
+    onOpenApprovalRequest && approvalRequests.length > 0 ? 'approvals' : 'project'
+  ));
+  const approvalsTabRef = useRef<HTMLButtonElement>(null);
   const showApprovals = filterScope === 'approvals' && !!onOpenApprovalRequest;
   const [width, setWidth] = useState(PROMPT_PANEL_DEFAULT_WIDTH);
   const [isResizing, setIsResizing] = useState(false);
@@ -265,6 +270,7 @@ export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath, appro
                 <button
                   key={scope}
                   data-prompt-tab={scope}
+                  ref={scope === 'approvals' ? approvalsTabRef : undefined}
                   aria-pressed={active}
                   onClick={() => setFilterScope(scope)}
                   style={{
@@ -300,6 +306,7 @@ export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath, appro
           <ApprovalRequestList
             items={approvalRequests}
             onOpen={onOpenApprovalRequest}
+            onEmptiedWithFocus={() => approvalsTabRef.current?.focus({ preventScroll: true })}
             label={t('promptLib.approvals.tab')}
             emptyText={t('promptLib.approvals.empty')}
             kindLabel={kind => t(`promptLib.approvals.kind.${kind}` as const)}

@@ -139,3 +139,24 @@ export function nextBlockedSince(
   }
   return replaying ? prevSince : undefined;
 }
+
+/**
+ * A status entry is dropped (program exit, stale state). While replaying, that exit is history
+ * ("exit → restart → blocked" in the saved output), so the blocked time is carried over to
+ * the next replayed report instead of being lost. Live drops carry nothing.
+ */
+export function sinceCarriedOverDrop(
+  prev: { state: AgentTabState; since?: number } | undefined,
+  replaying: boolean,
+): number | undefined {
+  return replaying ? prev?.since : undefined;
+}
+
+/** The entry nextBlockedSince starts from: the current one, else a time carried over a replayed drop. */
+export function carriedEntry<T extends { state: AgentTabState; since?: number }>(
+  current: T | undefined,
+  carried: number | undefined,
+): T | { state: AgentTabState; since: number } | undefined {
+  if (current) return current;
+  return carried != null ? { state: 'idle', since: carried } : undefined;
+}

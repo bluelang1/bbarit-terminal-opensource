@@ -215,7 +215,7 @@ import type { TeamMember } from './teamStatus/TeamStatusView';
 import { fetchStatusesByRepo, shareInFlight } from './git/terminalGitStatus';
 import { useDialogFocus } from './a11y/dialogFocus';
 import { focusActiveTerminalSoon, noteKeyboardStaysInChrome, noteTerminalNavigation } from './a11y/regions';
-import { buildApprovalRequests, nextBlockedSince, type ApprovalRequest } from './terminal/approvalRequests';
+import { buildApprovalRequests, carriedEntry, nextBlockedSince, sinceCarriedOverDrop, type ApprovalRequest } from './terminal/approvalRequests';
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -5901,6 +5901,8 @@ Office project scaffold created by BBARIT Terminal.
   // `done` alerts arrive through octo-task-toast above. Spec: docs/AGENT_STATUS_OSC7501.md
   const activeTerminalIdForStatus = activeProject?.activeTerminalId || '';
   const activeTerminalIdForStatusRef = useRef(activeTerminalIdForStatus);
+  // Blocked time of an entry a replayed exit dropped (terminal/approvalRequests.ts sinceCarriedOverDrop).
+  const replayCarriedSinceRef = useRef<Map<string, number>>(new Map());
   activeTerminalIdForStatusRef.current = activeTerminalIdForStatus;
   useEffect(() => {
     const onAgentStatus = (ev: Event) => {
@@ -5910,16 +5912,24 @@ Office project scaffold created by BBARIT Terminal.
       const looking = d.looking || isUserLooking(activeTerminalIdForStatusRef.current === tid);
       setAgentStatus((prev) => {
         const old = prev.get(tid);
+        const replaying = !!d.replaying;
+        // Blocked time (approval requests order). A replayed exit dropped the entry: start from
+        // the time carried over it. Live reports end any carry-over.
+        const carried = replayCarriedSinceRef.current;
+        const base = carriedEntry(old, replaying ? carried.get(tid) : undefined);
+        if (!replaying) carried.delete(tid);
         const clearedAs = clearedStatusDisplay(d);
         if (clearedAs === 'idle') {
           // A 7501 program just (re)started in this tab: stay idle until it reports, instead
           // of guessing "working" from screen output.
           const next = new Map(prev);
-          const since = nextBlockedSince(old, 'idle', !!d.replaying, Date.now());
+          const since = nextBlockedSince(base, 'idle', replaying, Date.now());
           next.set(tid, { state: 'idle', turn: d.turn, seenTurn: d.turn, resetAt: Date.now(), ...(since != null ? { since } : {}) });
           return next;
         }
         if (clearedAs === 'drop') {
+          const keep = sinceCarriedOverDrop(base, replaying);
+          if (keep != null) carried.set(tid, keep);
           if (!old) return prev;
           const next = new Map(prev);
           next.delete(tid);
@@ -5927,7 +5937,7 @@ Office project scaffold created by BBARIT Terminal.
         }
         const seenTurn = looking ? d.turn : (old?.seenTurn ?? -1);
         // Replayed reports keep an earlier blocked time (approval requests order).
-        const since = nextBlockedSince(old, d.state, !!d.replaying, Date.now());
+        const since = nextBlockedSince(base, d.state, replaying, Date.now());
         if (old && old.state === d.state && old.kind === d.kind && old.msg === d.msg && old.turn === d.turn && old.seenTurn === seenTurn && old.since === since) return prev;
         const next = new Map(prev);
         next.set(tid, { state: d.state, kind: d.kind, msg: d.msg, turn: d.turn, seenTurn, ...(since != null ? { since } : {}) });
@@ -7181,16 +7191,33 @@ Office project scaffold created by BBARIT Terminal.
   // Prompt panel "approval requests" tab: blocked tabs across all projects, oldest first.
   // Derived from state only (no effect keyed on agentStatus, no polling).
   const approvalRequests = useMemo(() => buildApprovalRequests(projects, agentStatus), [projects, agentStatus]);
-  // Switch the main view to a request's tab. focus=false (click / arrow / Tab in the list):
-  // keyboard focus stays in the list, so the terminal's activation refocus stands down.
-  // focus=true (Enter): the terminal takes focus. Nothing is ever typed into the terminal.
-  const openApprovalRequest = useCallback((item: ApprovalRequest, opts: { focus: boolean }) => {
+  // Switch the main view to a request's tab. Nothing is ever typed into the terminal.
+  //   focus=false (click / arrow / Tab): keyboard focus stays in the list, so the terminal's
+  //     activation refocus stands down. focus=true (Enter): the terminal takes focus.
+  //   commit=false (arrow / Tab skimming): no recent-project write and no work-target history
+  //     entry. The work-target effect is told the new key in advance (currentWorkTargetKeyRef),
+  //     so it records nothing; preserveCycle is not used because its one-shot skip flag stays
+  //     armed when the tab was already active and would then eat the user's next real switch.
+  //   commit=true (click / Enter): recorded like a toast click, even if skimming got there first.
+  const openApprovalRequest = useCallback((item: ApprovalRequest, opts: { focus: boolean; commit: boolean }) => {
     if (opts.focus) noteTerminalNavigation();
     else noteKeyboardStaysInChrome();
-    const opened = openTaskCompleteTarget({ id: `approval:${item.terminalId}`, projectId: item.projectId, terminalId: item.terminalId, title: '' }, false);
+    const project = projectsRef.current.find((p) => p.terminals.some((tm) => tm.id === item.terminalId));
+    if (!project) return;
+    const key = `${project.id}:${item.terminalId}`;
+    if (!opts.commit) {
+      currentWorkTargetKeyRef.current = key;
+      updateProject(project.id, { activeTerminalId: item.terminalId });
+      openProjectTerminal(project.id);
+      return;
+    }
+    const target = { id: `work:${key}`, projectId: project.id, terminalId: item.terminalId, title: [project.displayName || project.name, project.terminals.find((tm) => tm.id === item.terminalId)?.name].filter(Boolean).join(' - ') };
+    currentWorkTargetKeyRef.current = key;
+    const opened = openTaskCompleteTarget(target, false);
+    if (opened) rememberWorkTarget(target, 1);
     // Already the active tab: no activation refocus runs, so focus it here.
     if (opened && opts.focus) focusActiveTerminalSoon();
-  }, [openTaskCompleteTarget]);
+  }, [openTaskCompleteTarget, openProjectTerminal, rememberWorkTarget, updateProject]);
 
   const openPreviousCompletedTask = useCallback(() => {
     const source = workTargetHistoryRef.current.length > 0

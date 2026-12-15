@@ -3,7 +3,9 @@ import {
   APPROVAL_TEXT_MAX,
   buildApprovalRequests,
   cleanApprovalText,
+  carriedEntry,
   nextBlockedSince,
+  sinceCarriedOverDrop,
   type ApprovalStatusEntry,
 } from './approvalRequests';
 
@@ -124,6 +126,22 @@ describe('nextBlockedSince', () => {
 
   it('a live entry into blocked after a replay ignores a time left over from the replay', () => {
     expect(nextBlockedSince({ state: 'working', since: 500 }, 'blocked', false, 3000)).toBe(3000);
+  });
+
+  it('a replayed program exit (entry dropped) carries the time over to a replayed restart -> blocked', () => {
+    const carried = sinceCarriedOverDrop({ state: 'blocked', since: 500 }, true);
+    expect(carried).toBe(500);
+    // The entry is gone; the next replayed report starts from the carried time.
+    expect(nextBlockedSince(carriedEntry(undefined, carried), 'idle', true, 2000)).toBe(500);
+    expect(nextBlockedSince(carriedEntry(undefined, carried), 'blocked', true, 2001)).toBe(500);
+    // An existing entry wins over a carried time.
+    expect(carriedEntry({ state: 'working', since: 700 }, carried)).toEqual({ state: 'working', since: 700 });
+  });
+
+  it('a live drop carries nothing, and a live entry into blocked ignores a carried time', () => {
+    expect(sinceCarriedOverDrop({ state: 'blocked', since: 500 }, false)).toBeUndefined();
+    expect(sinceCarriedOverDrop(undefined, true)).toBeUndefined();
+    expect(nextBlockedSince(carriedEntry(undefined, 500), 'blocked', false, 3000)).toBe(3000);
   });
 
   it('a replay that ends blocked with no earlier time stamps the replay time', () => {
