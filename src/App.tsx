@@ -214,6 +214,8 @@ import type { ActionResult, HumanTaskSub, TeamBoardSource } from './teamStatus/s
 import type { TeamMember } from './teamStatus/TeamStatusView';
 import { fetchStatusesByRepo, shareInFlight } from './git/terminalGitStatus';
 import { useDialogFocus } from './a11y/dialogFocus';
+import { focusActiveTerminalSoon, noteKeyboardStaysInChrome, noteTerminalNavigation } from './a11y/regions';
+import { buildApprovalRequests, nextBlockedSince, type ApprovalRequest } from './terminal/approvalRequests';
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -278,7 +280,8 @@ const sendAgentOsNotification = (title: string, body: string, settings: OsNotify
 
 // Per-terminal OSC 7501 status (docs/AGENT_STATUS_OSC7501.md). `done` drops to
 // `idle` once the user has looked at the terminal (seenTurn >= turn).
-type AgentStatusEntry = { state: AgentTabState; kind?: string; msg?: string; turn: number; seenTurn: number; resetAt?: number };
+// since: when the tab entered `blocked` (approval requests order; terminal/approvalRequests.ts nextBlockedSince).
+type AgentStatusEntry = { state: AgentTabState; kind?: string; msg?: string; turn: number; seenTurn: number; resetAt?: number; since?: number };
 const BROWSER_TOOLBAR_ENABLED = false;
 // GitHub repositories for the toolbar link and the "open release page" fallback
 // (VITE_BBARIT_RELEASE_REPO_MAC / _WIN, see src/config/endpoints.ts). The signed
@@ -5912,7 +5915,8 @@ Office project scaffold created by BBARIT Terminal.
           // A 7501 program just (re)started in this tab: stay idle until it reports, instead
           // of guessing "working" from screen output.
           const next = new Map(prev);
-          next.set(tid, { state: 'idle', turn: d.turn, seenTurn: d.turn, resetAt: Date.now() });
+          const since = nextBlockedSince(old, 'idle', !!d.replaying, Date.now());
+          next.set(tid, { state: 'idle', turn: d.turn, seenTurn: d.turn, resetAt: Date.now(), ...(since != null ? { since } : {}) });
           return next;
         }
         if (clearedAs === 'drop') {
@@ -5922,9 +5926,11 @@ Office project scaffold created by BBARIT Terminal.
           return next;
         }
         const seenTurn = looking ? d.turn : (old?.seenTurn ?? -1);
-        if (old && old.state === d.state && old.kind === d.kind && old.msg === d.msg && old.turn === d.turn && old.seenTurn === seenTurn) return prev;
+        // Replayed reports keep an earlier blocked time (approval requests order).
+        const since = nextBlockedSince(old, d.state, !!d.replaying, Date.now());
+        if (old && old.state === d.state && old.kind === d.kind && old.msg === d.msg && old.turn === d.turn && old.seenTurn === seenTurn && old.since === since) return prev;
         const next = new Map(prev);
-        next.set(tid, { state: d.state, kind: d.kind, msg: d.msg, turn: d.turn, seenTurn });
+        next.set(tid, { state: d.state, kind: d.kind, msg: d.msg, turn: d.turn, seenTurn, ...(since != null ? { since } : {}) });
         return next;
       });
 
@@ -7171,6 +7177,20 @@ Office project scaffold created by BBARIT Terminal.
     if (dismissToast) dismissTaskToast(target.id);
     return true;
   }, [dismissTaskToast, openProjectTerminal, recordRecentProject, updateProject]);
+
+  // Prompt panel "approval requests" tab: blocked tabs across all projects, oldest first.
+  // Derived from state only (no effect keyed on agentStatus, no polling).
+  const approvalRequests = useMemo(() => buildApprovalRequests(projects, agentStatus), [projects, agentStatus]);
+  // Switch the main view to a request's tab. focus=false (click / arrow / Tab in the list):
+  // keyboard focus stays in the list, so the terminal's activation refocus stands down.
+  // focus=true (Enter): the terminal takes focus. Nothing is ever typed into the terminal.
+  const openApprovalRequest = useCallback((item: ApprovalRequest, opts: { focus: boolean }) => {
+    if (opts.focus) noteTerminalNavigation();
+    else noteKeyboardStaysInChrome();
+    const opened = openTaskCompleteTarget({ id: `approval:${item.terminalId}`, projectId: item.projectId, terminalId: item.terminalId, title: '' }, false);
+    // Already the active tab: no activation refocus runs, so focus it here.
+    if (opened && opts.focus) focusActiveTerminalSoon();
+  }, [openTaskCompleteTarget]);
 
   const openPreviousCompletedTask = useCallback(() => {
     const source = workTargetHistoryRef.current.length > 0
@@ -24682,6 +24702,8 @@ Office project scaffold created by BBARIT Terminal.
                 queuePromptLibraryCommand(termId, text);
               }}
               projectPath={activeProject?.workDir}
+              approvalRequests={approvalRequests}
+              onOpenApprovalRequest={openApprovalRequest}
             />
           </React.Suspense>
         )}
@@ -24698,7 +24720,7 @@ Office project scaffold created by BBARIT Terminal.
             onClick={() => setShowPromptLibrary(true)}
             title={t('app.promptLibrary.open' as any, 'Open Prompt Library')}
             style={{
-              width: 20, height: 50, cursor: 'pointer',
+              position: 'relative', width: 20, height: 50, cursor: 'pointer',
               background: '#222', borderRadius: '2px 0 0 2px',
               border: '1px solid rgba(255,255,255,0.15)', borderRight: 'none',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -24708,6 +24730,19 @@ Office project scaffold created by BBARIT Terminal.
             onMouseLeave={e => { e.currentTarget.style.background = '#222'; }}
           >
             <span style={{ color: '#fff', fontSize: 14, fontWeight: 700, lineHeight: 1 }}>‹</span>
+            {approvalRequests.length > 0 && (
+              <span
+                className="prompt-edge-approval-badge"
+                aria-label={`${t('promptLib.approvals.tab')} ${approvalRequests.length}`}
+                style={{
+                  position: 'absolute', top: -7, left: -7, minWidth: 15, height: 15, padding: '0 3px',
+                  borderRadius: 8, background: '#f59e0b', color: '#000',
+                  fontSize: 9, fontWeight: 700, lineHeight: '15px', textAlign: 'center', pointerEvents: 'none',
+                }}
+              >
+                {approvalRequests.length > 99 ? '99+' : approvalRequests.length}
+              </span>
+            )}
           </div>
         </div>
       )}
