@@ -1,7 +1,15 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Trash2, Star } from 'lucide-react';
 import { kvGet, kvSet } from '../hooks/useKV';
 import { useTranslation } from '../i18n';
+import {
+  KV_KEY_PROMPT_PANEL_WIDTH,
+  PROMPT_PANEL_DEFAULT_WIDTH,
+  PROMPT_PANEL_MIN_WIDTH,
+  parsePromptPanelWidth,
+  promptPanelDragWidth,
+} from '../promptPanelWidth';
 
 export interface PromptEntry {
   id: string;
@@ -61,12 +69,89 @@ function getPathLabel(path?: string): string {
 }
 
 export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath }: PromptLibraryPanelProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [entries, setEntries] = useState<PromptEntry[]>([]);
   const [filterFav, setFilterFav] = useState(false);
   const [filterScope, setFilterScope] = useState<'project' | 'all'>('project');
+  const [width, setWidth] = useState(PROMPT_PANEL_DEFAULT_WIDTH);
+  const [isResizing, setIsResizing] = useState(false);
+  const [handleHover, setHandleHover] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // Set once the user resizes, so a slow KV read cannot undo their drag.
+  const widthTouchedRef = useRef(false);
+  const stopDragRef = useRef<(() => void) | null>(null);
 
   const border = 'rgba(255,255,255,0.12)';
+
+  useEffect(() => {
+    let cancelled = false;
+    kvGet(KV_KEY_PROMPT_PANEL_WIDTH)
+      .then(raw => { if (!cancelled && !widthTouchedRef.current) setWidth(parsePromptPanelWidth(raw)); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  // Closing the panel mid-drag must not leave listeners or the body styles behind.
+  useEffect(() => () => stopDragRef.current?.(), []);
+
+  const saveWidth = useCallback((next: number) => {
+    kvSet(KV_KEY_PROMPT_PANEL_WIDTH, String(next)).catch(e => {
+      console.error('[PromptLibrary] width save failed:', e);
+    });
+  }, []);
+
+  // Same scheme as the project panel's handle (App.tsx handleProjectPanelResizeStart):
+  // a full-window overlay takes the mouse while dragging so terminals/iframes
+  // underneath never see it, and terminals re-fit through XTerminal's own
+  // ResizeObserver. A double-click arrives as the second mousedown (e.detail >= 2)
+  // because the overlay swallows the mouseup that dblclick would need.
+  const handleResizeStart = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    widthTouchedRef.current = true;
+    if (e.detail >= 2) {
+      setWidth(PROMPT_PANEL_DEFAULT_WIDTH);
+      saveWidth(PROMPT_PANEL_DEFAULT_WIDTH);
+      return;
+    }
+    const startX = e.clientX;
+    // When CSS (max-width: 60vw) draws the panel narrower than the stored width,
+    // start from the drawn width so the edge follows the pointer at once.
+    const measured = panelRef.current?.getBoundingClientRect().width;
+    const startWidth = measured && measured > 0 ? measured : width;
+    let moved = false;
+    let last = width;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      if (!moved) {
+        moved = true;
+        setIsResizing(true);
+      }
+      last = promptPanelDragWidth(startWidth, startX, moveEvent.clientX, window.innerWidth);
+      setWidth(last);
+    };
+
+    const stop = () => {
+      stopDragRef.current = null;
+      setIsResizing(false);
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+
+    function handleMouseUp() {
+      stop();
+      if (moved) saveWidth(last);
+    }
+
+    stopDragRef.current = stop;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+  }, [width, saveWidth]);
 
   const loadEntries = useCallback(async () => {
     try {
@@ -121,12 +206,37 @@ export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath }: Pro
   if (!isOpen) return null;
 
   return (
-    <div data-kbd-region="prompts" style={{
-      width: 300, minWidth: 300, height: '100%',
+    <div ref={panelRef} data-kbd-region="prompts" style={{
+      position: 'relative',
+      width, minWidth: PROMPT_PANEL_MIN_WIDTH, maxWidth: '60vw', height: '100%',
       background: '#000', color: '#fff',
       borderLeft: `1px solid ${border}`,
       display: 'flex', flexDirection: 'column', flexShrink: 0,
     }}>
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={locale === 'ko' ? '프롬프트 패널 너비 조절 (더블클릭: 기본값)' : 'Resize prompt panel (double-click: reset)'}
+        title={locale === 'ko' ? '드래그해서 너비 조절, 더블클릭하면 기본값' : 'Drag to resize, double-click to reset'}
+        onMouseDown={handleResizeStart}
+        onMouseEnter={() => setHandleHover(true)}
+        onMouseLeave={() => setHandleHover(false)}
+        style={{
+          // Inline position wins over App.css's global [title] { position: relative }.
+          position: 'absolute', top: 0, bottom: 0, left: -3, width: 6, zIndex: 20,
+          cursor: 'col-resize',
+          background: handleHover || isResizing ? 'color-mix(in srgb, var(--accent-color) 70%, transparent)' : 'transparent',
+          transition: 'background 0.05s',
+        }}
+      />
+      {isResizing && createPortal(
+        <div
+          className="prompt-panel-resize-overlay"
+          aria-hidden="true"
+          style={{ position: 'fixed', inset: 0, zIndex: 9998, cursor: 'col-resize', background: 'transparent' }}
+        />,
+        document.body,
+      )}
       <div style={{ padding: '6px 8px', display: 'flex', alignItems: 'center', gap: 4, borderBottom: `1px solid ${border}`, flexShrink: 0 }}>
         <button
           data-hint="nav"
