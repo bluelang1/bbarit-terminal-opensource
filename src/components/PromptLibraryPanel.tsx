@@ -10,6 +10,8 @@ import {
   parsePromptPanelWidth,
   promptPanelDragWidth,
 } from '../promptPanelWidth';
+import type { ApprovalRequest } from '../terminal/approvalRequests';
+import { ApprovalRequestList } from './ApprovalRequestList';
 
 export interface PromptEntry {
   id: string;
@@ -26,7 +28,14 @@ interface PromptLibraryPanelProps {
   onClose: () => void;
   onSend: (text: string) => void;
   projectPath?: string;
+  /** Tabs waiting for the user across all projects, oldest first (App.tsx approvalRequests). */
+  approvalRequests?: ApprovalRequest[];
+  /** Switch the main view to that tab; focus=true also moves keyboard focus into it. */
+  onOpenApprovalRequest?: (item: ApprovalRequest, opts: { focus: boolean }) => void;
 }
+
+const EMPTY_APPROVALS: ApprovalRequest[] = [];
+type PanelTab = 'project' | 'all' | 'approvals';
 
 const KV_KEY = 'octo-prompt-library';
 function generateId(): string {
@@ -68,11 +77,12 @@ function getPathLabel(path?: string): string {
   return parts[parts.length - 1] || normalized || path;
 }
 
-export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath }: PromptLibraryPanelProps) {
+export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest }: PromptLibraryPanelProps) {
   const { t, locale } = useTranslation();
   const [entries, setEntries] = useState<PromptEntry[]>([]);
   const [filterFav, setFilterFav] = useState(false);
-  const [filterScope, setFilterScope] = useState<'project' | 'all'>('project');
+  const [filterScope, setFilterScope] = useState<PanelTab>('project');
+  const showApprovals = filterScope === 'approvals' && !!onOpenApprovalRequest;
   const [width, setWidth] = useState(PROMPT_PANEL_DEFAULT_WIDTH);
   const [isResizing, setIsResizing] = useState(false);
   const [handleHover, setHandleHover] = useState(false);
@@ -246,39 +256,56 @@ export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath }: Pro
         >
           ›
         </button>
-        {projectPath && (
-          <div style={{ display: 'flex', gap: 2, marginLeft: 4 }}>
-            {(['project', 'all'] as const).map(scope => {
+        {(projectPath || onOpenApprovalRequest) && (
+          <div style={{ display: 'flex', gap: 2, marginLeft: 4, minWidth: 0 }}>
+            {([...(projectPath ? ['project', 'all'] as const : []), ...(onOpenApprovalRequest ? ['approvals'] as const : [])]).map(scope => {
               const active = filterScope === scope;
+              const count = scope === 'approvals' ? approvalRequests.length : 0;
               return (
                 <button
                   key={scope}
+                  data-prompt-tab={scope}
+                  aria-pressed={active}
                   onClick={() => setFilterScope(scope)}
                   style={{
                     background: active ? 'rgba(255,255,255,0.15)' : 'none',
                     border: 'none', cursor: 'pointer', padding: '2px 6px', borderRadius: 'var(--brutal-radius)',
                     color: active ? '#fff' : 'rgba(255,255,255,0.4)',
-                    fontSize: 10, fontWeight: active ? 600 : 400,
+                    fontSize: 10, fontWeight: active ? 600 : 400, whiteSpace: 'nowrap',
                   }}
                 >
-                  {scope === 'project' ? getPathLabel(projectPath) : t('settings.common.all')}
+                  {scope === 'project' ? getPathLabel(projectPath) : scope === 'all' ? t('settings.common.all') : t('promptLib.approvals.tab')}
+                  {count > 0 && (
+                    <span style={{ marginLeft: 4, padding: '0 4px', borderRadius: 6, background: '#f59e0b', color: '#000', fontWeight: 700 }}>{count}</span>
+                  )}
                 </button>
               );
             })}
           </div>
         )}
         <span style={{ flex: 1 }} />
-        <button
-          onClick={() => setFilterFav(v => !v)}
-          style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2, color: filterFav ? '#eab308' : '#fff', opacity: filterFav ? 1 : 0.35, display: 'flex', flexShrink: 0 }}
-          title={t('promptLib.favoritesOnly')}
-        >
-          <Star size={12} fill={filterFav ? '#eab308' : 'none'} />
-        </button>
+        {!showApprovals && (
+          <button
+            onClick={() => setFilterFav(v => !v)}
+            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2, color: filterFav ? '#eab308' : '#fff', opacity: filterFav ? 1 : 0.35, display: 'flex', flexShrink: 0 }}
+            title={t('promptLib.favoritesOnly')}
+          >
+            <Star size={12} fill={filterFav ? '#eab308' : 'none'} />
+          </button>
+        )}
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', padding: '3px 5px' }}>
-        {filtered.map(entry => (
+        {showApprovals && onOpenApprovalRequest && (
+          <ApprovalRequestList
+            items={approvalRequests}
+            onOpen={onOpenApprovalRequest}
+            label={t('promptLib.approvals.tab')}
+            emptyText={t('promptLib.approvals.empty')}
+            kindLabel={kind => t(`promptLib.approvals.kind.${kind}` as const)}
+          />
+        )}
+        {!showApprovals && filtered.map(entry => (
           <div
             key={entry.id}
             style={{
