@@ -6279,7 +6279,9 @@ Office project scaffold created by BBARIT Terminal.
     const link = agentLinksRef.current.get(id);
     const status = !term || link?.exited ? 'exited' : agentStateOf(id);
     const usage = term ? agentUsageMap.get(id) : undefined;
+    const budget = agentBudgetWatcher.outcomeOf(id);
     return {
+      ...(budget ? { budget: { reason: budget.reason, used: budget.used, limit: budget.limit, delivered: budget.delivered } } : {}),
       id,
       name: term?.name || link?.name || id,
       cli: term?.cliType || link?.cliType,

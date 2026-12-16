@@ -9,7 +9,7 @@ import { formatAge } from './model';
 import { rowKeys } from './NeedsYouList';
 import { Sparkline } from './parts';
 import type { TsT } from './strings';
-import { asUsage, launchLabel, usageLine, usageTotal, usageTotalView } from './usage';
+import { asBudgetMark, asUsage, budgetMarkView, launchLabel, usageLine, usageTotal, usageTotalView, type BudgetMark } from './usage';
 
 export interface AgentRow {
   id: string;
@@ -23,6 +23,8 @@ export interface AgentRow {
   usage?: AgentUsage;
   model?: string;
   effort?: string;
+  /** Soft budget (R3): the child was asked to wrap up on its current task. */
+  budget?: BudgetMark;
 }
 
 /** 7501 status → token state (section 5.2: working = claimed blue, idle = open gray, exited = cancelled). */
@@ -66,6 +68,8 @@ export function AgentList({ rows, now, locale, t, onJump }: { rows: AgentRow[]; 
           const u = asUsage(r.usage);
           const usage = u ? usageLine(u, t) : null;
           const launch = launchLabel(r.model, r.effort);
+          const bm = asBudgetMark(r.budget);
+          const budget = bm ? budgetMarkView(bm, t) : null;
           return (
             <li key={r.id}>
               <button
@@ -75,13 +79,14 @@ export function AgentList({ rows, now, locale, t, onJump }: { rows: AgentRow[]; 
                 disabled={!r.open}
                 onClick={() => onJump(r.id)}
                 title={r.open ? t('agents.jump', { name: r.name }) : undefined}
-                aria-label={`${r.name}, ${t(`status.${r.status}`)}${r.held.seqs.length ? `, #${r.held.seqs.join(' #')}` : ''}${usage ? `, ${usage.text}` : ''}`}
+                aria-label={`${r.name}, ${t(`status.${r.status}`)}${r.held.seqs.length ? `, #${r.held.seqs.join(' #')}` : ''}${usage ? `, ${usage.text}` : ''}${budget ? `, ${budget.text}` : ''}`}
               >
                 <span className="ts-dot" data-state={agentTokenState(r.status)} aria-hidden="true" />
                 <span className="ts-row-name">
                   {r.name}
                   {r.cli ? <span className="ts-muted"> · {r.cli}</span> : null}
                   {launch ? <span className="ts-muted ts-launch"> · {launch}</span> : null}
+                  {budget ? <span className="ts-muted ts-budget" data-testid="ts-budget" title={budget.title}> · {budget.text}</span> : null}
                 </span>
                 <span>{t(`status.${r.status}`)}{r.held.seqs.length ? ` #${r.held.seqs[0]}` : ''}</span>
                 <span className="ts-row-sub">

@@ -5,7 +5,7 @@ import { createAgentUsagePoller, useAgentUsage, type AgentUsage, type AgentUsage
 import { AgentList, type AgentRow } from './AgentList';
 import { isPopoutContext } from './popout';
 import { makeT } from './strings';
-import { asUsage, launchLabel, usageLine, usageTargetsOf, usageTotal, usageTotalView } from './usage';
+import { asBudgetMark, asUsage, budgetMarkView, launchLabel, usageLine, usageTargetsOf, usageTotal, usageTotalView } from './usage';
 
 afterEach(cleanup);
 
@@ -232,5 +232,32 @@ describe('pop-out context', () => {
     const sent = JSON.parse(JSON.stringify(ctx));
     expect(isPopoutContext(sent)).toBe(true);
     expect(asUsage(sent.members[0].usage)).toEqual(ok(1, 30_000));
+  });
+});
+
+describe('budget mark (R3)', () => {
+  const row = (budget?: unknown): AgentRow => ({
+    id: 'c1', name: 'impl', status: 'working', open: true,
+    held: { claimed: 0, blocked: 0, review: 0, seqs: [] }, activity: [], budget: budget as AgentRow['budget'],
+  });
+
+  it('should_show_the_wrap_up_mark_with_the_reason_in_the_tooltip', () => {
+    render(<AgentList rows={[row({ reason: 'requests', used: 41, limit: 40, delivered: true })]} now={0} locale="en" t={makeT('en')} onJump={() => {}} />);
+    const mark = screen.getByTestId('ts-budget');
+    expect(mark.textContent).toContain('asked to wrap up');
+    expect(mark.getAttribute('title')).toMatch(/request budget \(41 of 40\)/);
+  });
+
+  it('should_say_when_the_note_could_not_be_typed_and_show_context_compactly', () => {
+    const v = budgetMarkView({ reason: 'context', used: 210_000, limit: 200_000, delivered: false }, makeT('ko'));
+    expect(v.text).toBe('마무리 요청 못 함');
+    expect(v.title).toContain('리드에게만');
+    expect(v.title).not.toContain('210000');
+  });
+
+  it('should_show_nothing_without_a_valid_mark', () => {
+    render(<AgentList rows={[row(), row({ reason: 'bogus', used: 1, limit: 1 })].map((r, i) => ({ ...r, id: `c${i}` }))} now={0} locale="en" t={makeT('en')} onJump={() => {}} />);
+    expect(screen.queryByTestId('ts-budget')).toBeNull();
+    expect(asBudgetMark({ reason: 'time', used: '3', limit: 20 })).toBeUndefined();
   });
 });

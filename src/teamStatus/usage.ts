@@ -144,3 +144,30 @@ export function usageLine(u: AgentUsage, t: TsT): UsageLine {
 export function launchLabel(model?: string, effort?: string): string {
   return [model, effort].filter((x) => typeof x === 'string' && x.trim()).join(' · ');
 }
+
+/** The soft-budget mark of a child (R3, src/terminal/agentBudget.ts BudgetOutcome). */
+export interface BudgetMark {
+  reason: 'requests' | 'context' | 'time';
+  used: number;
+  limit: number;
+  delivered: boolean;
+}
+
+/** The mark as the view may render it, else undefined (pop-out members arrive over an event). */
+export function asBudgetMark(v: unknown): BudgetMark | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const b = v as Record<string, unknown>;
+  if (b.reason !== 'requests' && b.reason !== 'context' && b.reason !== 'time') return undefined;
+  if (!isNum(b.used) || !isNum(b.limit)) return undefined;
+  return { reason: b.reason, used: b.used, limit: b.limit, delivered: b.delivered === true };
+}
+
+/** Short mark and tooltip for a child's row. */
+export function budgetMarkView(m: BudgetMark, t: TsT): { text: string; title: string } {
+  const used = m.reason === 'context' ? formatCompact(m.used) : String(m.used);
+  const limit = m.reason === 'context' ? formatCompact(m.limit) : String(m.limit);
+  const why = t(`budget.title.${m.reason}`, { used, limit });
+  return m.delivered
+    ? { text: t('budget.mark'), title: why }
+    : { text: t('budget.markNotSent'), title: `${why} ${t('budget.title.notSent')}` };
+}
