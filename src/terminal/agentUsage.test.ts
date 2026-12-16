@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentLink } from './agentRelay';
 import {
   agentUsageTargets,
+  BUSY_ERROR,
   createAgentUsagePoller,
   formatCompact,
   mergeUsageMap,
@@ -98,6 +99,9 @@ describe('normalizeUsage / reduceUsage', () => {
     // Any other error is lasting at once; a later success clears it.
     expect(reduceUsage({ state: 'pending' }, { ok: false, error: 'session record is not a file' })).toMatchObject({ lasting: true, notFound: false });
     expect(reduceUsage(u, { ok: true, raw: raw() })).toMatchObject({ state: 'ok' });
+    // A read that met another read of the same record changes nothing.
+    const pending: AgentUsage = { state: 'pending' };
+    expect(reduceUsage(pending, { ok: false, error: BUSY_ERROR })).toBe(pending);
   });
 });
 

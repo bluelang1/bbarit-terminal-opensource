@@ -135,6 +135,8 @@ export type UsageReadResult = { ok: true; raw: unknown } | { ok: false; error: s
  * outside the Claude projects folder, so it is not an existence probe).
  */
 export const NOT_FOUND_ERROR = 'session record not found';
+/** A second read of a record while the first is still running, before any answer. */
+export const BUSY_ERROR = 'session record is being read';
 /** "Not found" reads in a row shown as "no usage yet" before the view says "not available". */
 export const NOT_FOUND_GRACE = 4;
 
@@ -145,6 +147,8 @@ export function reduceUsage(prev: AgentUsage | undefined, result: UsageReadResul
     if (next) return next;
     result = { ok: false, error: 'unexpected answer' };
   }
+  // Another read of the same record was still running (claude_usage.rs BUSY): nothing new.
+  if (result.error === BUSY_ERROR && prev) return prev;
   if (prev?.state === 'ok') return { ...prev, error: result.error };
   const notFound = result.error === NOT_FOUND_ERROR;
   const misses = notFound ? Math.min(NOT_FOUND_GRACE, (prev?.state === 'error' && prev.notFound ? prev.misses : 0) + 1) : 0;

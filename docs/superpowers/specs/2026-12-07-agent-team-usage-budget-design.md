@@ -141,7 +141,7 @@ Definitions:
 - `subagentRequests` / `subagentTokens`: sidechain calls found in the session file;
   `compactions`: compaction lines; `lastRequestAt`: time of the latest main-chain call.
 
-Where: `src-tauri/src/claude_usage.rs`, command `claude_session_usage(projectDir, sessionId)`
+Where: `src-tauri/src/claude_usage.rs`, command `claude_session_usage(projectDir, sessionId, workDir)`
 (`#[tauri::command(async)]`). The front end passes the folder from `claudeProjectSessionDir`
 (the existing cwd rule and `CLAUDE_CONFIG_DIR` handling), and Rust accepts it only when it is
 a direct child of `<claude config>/projects` after resolving symlinks, the session id is a
@@ -176,6 +176,31 @@ yet" when the record cannot be read yet. Above the list: "Team: {requests} reque
 tokens used", plus "n of m agents counted" when some agents have no numbers; agents without a
 usage entry (closed tabs) are left out of m. Differences from the requirement above: the record is read
 incrementally from a cursor (not a bounded tail read), and no price is applied.
+
+**As built (review fixes, 2026-12-16).**
+
+- Re-renders: the poller merges each poll into the previous map and notifies only when an
+  entry changed (unchanged entries keep their object, an unchanged poll keeps the same Map),
+  and entries carry no read time. A poll with the same numbers therefore re-renders nothing
+  in App and leaves the pop-out context key unchanged. The subscription stays in App because
+  the pop-out context is built there. One read runs at a time, also across release + retain.
+- Context after a compaction: the `compact_boundary` line carries
+  `compactMetadata.postTokens`; the context size is that number until the next call. When the
+  line has none it is unknown ("–", never 0) until the next call.
+- Error states: Rust gives one error, "session record not found", for a missing record and
+  for a folder outside `<claude config>/projects` (checked lexically before the path is
+  touched, then again after resolving symlinks). The view shows "no usage yet" for the first
+  4 such reads, then "usage not available" with the reason in the tooltip; any other error
+  shows "usage not available" at once. The total line is hidden while no agent has numbers
+  yet and reads "usage not available" when none will ever report; it never shows 0 for
+  unknown.
+- Symlinked work dirs: Claude files a session under its physical cwd (`/tmp/w` is
+  `-private-tmp-w` on macOS). The command also takes the tab's work dir and, when the folder
+  the app computed has no record, tries the folder of the work dir's real path.
+- File reads: the command is `async` and runs on the blocking pool; only regular files are
+  opened (stat first, unix `O_NOFOLLOW | O_NONBLOCK`, type re-checked on the handle), and the
+  cursor lock is not held during the read. A replaced record is detected by inode (unix) and
+  by the hash of its first 256 bytes (every platform).
 
 ### R6. The lead also starts fresh at each milestone (skill text, then a command)
 
