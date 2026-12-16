@@ -122,9 +122,16 @@ describe('window pin', () => {
 describe('agent relay limits', () => {
   it('defaults for old config files and clamps saved values', () => {
     const board = { leaseSeconds: 300, renewSeconds: 60, staleMinutes: 30 };
-    expect(validateConfig({}).agents).toEqual({ enabled: true, leadPhrase: '리드 에이전트로 진행해줘', maxChildren: 6, maxDepth: 2, maxTotal: 12, board });
+    const budget = { requests: 40, contextTokens: 200_000, minutes: 20 };
+    expect(validateConfig({}).agents).toEqual({ enabled: true, leadPhrase: '리드 에이전트로 진행해줘', maxChildren: 6, maxDepth: 2, maxTotal: 12, budget, board });
     expect(validateConfig({ agents: { maxChildren: 99, maxDepth: 'x', maxTotal: 3 } } as any).agents)
-      .toEqual({ enabled: true, leadPhrase: '리드 에이전트로 진행해줘', maxChildren: 32, maxDepth: 2, maxTotal: 3, board });
+      .toEqual({ enabled: true, leadPhrase: '리드 에이전트로 진행해줘', maxChildren: 32, maxDepth: 2, maxTotal: 3, budget, board });
+  });
+
+  it('keeps the wrap-up budget (agents.budget): defaults, 0/off turns a value off, clamped', () => {
+    expect(validateConfig({ agents: { budget: { requests: 0, contextTokens: 5, minutes: 'off' } } } as any).agents.budget)
+      .toEqual({ requests: 0, contextTokens: 20_000, minutes: 0 });
+    expect(validateConfig({ agents: { budget: 'x' } } as any).agents.budget).toEqual({ requests: 40, contextTokens: 200_000, minutes: 20 });
   });
 
   it('keeps the agent team switch (agents.enabled): on unless saved as false', () => {
