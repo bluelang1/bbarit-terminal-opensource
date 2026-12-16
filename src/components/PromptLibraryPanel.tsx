@@ -15,6 +15,8 @@ import {
   PROMPT_PANEL_DEFAULT_TAB,
   parsePromptPanelTab,
   visiblePromptPanelTab,
+  sessionPromptPanelTab,
+  setSessionPromptPanelTab,
   type PromptPanelTab,
 } from '../promptPanelTab';
 import type { ApprovalRequest } from '../terminal/approvalRequests';
@@ -47,7 +49,7 @@ interface PromptLibraryPanelProps {
    */
   approvalsFocusRequest?: number;
   onApprovalsFocusHandled?: () => void;
-  /** Shortcut label shown in the approvals tab's tooltip, e.g. "⌘⇧K". */
+  /** Shortcut label shown in the approvals tab's tooltip, e.g. "⌘+Shift+K". */
   approvalsShortcut?: string;
 }
 
@@ -102,7 +104,7 @@ export function PromptLibraryPanel({
   const [filterFav, setFilterFav] = useState(false);
   // The user's last tab (promptPanelTab.ts), restored from KV when the panel mounts.
   // Requests arriving never switch the tab; only the user (click or shortcut) does.
-  const [savedScope, setSavedScope] = useState<PromptPanelTab>(PROMPT_PANEL_DEFAULT_TAB);
+  const [savedScope, setSavedScope] = useState<PromptPanelTab>(() => sessionPromptPanelTab() ?? PROMPT_PANEL_DEFAULT_TAB);
   const filterScope = visiblePromptPanelTab(savedScope, !!onOpenApprovalRequest);
   // Set once the user picks a tab, so a slow KV read cannot undo their choice.
   const tabTouchedRef = useRef(false);
@@ -131,13 +133,19 @@ export function PromptLibraryPanel({
   useEffect(() => {
     let cancelled = false;
     kvGet(KV_KEY_PROMPT_PANEL_TAB)
-      .then(raw => { if (!cancelled && !tabTouchedRef.current) setSavedScope(parsePromptPanelTab(raw)); })
+      .then(raw => {
+        if (cancelled || tabTouchedRef.current) return;
+        const tab = parsePromptPanelTab(raw);
+        setSessionPromptPanelTab(tab);
+        setSavedScope(tab);
+      })
       .catch(() => {});
     return () => { cancelled = true; };
   }, []);
 
   const selectTab = useCallback((tab: PromptPanelTab) => {
     tabTouchedRef.current = true;
+    setSessionPromptPanelTab(tab);
     setSavedScope(tab);
     kvSet(KV_KEY_PROMPT_PANEL_TAB, tab).catch(e => {
       console.error('[PromptLibrary] tab save failed:', e);

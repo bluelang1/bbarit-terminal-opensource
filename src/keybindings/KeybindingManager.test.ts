@@ -111,6 +111,30 @@ describe('prompts.open-approvals default', () => {
       km.destroy();
     }
   });
+
+  it('leaves Mod+Shift+K (Delete Line) to Monaco and CodeMirror', () => {
+    setPlatform('MacIntel');
+    const km = new KeybindingManager();
+    km.init();
+    const handler = vi.fn();
+    km.register('prompts.open-approvals', handler);
+    km.attach();
+    try {
+      for (const cls of ['cm-editor', 'monaco-editor']) {
+        const editor = document.createElement('div');
+        editor.className = cls;
+        const field = document.createElement('textarea');
+        editor.appendChild(field);
+        document.body.appendChild(editor);
+        const ev = new KeyboardEvent('keydown', { key: 'K', code: 'KeyK', metaKey: true, shiftKey: true, bubbles: true, cancelable: true });
+        field.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(false);
+      }
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      km.destroy();
+    }
+  });
 });
 
 describe('focus.nextRegion / focus.prevRegion', () => {

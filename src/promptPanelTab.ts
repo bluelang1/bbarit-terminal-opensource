@@ -15,6 +15,12 @@ export function parsePromptPanelTab(raw: string | null | undefined): PromptPanel
   return (TABS as readonly string[]).includes(text) ? (text as PromptPanelTab) : PROMPT_PANEL_DEFAULT_TAB;
 }
 
+// The panel unmounts when it closes and the KV read is async: without this in-memory copy
+// every reopen would show the default tab for a moment before the saved one.
+let sessionTab: PromptPanelTab | null = null;
+export function sessionPromptPanelTab(): PromptPanelTab | null { return sessionTab; }
+export function setSessionPromptPanelTab(tab: PromptPanelTab | null): void { sessionTab = tab; }
+
 /**
  * Label of the approval-requests shortcut (KeybindingManager `prompts.open-approvals`,
  * mod+shift+k in every preset), in the Settings > Shortcuts style.

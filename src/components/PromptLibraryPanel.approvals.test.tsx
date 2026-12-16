@@ -13,6 +13,7 @@ vi.mock('../i18n', () => ({
 
 import { kvGet, kvSet } from '../hooks/useKV';
 import { PromptLibraryPanel } from './PromptLibraryPanel';
+import { setSessionPromptPanelTab } from '../promptPanelTab';
 
 const req = (terminalId: string, over: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
   terminalId,
@@ -27,6 +28,7 @@ const req = (terminalId: string, over: Partial<ApprovalRequest> = {}): ApprovalR
 
 afterEach(() => {
   cleanup();
+  setSessionPromptPanelTab(null);
   vi.mocked(kvGet).mockReset();
   vi.mocked(kvGet).mockImplementation(async () => null);
   vi.mocked(kvSet).mockClear();

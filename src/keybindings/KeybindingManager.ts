@@ -238,6 +238,9 @@ export class KeybindingManager {
           // Exception: Cmd+S should still trigger app file.save
           if (k !== 's') return;
         }
+        // Mod+Shift+K is Delete Line in Monaco and CodeMirror; prompts.open-approvals
+        // (same key) stands down while an editor has the focus.
+        if (k === 'k' && e.shiftKey) return;
       }
       const allowInInputs = inTerminal || inEditor;
 

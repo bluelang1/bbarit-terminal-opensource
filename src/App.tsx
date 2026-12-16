@@ -13398,6 +13398,8 @@ Office project scaffold created by BBARIT Terminal.
       { id: 'prompts.open-approvals', handler: () => {
         // Open the prompt panel on "approval requests" and focus its list. The main view does
         // not switch; the terminal must not take the focus back (src/a11y/regions.ts).
+        // A confirm dialog keeps the keyboard, as with hints.toggle below.
+        if (confirmModalOpenRef.current) return;
         noteKeyboardStaysInChrome();
         setShowPromptLibrary(true);
         setApprovalsFocusRequest((n) => n + 1);
