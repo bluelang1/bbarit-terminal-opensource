@@ -270,8 +270,9 @@ describe('App broker integration text', () => {
 
     expect(source).toContain("import { normalizeCliFlagLines, shellQuoteArg } from './terminal/cliCommandArgs';");
     expect(source).toContain("const argShell = effectiveShellType || (isWindows ? 'powershell' : 'posix');");
-    expect(source).toContain('const normalizedFlags = normalizeCliFlagLines((extraFlags || []).map((raw) => {');
-    expect(source).toContain('}), argShell);');
+    // agent run --model/--effort: the tab's own options drop the same Settings flags.
+    expect(source).toContain('const normalizedFlags = dropReplacedLaunchFlags(normalizeCliFlagLines((extraFlags || []).map((raw) => {');
+    expect(source).toContain('}), argShell), tabLaunch);');
     expect(source).toContain('cmd += ` --model ${shellQuoteArg(modelId, argShell)}`;');
     expect(source).toContain('cmd += ` --mcp-config ${shellQuoteArg(mcpConfigPath, argShell)}`;');
     expect(source).toContain("modeFlags.push('--model', shellQuoteArg(modelId, argShell));");

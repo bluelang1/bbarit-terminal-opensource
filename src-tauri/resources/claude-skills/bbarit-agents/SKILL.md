@@ -22,7 +22,7 @@ retry agent commands, and mention it only if the user asked for child agents.
 
 | Command | What it does |
 |---|---|
-| `node "$BBARIT_CTL" agent run <cliType> [--worktree [name]] "<prompt>" [--bg] [--workdir <dir>] [--name <n>] [--timeout <s>]` | New background tab in this tab's project (cwd: `--workdir`, else this tab's cwd) running `<cliType>` (`claude`, `codex`, `gemini`, `shell`, …). The prompt is typed once the agent is ready, prefixed with a short block telling the child to report back to this tab when it is stuck. If the agent is not ready within 60 s nothing is typed and status shows `agent not ready`. Without `--bg` it waits (default 600 s) and prints the child's state and last 12 lines. Exit code 0 done · 2 blocked · 3 timeout · 1 error. With `--bg` it prints the child's terminal id and returns at once. |
+| `node "$BBARIT_CTL" agent run <cliType> [--worktree [name]] [--model <m>] [--effort <level>] "<prompt>" [--bg] [--workdir <dir>] [--name <n>] [--timeout <s>]` | New background tab in this tab's project (cwd: `--workdir`, else this tab's cwd) running `<cliType>` (`claude`, `codex`, `gemini`, `shell`, …). The prompt is typed once the agent is ready, prefixed with a short block telling the child to report back to this tab when it is stuck. If the agent is not ready within 60 s nothing is typed and status shows `agent not ready`. Without `--bg` it waits (default 600 s) and prints the child's state and last 12 lines. Exit code 0 done · 2 blocked · 3 timeout · 1 error. With `--bg` it prints the child's terminal id and returns at once. |
 | `node "$BBARIT_CTL" agent send <terminalId> "<text>" [--force]` | Types a message + Enter into that tab, wrapped as `<bbarit from="<this tab>">…</bbarit>`. Refused while that agent is waiting for approval or an answer, unless `--force`. |
 | `node "$BBARIT_CTL" agent wait [--id <terminalId> \| --children any\|all] [--timeout <s>]` | Polls every 2 s until one (`any`) or every (`all`, default) child of this tab — or the one `--id` — is done, blocked or exited. |
 | `node "$BBARIT_CTL" agent stop [<terminalId> \| --children] [--close]` | Interrupts one child of this tab, or every child of this tab: drops what was queued for it, then presses its interrupt key (Esc for `claude`/`bbarit`, Ctrl+C for `shell`/`ollama`). Other CLIs (codex, gemini, opencode, …) cannot be interrupted this way: the result says so (exit code 1) and only `--close` stops them by closing the tab. The tab and output stay; continue it later with `agent send`. |
@@ -41,6 +41,12 @@ merge it yourself only if the user wants that. Nothing is deleted automatically.
 the name right after the flag (`--worktree fix-login "<prompt>"`) or write
 `--worktree=fix-login`. Outside a git repo (or before the first commit) the run fails
 and no tab opens. `--workdir` still points a child at an existing folder.
+`--model <m>` and `--effort <level>` start a `claude` child on that model and effort:
+`<m>` is an alias (`haiku`, `sonnet`, `opus`) or a full model name, `<level>` is `low`,
+`medium`, `high`, `xhigh` or `max`. They replace any `--model`/`--effort` from Settings >
+Agent for that child, stay with it when its tab is resumed, and the app never switches its
+model when a usage limit is hit. Other CLIs (`codex`, `gemini`, …) do not take them yet:
+the run fails with a one-line message and no tab opens.
 
 ## Lead mode
 
@@ -61,6 +67,18 @@ Ask the user only when something is truly ambiguous or needs their approval.
 2. Staff. One child per role at a time (two `impl` children for parallel work), within the
    limits below: `agent run claude --bg --worktree <slug> "<brief>"` for implementers, plain
    `agent run` for test and review. The reviewer is a different agent from the implementers.
+   Pick the model by the work, not by your own model (Claude children; other CLIs keep
+   their own model):
+
+   | Work | Start the child with |
+   |---|---|
+   | Lookups, search, listing, status checks | `agent run claude --model haiku --effort low --bg "<brief>"` |
+   | Implementation | `agent run claude --model sonnet --effort medium --bg --worktree <slug> "<brief>"` |
+   | Test and review | `agent run claude --model sonnet --effort medium --bg "<brief>"` |
+   | Leading the team | your own model: only this tab |
+
+   Move a task one step up (`opus`, `high`) only when it is unclear or a child on the
+   smaller model failed it once.
    Brief = the goal, its role label, files and limits (what not to change, no push), and
    "follow the bbarit-agents skill, section Working from the list, with --label <role>".
    No task numbers in briefs: children claim with `--next`. A child does one task and

@@ -69,6 +69,7 @@ import { clearPendingCommand, dropLastCommand, noteAgentStatus, setLastCommandHo
 import { applyLaunchDecision, claudeLaunchDecision, noteModelLimitStatus, registerModelLimitTab, setModelLimitHost } from './terminal/modelLimitRuntime';
 import type { LaunchDecision } from './terminal/modelLimitFallback';
 import { personChoseModel } from './terminal/modelLimitFallback';
+import { claudeEffortArg, dropReplacedLaunchFlags, sanitizeAgentLaunchOptions, type AgentLaunchOptions } from './terminal/agentLaunchOptions';
 import { isInteractiveAgentTerminal } from './terminal/terminalSubmit';
 import { kvGet, kvSet } from './hooks/useKV';
 import { savePromptToLibrary } from './components/PromptLibraryPanel';
@@ -126,6 +127,8 @@ interface XTerminalProps {
   codexFreshSession?: boolean;
   extraFlags?: string[];
   modelId?: string;
+  /** `agent run --model/--effort` (Claude tabs only): wins over modelId and Settings flags. */
+  launchOptions?: AgentLaunchOptions;
   mcpConfigPath?: string;
 
   inputMode?: 'direct' | 'ime';
@@ -1415,9 +1418,14 @@ export const releaseTerminalRuntime = (terminalId: string) => disposeTerminalRun
 // raw shell. A module-level constant keeps the identity stable across renders.
 const EMPTY_EXTRA_FLAGS: string[] = [];
 
-export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, isActive, style, fontFamily, fontSize: fontSizeProp = 14, cursorBlink = false, cursorStyle = 'bar', scrollback = 5000, cliType = 'shell', autoAccept = false, startupMode, codexWebSearch = true, resumeLastSession = false, claudeSessionId, claudeSessionSource, codexFreshSession, extraFlags = EMPTY_EXTRA_FLAGS, modelId, mcpConfigPath, inputMode = 'direct', shellType, githubAccount, telegram, projectWorkDir, isRestored: _isRestored = false, deferStart = false, playSoundWhenDone = false, tmuxAutoStart = false, onReady, onDispose, onOutput, onCommand, skills, onRunSkill, quickCommands, csiUKeys = true, jisYenToBackslash = false }: XTerminalProps) {
+export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, isActive, style, fontFamily, fontSize: fontSizeProp = 14, cursorBlink = false, cursorStyle = 'bar', scrollback = 5000, cliType = 'shell', autoAccept = false, startupMode, codexWebSearch = true, resumeLastSession = false, claudeSessionId, claudeSessionSource, codexFreshSession, extraFlags = EMPTY_EXTRA_FLAGS, modelId: settingsModelId, launchOptions, mcpConfigPath, inputMode = 'direct', shellType, githubAccount, telegram, projectWorkDir, isRestored: _isRestored = false, deferStart = false, playSoundWhenDone = false, tmuxAutoStart = false, onReady, onDispose, onOutput, onCommand, skills, onRunSkill, quickCommands, csiUKeys = true, jisYenToBackslash = false }: XTerminalProps) {
   // Validate fontSize range (8-20px only, defaults to 14px otherwise)
   const { t } = useTranslation();
+  // agent run --model/--effort: a Claude child's own model counts as the tab's modelId, so the
+  // usage-limit fallback treats it like a Settings model ("preset", never switched) and only
+  // one --model reaches the command line.
+  const tabLaunch = cliType === 'claude' ? sanitizeAgentLaunchOptions(launchOptions) : undefined;
+  const modelId = tabLaunch?.model || settingsModelId;
   const fontSize = (fontSizeProp && fontSizeProp >= 8 && fontSizeProp <= 20) ? fontSizeProp : 14;
   const terminalWrapRef = useRef<HTMLDivElement>(null);
   const terminalMountRef = useRef<HTMLDivElement>(null);
@@ -3750,12 +3758,13 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       // CLI type startup commands — normalize/dedupe flags first.
       const isWindows = navigator.platform?.startsWith('Win') || navigator.userAgent?.includes('Windows');
       const argShell = effectiveShellType || (isWindows ? 'powershell' : 'posix');
-      const normalizedFlags = normalizeCliFlagLines((extraFlags || []).map((raw) => {
+      // A child's own --model/--effort (tabLaunch) replaces the same Settings flags.
+      const normalizedFlags = dropReplacedLaunchFlags(normalizeCliFlagLines((extraFlags || []).map((raw) => {
         const v = String(raw || '').trim();
         return (v === '--yolo' && cliType === 'codex')
           ? '--dangerously-bypass-approvals-and-sandbox'
           : v;
-      }), argShell);
+      }), argShell), tabLaunch);
       const hasFlag = (flag: string) => normalizedFlags.includes(flag);
       const flagsToString = (flags: string[]) => (flags.length > 0 ? ' ' + flags.join(' ') : '');
       const wrapCliCheck = (cmd: string, binName: string, installHint?: string): string => {
@@ -3840,6 +3849,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           } else if (limitModel && !hasFlag('--model') && !normalizedFlags.some(f => f.startsWith('--model'))) {
             cmd += ` --model ${shellQuoteArg(limitModel, argShell)}`;
           }
+          // agent run --effort (Settings --effort was dropped from the flags above)
+          cmd += claudeEffortArg(tabLaunch, argShell);
           // Inject --mcp-config if set and not already in flags
           if (mcpConfigPath && !hasFlag('--mcp-config') && !normalizedFlags.some(f => f.startsWith('--mcp-config'))) {
             cmd += ` --mcp-config ${shellQuoteArg(mcpConfigPath, argShell)}`;

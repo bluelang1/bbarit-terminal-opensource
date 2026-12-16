@@ -236,7 +236,8 @@ Options  --port <n>     target port (dev app auto-scan 9323–9422 / installed 9
 
 ■ Agents (one agent delegates to another — details: agent --help)
   agent run <cliType> <prompt…>   new agent tab + prompt; waits for done/blocked (--bg: don't wait,
-                                  --worktree [name]: own git worktree + agent/<name> branch)
+                                  --worktree [name]: own git worktree + agent/<name> branch,
+                                  --model <m> --effort <level>: claude only)
   agent send <terminalId> <text…> type a message into an agent tab
   agent wait [--id <id> | --children any|all]   wait for child agents
   agent status [terminalId]       state + last 12 lines (children of this tab by default)
@@ -338,7 +339,8 @@ If the user turned the agent team off (Settings → "Agent team in tabs"), every
 command except agent log fails at once (exit code 1, code agents_disabled) with
 "agent team is turned off…": do the work yourself in this tab and do not retry.
 
-  agent run <cliType> <prompt…> [--bg] [--workdir <dir>] [--name <n>] [--worktree [name]] [--timeout <s>=600]
+  agent run <cliType> <prompt…> [--bg] [--workdir <dir>] [--name <n>] [--worktree [name]]
+            [--model <m>] [--effort <level>] [--timeout <s>=600]
       Open a background tab running <cliType> (claude|codex|gemini|…|shell) in this
       tab's project (cwd: --workdir, else this tab's cwd) and type <prompt> once the agent
       is ready (if it is not ready within 60 s the prompt is NOT typed: error "agent not
@@ -369,6 +371,13 @@ command except agent log fails at once (exit code 1, code agents_disabled) with
       maxChildren/maxDepth count by the caller id, which the app checks against this tab's
       token (one tab cannot count as another); a guard against accidents, not a security
       boundary against local processes. maxTotal counts every relay agent.
+      --model <m> and --effort <level> (claude only) start the child with that model and
+      effort: <m> is an alias (haiku, sonnet, opus) or a full model name (letters, digits,
+      . _ : [ ] -, a letter or digit first, at most 100 characters); <level> is one of
+      low, medium, high, xhigh, max. They replace --model/--effort from Settings > Agent
+      for this child, stay with the tab when it is resumed, and its model is never switched
+      by the usage-limit fallback. Other CLIs (codex, gemini, …) refuse them for now
+      (exit code 1, no tab). status/list show model/effort columns once a child has them.
   agent send <terminalId> <text…> [--force]
       Type <text> + Enter into an agent tab, wrapped as <bbarit from="<this tab>">…</bbarit>.
       Waits while the user is typing; refused while that agent waits for approval or an
@@ -488,6 +497,7 @@ Notes for a tab that is itself blocked are held and delivered once it continues.
 Examples
   node "$BBARIT_CTL" agent run claude "Review the diff on this branch and list bugs."
   node "$BBARIT_CTL" agent run claude --worktree fix-login "Fix the login test and commit" --bg
+  node "$BBARIT_CTL" agent run claude --model haiku --effort low "Find where the config is loaded" --bg
   id=$(node "$BBARIT_CTL" agent run codex "Run the tests and fix failures" --bg)
   node "$BBARIT_CTL" agent wait --children all --timeout 900
   node "$BBARIT_CTL" agent task claim --next && … && node "$BBARIT_CTL" agent task done 3 --summary "parser done, 12 tests pass"
@@ -608,6 +618,45 @@ export function takeWorktreeFlag(list) {
   return true;
 }
 
+// `agent run --model <name> --effort <level>`. Same rules as src/terminal/agentLaunchOptions.ts
+// (a vitest keeps them equal); checked here so a bad value opens nothing.
+export const CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const AGENT_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
+export const AGENT_LAUNCH_OPTION_CLIS = ['claude'];
+
+/**
+ * `--model` / `--effort` for agent run (removed from `list`, before <cliType> is taken).
+ * Returns { model?, effort? } and checks the values not yet: see checkAgentLaunchOptions.
+ * A flag with no value at the end throws the usage line.
+ */
+export function takeLaunchOptionFlags(list) {
+  const out = {};
+  const usage = 'usage: agent run <cliType> <prompt…> [--model <m>] [--effort <level>] (claude only)';
+  const model = takeValueFlag(list, '--model', usage);
+  const effort = takeValueFlag(list, '--effort', usage);
+  if (model !== undefined) out.model = model;
+  if (effort !== undefined) out.effort = effort;
+  return out;
+}
+
+/** null when fine, else the one-line refusal (exit 1, nothing opened). */
+export function checkAgentLaunchOptions(cliType, { model, effort } = {}) {
+  const hasModel = model !== undefined;
+  const hasEffort = effort !== undefined;
+  if (!hasModel && !hasEffort) return null;
+  if (!AGENT_LAUNCH_OPTION_CLIS.includes(cliType)) {
+    const names = [hasModel ? '--model' : '', hasEffort ? '--effort' : ''].filter(Boolean).join(' and ');
+    return `${cliType} does not take ${names} yet (only claude does); no tab was opened`;
+  }
+  if (hasModel && !AGENT_MODEL_PATTERN.test(model)) {
+    return `invalid --model ${JSON.stringify(String(model)).slice(0, 120)}: use letters, digits and . _ : [ ] - (a letter or digit first, at most 100 characters)`;
+  }
+  if (hasEffort && !CLAUDE_EFFORT_LEVELS.includes(effort)) {
+    return `invalid --effort ${JSON.stringify(String(effort)).slice(0, 40)}: use ${CLAUDE_EFFORT_LEVELS.join(', ')}`;
+  }
+  return null;
+}
+
 export const WORKTREE_RUN_TIMEOUT_S = 120;
 
 /**
@@ -665,14 +714,21 @@ export function agentRow(a) {
     exited: a.exited ? 'yes' : '-',
     settled: a.settled ? (a.settledBy === 'quiet' ? 'yes (quiet-heuristic)' : 'yes') : '-',
     branch: a.branch || '-',
+    model: a.model || '-',
+    effort: a.effort || '-',
   };
 }
 
-/** The status/list table; the branch column appears once a child runs in its own worktree. */
+/**
+ * The status/list table; the branch column appears once a child runs in its own worktree,
+ * model/effort once a child was started with agent run --model/--effort.
+ */
 export function agentTableColumns(agents) {
   const list = agents || [];
   const withDepth = list.some((a) => a && typeof a.depth === 'number');
   const cols = ['terminalId', 'name', 'cliType', ...(withDepth ? ['depth'] : []), 'state', 'settled', 'exited'];
+  if (list.some((a) => a && a.model)) cols.push('model');
+  if (list.some((a) => a && a.effort)) cols.push('effort');
   return list.some((a) => a && a.branch) ? [...cols, 'branch'] : cols;
 }
 
@@ -1141,11 +1197,14 @@ async function agentCommand(list) {
     const bg = pickBoolFrom(list, '--bg');
     const workDir = pickFlagFrom(list, '--workdir');
     const name = pickFlagFrom(list, '--name');
+    const launchOptions = takeLaunchOptionFlags(list);
     const worktree = takeWorktreeFlag(list);
     const cliType = list.shift();
     const prompt = list.join(' ');
-    if (!cliType || !prompt.trim()) throw new Error('usage: agent run <cliType> <prompt…> [--bg] [--workdir <dir>] [--name <n>] [--worktree [name]] [--timeout <s>]');
-    const payload = { cmd: 'agent.run', cliType, prompt, ...who, workDir, name };
+    if (!cliType || !prompt.trim()) throw new Error('usage: agent run <cliType> <prompt…> [--bg] [--workdir <dir>] [--name <n>] [--worktree [name]] [--model <m>] [--effort <level>] [--timeout <s>]');
+    const launchError = checkAgentLaunchOptions(cliType, launchOptions);
+    if (launchError) throw new Error(launchError);
+    const payload = { cmd: 'agent.run', cliType, prompt, ...who, workDir, name, ...launchOptions };
     if (worktree !== undefined) payload.worktree = worktree;
     let { parsed } = await dispatch(payload);
     parsed = await awaitAgentRunJob({
@@ -1160,7 +1219,8 @@ async function agentCommand(list) {
       if (parsed.branch) console.error(`⎇ ${parsed.branch} in ${parsed.worktree}`);
       return console.log(parsed.terminalId);
     }
-    if (!flags.json) console.error(`… started ${parsed.terminalId} (${cliType})${parsed.branch ? ` on ${parsed.branch} in ${parsed.worktree}` : ''}; waiting up to ${waitSeconds}s (Ctrl-C stops waiting, the agent keeps running)`);
+    const launchNote = [launchOptions.model && `model ${launchOptions.model}`, launchOptions.effort && `effort ${launchOptions.effort}`].filter(Boolean).join(', ');
+    if (!flags.json) console.error(`… started ${parsed.terminalId} (${cliType}${launchNote ? `, ${launchNote}` : ''})${parsed.branch ? ` on ${parsed.branch} in ${parsed.worktree}` : ''}; waiting up to ${waitSeconds}s (Ctrl-C stops waiting, the agent keeps running)`);
     const result = await waitForAgents({
       fetchAgents: () => statusOf({ terminalId: parsed.terminalId }),
       mode: 'all',

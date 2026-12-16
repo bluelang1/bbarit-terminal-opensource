@@ -59,7 +59,8 @@ herdr-core 의 모델을 따른다.
 
 ### 4. ctl 서브커맨드 (`scripts/bbarit-ctl.mjs`)
 
-    agent run <cliType> <prompt…> [--bg] [--workdir <dir>] [--name <n>] [--worktree [name]] [--timeout <s>]
+    agent run <cliType> <prompt…> [--bg] [--workdir <dir>] [--name <n>] [--worktree [name]]
+              [--model <m>] [--effort <level>] [--timeout <s>]
     agent send <terminalId> <text…> [--force]
     agent wait [--id <terminalId> | --children any|all] [--timeout <s>=600]
     agent status [terminalId] | agent list
@@ -221,6 +222,24 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
   전환 금지)을 붙인다(caller 없는 에이전트 자식도, 셸 자식은 프롬프트만). 링크에 `worktree`·
   `branch` 를 저장(`PersistedAgentLink`, 예전 저장본도 그대로 읽힌다)하고 `agent.status/list` 행과
   노트(`branch="agent/<slug>"`)에 싣는다. 자동 삭제는 없다(탭을 닫아도 워크트리·브랜치는 남는다).
+
+- **자식별 모델·effort**(`agent run --model <m> --effort <level>`, 설계
+  [2026-12-07-agent-team-usage-budget-design.md](superpowers/specs/2026-12-07-agent-team-usage-budget-design.md) R4):
+  `agent.run` 의 `model?`·`effort?`. 지금은 `claude` 자식만 받는다(Claude CLI 의 `--model <model>`,
+  `--effort <level>`). 다른 CLI 에 하나라도 주면 `codex does not take --model yet (only claude
+  does); no tab was opened` 처럼 한 줄로 거절하고(종료 코드 1) 탭·워크트리·슬롯을 만들지 않는다.
+  값 검사는 `src/terminal/agentLaunchOptions.ts`(앱, 호출자 확인·한도 예약보다 먼저)와
+  `scripts/bbarit-ctl.mjs`(요청 보내기 전) 두 곳이 같고 vitest 가 둘을 맞춰 본다: 모델은 글자·숫자로
+  시작하고 글자·숫자·`. _ : [ ] -` 만, 최대 100 자(`haiku`, `sonnet`, `opus`, `claude-sonnet-4-5`,
+  `opus[1m]`). effort 는 `low`·`medium`·`high`·`xhigh`·`max` 중 하나. 공백·따옴표·`;`·`$()`·줄바꿈·
+  앞의 `-` 는 모두 거절되고, 명령줄에는 기존 `shellQuoteArg` 로 한 번 더 감싸 넣는다.
+  값은 자식 탭의 `TerminalInstance.agentLaunch` 에 저장돼 프로젝트와 함께 남고(복원 때 다시 검사),
+  나중에 `--resume <id>` 로 다시 띄울 때도 같은 모델·effort 로 뜬다. XTerminal 은 탭 모델을
+  `modelId` 로 쓴다: 설정 > 에이전트의 모델보다 우선하고, 설정 플래그의 `--model …`·`--effort …` 는
+  이 탭에서 빠진다(명령줄에 같은 플래그가 두 번 들어가지 않는다). 사용량 한도 대체 모델
+  (docs/MODEL_LIMIT_FALLBACK.md)은 이 탭을 "설정 모델 또는 --model 플래그"(`preset`)로 보고 바꾸지
+  않는다. `--effort` 만 준 자식은 모델이 정해지지 않았으므로 대체 모델 규칙을 그대로 따른다.
+  `agent status`/`list` 는 자식이 있으면 `model`·`effort` 열을 보여 준다.
 
 - **멈춤**(`agent stop`, 팀 멈춤 버튼, 같은 설계 문서): 순수 로직 `selectStopTargets`·
   `stopAgentTerminal`·`markLinkStopped`·`interruptKeysFor`·`anyRelayChildWorking`·`effectiveAgentState`(agentRelay.ts).
