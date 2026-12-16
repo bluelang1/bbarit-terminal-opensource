@@ -51,6 +51,8 @@ interface PromptLibraryPanelProps {
   onApprovalsFocusHandled?: () => void;
   /** Shortcut label shown in the approvals tab's tooltip, e.g. "⌘+Shift+K". */
   approvalsShortcut?: string;
+  /** The tab on screen, whenever it changes (the getting-started guide ticks on approvals). */
+  onShownTabChange?: (tab: PromptPanelTab) => void;
 }
 
 const EMPTY_APPROVALS: ApprovalRequest[] = [];
@@ -97,7 +99,7 @@ function getPathLabel(path?: string): string {
 
 export function PromptLibraryPanel({
   isOpen, onClose, onSend, projectPath, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest,
-  approvalsFocusRequest = 0, onApprovalsFocusHandled, approvalsShortcut,
+  approvalsFocusRequest = 0, onApprovalsFocusHandled, approvalsShortcut, onShownTabChange,
 }: PromptLibraryPanelProps) {
   const { t, locale } = useTranslation();
   const [entries, setEntries] = useState<PromptEntry[]>([]);
@@ -169,6 +171,8 @@ export function PromptLibraryPanel({
     const option = panelRef.current?.querySelector<HTMLElement>('[role="option"][tabindex="0"]');
     (option ?? approvalsTabRef.current)?.focus({ preventScroll: true });
   });
+
+  useEffect(() => { onShownTabChange?.(filterScope); }, [filterScope, onShownTabChange]);
 
   // Closing the panel mid-drag must not leave listeners or the body styles behind.
   useEffect(() => () => stopDragRef.current?.(), []);

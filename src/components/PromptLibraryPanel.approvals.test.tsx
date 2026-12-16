@@ -82,6 +82,20 @@ describe('PromptLibraryPanel approval requests tab', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
+  it('reports the tab on screen when it changes (getting-started guide tick)', async () => {
+    const onShownTabChange = vi.fn();
+    render(
+      <PromptLibraryPanel isOpen onClose={() => {}} onSend={vi.fn()} projectPath="/w/app"
+        approvalRequests={[req('a')]} onOpenApprovalRequest={vi.fn()} onShownTabChange={onShownTabChange} />,
+    );
+    await act(async () => {});
+    expect(onShownTabChange).toHaveBeenLastCalledWith('project');
+    fireEvent.click(tabButton());
+    expect(onShownTabChange).toHaveBeenLastCalledWith('approvals');
+    fireEvent.click(document.querySelector('[data-prompt-tab="all"]') as HTMLElement);
+    expect(onShownTabChange).toHaveBeenLastCalledWith('all');
+  });
+
   it('a slow saved-tab read does not undo a tab the user already picked', async () => {
     let resolve: (v: string | null) => void = () => {};
     vi.mocked(kvGet).mockImplementation((key: string) => (

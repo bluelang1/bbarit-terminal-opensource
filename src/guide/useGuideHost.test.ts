@@ -34,6 +34,13 @@ describe('useGuideHost', () => {
     await waitFor(() => expect(Object.keys(stored()).sort()).toEqual(['git-keys', 'status']));
   });
 
+  it('seeing the approval-requests tab ticks its step', async () => {
+    const { rerender } = renderHook((p: GuideHostInput) => useGuideHost(p), { initialProps: base });
+    await act(async () => {});
+    rerender({ ...base, approvalsOpen: true });
+    await waitFor(() => expect(Object.keys(stored())).toEqual(['approvals']));
+  });
+
   it('a disabled host (harness window) never writes', async () => {
     const { rerender } = renderHook((p: GuideHostInput) => useGuideHost(p), { initialProps: { ...base, enabled: false } });
     rerender({ ...base, enabled: false, projectCount: 3, gitPanelOpen: true });

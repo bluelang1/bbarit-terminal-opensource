@@ -216,7 +216,7 @@ import { fetchStatusesByRepo, shareInFlight } from './git/terminalGitStatus';
 import { useDialogFocus } from './a11y/dialogFocus';
 import { focusActiveTerminalSoon, noteKeyboardStaysInChrome, noteTerminalNavigation } from './a11y/regions';
 import { buildApprovalRequests, carriedEntry, nextBlockedSince, sinceCarriedOverDrop, type ApprovalRequest } from './terminal/approvalRequests';
-import { approvalsShortcutLabel, sessionPromptPanelTab } from './promptPanelTab';
+import { approvalsShortcutLabel, sessionPromptPanelTab, type PromptPanelTab } from './promptPanelTab';
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -3327,6 +3327,8 @@ function App() {
   const [octoDance, setOctoDance] = useState(false);
   const [showDatabasePanel, setShowDatabasePanel] = useState(false);
   const [showPromptLibrary, setShowPromptLibrary] = useState(false);
+  // The prompt panel's tab on screen (reported by the panel); ticks the guide's approvals step.
+  const [promptPanelShownTab, setPromptPanelShownTab] = useState<PromptPanelTab | null>(null);
   // Approval-requests shortcut (prompts.open-approvals): non-zero until the prompt panel has
   // shown that tab and focused its list; the panel resets it through clearApprovalsFocusRequest.
   const [approvalsFocusRequest, setApprovalsFocusRequest] = useState(0);
@@ -7332,6 +7334,7 @@ Office project scaffold created by BBARIT Terminal.
     gitPanelOpen: showGitPanel,
     hintModeOpen: hintMode.active,
     teamStatusOpen: agentTeamOn && ((showDashboard && gaugeTab === 'team') || teamPopout.open),
+    approvalsOpen: showPromptLibrary && promptPanelShownTab === 'approvals',
   });
   guideStartupRef.current = guide.runStartup;
 
@@ -24760,6 +24763,7 @@ Office project scaffold created by BBARIT Terminal.
               approvalsFocusRequest={approvalsFocusRequest}
               onApprovalsFocusHandled={clearApprovalsFocusRequest}
               approvalsShortcut={approvalsShortcut}
+              onShownTabChange={setPromptPanelShownTab}
             />
           </React.Suspense>
         )}
@@ -24773,6 +24777,7 @@ Office project scaffold created by BBARIT Terminal.
         }}>
           <div
             data-hint="nav"
+            data-guide="approvals"
             onClick={() => setShowPromptLibrary(true)}
             title={t('app.promptLibrary.open' as any, 'Open Prompt Library')}
             style={{
