@@ -102,6 +102,25 @@ describe('Settings → Wrap-up budget per task', () => {
     const prev = { ...DEFAULT_CONFIG, agents: { ...DEFAULT_CONFIG.agents, maxChildren: 3 } };
     expect(updater(prev).agents).toEqual({ ...prev.agents, budget: { requests: 1000, contextTokens: 200_000, minutes: 20 } });
     expect(input.value).toBe('1000');
+    expect(screen.getByRole('alert').textContent).toContain('Out of range: changed to the nearest allowed value.');
+  });
+
+  it('a negative number keeps the saved value (not the default); a small one is raised with a hint', () => {
+    h.update.mockReset();
+    render(<AgentTeamSwitch />);
+    const input = fieldOf('Requests');
+    fireEvent.change(input, { target: { value: '-3' } });
+    fireEvent.blur(input);
+    expect(h.update).not.toHaveBeenCalled();
+    expect(input.value).toBe('40');
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.change(input, { target: { value: '3' } });
+    fireEvent.blur(input);
+    expect(input.value).toBe('5');
+    expect(screen.getByRole('alert').textContent).toBe('Requests: Out of range: changed to the nearest allowed value.');
+    fireEvent.change(input, { target: { value: '12' } });
+    fireEvent.blur(input);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('0 turns a budget off; empty text keeps the saved value', () => {

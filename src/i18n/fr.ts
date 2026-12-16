@@ -3536,6 +3536,7 @@ export const fr: Record<TranslationKey, string> = {
   "settings.agentTeam.budget.requests": "Requests",
   "settings.agentTeam.budget.contextTokens": "Context (tokens)",
   "settings.agentTeam.budget.minutes": "Minutes (CLIs without usage)",
+  "settings.agentTeam.budget.clamped": "Out of range: changed to the nearest allowed value.",
   "settings.agentTeam.budget.desc": "When a child agent passes one of these on a task, it is asked once to write its progress to the task summary and stop, and the lead is told to give the rest to a new child. Nothing is stopped. 0 turns a value off.",
   "settings.agentBoard.sync.agentsDisabled": "Sync is paused because \"Agent team in tabs\" is turned off. It resumes when you turn it back on.",
   "settings.agentBoard.title": "Agent team board",

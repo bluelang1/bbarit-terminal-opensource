@@ -85,12 +85,17 @@ function AgentBudgetFields({ disabled }: { disabled: boolean }) {
   const saved = normalizeAgentBudgets(config.agents?.budget);
   const savedKey = `${saved.requests},${saved.contextTokens},${saved.minutes}`;
   const [draft, setDraft] = useState<Record<keyof AgentBudgets, string>>(() => toDraft(saved));
+  /** Field whose typed value was moved into range on the last save (inline hint). */
+  const [clamped, setClamped] = useState<keyof AgentBudgets | null>(null);
   useEffect(() => { setDraft(toDraft(saved)); }, [savedKey]);
   const save = (key: keyof AgentBudgets) => {
     const text = draft[key].trim();
     const n = text === '' ? NaN : Number(text);
-    const next = normalizeAgentBudgets({ ...saved, [key]: Number.isFinite(n) ? n : saved[key] });
+    // Empty, text or negative: keep the saved value (normalizeAgentBudgets would use the default).
+    const valid = Number.isFinite(n) && n >= 0;
+    const next = normalizeAgentBudgets({ ...saved, [key]: valid ? n : saved[key] });
     setDraft(toDraft(next));
+    setClamped(valid && n > 0 && next[key] !== Math.trunc(n) ? key : null);
     if (next[key] !== saved[key]) updateConfig((prev) => ({ ...prev, agents: { ...prev.agents, budget: next } }));
   };
   return (
@@ -116,6 +121,9 @@ function AgentBudgetFields({ disabled }: { disabled: boolean }) {
           </label>
         ))}
       </div>
+      {clamped && (
+        <span className="setting-description" role="alert">{t(BUDGET_FIELDS.find((f) => f.key === clamped)!.label)}: {t('settings.agentTeam.budget.clamped')}</span>
+      )}
       <span className="setting-description">{t('settings.agentTeam.budget.desc')}</span>
     </div>
   );

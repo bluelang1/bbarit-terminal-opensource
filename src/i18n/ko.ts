@@ -3594,6 +3594,7 @@ export const ko: Record<TranslationKey, string> = {
   "settings.agentTeam.budget.requests": "요청 수",
   "settings.agentTeam.budget.contextTokens": "대화 크기(토큰)",
   "settings.agentTeam.budget.minutes": "시간(분, 사용량을 못 읽는 CLI)",
+  "settings.agentTeam.budget.clamped": "쓸 수 있는 범위를 벗어나 가장 가까운 값으로 바꿨습니다.",
   "settings.agentTeam.budget.desc": "자식 에이전트가 일 하나에서 이 값 중 하나를 넘으면, 한 일을 할 일 요약에 적고 멈추라고 한 번 부탁하고, 리드에게는 남은 일을 새 자식에게 맡기라고 알립니다. 에이전트를 멈추지는 않습니다. 0으로 두면 그 값은 꺼집니다.",
   "settings.agentBoard.sync.agentsDisabled": "탭으로 에이전트 팀 쓰기가 꺼져 있어 동기화를 멈췄습니다. 다시 켜면 이어서 동기화합니다.",
   "settings.agentBoard.title": "에이전트 팀 보드",
