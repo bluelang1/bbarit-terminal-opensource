@@ -37,12 +37,16 @@ export type AgentUsage =
   | { state: 'unavailable'; reason: UnavailableReason }
   /** Eligible, not read yet. */
   | { state: 'pending' }
-  /** The read failed (for example the record does not exist yet right after launch). */
-  | { state: 'error'; error: string }
+  /**
+   * The read failed. `notFound`: the record was not found (normal right after launch);
+   * `misses` counts such reads in a row (capped at NOT_FOUND_GRACE). `lasting`: not found
+   * for NOT_FOUND_GRACE reads, or any other error; the view then says "not available".
+   */
+  | { state: 'error'; error: string; notFound: boolean; misses: number; lasting: boolean }
   | {
       state: 'ok';
       requests: number;
-      /** Null before the first call. */
+      /** Null before the first call and right after a compaction that gave no size. */
       contextTokens: number | null;
       tokens: UsageTokens;
       subagentRequests: number;
@@ -52,8 +56,8 @@ export type AgentUsage =
       lastRequestAt: number | null;
       /** False while a long record is still being read: the numbers are still growing. */
       caughtUp: boolean;
-      /** When this was read (ms). */
-      at: number;
+      // No read time here on purpose: an entry that did not change must stay equal, so an
+      // unchanged poll publishes nothing and the pop-out context key does not change.
       /** The last read failed; the numbers are from the read before it. */
       error?: string;
     };
@@ -100,7 +104,7 @@ export function usageTargetsKey(targets: readonly AgentUsageTarget[]): string {
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
 
 /** The Rust answer as an `ok` usage; null when it is not one. */
-export function normalizeUsage(raw: unknown, now: number): Extract<AgentUsage, { state: 'ok' }> | null {
+export function normalizeUsage(raw: unknown): Extract<AgentUsage, { state: 'ok' }> | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.requests !== 'number') return null;
@@ -121,21 +125,58 @@ export function normalizeUsage(raw: unknown, now: number): Extract<AgentUsage, {
     compactions: num(r.compactions),
     lastRequestAt: Number.isNaN(ts) ? null : ts,
     caughtUp: r.caughtUp !== false,
-    at: now,
   };
 }
 
 export type UsageReadResult = { ok: true; raw: unknown } | { ok: false; error: string };
 
+/**
+ * The one error `claude_session_usage` gives for a record it cannot find (also for a folder
+ * outside the Claude projects folder, so it is not an existence probe).
+ */
+export const NOT_FOUND_ERROR = 'session record not found';
+/** "Not found" reads in a row shown as "no usage yet" before the view says "not available". */
+export const NOT_FOUND_GRACE = 4;
+
 /** Next usage of one eligible tab after a read. A failed read keeps earlier numbers. */
-export function reduceUsage(prev: AgentUsage | undefined, result: UsageReadResult, now: number): AgentUsage {
+export function reduceUsage(prev: AgentUsage | undefined, result: UsageReadResult): AgentUsage {
   if (result.ok) {
-    const next = normalizeUsage(result.raw, now);
+    const next = normalizeUsage(result.raw);
     if (next) return next;
     result = { ok: false, error: 'unexpected answer' };
   }
   if (prev?.state === 'ok') return { ...prev, error: result.error };
-  return { state: 'error', error: result.error };
+  const notFound = result.error === NOT_FOUND_ERROR;
+  const misses = notFound ? Math.min(NOT_FOUND_GRACE, (prev?.state === 'error' && prev.notFound ? prev.misses : 0) + 1) : 0;
+  return { state: 'error', error: result.error, notFound, misses, lasting: !notFound || misses >= NOT_FOUND_GRACE };
+}
+
+/** Structural equality of plain JSON-like values (usage entries). */
+export function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a as object);
+  const kb = Object.keys(b as object);
+  if (ka.length !== kb.length) return false;
+  return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && sameValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
+/**
+ * `next` with every entry equal to `prev`'s replaced by `prev`'s object; `prev` itself when
+ * nothing changed (same tabs in the same order, all entries equal).
+ */
+export function mergeUsageMap(prev: ReadonlyMap<string, AgentUsage>, next: Map<string, AgentUsage>): ReadonlyMap<string, AgentUsage> {
+  let changed = prev.size !== next.size;
+  const prevKeys = [...prev.keys()];
+  let i = 0;
+  for (const [id, u] of next) {
+    const old = prev.get(id);
+    if (prevKeys[i++] !== id) changed = true;
+    if (old !== undefined && sameValue(old, u)) next.set(id, old);
+    else changed = true;
+  }
+  return changed ? next : prev;
 }
 
 /** Compact count: 999, 1.2k, 12.3k, 123k, 1.2M, 12.3M, 123M, 1.2B. */
@@ -152,8 +193,12 @@ export function formatCompact(n: number | null | undefined): string {
 }
 
 export interface AgentUsageDeps {
-  /** `invoke('claude_session_usage', { projectDir, sessionId })`. */
-  read: (projectDir: string, sessionId: string) => Promise<unknown>;
+  /**
+   * `invoke('claude_session_usage', { projectDir, sessionId, workDir })`. `workDir` lets the
+   * Rust side also try the folder of the work dir's real path (Claude encodes its physical
+   * cwd, so `/tmp/w` is stored under `-private-tmp-w`).
+   */
+  read: (projectDir: string, sessionId: string, workDir?: string) => Promise<unknown>;
   /** `invoke('get_home_dir')`. */
   getHomeDir: () => Promise<string>;
   /** `invoke('read_env_var', { name: 'CLAUDE_CONFIG_DIR' })`. */
@@ -164,7 +209,7 @@ export interface AgentUsageDeps {
 /** Deps over Tauri `invoke` (passed in so this module stays testable without Tauri). */
 export function tauriAgentUsageDeps(invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>): AgentUsageDeps {
   return {
-    read: (projectDir, sessionId) => invoke('claude_session_usage', { projectDir, sessionId }),
+    read: (projectDir, sessionId, workDir) => invoke('claude_session_usage', { projectDir, sessionId, workDir: workDir ?? null }),
     getHomeDir: () => invoke<string>('get_home_dir'),
     getClaudeConfigDir: () => invoke<string | null>('read_env_var', { name: 'CLAUDE_CONFIG_DIR' }),
   };
@@ -195,7 +240,7 @@ export function createAgentUsagePoller(deps: AgentUsageDeps, opts: { pollMs?: nu
   const catchUpMs = opts.catchUpMs ?? AGENT_USAGE_CATCH_UP_MS;
   let targets: AgentUsageTarget[] = [];
   let key = '';
-  let map: Map<string, AgentUsage> = new Map();
+  let map: ReadonlyMap<string, AgentUsage> = new Map();
   let holders = 0;
   let poller: StatusPoller | null = null;
   let disposed = false;
@@ -203,8 +248,11 @@ export function createAgentUsagePoller(deps: AgentUsageDeps, opts: { pollMs?: nu
   let base: Promise<{ home: string; configDir: string | null }> | null = null;
   const listeners = new Set<(m: UsageMap) => void>();
 
+  /** Notifies only when an entry changed; unchanged entries keep their object. */
   const publish = (next: Map<string, AgentUsage>) => {
-    map = next;
+    const merged = mergeUsageMap(map, next);
+    if (merged === map) return;
+    map = merged;
     for (const l of [...listeners]) l(map);
   };
 
@@ -257,12 +305,12 @@ export function createAgentUsagePoller(deps: AgentUsageDeps, opts: { pollMs?: nu
       try {
         paths = paths ?? (await sessionBase());
         const dir = claudeProjectSessionDir(paths.home, e.cwd, paths.configDir);
-        result = { ok: true, raw: await deps.read(dir, e.sessionId) };
+        result = { ok: true, raw: await deps.read(dir, e.sessionId, e.cwd) };
       } catch (err) {
         result = { ok: false, error: String(err instanceof Error ? err.message : err ?? 'error') };
       }
       const prev = sigOf.get(t.terminalId) === sig(e) ? map.get(t.terminalId) : undefined;
-      const u = reduceUsage(prev, result, now());
+      const u = reduceUsage(prev, result);
       if (u.state === 'ok' && !u.caughtUp) anyCatchingUp = true;
       results.set(t.terminalId, { sig: sig(e), usage: u });
     }
@@ -274,9 +322,17 @@ export function createAgentUsagePoller(deps: AgentUsageDeps, opts: { pollMs?: nu
     publish(next);
   };
 
+  // One run at a time across pollers: release + retain while a read is in flight makes a new
+  // StatusPoller, which would otherwise start a second run beside the old poller's.
+  let running: Promise<void> | null = null;
+  const runOnce = (): Promise<void> => {
+    if (!running) running = run().finally(() => { running = null; });
+    return running;
+  };
+
   const startPolling = () => {
     if (poller || disposed) return;
-    const p = createStatusPoller(run, { baseMs: () => (catchingUp ? catchUpMs : pollMs), now });
+    const p = createStatusPoller(runOnce, { baseMs: () => (catchingUp ? catchUpMs : pollMs), now });
     poller = p;
     void p.refresh().then(() => { if (poller === p) p.start(); });
   };

@@ -9,7 +9,7 @@ import { formatAge } from './model';
 import { rowKeys } from './NeedsYouList';
 import { Sparkline } from './parts';
 import type { TsT } from './strings';
-import { asUsage, launchLabel, usageLine, usageTotal } from './usage';
+import { asUsage, launchLabel, usageLine, usageTotal, usageTotalView } from './usage';
 
 export interface AgentRow {
   id: string;
@@ -31,10 +31,21 @@ export const agentTokenState = (s: AgentRow['status']) =>
 
 const LOAD_SCALE = 3;
 
-/** Sum of the team's numbers; "n of m agents counted" when some cannot be read. */
+/**
+ * Sum of the team's numbers; "n of m agents counted" when some cannot be read. No line while
+ * no agent has numbers yet, "usage not available" when none ever will (never a 0 for unknown).
+ */
 export function UsageTotalLine({ rows, t }: { rows: readonly AgentRow[]; t: TsT }) {
   const total = usageTotal(rows.map((r) => asUsage(r.usage)));
-  if (!total) return null;
+  const view = usageTotalView(total);
+  if (!total || !view) return null;
+  if (view === 'na') {
+    return (
+      <div className="ts-usage-total" title={t('usage.totalHint')} data-testid="ts-usage-total">
+        <span className="ts-muted">{t('usage.na')}</span>
+      </div>
+    );
+  }
   return (
     <div className="ts-usage-total" title={t('usage.totalHint')} data-testid="ts-usage-total">
       <span>{t('usage.total', { requests: formatCompact(total.requests), tokens: formatCompact(total.tokens) })}</span>

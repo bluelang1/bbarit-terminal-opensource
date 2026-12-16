@@ -4,7 +4,10 @@ import {
   agentUsageTargets,
   createAgentUsagePoller,
   formatCompact,
+  mergeUsageMap,
   normalizeUsage,
+  NOT_FOUND_ERROR,
+  NOT_FOUND_GRACE,
   reduceUsage,
   usageEligibility,
   usageTargetsKey,
@@ -62,23 +65,53 @@ describe('agentUsageTargets', () => {
 
 describe('normalizeUsage / reduceUsage', () => {
   it('should_map_the_rust_answer', () => {
-    const u = normalizeUsage(raw(), 99)!;
+    const u = normalizeUsage(raw())!;
     expect(u.requests).toBe(3);
     expect(u.contextTokens).toBe(1200);
     expect(u.tokens).toEqual({ input: 10, cacheWrite: 200, cacheRead: 3000, output: 40, total: 3250 });
     expect(u.lastRequestAt).toBe(Date.parse('2026-01-02T03:04:05.000Z'));
-    expect(u.at).toBe(99);
-    expect(normalizeUsage(raw({ contextTokens: null, lastRequestAt: null, outputTokens: -1 }), 0)).toMatchObject({ contextTokens: null, lastRequestAt: null, tokens: { output: 0 } });
-    expect(normalizeUsage('nope', 0)).toBeNull();
+    // No read time: two reads of the same numbers are equal.
+    expect(normalizeUsage(raw())).toEqual(u);
+    expect(normalizeUsage(raw({ contextTokens: null, lastRequestAt: null, outputTokens: -1 }))).toMatchObject({ contextTokens: null, lastRequestAt: null, tokens: { output: 0 } });
+    expect(normalizeUsage('nope')).toBeNull();
   });
 
   it('should_keep_earlier_numbers_when_a_read_fails', () => {
-    const ok = reduceUsage(undefined, { ok: true, raw: raw() }, 1);
+    const ok = reduceUsage(undefined, { ok: true, raw: raw() });
     expect(ok.state).toBe('ok');
-    const failed = reduceUsage(ok, { ok: false, error: 'session record not readable' }, 2);
+    const failed = reduceUsage(ok, { ok: false, error: 'session record not readable' });
     expect(failed).toMatchObject({ state: 'ok', requests: 3, error: 'session record not readable' });
-    expect(reduceUsage(undefined, { ok: false, error: 'session record not found' }, 2)).toEqual({ state: 'error', error: 'session record not found' });
-    expect(reduceUsage({ state: 'pending' }, { ok: true, raw: { bad: 1 } }, 2)).toEqual({ state: 'error', error: 'unexpected answer' });
+    expect(reduceUsage(undefined, { ok: false, error: NOT_FOUND_ERROR })).toEqual({ state: 'error', error: NOT_FOUND_ERROR, notFound: true, misses: 1, lasting: false });
+    expect(reduceUsage({ state: 'pending' }, { ok: true, raw: { bad: 1 } })).toEqual({ state: 'error', error: 'unexpected answer', notFound: false, misses: 0, lasting: true });
+  });
+
+  it('should_turn_not_found_into_lasting_after_the_grace_reads_and_stop_changing', () => {
+    let u: AgentUsage = { state: 'pending' };
+    const states: boolean[] = [];
+    for (let i = 0; i < NOT_FOUND_GRACE + 2; i++) {
+      u = reduceUsage(u, { ok: false, error: NOT_FOUND_ERROR });
+      states.push(u.state === 'error' && u.lasting);
+    }
+    expect(states).toEqual([false, false, false, true, true, true]);
+    // Capped: once lasting, another miss gives an equal entry (nothing to publish).
+    expect(reduceUsage(u, { ok: false, error: NOT_FOUND_ERROR })).toEqual(u);
+    // Any other error is lasting at once; a later success clears it.
+    expect(reduceUsage({ state: 'pending' }, { ok: false, error: 'session record is not a file' })).toMatchObject({ lasting: true, notFound: false });
+    expect(reduceUsage(u, { ok: true, raw: raw() })).toMatchObject({ state: 'ok' });
+  });
+});
+
+describe('mergeUsageMap', () => {
+  it('should_keep_the_previous_map_and_entries_when_nothing_changed', () => {
+    const a = normalizeUsage(raw())!;
+    const prev = new Map<string, AgentUsage>([['a', a], ['b', { state: 'pending' }]]);
+    expect(mergeUsageMap(prev, new Map<string, AgentUsage>([['a', normalizeUsage(raw())!], ['b', { state: 'pending' }]]))).toBe(prev);
+    const changed = mergeUsageMap(prev, new Map<string, AgentUsage>([['a', normalizeUsage(raw())!], ['b', normalizeUsage(raw({ requests: 4 }))!]]));
+    expect(changed).not.toBe(prev);
+    expect(changed.get('a')).toBe(a);
+    // A new order or a dropped tab is a change.
+    expect(mergeUsageMap(prev, new Map<string, AgentUsage>([['b', { state: 'pending' }], ['a', a]]))).not.toBe(prev);
+    expect(mergeUsageMap(prev, new Map<string, AgentUsage>([['a', a]]))).not.toBe(prev);
   });
 });
 
@@ -133,7 +166,7 @@ describe('createAgentUsagePoller', () => {
     const release = p.retain();
     await flush();
     expect(read).toHaveBeenCalledTimes(1);
-    expect(read).toHaveBeenCalledWith('/Users/me/.claude/projects/-Users-me-work', SID);
+    expect(read).toHaveBeenCalledWith('/Users/me/.claude/projects/-Users-me-work', SID, '/Users/me/work');
     expect(p.get().get('a')).toMatchObject({ state: 'ok', requests: 3 });
     await vi.advanceTimersByTimeAsync(1000);
     expect(read).toHaveBeenCalledTimes(2);
@@ -216,7 +249,50 @@ describe('createAgentUsagePoller', () => {
     p.setTargets([claudeTab('a')]);
     p.retain();
     await flush();
-    expect(read).toHaveBeenCalledWith('/cfg/projects/-Users-me-work', SID);
-    expect(p.get().get('a')).toEqual({ state: 'error', error: 'session record not found' });
+    expect(read).toHaveBeenCalledWith('/cfg/projects/-Users-me-work', SID, '/Users/me/work');
+    expect(p.get().get('a')).toEqual({ state: 'error', error: 'session record not found', notFound: true, misses: 1, lasting: false });
+  });
+
+  it('should_publish_once_when_polls_return_the_same_numbers', async () => {
+    const read = vi.fn(async () => raw());
+    const p = createAgentUsagePoller(deps(read), { pollMs: 1000 });
+    p.setTargets([claudeTab('a'), { terminalId: 'b', cliType: 'codex' }]);
+    const listener = vi.fn();
+    p.subscribe(listener);
+    p.retain();
+    await flush();
+    const first = p.get();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(read.mock.calls.length).toBeGreaterThanOrEqual(10);
+    // pending → ok once; every later poll with the same numbers publishes nothing.
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(p.get()).toBe(first);
+    // Setting the same targets again (new array) publishes nothing either.
+    p.setTargets([claudeTab('a'), { terminalId: 'b', cliType: 'codex' }]);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('should_never_run_two_reads_when_released_and_retained_during_a_read', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const read = vi.fn(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 2000));
+      active -= 1;
+      return raw();
+    });
+    const p = createAgentUsagePoller(deps(read), { pollMs: 1000 });
+    p.setTargets([claudeTab('a')]);
+    const r1 = p.retain();
+    await vi.advanceTimersByTimeAsync(500);
+    r1();
+    const r2 = p.retain();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(maxActive).toBe(1);
+    expect(read.mock.calls.length).toBeGreaterThan(1);
+    r2();
   });
 });

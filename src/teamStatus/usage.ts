@@ -52,7 +52,10 @@ export function asUsage(v: unknown): AgentUsage | undefined {
   const u = v as Record<string, unknown>;
   if (u.state === 'pending') return { state: 'pending' };
   if (u.state === 'unavailable') return REASONS.includes(u.reason as string) ? (v as AgentUsage) : undefined;
-  if (u.state === 'error') return { state: 'error', error: String(u.error ?? '') };
+  if (u.state === 'error') {
+    const misses = isNum(u.misses) ? u.misses : 0;
+    return { state: 'error', error: String(u.error ?? ''), notFound: u.notFound === true, misses, lasting: u.lasting !== false };
+  }
   if (u.state !== 'ok') return undefined;
   const tk = u.tokens as Record<string, unknown> | undefined;
   if (!isNum(u.requests) || !tk || typeof tk !== 'object') return undefined;
@@ -66,6 +69,8 @@ export interface UsageTotal {
   counted: number;
   /** Agents with a usage entry at all (open tabs that are read or cannot be read). */
   of: number;
+  /** Agents that will not report (unavailable, or an error that lasts). */
+  unavailable: number;
   requests: number;
   tokens: number;
 }
@@ -74,17 +79,29 @@ export interface UsageTotal {
 export function usageTotal(list: ReadonlyArray<AgentUsage | undefined>): UsageTotal | null {
   let counted = 0;
   let of = 0;
+  let unavailable = 0;
   let requests = 0;
   let tokens = 0;
   for (const u of list) {
     if (!u) continue;
     of += 1;
+    if (u.state === 'unavailable' || (u.state === 'error' && u.lasting)) unavailable += 1;
     if (u.state !== 'ok') continue;
     counted += 1;
     requests += u.requests;
     tokens += u.tokens.total;
   }
-  return of ? { counted, of, requests, tokens } : null;
+  return of ? { counted, of, unavailable, requests, tokens } : null;
+}
+
+/**
+ * What the total line shows: the sums when any agent has numbers, "not available" when every
+ * agent is unavailable, nothing while the rest are still being read (never a 0 for unknown).
+ */
+export function usageTotalView(total: UsageTotal | null): 'sum' | 'na' | null {
+  if (!total) return null;
+  if (total.counted > 0) return 'sum';
+  return total.unavailable === total.of ? 'na' : null;
 }
 
 /** The secondary line of one agent row: text, tooltip and whether it holds numbers. */
@@ -97,7 +114,12 @@ export interface UsageLine {
 export function usageLine(u: AgentUsage, t: TsT): UsageLine {
   if (u.state === 'unavailable') return { text: t('usage.na'), title: t(`usage.na.${u.reason}`), numbers: false };
   if (u.state === 'pending') return { text: t('usage.pending'), title: t('usage.hint'), numbers: false };
-  if (u.state === 'error') return { text: t('usage.none'), title: `${t('usage.noneHint')}\n${u.error}`, numbers: false };
+  if (u.state === 'error') {
+    // Not found for the first few reads is normal (no record before the first answer);
+    // after that, or for any other error, the tab is shown as not available with the reason.
+    if (!u.lasting) return { text: t('usage.none'), title: t('usage.noneHint'), numbers: false };
+    return { text: t('usage.na'), title: `${t(u.notFound ? 'usage.na.not-found' : 'usage.na.error')}\n${u.error}`, numbers: false };
+  }
   const parts = [
     t('usage.requests', { n: formatCompact(u.requests) }),
     t('usage.context', { n: formatCompact(u.contextTokens) }),

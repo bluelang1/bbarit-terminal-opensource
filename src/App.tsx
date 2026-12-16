@@ -6242,6 +6242,10 @@ Office project scaffold created by BBARIT Terminal.
   // Per-agent usage (R5, src/terminal/agentUsage.ts + src/teamStatus/usage.ts): one poller for
   // the app, held only while Team status is shown (overlay tab or pop-out); idle otherwise. The
   // targets are applied by their string key, so a new projects array does not restart it.
+  // The poller publishes only when an entry changed (same Map otherwise), so a poll with the
+  // same numbers re-renders nothing here; entries carry no read time, so the pop-out context
+  // key below changes only with the numbers. It stays in App because the pop-out context is
+  // built here too.
   const [agentUsagePoller] = useState(() => createAgentUsagePoller(tauriAgentUsageDeps(invoke)));
   const teamStatusShown = agentTeamOn && ((showDashboard && gaugeTab === 'team') || teamPopout.open);
   const agentUsageMap = useAgentUsage(agentUsagePoller, usageTargetsOf(agentLinksRef.current, projects), teamStatusShown);

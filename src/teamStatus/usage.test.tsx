@@ -1,11 +1,11 @@
-import { cleanup, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentLink } from '../terminal/agentRelay';
-import { useAgentUsage, type AgentUsage, type AgentUsagePoller } from '../terminal/agentUsage';
+import { createAgentUsagePoller, useAgentUsage, type AgentUsage, type AgentUsagePoller } from '../terminal/agentUsage';
 import { AgentList, type AgentRow } from './AgentList';
 import { isPopoutContext } from './popout';
 import { makeT } from './strings';
-import { asUsage, launchLabel, usageTargetsOf, usageTotal } from './usage';
+import { asUsage, launchLabel, usageLine, usageTargetsOf, usageTotal, usageTotalView } from './usage';
 
 afterEach(cleanup);
 
@@ -22,9 +22,10 @@ const ok = (requests: number, total: number, extra: Partial<Extract<AgentUsage, 
   compactions: 0,
   lastRequestAt: null,
   caughtUp: true,
-  at: 1,
   ...extra,
 });
+
+const notFound = (misses: number): AgentUsage => ({ state: 'error', error: 'session record not found', notFound: true, misses, lasting: misses >= 4 });
 
 const row = (id: string, usage?: AgentUsage, extra: Partial<AgentRow> = {}): AgentRow => ({
   id, name: id, cli: 'claude', status: 'idle', open: true,
@@ -56,11 +57,20 @@ describe('usageTargetsOf', () => {
 describe('usageTotal', () => {
   it('should_sum_only_agents_with_numbers_and_count_the_rest', () => {
     const total = usageTotal([ok(10, 100_000), { state: 'unavailable', reason: 'not-claude' }, ok(2, 50_000), undefined, { state: 'pending' }]);
-    expect(total).toEqual({ counted: 2, of: 4, requests: 12, tokens: 150_000 });
+    expect(total).toEqual({ counted: 2, of: 4, unavailable: 1, requests: 12, tokens: 150_000 });
   });
 
   it('should_be_null_when_no_agent_has_an_entry', () => {
     expect(usageTotal([undefined, undefined])).toBeNull();
+  });
+
+  it('should_never_show_a_zero_total_for_unknown_usage', () => {
+    // Still reading: no total line.
+    expect(usageTotalView(usageTotal([{ state: 'pending' }, notFound(1), { state: 'unavailable', reason: 'not-claude' }]))).toBeNull();
+    // Nobody will ever report: "not available".
+    expect(usageTotalView(usageTotal([{ state: 'unavailable', reason: 'not-claude' }, notFound(4)]))).toBe('na');
+    expect(usageTotalView(usageTotal([ok(1, 10)]))).toBe('sum');
+    expect(usageTotalView(null)).toBeNull();
   });
 });
 
@@ -90,7 +100,7 @@ describe('AgentList usage', () => {
     const rows = [
       row('lead', ok(12, 1_234_567, { compactions: 2 }), { model: 'opus', effort: 'high' }),
       row('codex', { state: 'unavailable', reason: 'not-claude' }, { cli: 'codex' }),
-      row('fresh', { state: 'error', error: 'not found' }),
+      row('fresh', notFound(1)),
     ];
     render(<AgentList rows={rows} now={Date.now()} locale="en" t={en} onJump={() => {}} />);
     expect(screen.getByText('12 requests · context 45.2k · 1.2M tokens used · compacted 2×')).toBeTruthy();
@@ -121,6 +131,27 @@ describe('AgentList usage', () => {
     render(<AgentList rows={[row('a'), row('b')]} now={Date.now()} locale="en" t={en} onJump={() => {}} />);
     expect(screen.queryByTestId('ts-usage-total')).toBeNull();
     expect(document.querySelector('.ts-usage')).toBeNull();
+  });
+
+  it('should_show_no_zero_total_while_reading_and_not_available_when_none_report', () => {
+    render(<AgentList rows={[row('a', { state: 'pending' }), row('b', notFound(2))]} now={Date.now()} locale="en" t={en} onJump={() => {}} />);
+    expect(screen.queryByTestId('ts-usage-total')).toBeNull();
+    expect(screen.queryByText(/^Team: 0/)).toBeNull();
+    cleanup();
+    render(<AgentList rows={[row('a', { state: 'unavailable', reason: 'not-claude' }), row('b', notFound(4))]} now={Date.now()} locale="ko" t={ko} onJump={() => {}} />);
+    expect(screen.getByTestId('ts-usage-total').textContent).toBe('사용량 볼 수 없음');
+  });
+
+  it('should_say_no_usage_yet_for_a_few_reads_then_not_available_with_the_reason', () => {
+    expect(usageLine(notFound(1), en)).toMatchObject({ text: 'no usage yet', numbers: false });
+    expect(usageLine(notFound(3), en).text).toBe('no usage yet');
+    const lasting = usageLine(notFound(4), en);
+    expect(lasting.text).toBe('usage not available');
+    expect(lasting.title).toBe('The conversation record of this tab was not found after several tries.\nsession record not found');
+    const other = usageLine({ state: 'error', error: 'session record is not a file', notFound: false, misses: 0, lasting: true }, ko);
+    expect(other).toMatchObject({ text: '사용량 볼 수 없음', title: '이 탭의 대화 기록을 읽지 못했어요.\nsession record is not a file' });
+    // Context unknown after a compaction: a dash, never 0.
+    expect(usageLine(ok(2, 30_000, { contextTokens: null, compactions: 1 }), en).text).toBe('2 requests · context – · 30k tokens used · compacted 1×');
   });
 
   it('should_mark_numbers_still_growing_while_a_long_record_is_read', () => {
@@ -157,6 +188,26 @@ describe('useAgentUsage retain wiring', () => {
     rerender({ active: true });
     unmount();
     expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  it('should_not_rerender_the_host_when_a_poll_brings_the_same_numbers', async () => {
+    vi.useFakeTimers();
+    try {
+      const raw = { requests: 3, contextTokens: 10, inputTokens: 1, cacheWriteTokens: 2, cacheReadTokens: 3, outputTokens: 4, totalTokens: 10, subagentRequests: 0, subagentTokens: 0, compactions: 0, lastRequestAt: null, caughtUp: true };
+      const read = vi.fn(async () => raw);
+      const poller = createAgentUsagePoller({ read, getHomeDir: async () => '/h', getClaudeConfigDir: async () => null, now: () => Date.now() }, { pollMs: 1000 });
+      const targets = [{ terminalId: 'a', cliType: 'claude', claudeSessionId: SID, cwd: '/w' }];
+      let renders = 0;
+      renderHook(() => { renders += 1; return useAgentUsage(poller, targets, true); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      const afterFirstRead = renders;
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(read.mock.calls.length).toBeGreaterThanOrEqual(10);
+      expect(renders).toBe(afterFirstRead);
+      poller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('should_apply_targets_by_key_not_by_array_identity', () => {
