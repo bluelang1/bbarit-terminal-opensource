@@ -43,11 +43,26 @@ export interface AutoInputOptions {
    * invoke('write_to_pty') 로 직접 쓰기). 이 경우 blocked/bracketed 정보는 없다.
    */
   fallbackWrite?: PtyWriter;
+  /**
+   * Asked once more right before the text is written (after the quiet wait). False: the
+   * request is dropped unwritten with 'cancelled' (the caller's reason for it went away while
+   * it waited in the queue, e.g. the soft budget note after a new assignment).
+   */
+  stillWanted?: () => boolean;
 }
 
 export type AutoInputResult =
   | { ok: true; waitedMs: number }
-  | { ok: false; reason: 'blocked' | 'typing' | 'no-writer' | 'disposed' | 'cancelled' | 'not-blocked' };
+  | {
+      ok: false;
+      reason: 'blocked' | 'typing' | 'no-writer' | 'disposed' | 'cancelled' | 'not-blocked';
+      /**
+       * Only with 'blocked': the text was already pasted when the agent went blocked (a
+       * permission dialog opened before Enter), so Enter was not pressed and the text is left
+       * unsent in the input box. Do not send the same text again: it would be pasted twice.
+       */
+      unsent?: true;
+    };
 
 /** XTerminal 이 등록한다 — 마운트된 터미널의 writer, 7501 상태, bracketed paste 모드. */
 export interface InputGateHost {
@@ -318,6 +333,7 @@ async function runAutoInput(terminalId: string, text: string, opts: AutoInputOpt
   // The limit-dialog Esc only makes sense while the dialog is still open: if the person closed
   // it or picked an option meanwhile, the Esc would land in their prompt.
   if (opts.closeLimitDialog && !opts.force && !isBlocked(terminalId)) return { ok: false, reason: 'not-blocked' };
+  if (opts.stillWanted && !opts.stillWanted()) return { ok: false, reason: 'cancelled' };
 
   const waitedMs = clock.now() - startedAt;
   const g = gateFor(terminalId);
@@ -343,6 +359,13 @@ async function runAutoInput(terminalId: string, text: string, opts: AutoInputOpt
       for (let i = 0; i < (spec.presses ?? 1); i++) {
         if (i > 0) await clock.sleep(SUBMIT_REPEAT_GAP_MS);
         if (g.cancelled) return { ok: false, reason: 'cancelled' };
+        // The paste and the submit delay take over a second: a permission dialog that opened
+        // meanwhile would take this Enter as its answer. Not forced: stop before each press.
+        // The pasted text stays unsent in the input box; nothing is typed to clear it (any key
+        // would also go to the dialog). Human keys typed meanwhile were held, not written.
+        if (!mayWriteWhileBlocked(text, opts) && isBlocked(terminalId)) {
+          return text ? { ok: false, reason: 'blocked', unsent: true } : { ok: false, reason: 'blocked' };
+        }
         const enter = resolveWriter(terminalId, opts);
         if (!enter) return { ok: false, reason: 'disposed' };
         enter(spec.key);

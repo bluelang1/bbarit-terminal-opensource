@@ -258,6 +258,17 @@ describe('pending notes per parent', () => {
     expect(takeNotes(q, 'p1')).toEqual(['b', 'c', 'd']);
   });
 
+  it('does not paste a note again that the gate left unsent in the input box', async () => {
+    const q: PendingNotes = new Map();
+    enqueueNote(q, 'p1', 'a');
+    enqueueNote(q, 'p1', 'b');
+    enqueueNote(q, 'p1', 'c');
+    let calls = 0;
+    const res = await flushNotes(q, 'p1', async () => (++calls === 2 ? { ok: false, reason: 'blocked-unsent' } : { ok: true }));
+    expect(res).toEqual({ sent: 1, stoppedBy: 'blocked' });
+    expect(takeNotes(q, 'p1')).toEqual(['c']);
+  });
+
   it('drops notes when the parent is gone', async () => {
     const q: PendingNotes = new Map();
     enqueueNote(q, 'p1', 'a');

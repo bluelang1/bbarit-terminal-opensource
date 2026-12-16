@@ -156,6 +156,55 @@ describe('queueAutoInput', () => {
     expect(t.writes).toHaveLength(0);
   });
 
+  it('a dialog that opens after the paste gets no Enter: blocked, text left unsent', async () => {
+    const t = fakeTerminal({ state: 'working' });
+    const p = queueAutoInput(T, 'wrap up now', { source: 'agent' }); // default delay >= 1200 ms
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.writes.map((w) => w.data)).toEqual(['wrap up now']);
+    t.env.state = 'blocked'; // permission prompt opens before Enter
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await p).toEqual({ ok: false, reason: 'blocked', unsent: true });
+    expect(t.writes.map((w) => w.data)).toEqual(['wrap up now']); // no Enter, nothing typed to clear it
+    // A request that pasted nothing is a plain 'blocked'.
+    const q = queueAutoInput(T, 'later', { source: 'agent' });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await q).toEqual({ ok: false, reason: 'blocked' });
+  });
+
+  it('checks blocked before each of two presses', async () => {
+    const t = fakeTerminal({ state: 'working' });
+    setInputGateSubmitKeyResolver(() => ({ key: '\x1b[13;2u', presses: 2 }));
+    const p = queueAutoInput(T, '/cost', { source: 'ctl', submitDelayMs: 200 });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(t.writes.map((w) => w.data)).toEqual(['/cost', '\x1b[13;2u']);
+    t.env.state = 'blocked';
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await p).toEqual({ ok: false, reason: 'blocked', unsent: true });
+    expect(t.writes.map((w) => w.data)).toEqual(['/cost', '\x1b[13;2u']);
+  });
+
+  it('forced input still presses Enter into a dialog that opened after the paste', async () => {
+    const t = fakeTerminal({ state: 'working' });
+    const p = queueAutoInput(T, 'go', { source: 'button', force: true, submitDelayMs: 500 });
+    await vi.advanceTimersByTimeAsync(100);
+    t.env.state = 'blocked';
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await p).ok).toBe(true);
+    expect(t.writes.map((w) => w.data)).toEqual(['go', '\r']);
+  });
+
+  it('stillWanted false drops a queued request unwritten', async () => {
+    const t = fakeTerminal({ state: 'working' });
+    let wanted = true;
+    noteHumanInput(T);
+    const p = queueAutoInput(T, 'note', { source: 'agent', stillWanted: () => wanted });
+    await vi.advanceTimersByTimeAsync(1000);
+    wanted = false;
+    await vi.advanceTimersByTimeAsync(QUIET_MS);
+    expect(await p).toEqual({ ok: false, reason: 'cancelled' });
+    expect(t.writes).toHaveLength(0);
+  });
+
   it('wraps the body in bracketed paste and strips an inner end marker', async () => {
     const t = fakeTerminal({ bracketed: true });
     const p = queueAutoInput(T, `line1\nevil${BRACKETED_PASTE_END}rm -rf`, { source: 'telegram', submitDelayMs: 200 });

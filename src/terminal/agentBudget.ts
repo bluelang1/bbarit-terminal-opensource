@@ -57,13 +57,25 @@ export type BudgetReason = 'requests' | 'context' | 'time';
 /** Wrap-up attempts the gate may refuse (typing, blocked, not ready) before only the lead is told. */
 export const MAX_BUDGET_ATTEMPTS = 3;
 
+/**
+ * Why only the lead was told (delivered: false):
+ * - refused: the gate refused MAX_BUDGET_ATTEMPTS times (typing, blocked, not ready).
+ * - no-status: the child never reported OSC 7501, so the app cannot tell whether it waits on
+ *   a dialog or went back to a shell; it is never typed into.
+ * - shell: the tab looks like a plain shell prompt (the CLI may have exited).
+ * - unsent: a dialog opened after the text was pasted; Enter was not pressed, so the text may
+ *   be sitting unsent in the child's input box. Never retried (a retry would paste it twice).
+ */
+export type BudgetLeadOnlyWhy = 'refused' | 'no-status' | 'shell' | 'unsent';
+
 export interface BudgetOutcome {
   reason: BudgetReason;
   used: number;
   limit: number;
   at: number;
-  /** False: the gate refused MAX_BUDGET_ATTEMPTS times; only the lead was told. */
+  /** False: the child was not told; only the lead was (see `why`). */
   delivered: boolean;
+  why?: BudgetLeadOnlyWhy;
 }
 
 /** One child's budget for its current assignment. */
@@ -76,21 +88,31 @@ export interface BudgetTrack {
   attempts: number;
   /** Set once per assignment: the note went out, or the attempts ran out. */
   outcome?: BudgetOutcome;
+  /** Assignment number (watcher): a result for an older assignment is dropped. */
+  gen?: number;
+  /** Usage publish count at arm (watcher): the baseline comes only from a later publish. */
+  armSeq?: number;
+}
+
+/** Usage with numbers that are final for now (a long record still being read is not). */
+function settledUsage(usage: AgentUsage | undefined): usage is Extract<AgentUsage, { state: 'ok' }> {
+  return usage?.state === 'ok' && usage.caughtUp;
 }
 
 /**
  * Arm a child for a new assignment. A fresh child (the `agent run` brief, a new session)
  * counts from 0; a reused child counts from its request number at the send, or from the
- * first usage read after it when no number is known yet.
+ * first caught-up usage read after it when no number is known yet. A read still catching up
+ * (after an app restart the record is re-read from the start) is not a number yet.
  */
 export function armBudget(at: number, fresh: boolean, usage: AgentUsage | undefined): BudgetTrack {
-  const base = fresh ? 0 : usage?.state === 'ok' ? usage.requests : null;
+  const base = fresh ? 0 : settledUsage(usage) ? usage.requests : null;
   return { assignedAt: at, baseRequests: base, attempts: 0 };
 }
 
-/** Fill a missing baseline from the first usage read. */
+/** Fill a missing baseline from the first caught-up usage read. */
 export function fillBaseline(track: BudgetTrack, usage: AgentUsage | undefined): BudgetTrack {
-  if (track.baseRequests !== null || usage?.state !== 'ok') return track;
+  if (track.baseRequests !== null || !settledUsage(usage)) return track;
   return { ...track, baseRequests: usage.requests };
 }
 
@@ -136,6 +158,8 @@ export function decideBudget(f: BudgetFacts): BudgetDecision {
   const b = f.budgets;
   const u = f.usage;
   if (u?.state === 'ok') {
+    // Still catching up: requests and context may be partial or old. No decision yet.
+    if (!u.caughtUp) return NONE;
     if (b.requests > 0 && t.baseRequests !== null) {
       const used = Math.max(0, u.requests - t.baseRequests);
       if (used > b.requests) return { kind: 'wrapUp', reason: 'requests', used, limit: b.requests };
@@ -151,35 +175,60 @@ export function decideBudget(f: BudgetFacts): BudgetDecision {
   return NONE;
 }
 
-/** After an attempt: done when typed, else one more refusal (given up at the cap). */
-export function afterAttempt(track: BudgetTrack, d: { reason: BudgetReason; used: number; limit: number }, ok: boolean, now: number): BudgetTrack {
+/**
+ * After an attempt: done when typed, else one more refusal (given up at the cap). `giveUp`
+ * ends it at once with that reason (no retry), e.g. text left unsent or a shell prompt.
+ */
+export function afterAttempt(
+  track: BudgetTrack,
+  d: { reason: BudgetReason; used: number; limit: number },
+  ok: boolean,
+  now: number,
+  giveUp?: BudgetLeadOnlyWhy,
+): BudgetTrack {
   if (ok) return { ...track, outcome: { ...d, at: now, delivered: true } };
   const attempts = track.attempts + 1;
-  if (attempts >= MAX_BUDGET_ATTEMPTS) return { ...track, attempts, outcome: { ...d, at: now, delivered: false } };
+  if (giveUp) return { ...track, attempts, outcome: { ...d, at: now, delivered: false, why: giveUp } };
+  if (attempts >= MAX_BUDGET_ATTEMPTS) return { ...track, attempts, outcome: { ...d, at: now, delivered: false, why: 'refused' } };
   return { ...track, attempts };
 }
+
+/** sendToChild refusal reasons that end the attempts at once (see BudgetLeadOnlyWhy). */
+export const BUDGET_GIVE_UP_REASONS: Readonly<Record<string, BudgetLeadOnlyWhy>> = {
+  'blocked-unsent': 'unsent',
+  'shell-prompt': 'shell',
+};
 
 const int = (n: number) => String(Math.max(0, Math.trunc(n)));
 
 /**
  * The one line typed into the child. ASCII only; the tag holds only the reason and two
- * numbers (requests, tokens or minutes), never user text.
+ * numbers (requests, tokens or minutes), never user text. A shell that got it would not run
+ * anything: the line does not parse (`<#>` and the parentheses are syntax errors).
  */
 export function formatBudgetChildNote(reason: BudgetReason, used: number, limit: number): string {
   return `<bbarit budget reason="${reason}" used="${int(used)}" limit="${int(limit)}">`
     + 'Wrap up now: write what is done, what is left and the check results to your task summary '
-    + `(${CTL_REF} agent task submit or done --summary "...", long results in a file named there), then stop. `
+    + `(${CTL_REF} agent task submit <#> --summary "..." or agent task done <#> --summary "..."; `
+    + 'with no task number post the same summary with agent board post --kind done -- "..."; '
+    + 'long results in a file named there), then stop. '
     + 'Do not start new work. This is not an error.</bbarit>';
 }
 
 /** The one note typed into the lead (same `<bbarit from=… state=…>` shape as the child-state notes). */
-export function formatBudgetLeadNote(opts: { childId: string; childName?: string; reason: BudgetReason; used: number; limit: number; delivered: boolean }): string {
+export function formatBudgetLeadNote(opts: {
+  childId: string; childName?: string; reason: BudgetReason; used: number; limit: number; delivered: boolean; why?: BudgetLeadOnlyWhy;
+}): string {
   const from = agentLabel(opts.childId, opts.childName);
-  const what = opts.delivered
-    ? 'passed its budget and was asked to wrap up.'
-    : `passed its budget; the wrap-up request could not be typed (check it: ${CTL_REF} term read 60 --id ${opts.childId}).`;
+  const check = `${CTL_REF} term read 60 --id ${opts.childId}`;
+  let what: string;
+  if (opts.delivered) what = 'passed its budget and was asked to wrap up.';
+  else if (opts.why === 'no-status') what = `passed its budget. It was not told: it does not report its status, so the app does not type into it. Check it (${check}) and decide.`;
+  else if (opts.why === 'shell') what = `passed its budget. It was not told: its tab looks like a shell prompt (the CLI may have exited). Check it (${check}) and decide.`;
+  else if (opts.why === 'unsent') what = `passed its budget. A prompt opened while the wrap-up request was typed, so Enter was not pressed; the text may be sitting unsent in its input box. Check it (${check}) and decide.`;
+  else what = `passed its budget; the wrap-up request could not be typed (check it: ${check}).`;
   return `<bbarit from="${from}" state="budget" reason="${opts.reason}" used="${int(opts.used)}" limit="${int(opts.limit)}">${what} `
-    + `When it stops: read ${CTL_REF} agent task show, then give the rest to a new child (agent run). Do not agent send it more work.</bbarit>`;
+    + `When it stops: read ${CTL_REF} agent task show <#> (or agent board read), then give the rest to a new child (agent run). Do not agent send it more work.</bbarit>`;
 }
 
 // ── Runtime ───────────────────────────────────────────────────────────────
@@ -193,19 +242,33 @@ export interface BudgetChild {
   state?: AgentTabState;
   replaying?: boolean;
   stopped?: boolean;
+  /**
+   * The tab has reported OSC 7501 status. Without it "working" only means recent output, the
+   * gate cannot see a dialog and nothing notices the CLI exiting: such a child is never typed
+   * into; only its lead is told.
+   */
+  reportsStatus: boolean;
 }
 
+/**
+ * sendToChild's answer. Refusal reasons in BUDGET_GIVE_UP_REASONS end the attempts at once:
+ * `blocked-unsent` (the gate pasted the text, then a dialog opened and it did not press Enter)
+ * and `shell-prompt` (the tab looks like a plain shell). Any other refusal is retried.
+ */
 export type GateResult = { ok: true } | { ok: false; reason: string };
 
 export interface BudgetWatcherDeps {
   /** Live relay children (open tabs with a link, not exited). */
   children(): BudgetChild[];
-  usage: Pick<AgentUsagePoller, 'retain' | 'subscribe' | 'get'> & Partial<Pick<AgentUsagePoller, 'isActive'>>;
+  usage: Pick<AgentUsagePoller, 'retain' | 'subscribe' | 'get'>;
   budgets(): AgentBudgets;
   /** Agent team switch (Settings → Agent team). */
   enabled(): boolean;
-  /** Type into the child through the input gate, never forced. */
-  sendToChild(child: BudgetChild, text: string): Promise<GateResult>;
+  /**
+   * Type into the child through the input gate, never forced. `stillWanted` turns false when
+   * the child got a new assignment meanwhile: the gate then drops the queued note unwritten.
+   */
+  sendToChild(child: BudgetChild, text: string, stillWanted: () => boolean): Promise<GateResult>;
   /** Queue a note for the lead the way child-state notes go. */
   noteToLead(child: BudgetChild, text: string): void;
   /** Relay audit log. */
@@ -226,14 +289,17 @@ export interface AgentBudgetWatcher {
   evaluate(): Promise<void>;
   /** Outcome for a child's current assignment, if it was asked (or given up). */
   outcomeOf(childId: string): BudgetOutcome | undefined;
-  /** Drop a child (tab closed). */
-  forget(childId: string): void;
   isHolding(): boolean;
   dispose(): void;
 }
 
 export const BUDGET_TIMER_MS = 30_000;
 
+/**
+ * Closed tabs are dropped on the next sync (children() lists only open ones). Usage changes are
+ * subscribed on the first arm/sync, so a watcher nobody uses (React StrictMode runs a useState
+ * initializer twice and keeps one) never listens.
+ */
 export function createAgentBudgetWatcher(deps: BudgetWatcherDeps): AgentBudgetWatcher {
   const now = deps.now ?? Date.now;
   const tracks = new Map<string, BudgetTrack>();
@@ -241,8 +307,14 @@ export function createAgentBudgetWatcher(deps: BudgetWatcherDeps): AgentBudgetWa
   let release: (() => void) | null = null;
   let timer: StatusPoller | null = null;
   let disposed = false;
-
-  const unsubscribe = deps.usage.subscribe(() => { void evaluate(); });
+  /** Usage publishes seen; a baseline is taken only from a publish after the arm. */
+  let seq = 0;
+  let gens = 0;
+  let unsubscribe: (() => void) | null = null;
+  const listen = () => {
+    if (unsubscribe || disposed) return;
+    unsubscribe = deps.usage.subscribe(() => { seq += 1; void evaluate(); });
+  };
 
   const watched = (c: BudgetChild) => !!c.parentId && !!c.cliType && c.cliType !== 'shell';
 
@@ -260,25 +332,33 @@ export function createAgentBudgetWatcher(deps: BudgetWatcherDeps): AgentBudgetWa
     }
   };
 
-  const attempt = async (c: BudgetChild, d: { reason: BudgetReason; used: number; limit: number }) => {
+  const finish = (c: BudgetChild, next: BudgetTrack) => {
+    tracks.set(c.id, next);
+    if (!next.outcome) return;
+    const o = next.outcome;
+    deps.noteToLead(c, formatBudgetLeadNote({ childId: c.id, childName: c.name, reason: o.reason, used: o.used, limit: o.limit, delivered: o.delivered, why: o.why }));
+    deps.log(c, o);
+    deps.onChange?.();
+  };
+
+  const attempt = async (c: BudgetChild, track: BudgetTrack, d: { reason: BudgetReason; used: number; limit: number }) => {
+    // No OSC 7501: the app cannot see a dialog or a CLI that exited; tell the lead only.
+    if (!c.reportsStatus) { finish(c, afterAttempt(track, d, false, now(), 'no-status')); return; }
+    const gen = track.gen;
+    const current = () => !disposed && tracks.get(c.id)?.gen === gen;
     inFlight.add(c.id);
     let res: GateResult;
     try {
-      res = await deps.sendToChild(c, formatBudgetChildNote(d.reason, d.used, d.limit));
+      res = await deps.sendToChild(c, formatBudgetChildNote(d.reason, d.used, d.limit), current);
     } catch (e) {
       res = { ok: false, reason: String(e instanceof Error ? e.message : e) };
     } finally {
       inFlight.delete(c.id);
     }
+    // A new assignment arrived meanwhile: this result belongs to the old one.
     const cur = tracks.get(c.id);
-    if (!cur || cur.outcome || disposed) return;
-    const next = afterAttempt(cur, d, res.ok, now());
-    tracks.set(c.id, next);
-    if (next.outcome) {
-      deps.noteToLead(c, formatBudgetLeadNote({ childId: c.id, childName: c.name, ...d, delivered: next.outcome.delivered }));
-      deps.log(c, next.outcome);
-      deps.onChange?.();
-    }
+    if (!cur || !current() || cur.outcome) return;
+    finish(c, afterAttempt(cur, d, res.ok, now(), res.ok ? undefined : BUDGET_GIVE_UP_REASONS[res.reason]));
   };
 
   async function evaluate(): Promise<void> {
@@ -291,13 +371,17 @@ export function createAgentBudgetWatcher(deps: BudgetWatcherDeps): AgentBudgetWa
       let track = tracks.get(c.id);
       if (!track || inFlight.has(c.id)) continue;
       const u = usage.get(c.id);
-      const filled = fillBaseline(track, u);
-      if (filled !== track) { track = filled; tracks.set(c.id, track); }
+      // Only a read published after the arm counts: the map may be minutes old (an idle poller
+      // that sync just woke), so a baseline from it would count the old task's requests.
+      if (track.armSeq === undefined || seq > track.armSeq) {
+        const filled = fillBaseline(track, u);
+        if (filled !== track) { track = filled; tracks.set(c.id, track); }
+      }
       const d = decideBudget({
         hasParent: !!c.parentId, cliType: c.cliType, state: c.state, replaying: c.replaying, stopped: c.stopped,
         usage: u, track, now: t, budgets,
       });
-      if (d.kind === 'wrapUp') jobs.push(attempt(c, d));
+      if (d.kind === 'wrapUp') jobs.push(attempt(c, track, d));
     }
     await Promise.all(jobs);
   }
@@ -305,13 +389,15 @@ export function createAgentBudgetWatcher(deps: BudgetWatcherDeps): AgentBudgetWa
   return {
     arm(childId, fresh) {
       if (disposed) return;
-      // An idle poller's numbers may be old: take the baseline from the next read instead.
-      const live = deps.usage.isActive ? deps.usage.isActive() : true;
-      tracks.set(childId, armBudget(now(), fresh, live ? deps.usage.get().get(childId) : undefined));
+      listen();
+      // A reused child's baseline comes from the first caught-up read published after now.
+      gens += 1;
+      tracks.set(childId, { ...armBudget(now(), fresh, undefined), gen: gens, armSeq: seq });
       deps.onChange?.();
     },
     sync() {
       if (disposed) return;
+      listen();
       const kids = deps.children();
       const alive = new Set(kids.map((c) => c.id));
       for (const id of [...tracks.keys()]) if (!alive.has(id)) tracks.delete(id);
@@ -321,12 +407,12 @@ export function createAgentBudgetWatcher(deps: BudgetWatcherDeps): AgentBudgetWa
     },
     evaluate,
     outcomeOf: (id) => tracks.get(id)?.outcome,
-    forget(id) { tracks.delete(id); },
     isHolding: () => release !== null,
     dispose() {
       disposed = true;
       hold(false);
-      unsubscribe();
+      unsubscribe?.();
+      unsubscribe = null;
       tracks.clear();
     },
   };

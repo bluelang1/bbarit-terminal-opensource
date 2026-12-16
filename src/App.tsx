@@ -6259,7 +6259,7 @@ Office project scaffold created by BBARIT Terminal.
   // StrictMode would otherwise dispose it on the dev double mount).
   const agentBudgetDepsRef = useRef<{
     children: () => BudgetChild[];
-    sendToChild: (c: BudgetChild, text: string) => Promise<GateResult>;
+    sendToChild: (c: BudgetChild, text: string, stillWanted: () => boolean) => Promise<GateResult>;
     noteToLead: (c: BudgetChild, text: string) => void;
     log: (c: BudgetChild, o: BudgetOutcome) => void;
   } | null>(null);
@@ -6269,7 +6269,7 @@ Office project scaffold created by BBARIT Terminal.
     usage: agentUsagePoller,
     budgets: () => normalizeAgentBudgets(getConfigSnapshot().agents?.budget),
     enabled: () => agentTeamEnabled(getConfigSnapshot().agents),
-    sendToChild: (c, text) => agentBudgetDepsRef.current?.sendToChild(c, text) ?? Promise.resolve({ ok: false, reason: 'disposed' }),
+    sendToChild: (c, text, stillWanted) => agentBudgetDepsRef.current?.sendToChild(c, text, stillWanted) ?? Promise.resolve({ ok: false, reason: 'disposed' }),
     noteToLead: (c, text) => agentBudgetDepsRef.current?.noteToLead(c, text),
     log: (c, o) => agentBudgetDepsRef.current?.log(c, o),
     onChange: () => setAgentBudgetTick((n) => n + 1),
@@ -6591,7 +6591,8 @@ Office project scaffold created by BBARIT Terminal.
           submitDelayMs: gateSubmitDelayFor(parent.cliType),
           fallbackWrite: agentPtyFallbackWrite(parentId),
         });
-        return r.ok ? { ok: true } : { ok: false, reason: r.reason };
+        // Pasted, then blocked before Enter: flushNotes must not paste it again.
+        return r.ok ? { ok: true } : { ok: false, reason: r.unsent ? 'blocked-unsent' : r.reason };
       }));
       // 사람이 치는 중이었거나 터미널이 아직 준비되지 않았다 → 잠시 뒤 다시. blocked 는 부모가
       // blocked 를 벗어나는 상태 보고에서 다시 보낸다.
@@ -6645,13 +6646,19 @@ Office project scaffold created by BBARIT Terminal.
           state: relayChildState(l.childId),
           replaying: !!agentRelayStatusRef.current.get(l.childId)?.replaying,
           stopped: !!l.stopped,
+          // Only tabs with OSC 7501 are typed into (agentBudget.ts: others get a lead-only note).
+          reportsStatus: getTerminalAgentState(l.childId) !== undefined,
         };
       }),
-    // Never forced: the gate refuses while the child is blocked or a person is typing.
-    sendToChild: async (c, text) => {
+    // Never forced: the gate refuses while the child is blocked or a person is typing, and
+    // presses no Enter if a dialog opened after the paste (`blocked-unsent`, never retried).
+    sendToChild: async (c, text, stillWanted) => {
       const term = findTerminalAnywhere(c.id);
       if (!term || !term.cliType || term.cliType === 'shell') return { ok: false, reason: 'disposed' };
       if (agentRelayStatusRef.current.get(c.id)?.replaying) return { ok: false, reason: 'replaying' };
+      // The CLI may have exited to a shell (as describeAgentTerminal checks): do not type there.
+      const tail = await readTerminalTail(c.id, 12).catch(() => '');
+      if (looksLikePlainShellPrompt(tail)) return { ok: false, reason: 'shell-prompt' };
       if (term.cliType === 'claude') await refreshClaudeSubmitKey(loadClaudeChatBindings);
       const r = await queueAutoInput(c.id, text, {
         source: 'agent',
@@ -6659,8 +6666,9 @@ Office project scaffold created by BBARIT Terminal.
         force: false,
         submitDelayMs: gateSubmitDelayFor(term.cliType),
         fallbackWrite: terminalWritersRef.current[c.id] || agentPtyFallbackWrite(c.id),
+        stillWanted,
       });
-      return r.ok ? { ok: true } : { ok: false, reason: r.reason };
+      return r.ok ? { ok: true } : { ok: false, reason: r.unsent ? 'blocked-unsent' : r.reason };
     },
     // Same path and checks as the child-state notes (deliverAgentNote).
     noteToLead: (c, text) => {
@@ -8402,7 +8410,7 @@ Office project scaffold created by BBARIT Terminal.
         });
         if (!result.ok) {
           const error = result.reason === 'blocked'
-            ? 'agent is waiting for input'
+            ? (result.unsent ? 'agent is waiting for input; the text was typed but Enter was not pressed (it is left in the input box: do not send it again)' : 'agent is waiting for input')
             : result.reason === 'typing'
               ? 'user is typing'
               : `terminal not writable: ${result.reason}`;
@@ -8610,7 +8618,7 @@ Office project scaffold created by BBARIT Terminal.
         });
         if (!result.ok) {
           const error = result.reason === 'blocked'
-            ? 'agent is waiting for input'
+            ? (result.unsent ? 'agent is waiting for input; the text was typed but Enter was not pressed (it is left in the input box: do not send it again)' : 'agent is waiting for input')
             : result.reason === 'typing'
               ? 'user is typing'
               : `terminal not writable: ${result.reason}`;

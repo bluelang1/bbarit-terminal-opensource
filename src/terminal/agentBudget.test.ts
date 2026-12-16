@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BUDGET_TIMER_MS,
@@ -61,6 +62,20 @@ describe('decideBudget', () => {
     expect(fillBaseline({ ...track, baseRequests: 3 }, ok(500)).baseRequests).toBe(3);
   });
 
+  it('treats a read still catching up as no numbers: no baseline, no decision', () => {
+    const partial = (requests: number, ctx: number) => ({ ...ok(requests, ctx), caughtUp: false }) as AgentUsage;
+    // After a restart a reused child's record is re-read from the start: 60 of a real 400.
+    expect(armBudget(0, false, partial(60, 1000)).baseRequests).toBeNull();
+    const track = armBudget(0, false, undefined);
+    expect(fillBaseline(track, partial(60, 1000))).toBe(track);
+    expect(fillBaseline(track, ok(400)).baseRequests).toBe(400);
+    // A partial read may show an old large context or many requests: no wrap-up from it.
+    expect(decideBudget(facts({ usage: partial(99, 900_000) }))).toEqual({ kind: 'none' });
+    // ...and it is not "unavailable" either, so time does not count.
+    expect(decideBudget(facts({ usage: partial(1, 1), now: 99 * MIN }))).toEqual({ kind: 'none' });
+    expect(decideBudget(facts({ usage: ok(99) }))).toMatchObject({ kind: 'wrapUp', reason: 'requests' });
+  });
+
   it('uses wall-clock time only when usage is unavailable', () => {
     const track = armBudget(0, true, undefined);
     const late = 21 * MIN;
@@ -109,7 +124,12 @@ describe('decideBudget', () => {
       expect(t.outcome).toBeUndefined();
     }
     t = afterAttempt(t, d, false, 9);
-    expect(t.outcome).toMatchObject({ delivered: false, reason: 'requests' });
+    expect(t.outcome).toMatchObject({ delivered: false, reason: 'requests', why: 'refused' });
+  });
+
+  it('gives up at once when told to (unsent text, shell prompt)', () => {
+    const d = { reason: 'requests' as const, used: 41, limit: 40 };
+    expect(afterAttempt(armBudget(0, true, undefined), d, false, 1, 'unsent').outcome).toMatchObject({ delivered: false, why: 'unsent' });
   });
 });
 
@@ -127,7 +147,9 @@ describe('notes', () => {
   it('child note: one ASCII line, numbers only in the tag', () => {
     const n = formatBudgetChildNote('requests', 41, 40);
     expect(n).toMatch(/^<bbarit budget reason="requests" used="41" limit="40">Wrap up now: /);
-    expect(n).toContain('--summary');
+    expect(n).toContain('agent task submit <#> --summary "..."');
+    expect(n).toContain('agent task done <#> --summary "..."');
+    expect(n).toContain('agent board post --kind done -- "..."');
     expect(n.endsWith('</bbarit>')).toBe(true);
     expect(n).not.toMatch(/[\r\n]/);
     expect(/^[\x20-\x7e]*$/.test(n)).toBe(true);
@@ -137,16 +159,45 @@ describe('notes', () => {
     const a = formatBudgetLeadNote({ childId: 't1', childName: 'rev"ie<w', reason: 'context', used: 210_000, limit: 200_000, delivered: true });
     expect(a).toMatch(/^<bbarit from="[^"]*" state="budget" reason="context" used="210000" limit="200000">passed its budget and was asked to wrap up\./);
     expect(a).toContain('new child');
+    expect(a).toContain('agent task show <#> (or agent board read)');
     expect(a).not.toMatch(/[\r\n]/);
-    const b = formatBudgetLeadNote({ childId: 't1', reason: 'time', used: 21, limit: 20, delivered: false });
+    const b = formatBudgetLeadNote({ childId: 't1', reason: 'time', used: 21, limit: 20, delivered: false, why: 'refused' });
     expect(b).toContain('could not be typed');
     expect(b).toContain('term read 60 --id t1');
+    const c = formatBudgetLeadNote({ childId: 't1', reason: 'time', used: 21, limit: 20, delivered: false, why: 'no-status' });
+    expect(c).toContain('It was not told: it does not report its status');
+    expect(formatBudgetLeadNote({ childId: 't1', reason: 'time', used: 21, limit: 20, delivered: false, why: 'shell' })).toContain('looks like a shell prompt');
+    expect(formatBudgetLeadNote({ childId: 't1', reason: 'requests', used: 41, limit: 40, delivered: false, why: 'unsent' })).toContain('sitting unsent in its input box');
+    for (const why of ['refused', 'no-status', 'shell', 'unsent'] as const) {
+      const n = formatBudgetLeadNote({ childId: 't1', reason: 'time', used: 21, limit: 20, delivered: false, why });
+      expect(n).not.toMatch(/[\r\n]/);
+      expect(/^[\x20-\x7e]*$/.test(n)).toBe(true);
+    }
+  });
+
+  // A shell that got the line by mistake must run nothing: it must not parse.
+  it.skipIf(process.platform === 'win32')('notes do not parse as shell commands (bash -n, zsh -n)', () => {
+    const notes = [
+      formatBudgetChildNote('requests', 41, 40),
+      formatBudgetLeadNote({ childId: 't1', childName: 'impl', reason: 'requests', used: 41, limit: 40, delivered: true }),
+      formatBudgetLeadNote({ childId: 't1', reason: 'time', used: 21, limit: 20, delivered: false, why: 'no-status' }),
+    ];
+    let checked = 0;
+    for (const sh of ['bash', 'zsh']) {
+      for (const n of notes) {
+        const r = spawnSync(sh, ['-n'], { input: n, encoding: 'utf8' });
+        if (r.error) continue; // shell not installed
+        checked += 1;
+        expect(r.status, `${sh} -n parsed: ${n}`).not.toBe(0);
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 });
 
 // ── Runtime ───────────────────────────────────────────────────────────────
 
-function harness(opts: { children: BudgetChild[]; gate?: (c: BudgetChild, text: string) => Promise<GateResult> }) {
+function harness(opts: { children: BudgetChild[]; gate?: (c: BudgetChild, text: string, stillWanted: () => boolean) => Promise<GateResult> }) {
   let map: UsageMap = new Map();
   const listeners = new Set<(m: UsageMap) => void>();
   let holders = 0;
@@ -159,6 +210,8 @@ function harness(opts: { children: BudgetChild[]; gate?: (c: BudgetChild, text: 
     map = new Map(Object.entries(entries));
     for (const l of listeners) l(map);
   };
+  /** The map changes without a publish (what an idle poller's stale map looks like). */
+  const setStale = (entries: Record<string, AgentUsage>) => { map = new Map(Object.entries(entries)); };
   const childSends: Array<{ id: string; text: string }> = [];
   const leadNotes: Array<{ parentId: string; text: string }> = [];
   const logs: unknown[] = [];
@@ -169,12 +222,12 @@ function harness(opts: { children: BudgetChild[]; gate?: (c: BudgetChild, text: 
     usage,
     budgets: () => ({ ...DEFAULT_AGENT_BUDGETS }),
     enabled: () => state.enabled,
-    sendToChild: async (c, text) => { childSends.push({ id: c.id, text }); return gate(c, text); },
+    sendToChild: async (c, text, stillWanted) => { childSends.push({ id: c.id, text }); return gate(c, text, stillWanted); },
     noteToLead: (c, text) => { leadNotes.push({ parentId: c.parentId, text }); },
     log: (_c, o) => { logs.push(o); },
     now: () => Date.now(),
   });
-  return { watcher, publish, childSends, leadNotes, logs, state, holders: () => holders, usage };
+  return { watcher, publish, setStale, childSends, leadNotes, logs, state, holders: () => holders, usage, listeners };
 }
 
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
@@ -183,7 +236,18 @@ describe('createAgentBudgetWatcher', () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
   afterEach(() => { vi.useRealTimers(); });
 
-  const child = (over: Partial<BudgetChild> = {}): BudgetChild => ({ id: 'c1', parentId: 'lead', name: 'impl', cliType: 'claude', state: 'working', ...over });
+  const child = (over: Partial<BudgetChild> = {}): BudgetChild => ({ id: 'c1', parentId: 'lead', name: 'impl', cliType: 'claude', state: 'working', reportsStatus: true, ...over });
+
+  it('does not subscribe until first used (StrictMode spare instance stays silent)', () => {
+    const h = harness({ children: [child()] });
+    expect(h.listeners.size).toBe(0);
+    h.watcher.sync();
+    expect(h.listeners.size).toBe(1);
+    h.watcher.arm('c1', true);
+    expect(h.listeners.size).toBe(1);
+    h.watcher.dispose();
+    expect(h.listeners.size).toBe(0);
+  });
 
   it('holds the usage poller only while a child works', () => {
     const h = harness({ children: [child({ state: 'done' })] });
@@ -219,7 +283,7 @@ describe('createAgentBudgetWatcher', () => {
     h.watcher.dispose();
   });
 
-  it('re-arms on a new assignment with the baseline at the send', async () => {
+  it('re-arms on a new assignment with the baseline from the next read', async () => {
     const h = harness({ children: [child()] });
     h.watcher.arm('c1', true);
     h.publish({ c1: ok(41) });
@@ -230,27 +294,90 @@ describe('createAgentBudgetWatcher', () => {
     h.publish({ c1: ok(80) });
     await flush();
     expect(h.childSends).toHaveLength(1);
-    h.publish({ c1: ok(82) });
+    h.publish({ c1: ok(120) });
+    await flush();
+    expect(h.childSends).toHaveLength(1);
+    h.publish({ c1: ok(121) });
     await flush();
     expect(h.childSends).toHaveLength(2);
     expect(h.childSends[1].text).toContain('used="41"');
     h.watcher.dispose();
   });
 
-  it('takes the baseline from the next read when the poller was idle at the send', async () => {
+  it('never takes the baseline from the map as it was at the send (sync wakes an idle poller)', async () => {
     const h = harness({ children: [child()] });
-    h.publish({ c1: ok(30) });
-    (h.usage as { isActive?: () => boolean }).isActive = () => false;
+    h.watcher.sync();
+    // Idle poller: its map is from an old read (30), the child has really made 50.
+    h.setStale({ c1: ok(30) });
     h.watcher.arm('c1', false);
-    h.publish({ c1: ok(50) });
+    h.watcher.sync(); // starts a read in the background and evaluates the stale map at once
+    await h.watcher.evaluate();
+    h.publish({ c1: ok(50) }); // the first read after the send
     await flush();
-    h.publish({ c1: ok(90) });
+    h.publish({ c1: ok(75) }); // 45 over a stale baseline of 30, 25 over the real 50
     await flush();
     expect(h.childSends).toHaveLength(0);
     h.publish({ c1: ok(91) });
     await flush();
     expect(h.childSends).toHaveLength(1);
+    expect(h.childSends[0].text).toContain('used="41"');
     h.watcher.dispose();
+  });
+
+  it('a result for an older assignment is dropped and the queued note is cancelled', async () => {
+    let release: (r: GateResult) => void = () => {};
+    let wanted: (() => boolean) | null = null;
+    const h = harness({
+      children: [child()],
+      gate: (_c, _t, stillWanted) => { wanted = stillWanted; return new Promise<GateResult>((r) => { release = r; }); },
+    });
+    h.watcher.arm('c1', true);
+    h.publish({ c1: ok(41) });
+    await flush();
+    expect(h.childSends).toHaveLength(1);
+    expect(wanted!()).toBe(true);
+    // The parent's `agent send` lands while the note waits in the gate queue.
+    h.watcher.arm('c1', false);
+    expect(wanted!()).toBe(false); // the gate drops it unwritten
+    release({ ok: false, reason: 'cancelled' });
+    await flush();
+    expect(h.watcher.outcomeOf('c1')).toBeUndefined();
+    expect(h.leadNotes).toHaveLength(0);
+    expect(h.logs).toHaveLength(0);
+    // Even a late "ok" from the old attempt does not mark the new task as told.
+    h.publish({ c1: ok(42) });
+    await flush();
+    expect(h.childSends).toHaveLength(1);
+    h.watcher.dispose();
+  });
+
+  it('never types into a child that has not reported OSC 7501; the lead is told it was not', async () => {
+    const h = harness({ children: [child({ cliType: 'codex', reportsStatus: false })] });
+    h.watcher.arm('c1', true);
+    h.publish({ c1: { state: 'unavailable', reason: 'not-claude' } });
+    h.watcher.sync();
+    await vi.advanceTimersByTimeAsync(21 * MIN);
+    expect(h.childSends).toHaveLength(0);
+    expect(h.leadNotes).toHaveLength(1);
+    expect(h.leadNotes[0].text).toContain('It was not told');
+    expect(h.watcher.outcomeOf('c1')).toMatchObject({ delivered: false, why: 'no-status', reason: 'time' });
+    h.watcher.dispose();
+  });
+
+  it('text left unsent or a shell prompt: no retry, lead-only note', async () => {
+    for (const [reason, why, phrase] of [['blocked-unsent', 'unsent', 'sitting unsent'], ['shell-prompt', 'shell', 'shell prompt']] as const) {
+      const h = harness({ children: [child()], gate: async () => ({ ok: false, reason }) });
+      h.watcher.arm('c1', true);
+      h.watcher.sync();
+      h.publish({ c1: ok(41) });
+      await flush();
+      for (let i = 0; i < 4; i++) await vi.advanceTimersByTimeAsync(BUDGET_TIMER_MS);
+      expect(h.childSends).toHaveLength(1);
+      expect(h.leadNotes).toHaveLength(1);
+      expect(h.leadNotes[0].text).toContain(phrase);
+      expect(h.watcher.outcomeOf('c1')).toMatchObject({ delivered: false, why });
+      h.watcher.dispose();
+    }
   });
 
   it('retries a refused note, then gives up and only tells the lead', async () => {

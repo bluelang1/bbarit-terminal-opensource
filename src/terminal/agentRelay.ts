@@ -369,6 +369,12 @@ export async function flushNotes(
     const res = await send(notes[i]);
     if (res.ok) continue;
     if (res.reason === 'disposed') return { sent: i, stoppedBy: res.reason };
+    // The gate pasted this note, then the parent went blocked before Enter: it sits unsent in
+    // the input box. Pasting it again would double it, so only the rest waits for the unblock.
+    if (res.reason === 'blocked-unsent') {
+      requeueFront(queue, parentId, notes.slice(i + 1));
+      return { sent: i, stoppedBy: 'blocked' };
+    }
     requeueFront(queue, parentId, notes.slice(i));
     return { sent: i, stoppedBy: res.reason };
   }
