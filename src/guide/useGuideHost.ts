@@ -40,6 +40,8 @@ export interface GuideHostInput {
   hintModeOpen?: boolean;
   /** The Team status view is showing (overlay tab or its own window). */
   teamStatusOpen?: boolean;
+  /** The right prompt panel is showing its approval-requests tab. */
+  approvalsOpen?: boolean;
 }
 
 export interface GuideHost {
@@ -186,6 +188,7 @@ export function useGuideHost(input: GuideHostInput): GuideHost {
   useIncrease(enabled && input.gitPanelOpen ? 1 : 0, () => mark('git-keys'));
   useIncrease(enabled && input.hintModeOpen ? 1 : 0, () => mark('hints'));
   useIncrease(enabled && input.teamStatusOpen ? 1 : 0, () => mark('team-status'));
+  useIncrease(enabled && input.approvalsOpen ? 1 : 0, () => mark('approvals'));
 
   const runStartup = useCallback((projectCount: number) => {
     if (!latest.current.enabled || !isTauri() || startupRanRef.current) return;

@@ -45,6 +45,7 @@ import { DEFAULT_DASHBOARD_URL, loadDashboardUrl, normalizeDashboardUrl, saveDas
 import { PetSettings } from './PetSettings';
 import { AgentBoardSettings } from './AgentBoardSettings';
 import { AgentTeamSwitch } from './AgentTeamSwitch';
+import { approvalsShortcutLabel } from '../promptPanelTab';
 import './SettingsPanel.css';
 
 // Control CLI 탭에서 버스 명령 → 복사용 CLI 예시 매핑 (bbarit-ctl 서브커맨드).
@@ -3787,6 +3788,7 @@ export function SettingsPanel({
                   <div className="shortcut-item"><span className="shortcut-name">{t('settings.shortcuts.nextTerminal')}</span><span className="shortcut-key">{shortcutLabel.nextTerminal}</span></div>
                   <div className="shortcut-item"><span className="shortcut-name">{t('settings.shortcuts.prevTerminal')}</span><span className="shortcut-key">{shortcutLabel.prevTerminal}</span></div>
                   <div className="shortcut-item"><span className="shortcut-name">{t('settings.shortcuts.lastCompletedTask')}</span><span className="shortcut-key">{shortcutLabel.lastCompletedTask}</span></div>
+                  <div className="shortcut-item"><span className="shortcut-name">{t('settings.shortcuts.approvalRequests')}</span><span className="shortcut-key">{approvalsShortcutLabel(isMacPlatform)}</span></div>
                   <div className="shortcut-item"><span className="shortcut-name">{t('settings.shortcuts.hintMode')}</span><span className="shortcut-key">{shortcutLabel.hintMode}</span></div>
                   <div className="shortcut-item"><span className="shortcut-name">{t('settings.shortcuts.nextRegion')}</span><span className="shortcut-key">{shortcutLabel.nextRegion}</span></div>
                   <div className="shortcut-item"><span className="shortcut-name">{t('settings.shortcuts.prevRegion')}</span><span className="shortcut-key">{shortcutLabel.prevRegion}</span></div>

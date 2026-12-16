@@ -1,7 +1,7 @@
 // Getting-started steps. Adding a step = one entry here + guide.step.<id>.* keys
 // in src/i18n/en.ts and ko.ts (+ an illustration in illustrations.tsx).
 
-export type GuideStepId = 'project' | 'ai-terminal' | 'status' | 'keep-running' | 'git-keys' | 'hints' | 'window-pin' | 'team-status' | 'pet';
+export type GuideStepId = 'project' | 'ai-terminal' | 'status' | 'approvals' | 'keep-running' | 'git-keys' | 'hints' | 'window-pin' | 'team-status' | 'pet';
 
 export interface GuideTarget {
   /** `[data-guide="…"]` on the real control — never a shared class. */
@@ -37,6 +37,9 @@ export const GUIDE_STEPS: GuideStep[] = [
   { id: 'ai-terminal', ...keys('ai-terminal'), target: target('ai-terminal', 'ai-terminal') },
   // The status dot lives on whichever tab is active; there is no stable target.
   { id: 'status', ...keys('status') },
+  // The right-edge "‹" button opens the prompt panel; its approval-requests tab lists every
+  // waiting agent tab. Ticked when the panel is seen on that tab.
+  { id: 'approvals', ...keys('approvals'), target: target('approvals', 'approvals') },
   { id: 'keep-running', ...keys('keep-running'), action: 'open-settings-terminal' },
   { id: 'git-keys', ...keys('git-keys'), target: target('git-keys', 'git') },
   // Hint mode has no button of its own: the step only explains the shortcut.

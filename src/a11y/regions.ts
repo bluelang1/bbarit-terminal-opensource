@@ -340,6 +340,26 @@ export function noteTerminalNavigation(): void {
   keyboardInChrome = false;
 }
 
+/**
+ * A terminal switch made from a chrome list that keeps keyboard focus (the prompt panel's
+ * approval requests): the activation refocus and the IME bridge's initial focus stand down
+ * while focus stays in that region, so the next arrow key is not typed into the terminal.
+ * Call it before the switch renders. A mouse press or focus entering a terminal ends it.
+ */
+export function noteKeyboardStaysInChrome(): void {
+  keyboardInChrome = true;
+}
+
+/**
+ * After a keyboard pick that should end in the terminal (Enter on an approval request):
+ * focus the active terminal after `delayMs` unless focus already got there or the user
+ * walked on (F6 / Tab). Same fallback a project/terminal tab pick uses.
+ */
+export function focusActiveTerminalSoon(delayMs: number = PICK_FOCUS_FALLBACK_MS): void {
+  const env = defaultEnv();
+  if (env) focusTerminalAfterPick(env, delayMs);
+}
+
 export function isKeyboardInChrome(): boolean {
   return keyboardInChrome;
 }

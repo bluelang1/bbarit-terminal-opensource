@@ -85,6 +85,32 @@ function StatusIllustration() {
   );
 }
 
+// The right prompt panel on its third tab (approval requests): numbered rows, oldest first.
+function ApprovalsIllustration() {
+  return (
+    <div className="gi-git">
+      <div className="gi-git-panel gi-approvals-panel">
+        <div className="gi-approvals-tabs">
+          <span className="gi-approvals-tab" />
+          <span className="gi-approvals-tab" />
+          <span className="gi-approvals-tab gi-approvals-tab-on"><b className="gi-approvals-count">3</b></span>
+        </div>
+        {['1', '2', '3'].map((n, i) => (
+          <div key={n} className={`gi-git-row${i === 0 ? ' gi-hints-picked' : ''}`}>
+            <b className="gi-approvals-num">{n}</b>
+            <span className={`gi-git-file${i === 1 ? ' gi-short' : i === 2 ? ' gi-shorter' : ''}`} />
+          </div>
+        ))}
+      </div>
+      <div className="gi-keys">
+        <span className="gi-key gi-key-1">⌘ ⇧ K</span>
+        <span className="gi-key gi-key-2">↓</span>
+        <span className="gi-key gi-key-3">Enter</span>
+      </div>
+    </div>
+  );
+}
+
 function KeepRunningIllustration() {
   return (
     <div className="gi-keep">
@@ -217,6 +243,7 @@ export function StepIllustration({ id }: { id: GuideStepId }) {
     case 'project': return <ProjectIllustration />;
     case 'ai-terminal': return <AiTerminalIllustration />;
     case 'status': return <StatusIllustration />;
+    case 'approvals': return <ApprovalsIllustration />;
     case 'keep-running': return <KeepRunningIllustration />;
     case 'git-keys': return <GitKeysIllustration />;
     case 'hints': return <HintsIllustration />;
