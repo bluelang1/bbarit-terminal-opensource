@@ -394,6 +394,13 @@ html.guide-page-root #root {
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.45);
 }
 
+.gi-approvals-panel { width: 190px; }
+.gi-approvals-tabs { display: flex; gap: 6px; padding: 9px 10px; background: #181b24; border-bottom: 1px solid #262b39; }
+.gi-approvals-tab { position: relative; flex: 1; height: 10px; border-radius: 4px; background: #2a3042; }
+.gi-approvals-tab-on { background: #4a5578; }
+.gi-approvals-count { position: absolute; top: -6px; right: -6px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: #f59e0b; color: #000; font-size: 9px; line-height: 14px; text-align: center; animation: gi-glow 1.8s ease-in-out infinite; }
+.gi-approvals-num { color: #f59e0b; font-family: ui-monospace, Menlo, monospace; }
+
 .gi-desk { position: absolute; inset: 0; overflow: hidden; }
 .gi-desk-sun { position: absolute; top: 26px; right: 46px; width: 38px; height: 38px; border-radius: 50%; background: radial-gradient(circle, #ffd56b 0%, #ffb84d 70%); box-shadow: 0 0 40px rgba(255, 196, 80, 0.55); }
 .gi-pet-walker { position: absolute; left: 0; bottom: 58px; animation: gi-walk 9s linear infinite; }

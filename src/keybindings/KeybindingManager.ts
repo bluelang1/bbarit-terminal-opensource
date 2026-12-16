@@ -70,6 +70,9 @@ export class KeybindingManager {
           ]
         : []),
       { id: 'task.open-last-completed', keys: `${mod}+shift+j` },
+      // Prompt panel "approval requests" tab + focus in its list (App.tsx). Not mod+shift+a:
+      // the IntelliJ preset gives that to the command palette.
+      { id: 'prompts.open-approvals', keys: `${mod}+shift+k` },
       // Hint mode (src/hints): labels on navigation targets; press again or Esc to close.
       // Not Ctrl+J off macOS: terminal programs (Claude Code among them) use it for newline.
       { id: 'hints.toggle', keys: isMac ? 'cmd+j' : 'alt+j' },
@@ -235,12 +238,15 @@ export class KeybindingManager {
           // Exception: Cmd+S should still trigger app file.save
           if (k !== 's') return;
         }
+        // Mod+Shift+K is Delete Line in Monaco and CodeMirror; prompts.open-approvals
+        // (same key) stands down while an editor has the focus.
+        if (k === 'k' && e.shiftKey) return;
       }
       const allowInInputs = inTerminal || inEditor;
 
       if (isTyping && !allowInInputs) {
         // Still allow certain global shortcuts even in inputs
-        const globalShortcuts = ['command-palette.toggle', 'settings.open', 'file.open-document', 'view.toggle-terminal-mode', 'view.toggle-editor', 'view.toggle-sidebar', 'task.open-last-completed', 'hints.toggle', 'focus.nextRegion', 'focus.prevRegion'];
+        const globalShortcuts = ['command-palette.toggle', 'settings.open', 'file.open-document', 'view.toggle-terminal-mode', 'view.toggle-editor', 'view.toggle-sidebar', 'task.open-last-completed', 'prompts.open-approvals', 'hints.toggle', 'focus.nextRegion', 'focus.prevRegion'];
         for (const binding of this.bindings) {
           if (globalShortcuts.includes(binding.id) && matchesEvent(binding.binding, e)) {
             const handler = this.handlers.get(binding.id);

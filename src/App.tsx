@@ -214,6 +214,9 @@ import type { ActionResult, HumanTaskSub, TeamBoardSource } from './teamStatus/s
 import type { TeamMember } from './teamStatus/TeamStatusView';
 import { fetchStatusesByRepo, shareInFlight } from './git/terminalGitStatus';
 import { useDialogFocus } from './a11y/dialogFocus';
+import { focusActiveTerminalSoon, noteKeyboardStaysInChrome, noteTerminalNavigation } from './a11y/regions';
+import { buildApprovalRequests, carriedEntry, nextBlockedSince, sinceCarriedOverDrop, type ApprovalRequest } from './terminal/approvalRequests';
+import { approvalsShortcutLabel, sessionPromptPanelTab, type PromptPanelTab } from './promptPanelTab';
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -278,7 +281,8 @@ const sendAgentOsNotification = (title: string, body: string, settings: OsNotify
 
 // Per-terminal OSC 7501 status (docs/AGENT_STATUS_OSC7501.md). `done` drops to
 // `idle` once the user has looked at the terminal (seenTurn >= turn).
-type AgentStatusEntry = { state: AgentTabState; kind?: string; msg?: string; turn: number; seenTurn: number; resetAt?: number };
+// since: when the tab entered `blocked` (approval requests order; terminal/approvalRequests.ts nextBlockedSince).
+type AgentStatusEntry = { state: AgentTabState; kind?: string; msg?: string; turn: number; seenTurn: number; resetAt?: number; since?: number };
 const BROWSER_TOOLBAR_ENABLED = false;
 // GitHub repositories for the toolbar link and the "open release page" fallback
 // (VITE_BBARIT_RELEASE_REPO_MAC / _WIN, see src/config/endpoints.ts). The signed
@@ -3323,6 +3327,12 @@ function App() {
   const [octoDance, setOctoDance] = useState(false);
   const [showDatabasePanel, setShowDatabasePanel] = useState(false);
   const [showPromptLibrary, setShowPromptLibrary] = useState(false);
+  // The prompt panel's tab on screen (reported by the panel); ticks the guide's approvals step.
+  const [promptPanelShownTab, setPromptPanelShownTab] = useState<PromptPanelTab | null>(null);
+  // Approval-requests shortcut (prompts.open-approvals): non-zero until the prompt panel has
+  // shown that tab and focused its list; the panel resets it through clearApprovalsFocusRequest.
+  const [approvalsFocusRequest, setApprovalsFocusRequest] = useState(0);
+  const clearApprovalsFocusRequest = useCallback(() => setApprovalsFocusRequest(0), []);
   const [showCommandPicker, setShowCommandPicker] = useState(false);
   const {
     skills: userSkills,
@@ -5898,6 +5908,8 @@ Office project scaffold created by BBARIT Terminal.
   // `done` alerts arrive through octo-task-toast above. Spec: docs/AGENT_STATUS_OSC7501.md
   const activeTerminalIdForStatus = activeProject?.activeTerminalId || '';
   const activeTerminalIdForStatusRef = useRef(activeTerminalIdForStatus);
+  // Blocked time of an entry a replayed exit dropped (terminal/approvalRequests.ts sinceCarriedOverDrop).
+  const replayCarriedSinceRef = useRef<Map<string, number>>(new Map());
   activeTerminalIdForStatusRef.current = activeTerminalIdForStatus;
   useEffect(() => {
     const onAgentStatus = (ev: Event) => {
@@ -5907,24 +5919,35 @@ Office project scaffold created by BBARIT Terminal.
       const looking = d.looking || isUserLooking(activeTerminalIdForStatusRef.current === tid);
       setAgentStatus((prev) => {
         const old = prev.get(tid);
+        const replaying = !!d.replaying;
+        // Blocked time (approval requests order). A replayed exit dropped the entry: start from
+        // the time carried over it. Live reports end any carry-over.
+        const carried = replayCarriedSinceRef.current;
+        const base = carriedEntry(old, replaying ? carried.get(tid) : undefined);
+        if (!replaying) carried.delete(tid);
         const clearedAs = clearedStatusDisplay(d);
         if (clearedAs === 'idle') {
           // A 7501 program just (re)started in this tab: stay idle until it reports, instead
           // of guessing "working" from screen output.
           const next = new Map(prev);
-          next.set(tid, { state: 'idle', turn: d.turn, seenTurn: d.turn, resetAt: Date.now() });
+          const since = nextBlockedSince(base, 'idle', replaying, Date.now());
+          next.set(tid, { state: 'idle', turn: d.turn, seenTurn: d.turn, resetAt: Date.now(), ...(since != null ? { since } : {}) });
           return next;
         }
         if (clearedAs === 'drop') {
+          const keep = sinceCarriedOverDrop(base, replaying);
+          if (keep != null) carried.set(tid, keep);
           if (!old) return prev;
           const next = new Map(prev);
           next.delete(tid);
           return next;
         }
         const seenTurn = looking ? d.turn : (old?.seenTurn ?? -1);
-        if (old && old.state === d.state && old.kind === d.kind && old.msg === d.msg && old.turn === d.turn && old.seenTurn === seenTurn) return prev;
+        // Replayed reports keep an earlier blocked time (approval requests order).
+        const since = nextBlockedSince(base, d.state, replaying, Date.now());
+        if (old && old.state === d.state && old.kind === d.kind && old.msg === d.msg && old.turn === d.turn && old.seenTurn === seenTurn && old.since === since) return prev;
         const next = new Map(prev);
-        next.set(tid, { state: d.state, kind: d.kind, msg: d.msg, turn: d.turn, seenTurn });
+        next.set(tid, { state: d.state, kind: d.kind, msg: d.msg, turn: d.turn, seenTurn, ...(since != null ? { since } : {}) });
         return next;
       });
 
@@ -7172,6 +7195,40 @@ Office project scaffold created by BBARIT Terminal.
     return true;
   }, [dismissTaskToast, openProjectTerminal, recordRecentProject, updateProject]);
 
+  // Prompt panel "approval requests" tab: blocked tabs across all projects, oldest first.
+  // Derived from state only (no effect keyed on agentStatus, no polling).
+  const approvalRequests = useMemo(() => buildApprovalRequests(projects, agentStatus), [projects, agentStatus]);
+  const approvalsShortcut = useMemo(() => {
+    try { return approvalsShortcutLabel(navigator.platform.toUpperCase().includes('MAC')); } catch { return approvalsShortcutLabel(false); }
+  }, []);
+  // Switch the main view to a request's tab. Nothing is ever typed into the terminal.
+  //   focus=false (click / arrow / Tab): keyboard focus stays in the list, so the terminal's
+  //     activation refocus stands down. focus=true (Enter): the terminal takes focus.
+  //   commit=false (arrow / Tab skimming): no recent-project write and no work-target history
+  //     entry. The work-target effect is told the new key in advance (currentWorkTargetKeyRef),
+  //     so it records nothing; preserveCycle is not used because its one-shot skip flag stays
+  //     armed when the tab was already active and would then eat the user's next real switch.
+  //   commit=true (click / Enter): recorded like a toast click, even if skimming got there first.
+  const openApprovalRequest = useCallback((item: ApprovalRequest, opts: { focus: boolean; commit: boolean }) => {
+    if (opts.focus) noteTerminalNavigation();
+    else noteKeyboardStaysInChrome();
+    const project = projectsRef.current.find((p) => p.terminals.some((tm) => tm.id === item.terminalId));
+    if (!project) return;
+    const key = `${project.id}:${item.terminalId}`;
+    if (!opts.commit) {
+      currentWorkTargetKeyRef.current = key;
+      updateProject(project.id, { activeTerminalId: item.terminalId });
+      openProjectTerminal(project.id);
+      return;
+    }
+    const target = { id: `work:${key}`, projectId: project.id, terminalId: item.terminalId, title: [project.displayName || project.name, project.terminals.find((tm) => tm.id === item.terminalId)?.name].filter(Boolean).join(' - ') };
+    currentWorkTargetKeyRef.current = key;
+    const opened = openTaskCompleteTarget(target, false);
+    if (opened) rememberWorkTarget(target, 1);
+    // Already the active tab: no activation refocus runs, so focus it here.
+    if (opened && opts.focus) focusActiveTerminalSoon();
+  }, [openTaskCompleteTarget, openProjectTerminal, rememberWorkTarget, updateProject]);
+
   const openPreviousCompletedTask = useCallback(() => {
     const source = workTargetHistoryRef.current.length > 0
       ? workTargetHistoryRef.current
@@ -7277,6 +7334,7 @@ Office project scaffold created by BBARIT Terminal.
     gitPanelOpen: showGitPanel,
     hintModeOpen: hintMode.active,
     teamStatusOpen: agentTeamOn && ((showDashboard && gaugeTab === 'team') || teamPopout.open),
+    approvalsOpen: showPromptLibrary && promptPanelShownTab === 'approvals',
   });
   guideStartupRef.current = guide.runStartup;
 
@@ -13340,6 +13398,24 @@ Office project scaffold created by BBARIT Terminal.
       { id: 'project.next', handler: () => goProject(+1) },
       { id: 'project.previous', handler: () => goProject(-1) },
       { id: 'task.open-last-completed', handler: () => openPreviousCompletedTask() },
+      { id: 'prompts.open-approvals', handler: () => {
+        // Open the prompt panel on "approval requests" and focus its list. The main view does
+        // not switch; the terminal must not take the focus back (src/a11y/regions.ts).
+        // A confirm dialog keeps the keyboard, as with hints.toggle below.
+        if (confirmModalOpenRef.current) return;
+        // Pressed again while the panel already shows that tab: close it and give the
+        // keyboard back to the terminal. (The panel is only in the DOM while open.)
+        if (document.querySelector('[data-kbd-region="prompts"]') && sessionPromptPanelTab() === 'approvals') {
+          setShowPromptLibrary(false);
+          setApprovalsFocusRequest(0);
+          noteTerminalNavigation();
+          focusActiveTerminalSoon();
+          return;
+        }
+        noteKeyboardStaysInChrome();
+        setShowPromptLibrary(true);
+        setApprovalsFocusRequest((n) => n + 1);
+      } },
       { id: 'hints.toggle', handler: () => {
         // The overlay is not rendered in the harness window; a confirm dialog owns
         // Enter/Esc, so hints must not open over it.
@@ -24682,6 +24758,12 @@ Office project scaffold created by BBARIT Terminal.
                 queuePromptLibraryCommand(termId, text);
               }}
               projectPath={activeProject?.workDir}
+              approvalRequests={approvalRequests}
+              onOpenApprovalRequest={openApprovalRequest}
+              approvalsFocusRequest={approvalsFocusRequest}
+              onApprovalsFocusHandled={clearApprovalsFocusRequest}
+              approvalsShortcut={approvalsShortcut}
+              onShownTabChange={setPromptPanelShownTab}
             />
           </React.Suspense>
         )}
@@ -24695,10 +24777,11 @@ Office project scaffold created by BBARIT Terminal.
         }}>
           <div
             data-hint="nav"
+            data-guide="approvals"
             onClick={() => setShowPromptLibrary(true)}
             title={t('app.promptLibrary.open' as any, 'Open Prompt Library')}
             style={{
-              width: 20, height: 50, cursor: 'pointer',
+              position: 'relative', width: 20, height: 50, cursor: 'pointer',
               background: '#222', borderRadius: '2px 0 0 2px',
               border: '1px solid rgba(255,255,255,0.15)', borderRight: 'none',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -24708,6 +24791,19 @@ Office project scaffold created by BBARIT Terminal.
             onMouseLeave={e => { e.currentTarget.style.background = '#222'; }}
           >
             <span style={{ color: '#fff', fontSize: 14, fontWeight: 700, lineHeight: 1 }}>‹</span>
+            {approvalRequests.length > 0 && (
+              <span
+                className="prompt-edge-approval-badge"
+                aria-label={`${t('promptLib.approvals.tab')} ${approvalRequests.length}`}
+                style={{
+                  position: 'absolute', top: -7, left: -7, minWidth: 15, height: 15, padding: '0 3px',
+                  borderRadius: 8, background: '#f59e0b', color: '#000',
+                  fontSize: 9, fontWeight: 700, lineHeight: '15px', textAlign: 'center', pointerEvents: 'none',
+                }}
+              >
+                {approvalRequests.length > 99 ? '99+' : approvalRequests.length}
+              </span>
+            )}
           </div>
         </div>
       )}
