@@ -208,6 +208,7 @@ import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
 import { createStatusPoller } from './git/statusPoll';
 import { createAgentUsagePoller, tauriAgentUsageDeps, useAgentUsage } from './terminal/agentUsage';
+import { createAgentBudgetWatcher, normalizeAgentBudgets, type BudgetChild, type BudgetOutcome, type GateResult } from './terminal/agentBudget';
 import { usageTargetsOf } from './teamStatus/usage';
 import './teamStatus/teamStatus.css';
 import { badgeCount, badgeLabel, badgeSeverity, badgeText, limitUsage, needsYou, projectTeams, teamMemberIds, teamStatusSurface, type NeedsYouItem } from './teamStatus/model';
@@ -6007,6 +6008,8 @@ Office project scaffold created by BBARIT Terminal.
     const live = [...agentLinksRef.current.values()].filter((l) => l.parentId && !l.exited && !!findTerminalAnywhere(l.childId));
     setRelayChildKey(live.map((l) => l.childId).sort().join(','));
     setRelayTeamWorking(anyRelayChildWorking(live, relayChildState));
+    // Soft budget: hold the usage poller while a child works, and check the budgets.
+    agentBudgetWatcher.sync();
   };
   // Children without OSC 7501 send no status event: re-check activity every 2 s while relay
   // children exist (keyed on the id string, not on objects, so renders do not restart it).
@@ -6249,6 +6252,28 @@ Office project scaffold created by BBARIT Terminal.
   const [agentUsagePoller] = useState(() => createAgentUsagePoller(tauriAgentUsageDeps(invoke)));
   const teamStatusShown = agentTeamOn && ((showDashboard && gaugeTab === 'team') || teamPopout.open);
   const agentUsageMap = useAgentUsage(agentUsagePoller, usageTargetsOf(agentLinksRef.current, projects), teamStatusShown);
+  // Soft budget (R3, src/terminal/agentBudget.ts): one watcher for the app. It holds the same
+  // usage poller while a relay child works (refreshRelayTeamWorking → sync) and checks on each
+  // usage change plus a 30 s timer. The tab-facing parts come through a ref set every render
+  // (agentBudgetDepsRef, below deliverAgentNote). It lives as long as the app (like the poller;
+  // StrictMode would otherwise dispose it on the dev double mount).
+  const agentBudgetDepsRef = useRef<{
+    children: () => BudgetChild[];
+    sendToChild: (c: BudgetChild, text: string) => Promise<GateResult>;
+    noteToLead: (c: BudgetChild, text: string) => void;
+    log: (c: BudgetChild, o: BudgetOutcome) => void;
+  } | null>(null);
+  const [, setAgentBudgetTick] = useState(0);
+  const [agentBudgetWatcher] = useState(() => createAgentBudgetWatcher({
+    children: () => agentBudgetDepsRef.current?.children() ?? [],
+    usage: agentUsagePoller,
+    budgets: () => normalizeAgentBudgets(getConfigSnapshot().agents?.budget),
+    enabled: () => agentTeamEnabled(getConfigSnapshot().agents),
+    sendToChild: (c, text) => agentBudgetDepsRef.current?.sendToChild(c, text) ?? Promise.resolve({ ok: false, reason: 'disposed' }),
+    noteToLead: (c, text) => agentBudgetDepsRef.current?.noteToLead(c, text),
+    log: (c, o) => agentBudgetDepsRef.current?.log(c, o),
+    onChange: () => setAgentBudgetTick((n) => n + 1),
+  }));
   const teamMembersOf = (team: string): TeamMember[] => teamMemberIds(agentLinksRef.current, team).map((id) => {
     const term = findTerminalAnywhere(id);
     const link = agentLinksRef.current.get(id);
@@ -6604,6 +6629,58 @@ Office project scaffold created by BBARIT Terminal.
     enqueueNote(agentNoteQueueRef.current, link.parentId, note);
     await flushAgentNotes(link.parentId);
   };
+  agentBudgetDepsRef.current = {
+    // Live children whose brief was typed (agentBudget.ts skips shells, leads and replays).
+    children: () => [...agentLinksRef.current.values()]
+      .filter((l) => l.parentId && !l.exited && !l.pending && !!findTerminalAnywhere(l.childId))
+      .map((l) => {
+        const term = findTerminalAnywhere(l.childId);
+        return {
+          id: l.childId,
+          parentId: l.parentId,
+          name: term?.name || l.name,
+          cliType: term?.cliType || l.cliType,
+          state: relayChildState(l.childId),
+          replaying: !!agentRelayStatusRef.current.get(l.childId)?.replaying,
+          stopped: !!l.stopped,
+        };
+      }),
+    // Never forced: the gate refuses while the child is blocked or a person is typing.
+    sendToChild: async (c, text) => {
+      const term = findTerminalAnywhere(c.id);
+      if (!term || !term.cliType || term.cliType === 'shell') return { ok: false, reason: 'disposed' };
+      if (agentRelayStatusRef.current.get(c.id)?.replaying) return { ok: false, reason: 'replaying' };
+      if (term.cliType === 'claude') await refreshClaudeSubmitKey(loadClaudeChatBindings);
+      const r = await queueAutoInput(c.id, text, {
+        source: 'agent',
+        submit: true,
+        force: false,
+        submitDelayMs: gateSubmitDelayFor(term.cliType),
+        fallbackWrite: terminalWritersRef.current[c.id] || agentPtyFallbackWrite(c.id),
+      });
+      return r.ok ? { ok: true } : { ok: false, reason: r.reason };
+    },
+    // Same path and checks as the child-state notes (deliverAgentNote).
+    noteToLead: (c, text) => {
+      if (!c.parentId || !agentTeamEnabled(getConfigSnapshot().agents)) return;
+      const parent = findTerminalAnywhere(c.parentId);
+      if (!parentAcceptsNotes({
+        cliType: parent?.cliType,
+        state: getTerminalAgentState(c.parentId),
+        lastReportAt: agentRelayStatusRef.current.get(c.parentId)?.at,
+        now: Date.now(),
+      })) return;
+      enqueueNote(agentNoteQueueRef.current, c.parentId, text);
+      void flushAgentNotes(c.parentId);
+    },
+    log: (c, o) => logAgentRelay({
+      event: 'budget',
+      caller: relayLogParty(c.parentId),
+      target: relayLogParty(c.id),
+      depth: agentDepth(agentLinksRef.current, c.id),
+      extra: { reason: o.reason, used: o.used, limit: o.limit, delivered: o.delivered },
+    }),
+  };
   useEffect(() => {
     const onRelayStatus = (ev: Event) => {
       const d = (ev as CustomEvent).detail as AgentStatusEventDetail | undefined;
@@ -6755,6 +6832,8 @@ Office project scaffold created by BBARIT Terminal.
       sentWhileBlocked: outcome.sentWhileBlocked,
       briefError: outcome.ok ? undefined : outcome.reason === 'stopped' ? 'stopped before the prompt was typed' : autoInputRefusalMessage(outcome.reason as Parameters<typeof autoInputRefusalMessage>[0]),
     });
+    // Soft budget: the brief starts the child's first assignment, in its own new session.
+    if (outcome.ok) agentBudgetWatcher.arm(terminalId, true);
   };
   /** Close a tab in any project (closeTerminal only handles the active project). */
   const closeTerminalAnywhere = (terminalId: string) => {
@@ -8537,6 +8616,10 @@ Office project scaffold created by BBARIT Terminal.
         }
         const link = agentLinksRef.current.get(terminalId);
         if (link) agentLinksRef.current.set(terminalId, { ...link, sentAt: Date.now(), sentTurn, sentWhileBlocked, stopped: false, stopTurn: undefined });
+        // Soft budget: new work from the child's own parent re-arms it, counted from the
+        // session's request number now. An answer to a blocked question (sentWhileBlocked) and
+        // sends from anyone else (a child reporting up, a person) keep the current assignment.
+        if (link && caller && caller === link.parentId && !sentWhileBlocked) agentBudgetWatcher.arm(terminalId, false);
         // 자식이 부모에게 직접 보고했다 → 이 턴이 끝날 때의 done 노트는 중복이라 건너뛴다.
         // 보고 중(working)이면 턴 번호는 working 을 떠날 때 하나 오른다.
         const reporter = caller ? agentLinksRef.current.get(caller) : undefined;

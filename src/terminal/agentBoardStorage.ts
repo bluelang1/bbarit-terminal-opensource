@@ -98,9 +98,10 @@ export function missingPgFields(pg: BoardPgSettings): Array<'host' | 'database' 
 
 /**
  * Config paths agents may neither read nor change through `config.get` / `config.patch`.
- * `agents.enabled` / `agents.leadPhrase` are Settings → Agent team (src/terminal/agentTeamSwitch.ts).
+ * `agents.enabled` / `agents.leadPhrase` / `agents.budget` are Settings → Agent team
+ * (src/terminal/agentTeamSwitch.ts, src/terminal/agentBudget.ts).
  */
-export const PROTECTED_CONFIG_PATHS = ['agents.enabled', 'agents.leadPhrase', 'agents.board.mode', 'agents.board.backend', 'agents.board.postgres', 'agents.board.server', 'agents.board.hostName', 'agents.board.adoptAfterHours'] as const;
+export const PROTECTED_CONFIG_PATHS = ['agents.enabled', 'agents.leadPhrase', 'agents.budget', 'agents.board.mode', 'agents.board.backend', 'agents.board.postgres', 'agents.board.server', 'agents.board.hostName', 'agents.board.adoptAfterHours'] as const;
 
 function splitPath(path: string): string[] {
   return path.split('.').map((k) => k.trim()).filter((k) => k.length > 0);
@@ -119,6 +120,7 @@ export function isProtectedConfigPath(path: string): boolean {
 /** `config.patch`'s refusal for a protected path (only Settings changes these). */
 export function protectedConfigRefusal(path: string): string {
   const p = splitPath(path);
+  if (isPrefix(['agents', 'budget'], p)) return 'the agent wrap-up budget can only be changed in Settings → Agent team';
   return isPrefix(['agents', 'enabled'], p) || isPrefix(['agents', 'leadPhrase'], p)
     ? 'the agent team switch and the lead agent phrase can only be changed in Settings → Agent team'
     : 'the team board storage settings can only be changed in Settings → Agent team board';

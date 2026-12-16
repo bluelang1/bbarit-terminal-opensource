@@ -237,6 +237,22 @@ describe('createAgentBudgetWatcher', () => {
     h.watcher.dispose();
   });
 
+  it('takes the baseline from the next read when the poller was idle at the send', async () => {
+    const h = harness({ children: [child()] });
+    h.publish({ c1: ok(30) });
+    (h.usage as { isActive?: () => boolean }).isActive = () => false;
+    h.watcher.arm('c1', false);
+    h.publish({ c1: ok(50) });
+    await flush();
+    h.publish({ c1: ok(90) });
+    await flush();
+    expect(h.childSends).toHaveLength(0);
+    h.publish({ c1: ok(91) });
+    await flush();
+    expect(h.childSends).toHaveLength(1);
+    h.watcher.dispose();
+  });
+
   it('retries a refused note, then gives up and only tells the lead', async () => {
     const h = harness({ children: [child()], gate: async () => ({ ok: false, reason: 'typing' }) });
     h.watcher.arm('c1', true);

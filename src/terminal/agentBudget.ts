@@ -200,7 +200,7 @@ export type GateResult = { ok: true } | { ok: false; reason: string };
 export interface BudgetWatcherDeps {
   /** Live relay children (open tabs with a link, not exited). */
   children(): BudgetChild[];
-  usage: Pick<AgentUsagePoller, 'retain' | 'subscribe' | 'get'>;
+  usage: Pick<AgentUsagePoller, 'retain' | 'subscribe' | 'get'> & Partial<Pick<AgentUsagePoller, 'isActive'>>;
   budgets(): AgentBudgets;
   /** Agent team switch (Settings → Agent team). */
   enabled(): boolean;
@@ -305,7 +305,9 @@ export function createAgentBudgetWatcher(deps: BudgetWatcherDeps): AgentBudgetWa
   return {
     arm(childId, fresh) {
       if (disposed) return;
-      tracks.set(childId, armBudget(now(), fresh, deps.usage.get().get(childId)));
+      // An idle poller's numbers may be old: take the baseline from the next read instead.
+      const live = deps.usage.isActive ? deps.usage.isActive() : true;
+      tracks.set(childId, armBudget(now(), fresh, live ? deps.usage.get().get(childId) : undefined));
       deps.onChange?.();
     },
     sync() {

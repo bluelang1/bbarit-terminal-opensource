@@ -98,6 +98,14 @@ describe('agents cannot read or flip the agent team switch (agents.enabled)', ()
     expect(protectedConfigRefusal('agents.board.hostName')).toMatch(/Agent team board/);
   });
 
+  it('agents cannot read or change the wrap-up budget (agents.budget)', () => {
+    expect(isProtectedConfigPath('agents.budget')).toBe(true);
+    expect(isProtectedConfigPath('agents.budget.requests')).toBe(true);
+    expect(protectedConfigRefusal('agents.budget.minutes')).toMatch(/wrap-up budget .*Settings → Agent team$/);
+    expect(keepProtectedConfig<unknown>({ agents: { budget: { requests: 40 } } }, { agents: { budget: { requests: 999 } } })).toEqual({ agents: { budget: { requests: 40 } } });
+    expect(redactProtectedConfig({ budget: { requests: 40 }, maxTotal: 1 }, 'agents')).toEqual({ maxTotal: 1 });
+  });
+
   it('a patch of agents or the root keeps the switch as it was', () => {
     expect(keepProtectedConfig(config, { agents: { enabled: true, maxChildren: 9, board: { leaseSeconds: 300 } } }).agents)
       .toEqual({ enabled: false, maxChildren: 9, board: { leaseSeconds: 300, hostName: 'mac' } });
