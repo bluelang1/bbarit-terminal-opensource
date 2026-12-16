@@ -3,8 +3,8 @@
 Status: **proposal, not yet approved**. Written on 2026-12-07 from a usage measurement of
 the maintainer's own sessions, revised the same day after a review against the code.
 R1 and R2 (skill text) are in the bbarit-agents skill; R4 (`agent run --model/--effort`,
-Claude only, with the skill's default model table) is built; R5's data layer is built (no UI
-yet); R3, R6 and R5's display are not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
+Claude only, with the skill's default model table) is built; R5 is built (data layer and
+Team status display, sub-agent files not read yet); R3 and R6 are not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
 that exists today). The token fields and budgets of `2026-11-22-agent-mesh-design.md` are
 already built in the separate board-server runner, which starts the CLI headless and reads
 its usage report. A tab cannot use that code: these requirements apply the same rules to
@@ -157,7 +157,25 @@ otherwise `unavailable` with a reason), targets (relay children and the tabs tha
 them), the number formatter, and a poller over `createStatusPoller` (15 s, 1 s while a record
 is still catching up, 3x the last duration, 60 s cap, never overlapping). It is idle unless
 something holds it (`retain()`): Team status while open, the R3 budget later. The result is a
-map terminal id → usage. Not done yet: rendering, the team total, and reading sub-agent files.
+map terminal id → usage. Not done yet: reading sub-agent files.
+
+**As built (display, 2026-12-16).** `src/App.tsx` creates the one poller
+(`createAgentUsagePoller(tauriAgentUsageDeps(invoke))`, never disposed: App lives as long as
+the window) and holds it through `useAgentUsage` while Team status is shown (`teamStatusShown`:
+the overlay's Team tab or the pop-out window, the same flag the guide uses). Targets come from
+`usageTargetsOf` (`src/teamStatus/usage.ts`: relay links + every project's tabs, work dir =
+`lastWorkDir`, else the project's). The numbers ride on `TeamMember.usage` (with
+`model`/`effort` from `agentLaunch`), so the pop-out window gets them through the context it
+already receives (`PopoutContext.members`, shape checked again by `asUsage` before rendering);
+there is no second data path. `AgentList` adds one muted, wrapping line per agent:
+"12 requests · context 45.2k · 1.2M tokens used · compacted 2×" (ko "요청 12번 · 지금 대화 크기
+45.2k · 쓴 토큰 1.2M · 대화 줄이기 2번"), the token breakdown and the definitions in its tooltip,
+"…" after the tokens while a long record is still being read, "usage not available" (with the
+reason in the tooltip) for ineligible tabs, "reading usage…" before the first read and "no usage
+yet" when the record cannot be read yet. Above the list: "Team: {requests} requests · {tokens}
+tokens used", plus "n of m agents counted" when some agents have no numbers; agents without a
+usage entry (closed tabs) are left out of m. Differences from the requirement above: the record is read
+incrementally from a cursor (not a bounded tail read), and no price is applied.
 
 ### R6. The lead also starts fresh at each milestone (skill text, then a command)
 

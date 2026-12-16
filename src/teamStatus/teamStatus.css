@@ -299,6 +299,9 @@ button.ts-chip { cursor: pointer; font-family: inherit; }
 .ts-row-sub { grid-column: 2 / 4; display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--ts-muted); }
 .ts-load { display: inline-flex; gap: 1px; height: 8px; width: 48px; background: color-mix(in srgb, var(--ts-ink-faint) 40%, transparent); }
 .ts-load span { height: 100%; background: var(--ts-chip); }
+/* Usage line (R5): wraps on narrow widths instead of pushing the row wider. */
+.ts-usage { flex-wrap: wrap; gap: 0 8px; font-variant-numeric: tabular-nums; }
+.ts-usage-total { display: flex; flex-wrap: wrap; gap: 0 8px; font-size: 12px; font-variant-numeric: tabular-nums; margin: 0 0 4px; }
 
 /* ── Task area ──────────────────────────────────────────────────── */
 .ts-task-area { display: flex; flex-direction: column; gap: 8px; min-width: 0; }

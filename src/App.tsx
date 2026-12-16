@@ -207,6 +207,8 @@ import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTas
 import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
 import { createStatusPoller } from './git/statusPoll';
+import { createAgentUsagePoller, tauriAgentUsageDeps, useAgentUsage } from './terminal/agentUsage';
+import { usageTargetsOf } from './teamStatus/usage';
 import './teamStatus/teamStatus.css';
 import { badgeCount, badgeLabel, badgeSeverity, badgeText, limitUsage, needsYou, projectTeams, teamMemberIds, teamStatusSurface, type NeedsYouItem } from './teamStatus/model';
 import { SERVER_WATCH_POLL_MS, useTeamWatch } from './teamStatus/watch';
@@ -6237,10 +6239,17 @@ Office project scaffold created by BBARIT Terminal.
   // Board server mode: the change stream refreshes the badges; the poll is only a slower fallback.
   const boardServerMode = readBoardModeSetting(appConfig.agents?.board) === 'server';
   const teamWatch = useTeamWatch(teamBoardSource, agentTeamOn && (!!relayChildKey || (showDashboard && gaugeTab === 'team') || teamPopout.open), boardConfig().staleMinutes * 60_000, boardServerMode ? SERVER_WATCH_POLL_MS : undefined);
+  // Per-agent usage (R5, src/terminal/agentUsage.ts + src/teamStatus/usage.ts): one poller for
+  // the app, held only while Team status is shown (overlay tab or pop-out); idle otherwise. The
+  // targets are applied by their string key, so a new projects array does not restart it.
+  const [agentUsagePoller] = useState(() => createAgentUsagePoller(tauriAgentUsageDeps(invoke)));
+  const teamStatusShown = agentTeamOn && ((showDashboard && gaugeTab === 'team') || teamPopout.open);
+  const agentUsageMap = useAgentUsage(agentUsagePoller, usageTargetsOf(agentLinksRef.current, projects), teamStatusShown);
   const teamMembersOf = (team: string): TeamMember[] => teamMemberIds(agentLinksRef.current, team).map((id) => {
     const term = findTerminalAnywhere(id);
     const link = agentLinksRef.current.get(id);
     const status = !term || link?.exited ? 'exited' : agentStateOf(id);
+    const usage = term ? agentUsageMap.get(id) : undefined;
     return {
       id,
       name: term?.name || link?.name || id,
@@ -6248,6 +6257,9 @@ Office project scaffold created by BBARIT Terminal.
       status,
       open: !!term,
       message: status === 'blocked' ? agentStatus.get(id)?.msg : undefined,
+      ...(usage ? { usage } : {}),
+      ...(term?.agentLaunch?.model ? { model: term.agentLaunch.model } : {}),
+      ...(term?.agentLaunch?.effort ? { effort: term.agentLaunch.effort } : {}),
     };
   });
   const teamNeeds = (team: string): NeedsYouItem[] => {
@@ -7341,7 +7353,7 @@ Office project scaffold created by BBARIT Terminal.
     statusTabCount: agentStatus.size,
     gitPanelOpen: showGitPanel,
     hintModeOpen: hintMode.active,
-    teamStatusOpen: agentTeamOn && ((showDashboard && gaugeTab === 'team') || teamPopout.open),
+    teamStatusOpen: teamStatusShown,
     approvalsOpen: showPromptLibrary && promptPanelShownTab === 'approvals',
   });
   guideStartupRef.current = guide.runStartup;
