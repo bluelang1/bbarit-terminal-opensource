@@ -145,6 +145,14 @@ A child briefed with a role label (for example `impl`) takes one task and stops:
 6. When your first `claim --next` exits 4, try again a few times with a short wait
    (`sleep 30`), then `agent board post --kind done -- "nothing ready for <role>"` and stop.
 
+As a child you may get one line like
+`<bbarit budget reason="requests" used="41" limit="40">Wrap up now: …</bbarit>`. It is not
+an error: your task ran past its budget (requests, context size, or minutes when the app
+cannot count requests). Finish the step you are on, write what is done, what is left and the
+check results to the task summary (`agent task submit` or `agent task done --summary "…"`,
+a long result in a file named there; commit first in a worktree), then stop. Do not start
+new work. The lead gives the rest to a new child.
+
 ## Notes from children
 
 When a child finishes, gets stuck or exits, BBARIT types one line into this tab
@@ -161,6 +169,10 @@ Shell metacharacters in the body are replaced by look-alike characters:
   or was started without a task; then continue your task.
 - `exited`: the child's process ended (finished or crashed). Read its output before
   deciding whether to rerun it.
+- `state="budget"` (`reason="requests|context|time" used=… limit=…`): the child passed its
+  budget and was asked to wrap up (or, when the note says so, could not be asked). Nothing
+  was stopped. Wait for its `done` note, read `agent task show <n>`, close it, and start a
+  new child for what is left. Do not `agent send` more work to the old one.
 - A child may also send you a free-form message the same way:
   `<bbarit from="<id> <name>">…</bbarit>`.
 

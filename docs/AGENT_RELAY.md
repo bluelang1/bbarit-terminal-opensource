@@ -93,6 +93,37 @@ herdr-core 의 모델을 따른다.
 - 부모가 7501 을 보고하지 않는 일반 셸이면 노트를 넣지 않는다(셸 프롬프트에 명령처럼 들어간다).
   대신 `agent wait` 로만 받는다.
 
+### 5-1. 예산 노트: 오래 도는 자식에게 마무리를 부탁한다 (App, 자동)
+
+설계: `docs/superpowers/specs/2026-12-07-agent-team-usage-budget-design.md` R3. 순수 판정과 런타임은
+`src/terminal/agentBudget.ts`, 배선은 App.tsx(`agentBudgetWatcher`, `agentBudgetDepsRef`).
+
+- 예산: 설정 → 에이전트 → "에이전트 팀" 의 `agents.budget` { `requests` 40, `contextTokens` 200000,
+  `minutes` 20 }. 0 은 끔. 범위는 requests 5..1000, contextTokens 20000..2000000, minutes 1..600
+  (`normalizeAgentBudgets`). 보호 키라 에이전트는 `config get|set` 으로 읽거나 바꾸지 못한다.
+- 셈: 사용량(R5 `agentUsage.ts`)이 있으면 할당 뒤 요청 수(기준선부터)와 최근 요청의 컨텍스트 크기. 사용량이
+  없는 탭(Claude 가 아닌 CLI, 세션 없음, 원격, 기록을 끝내 못 찾음)만 프롬프트를 넣은 뒤 지난 분으로 센다.
+  "넘었다" 는 한도보다 클 때다.
+- 할당: `agent run` 의 브리프가 들어간 때(새 세션, 기준선 0), 또는 자식의 **부모**가 보낸 `agent send` 가
+  들어간 때(자식이 blocked 가 아닐 때만, 기준선은 그때의 요청 수. 폴러가 쉬고 있었으면 다음 읽기 값). blocked
+  질문에 대한 답, 자식이 위로 보고한 것, 사람이나 다른 탭이 보낸 것은 같은 할당을 잇는다. 예산 상태는 메모리에만
+  있어 앱을 다시 켜면 다음 할당까지 보지 않는다.
+- 판정: 할당마다 한 번. 링크가 있는(부모가 있는) 에이전트 탭이 `working` 일 때만. 셸 탭, 최상위(리드) 탭,
+  blocked·done·idle, `agent stop` 된 자식, 재생(replay) 중 보고는 건너뛴다.
+- 자식에게 한 줄(게이트, `force` 없음):
+
+      <bbarit budget reason="requests" used="41" limit="40">Wrap up now: write what is done, what is left and the check results to your task summary (node "$BBARIT_CTL" agent task submit or done --summary "...", long results in a file named there), then stop. Do not start new work. This is not an error.</bbarit>
+
+  게이트가 거부하면(사람이 치는 중, blocked, 준비 안 됨) 다음 평가 때 다시, 3 번째 거부에서 포기한다.
+- 부모(리드)에게 한 줄, 다른 노트와 같은 대기열·조건(`parentAcceptsNotes`)으로:
+
+      <bbarit from="t3 impl" state="budget" reason="requests" used="41" limit="40">passed its budget and was asked to wrap up. When it stops: read node "$BBARIT_CTL" agent task show, then give the rest to a new child (agent run). Do not agent send it more work.</bbarit>
+
+  포기한 경우 본문은 "passed its budget; the wrap-up request could not be typed (check it: … term read 60 --id <id>)."
+- 감사 로그 `event: "budget"` (reason, used, limit, delivered). 팀 현황의 자식 줄에 "마무리 요청함" 표시.
+- 아무것도 죽이거나 닫거나 끊지 않는다. 폴러는 자식 하나라도 `working` 인 동안만 잡는다(`retain`).
+  평가는 사용량이 바뀔 때, `refreshRelayTeamWorking`(상태 이벤트와 2 초 확인), 30 초 타이머(`createStatusPoller`).
+
 ### 6. 자식의 첫 메시지 (프로토콜을 가르친다)
 
 `agent.run` 이 자식에게 넣는 첫 입력은 사용자의 프롬프트 앞에 다음을 붙인다.

@@ -4,7 +4,7 @@ Status: **proposal, not yet approved**. Written on 2026-12-07 from a usage measu
 the maintainer's own sessions, revised the same day after a review against the code.
 R1 and R2 (skill text) are in the bbarit-agents skill; R4 (`agent run --model/--effort`,
 Claude only, with the skill's default model table) is built; R5 is built (data layer and
-Team status display, sub-agent files not read yet); R3 and R6 are not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
+Team status display, sub-agent files not read yet); R3 is built (soft budget note); R6 is not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
 that exists today). The token fields and budgets of `2026-11-22-agent-mesh-design.md` are
 already built in the separate board-server runner, which starts the CLI headless and reads
 its usage report. A tab cannot use that code: these requirements apply the same rules to
@@ -94,6 +94,25 @@ In the order they should be built. R1 and R2 are skill text only and can ship fi
   see R5 for where they come from. For CLIs without that source the budget falls back to
   wall-clock time since the prompt was typed (default 20 minutes), which the app can
   already measure.
+
+**As built (2026-12-16).** `src/terminal/agentBudget.ts` (pure decision + watcher), wired in
+`src/App.tsx`; details and the exact note texts in `docs/AGENT_RELAY.md` section 5-1.
+
+- Settings → Agent → Agent team: `agents.budget` { `requests` 40, `contextTokens` 200000,
+  `minutes` 20 }, 0 = off, clamped (5..1000, 20000..2000000, 1..600). A protected config path:
+  agents can neither read nor change it.
+- Requests count from a baseline: 0 for the `agent run` brief (new session); for an `agent send`
+  from the child's own parent while it was not blocked, the session's request number at the
+  send (or the next read when the poller was idle). That send is the only re-arm: an answer to
+  a blocked question, a child reporting up, or anyone else's send keeps the assignment.
+  Context is the latest request's size (not baselined). Time is used only when usage is
+  unavailable for the tab.
+- Once per assignment, only while the child is `working`; never for the top tab, shells,
+  stopped children or replayed reports. The child note goes through the gate unforced; after
+  3 refusals the app gives up and only the lead is told. The lead note uses the child-note
+  queue. Audit log event `budget`. Team status marks the child's row.
+- Budget state is in memory: after an app restart a child is not watched until its next
+  assignment. Not verified in the running app (fake gate and timers only).
 
 ### R4. Model and effort per child
 
