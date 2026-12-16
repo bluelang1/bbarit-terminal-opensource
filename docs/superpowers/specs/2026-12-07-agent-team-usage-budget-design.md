@@ -3,7 +3,8 @@
 Status: **proposal, not yet approved**. Written on 2026-12-07 from a usage measurement of
 the maintainer's own sessions, revised the same day after a review against the code.
 R1 and R2 (skill text) are in the bbarit-agents skill; R4 (`agent run --model/--effort`,
-Claude only, with the skill's default model table) is built; R3, R5 and R6 are not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
+Claude only, with the skill's default model table) is built; R5's data layer is built (no UI
+yet); R3, R6 and R5's display are not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
 that exists today). The token fields and budgets of `2026-11-22-agent-mesh-design.md` are
 already built in the separate board-server runner, which starts the CLI headless and reads
 its usage report. A tab cannot use that code: these requirements apply the same rules to
@@ -113,6 +114,50 @@ In the order they should be built. R1 and R2 are skill text only and can ship fi
   each; the status says "not available" rather than 0.
 - The status signal the app listens to (OSC 7501) carries state, not usage, as far as was
   checked; if a CLI version adds usage to it, prefer that over reading files.
+
+**As built (data layer, 2026-12-16; no UI yet).** Record shape checked on local session
+records of Claude Code 2.1.303 to 2.1.335 (field names only):
+
+- A model call is a `"type":"assistant"` line with `message.usage.input_tokens`,
+  `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`. One call is
+  written as several lines (one per content block) with the same `message.id`; `requestId`
+  is missing on some lines. Lines are deduped on `message.id`, then `requestId`, then `uuid`.
+- `message.model == "<synthetic>"` lines (local notices, API errors) carry zero usage and are
+  not counted.
+- Sub-agents are not in the session file: they are written to
+  `<session id>/subagents/agent-*.jsonl` with `isSidechain: true`. Lines marked
+  `isSidechain: true` inside the session file are counted apart; the `subagents` folder is
+  not read yet, so sub-agent usage is not shown.
+- A compaction is a `"type":"system"`, `"subtype":"compact_boundary"` line; it is counted.
+
+Definitions:
+
+- **requests**: distinct model calls of the tab's own (non-sidechain) conversation in that
+  session file;
+- **context size**: input + cache write + cache read tokens of the latest main-chain call
+  (roughly what the next call carries);
+- **tokens used**: running sums of input, cache write, cache read and output, kept apart, plus
+  their total. No price is applied;
+- `subagentRequests` / `subagentTokens`: sidechain calls found in the session file;
+  `compactions`: compaction lines; `lastRequestAt`: time of the latest main-chain call.
+
+Where: `src-tauri/src/claude_usage.rs`, command `claude_session_usage(projectDir, sessionId)`
+(`#[tauri::command(async)]`). The front end passes the folder from `claudeProjectSessionDir`
+(the existing cwd rule and `CLAUDE_CONFIG_DIR` handling), and Rust accepts it only when it is
+a direct child of `<claude config>/projects` after resolving symlinks, the session id is a
+uuid and the record file resolves inside that folder. Each file keeps a cursor (inode, byte
+offset, running counters); a call reads at most 8 MiB of new bytes, leaves a partial last line
+for later, skips invalid lines and lines over 4 MiB, and starts over when the file shrank or
+was replaced. Only numbers and timestamps are returned. Checked against the largest local
+record (82 MB): the same call count, compaction count and last context size as a `jq` count,
+caught up in 10 reads.
+
+`src/terminal/agentUsage.ts`: eligibility (Claude tab, uuid session id, local work dir;
+otherwise `unavailable` with a reason), targets (relay children and the tabs that started
+them), the number formatter, and a poller over `createStatusPoller` (15 s, 1 s while a record
+is still catching up, 3x the last duration, 60 s cap, never overlapping). It is idle unless
+something holds it (`retain()`): Team status while open, the R3 budget later. The result is a
+map terminal id → usage. Not done yet: rendering, the team total, and reading sub-agent files.
 
 ### R6. The lead also starts fresh at each milestone (skill text, then a command)
 
