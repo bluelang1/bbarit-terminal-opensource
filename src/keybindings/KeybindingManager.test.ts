@@ -72,6 +72,71 @@ describe('hints.toggle default', () => {
   });
 });
 
+describe('prompts.open-approvals default', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = '';
+  });
+
+  it.each([
+    ['MacIntel', 'cmd+shift+k'],
+    ['Win32', 'ctrl+shift+k'],
+    ['Linux x86_64', 'ctrl+shift+k'],
+  ])('binds the approval requests shortcut on %s to %s without clashing with another default', (platform, keys) => {
+    setPlatform(platform);
+    const defaults = KeybindingManager.defaultBindings();
+    expect(defaults).toEqual(expect.arrayContaining([{ id: 'prompts.open-approvals', keys }]));
+    const conflicts = detectConflicts(parseKeybindings(defaults));
+    expect(conflicts.filter((c) => JSON.stringify(c).includes('prompts.open-approvals'))).toEqual([]);
+  });
+
+  it('works from a text field and does not hand focus back to the terminal', () => {
+    setPlatform('MacIntel');
+    const km = new KeybindingManager();
+    km.init();
+    const handler = vi.fn();
+    km.register('prompts.open-approvals', handler);
+    km.attach();
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    try {
+      const ev = new KeyboardEvent('keydown', { key: 'K', code: 'KeyK', metaKey: true, shiftKey: true, bubbles: true, cancelable: true });
+      input.dispatchEvent(ev);
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(ev.defaultPrevented).toBe(true);
+      // Plain Cmd+K (no Shift) is not taken.
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, bubbles: true }));
+      expect(handler).toHaveBeenCalledTimes(1);
+    } finally {
+      km.destroy();
+    }
+  });
+
+  it('leaves Mod+Shift+K (Delete Line) to Monaco and CodeMirror', () => {
+    setPlatform('MacIntel');
+    const km = new KeybindingManager();
+    km.init();
+    const handler = vi.fn();
+    km.register('prompts.open-approvals', handler);
+    km.attach();
+    try {
+      for (const cls of ['cm-editor', 'monaco-editor']) {
+        const editor = document.createElement('div');
+        editor.className = cls;
+        const field = document.createElement('textarea');
+        editor.appendChild(field);
+        document.body.appendChild(editor);
+        const ev = new KeyboardEvent('keydown', { key: 'K', code: 'KeyK', metaKey: true, shiftKey: true, bubbles: true, cancelable: true });
+        field.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(false);
+      }
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      km.destroy();
+    }
+  });
+});
+
 describe('focus.nextRegion / focus.prevRegion', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

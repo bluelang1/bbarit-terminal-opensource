@@ -1,7 +1,26 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Trash2, Star } from 'lucide-react';
 import { kvGet, kvSet } from '../hooks/useKV';
 import { useTranslation } from '../i18n';
+import {
+  KV_KEY_PROMPT_PANEL_WIDTH,
+  PROMPT_PANEL_DEFAULT_WIDTH,
+  PROMPT_PANEL_MIN_WIDTH,
+  parsePromptPanelWidth,
+  promptPanelDragWidth,
+} from '../promptPanelWidth';
+import {
+  KV_KEY_PROMPT_PANEL_TAB,
+  PROMPT_PANEL_DEFAULT_TAB,
+  parsePromptPanelTab,
+  visiblePromptPanelTab,
+  sessionPromptPanelTab,
+  setSessionPromptPanelTab,
+  type PromptPanelTab,
+} from '../promptPanelTab';
+import type { ApprovalRequest } from '../terminal/approvalRequests';
+import { ApprovalRequestList } from './ApprovalRequestList';
 
 export interface PromptEntry {
   id: string;
@@ -18,7 +37,25 @@ interface PromptLibraryPanelProps {
   onClose: () => void;
   onSend: (text: string) => void;
   projectPath?: string;
+  /** Tabs waiting for the user across all projects, oldest first (App.tsx approvalRequests). */
+  approvalRequests?: ApprovalRequest[];
+  /** Switch the main view to that tab; focus=true also moves keyboard focus into it. */
+  onOpenApprovalRequest?: (item: ApprovalRequest, opts: { focus: boolean; commit: boolean }) => void;
+  /**
+   * Non-zero: the approval-requests shortcut was pressed (App.tsx prompts.open-approvals).
+   * The panel shows that tab, moves focus into its list (the tab button when it is empty)
+   * and calls onApprovalsFocusHandled so a later reopen does not repeat it. Never switches
+   * the main view.
+   */
+  approvalsFocusRequest?: number;
+  onApprovalsFocusHandled?: () => void;
+  /** Shortcut label shown in the approvals tab's tooltip, e.g. "⌘+Shift+K". */
+  approvalsShortcut?: string;
+  /** The tab on screen, whenever it changes (the getting-started guide ticks on approvals). */
+  onShownTabChange?: (tab: PromptPanelTab) => void;
 }
+
+const EMPTY_APPROVALS: ApprovalRequest[] = [];
 
 const KV_KEY = 'octo-prompt-library';
 function generateId(): string {
@@ -60,13 +97,144 @@ function getPathLabel(path?: string): string {
   return parts[parts.length - 1] || normalized || path;
 }
 
-export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath }: PromptLibraryPanelProps) {
-  const { t } = useTranslation();
+export function PromptLibraryPanel({
+  isOpen, onClose, onSend, projectPath, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest,
+  approvalsFocusRequest = 0, onApprovalsFocusHandled, approvalsShortcut, onShownTabChange,
+}: PromptLibraryPanelProps) {
+  const { t, locale } = useTranslation();
   const [entries, setEntries] = useState<PromptEntry[]>([]);
   const [filterFav, setFilterFav] = useState(false);
-  const [filterScope, setFilterScope] = useState<'project' | 'all'>('project');
+  // The user's last tab (promptPanelTab.ts), restored from KV when the panel mounts.
+  // Requests arriving never switch the tab; only the user (click or shortcut) does.
+  const [savedScope, setSavedScope] = useState<PromptPanelTab>(() => sessionPromptPanelTab() ?? PROMPT_PANEL_DEFAULT_TAB);
+  const filterScope = visiblePromptPanelTab(savedScope, !!onOpenApprovalRequest);
+  // Set once the user picks a tab, so a slow KV read cannot undo their choice.
+  const tabTouchedRef = useRef(false);
+  // The shortcut asked for focus in the approvals list: done after the list renders.
+  const focusApprovalsPendingRef = useRef(false);
+  const approvalsTabRef = useRef<HTMLButtonElement>(null);
+  const showApprovals = filterScope === 'approvals';
+  const [width, setWidth] = useState(PROMPT_PANEL_DEFAULT_WIDTH);
+  const [isResizing, setIsResizing] = useState(false);
+  const [handleHover, setHandleHover] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // Set once the user resizes, so a slow KV read cannot undo their drag.
+  const widthTouchedRef = useRef(false);
+  const stopDragRef = useRef<(() => void) | null>(null);
 
   const border = 'rgba(255,255,255,0.12)';
+
+  useEffect(() => {
+    let cancelled = false;
+    kvGet(KV_KEY_PROMPT_PANEL_WIDTH)
+      .then(raw => { if (!cancelled && !widthTouchedRef.current) setWidth(parsePromptPanelWidth(raw)); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    kvGet(KV_KEY_PROMPT_PANEL_TAB)
+      .then(raw => {
+        if (cancelled || tabTouchedRef.current) return;
+        const tab = parsePromptPanelTab(raw);
+        setSessionPromptPanelTab(tab);
+        setSavedScope(tab);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const selectTab = useCallback((tab: PromptPanelTab) => {
+    tabTouchedRef.current = true;
+    setSessionPromptPanelTab(tab);
+    setSavedScope(tab);
+    kvSet(KV_KEY_PROMPT_PANEL_TAB, tab).catch(e => {
+      console.error('[PromptLibrary] tab save failed:', e);
+    });
+  }, []);
+
+  // Approval-requests shortcut: show that tab (it counts as the user's pick) and ask for focus.
+  useEffect(() => {
+    if (!approvalsFocusRequest || !onOpenApprovalRequest) return;
+    selectTab('approvals');
+    focusApprovalsPendingRef.current = true;
+    onApprovalsFocusHandled?.();
+  }, [approvalsFocusRequest, onOpenApprovalRequest, onApprovalsFocusHandled, selectTab]);
+
+  // Runs after every render, after the effect above: once the list is on screen, focus its
+  // selected option (the roving Tab stop) or, with nothing waiting, the tab button. Focusing
+  // an option does not open it, so the main view stays where it is.
+  useEffect(() => {
+    if (!focusApprovalsPendingRef.current || !showApprovals) return;
+    focusApprovalsPendingRef.current = false;
+    const option = panelRef.current?.querySelector<HTMLElement>('[role="option"][tabindex="0"]');
+    (option ?? approvalsTabRef.current)?.focus({ preventScroll: true });
+  });
+
+  useEffect(() => { onShownTabChange?.(filterScope); }, [filterScope, onShownTabChange]);
+
+  // Closing the panel mid-drag must not leave listeners or the body styles behind.
+  useEffect(() => () => stopDragRef.current?.(), []);
+
+  const saveWidth = useCallback((next: number) => {
+    kvSet(KV_KEY_PROMPT_PANEL_WIDTH, String(next)).catch(e => {
+      console.error('[PromptLibrary] width save failed:', e);
+    });
+  }, []);
+
+  // Same scheme as the project panel's handle (App.tsx handleProjectPanelResizeStart):
+  // a full-window overlay takes the mouse while dragging so terminals/iframes
+  // underneath never see it, and terminals re-fit through XTerminal's own
+  // ResizeObserver. A double-click arrives as the second mousedown (e.detail >= 2)
+  // because the overlay swallows the mouseup that dblclick would need.
+  const handleResizeStart = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    widthTouchedRef.current = true;
+    if (e.detail >= 2) {
+      setWidth(PROMPT_PANEL_DEFAULT_WIDTH);
+      saveWidth(PROMPT_PANEL_DEFAULT_WIDTH);
+      return;
+    }
+    const startX = e.clientX;
+    // When CSS (max-width: 60vw) draws the panel narrower than the stored width,
+    // start from the drawn width so the edge follows the pointer at once.
+    const measured = panelRef.current?.getBoundingClientRect().width;
+    const startWidth = measured && measured > 0 ? measured : width;
+    let moved = false;
+    let last = width;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      if (!moved) {
+        moved = true;
+        setIsResizing(true);
+      }
+      last = promptPanelDragWidth(startWidth, startX, moveEvent.clientX, window.innerWidth);
+      setWidth(last);
+    };
+
+    const stop = () => {
+      stopDragRef.current = null;
+      setIsResizing(false);
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+
+    function handleMouseUp() {
+      stop();
+      if (moved) saveWidth(last);
+    }
+
+    stopDragRef.current = stop;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+  }, [width, saveWidth]);
 
   const loadEntries = useCallback(async () => {
     try {
@@ -121,12 +289,37 @@ export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath }: Pro
   if (!isOpen) return null;
 
   return (
-    <div data-kbd-region="prompts" style={{
-      width: 300, minWidth: 300, height: '100%',
+    <div ref={panelRef} data-kbd-region="prompts" style={{
+      position: 'relative',
+      width, minWidth: PROMPT_PANEL_MIN_WIDTH, maxWidth: '60vw', height: '100%',
       background: '#000', color: '#fff',
       borderLeft: `1px solid ${border}`,
       display: 'flex', flexDirection: 'column', flexShrink: 0,
     }}>
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={locale === 'ko' ? '프롬프트 패널 너비 조절 (더블클릭: 기본값)' : 'Resize prompt panel (double-click: reset)'}
+        title={locale === 'ko' ? '드래그해서 너비 조절, 더블클릭하면 기본값' : 'Drag to resize, double-click to reset'}
+        onMouseDown={handleResizeStart}
+        onMouseEnter={() => setHandleHover(true)}
+        onMouseLeave={() => setHandleHover(false)}
+        style={{
+          // Inline position wins over App.css's global [title] { position: relative }.
+          position: 'absolute', top: 0, bottom: 0, left: -3, width: 6, zIndex: 20,
+          cursor: 'col-resize',
+          background: handleHover || isResizing ? 'color-mix(in srgb, var(--accent-color) 70%, transparent)' : 'transparent',
+          transition: 'background 0.05s',
+        }}
+      />
+      {isResizing && createPortal(
+        <div
+          className="prompt-panel-resize-overlay"
+          aria-hidden="true"
+          style={{ position: 'fixed', inset: 0, zIndex: 9998, cursor: 'col-resize', background: 'transparent' }}
+        />,
+        document.body,
+      )}
       <div style={{ padding: '6px 8px', display: 'flex', alignItems: 'center', gap: 4, borderBottom: `1px solid ${border}`, flexShrink: 0 }}>
         <button
           data-hint="nav"
@@ -136,39 +329,59 @@ export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath }: Pro
         >
           ›
         </button>
-        {projectPath && (
-          <div style={{ display: 'flex', gap: 2, marginLeft: 4 }}>
-            {(['project', 'all'] as const).map(scope => {
+        {(projectPath || onOpenApprovalRequest) && (
+          <div style={{ display: 'flex', gap: 2, marginLeft: 4, minWidth: 0 }}>
+            {([...(projectPath ? ['project', 'all'] as const : []), ...(onOpenApprovalRequest ? ['approvals'] as const : [])]).map(scope => {
               const active = filterScope === scope;
+              const count = scope === 'approvals' ? approvalRequests.length : 0;
               return (
                 <button
                   key={scope}
-                  onClick={() => setFilterScope(scope)}
+                  data-prompt-tab={scope}
+                  ref={scope === 'approvals' ? approvalsTabRef : undefined}
+                  aria-pressed={active}
+                  title={scope === 'approvals' && approvalsShortcut ? `${t('promptLib.approvals.tab')} (${approvalsShortcut})` : undefined}
+                  onClick={() => selectTab(scope)}
                   style={{
                     background: active ? 'rgba(255,255,255,0.15)' : 'none',
                     border: 'none', cursor: 'pointer', padding: '2px 6px', borderRadius: 'var(--brutal-radius)',
                     color: active ? '#fff' : 'rgba(255,255,255,0.4)',
-                    fontSize: 10, fontWeight: active ? 600 : 400,
+                    fontSize: 10, fontWeight: active ? 600 : 400, whiteSpace: 'nowrap',
                   }}
                 >
-                  {scope === 'project' ? getPathLabel(projectPath) : t('settings.common.all')}
+                  {scope === 'project' ? getPathLabel(projectPath) : scope === 'all' ? t('settings.common.all') : t('promptLib.approvals.tab')}
+                  {count > 0 && (
+                    <span style={{ marginLeft: 4, padding: '0 4px', borderRadius: 6, background: '#f59e0b', color: '#000', fontWeight: 700 }}>{count}</span>
+                  )}
                 </button>
               );
             })}
           </div>
         )}
         <span style={{ flex: 1 }} />
-        <button
-          onClick={() => setFilterFav(v => !v)}
-          style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2, color: filterFav ? '#eab308' : '#fff', opacity: filterFav ? 1 : 0.35, display: 'flex', flexShrink: 0 }}
-          title={t('promptLib.favoritesOnly')}
-        >
-          <Star size={12} fill={filterFav ? '#eab308' : 'none'} />
-        </button>
+        {!showApprovals && (
+          <button
+            onClick={() => setFilterFav(v => !v)}
+            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2, color: filterFav ? '#eab308' : '#fff', opacity: filterFav ? 1 : 0.35, display: 'flex', flexShrink: 0 }}
+            title={t('promptLib.favoritesOnly')}
+          >
+            <Star size={12} fill={filterFav ? '#eab308' : 'none'} />
+          </button>
+        )}
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', padding: '3px 5px' }}>
-        {filtered.map(entry => (
+        {showApprovals && onOpenApprovalRequest && (
+          <ApprovalRequestList
+            items={approvalRequests}
+            onOpen={onOpenApprovalRequest}
+            onEmptiedWithFocus={() => approvalsTabRef.current?.focus({ preventScroll: true })}
+            label={t('promptLib.approvals.tab')}
+            emptyText={t('promptLib.approvals.empty')}
+            kindLabel={kind => t(`promptLib.approvals.kind.${kind}` as const)}
+          />
+        )}
+        {!showApprovals && filtered.map(entry => (
           <div
             key={entry.id}
             style={{

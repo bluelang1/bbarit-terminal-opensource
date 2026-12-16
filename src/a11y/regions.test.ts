@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   availableRegions,
   cycleKeyboardRegion,
+  focusActiveTerminalSoon,
   installKbdRegions,
+  noteKeyboardStaysInChrome,
   isKeyboardInChrome,
   KBD_ITEM_ATTR,
   noteTerminalNavigation,
@@ -367,6 +369,29 @@ describe('keyboard-in-chrome guard for terminal auto-focus', () => {
       // Focus entering the terminal (click, F6, hint pick) clears it.
       focus();
       expect(isKeyboardInChrome()).toBe(false);
+    } finally {
+      off();
+    }
+  });
+
+  it('a switch that keeps focus in a chrome list holds the terminal back; Enter-style pick focuses it', () => {
+    vi.useFakeTimers();
+    mount(LAYOUT + '<div data-kbd-region="prompts"><div id="req" tabindex="0">req</div></div>');
+    const { focus } = withTerminal();
+    const off = installKbdRegions(window);
+    try {
+      byId('req').focus();
+      // A mouse click on the item first clears the flag (pointerdown), then the item keeps focus.
+      window.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      expect(shouldTerminalTakeFocus()).toBe(true);
+      noteKeyboardStaysInChrome();
+      expect(shouldTerminalTakeFocus()).toBe(false);
+      expect(activeId()).toBe('req');
+
+      noteTerminalNavigation();
+      focusActiveTerminalSoon();
+      vi.advanceTimersByTime(PICK_FOCUS_FALLBACK_MS);
+      expect(focus).toHaveBeenCalledTimes(1);
     } finally {
       off();
     }
