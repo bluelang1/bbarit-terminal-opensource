@@ -1,0 +1,158 @@
+# Agent team: keep agents short (usage budget requirements)
+
+Status: **proposal, not yet approved**. Written on 2026-12-07 from a usage measurement of
+the maintainer's own sessions, revised the same day after a review against the code.
+R1 and R2 (skill text) are in the bbarit-agents skill; R3 to R6 are not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
+that exists today). The token fields and budgets of `2026-11-22-agent-mesh-design.md` are
+already built in the separate board-server runner, which starts the CLI headless and reads
+its usage report. A tab cannot use that code: these requirements apply the same rules to
+local tabs with their own, simpler mechanism.
+
+## Words used here
+
+- **Request**: one call to the model. An agent makes one request per tool use, so a single
+  prompt usually costs many requests. This is the unit that was measured.
+- **Turn**: one prompt handed to an agent until it stops (the `turn="2"` of a `<bbarit …>`
+  note). A child normally runs 1 to 3 turns. Budgets below are in requests, never in turns.
+
+## Why
+
+The maintainer's weekly usage limit fills by Thursday. Three weeks of session records
+(2026-11-16 to 2026-12-07) were measured. Tokens are weighted roughly by price (input 1,
+cache read 0.1, output 5), so the shares are estimates. The measurement script is not in
+this repository, so the numbers below have not been reproduced by a second person.
+
+- One long session that built this app used 51% of everything.
+- Inside that session, implementation agents used 68%, the lead 20%, review agents 9%.
+- 54 agents that ran 80 requests or more used 76% of all agent usage. The median agent ran
+  36 requests; the longest ran 219.
+- Long agents ended with 360k to 620k tokens of context. Every request reads the whole
+  context again, so an agent that runs twice as long costs far more than twice as much.
+- The lead reached 630k tokens of context and was compacted 17 times. 71% of its usage was
+  reading its own context again.
+- Review agents were cheap because they were short (27 requests on average).
+
+So the cost is driven by **how long one agent lives**, not by how many agents there are.
+A team feature saves usage only if it keeps every agent, the lead included, short.
+
+One more observation from the same sessions: a written rule alone did not keep agents
+short. Briefs that said "sized for about 40 requests, stop coding at 55" were still followed
+by agents that ran into the 80-request cut-off again and again. That is why the budget
+note (R3) comes before the other features.
+
+## What the team feature does today
+
+Checked in this worktree (`feat/board-runner-ui`, 797c296).
+
+| Topic | Today |
+|---|---|
+| Child tab lifetime | Stays open after its task. `agent send` gives it more work. Closing is manual (`agent stop --close`), named only at the lead's wrap-up (`bbarit-agents/SKILL.md`). |
+| Task size | No rule. The only limits are counts: 6 children, depth 2, 12 in total (`src/terminal/agentLimits.ts`). |
+| Handoff | A child already ends with `agent task done --summary …` or `agent task submit --summary …`, and the board keeps it. The lead also gets a one-line `<bbarit …>` note with the last 3 screen lines (300 characters at most) and is pointed at `term read` for the rest. Nothing tells the lead to prefer the summary over the screen. |
+| Lead lifetime | One lead session runs the whole team to the end. No step for moving to a new lead session. |
+| Model per child | `agent run` takes a CLI type, `--worktree`, `--bg`, `--workdir`, `--name`, `--timeout`. No model or effort option. The launch adds `--model` only when the usage-limit fallback is active (`src/terminal/modelLimitFallback.ts`), so a child otherwise runs on whatever the CLI is configured to use, normally the same model as the lead. |
+| Usage shown | Team status shows state, tasks and child counts. No requests, context size or tokens. The app only sees the tab's screen and its status signal; it has no usage numbers today. |
+
+## Requirements
+
+In the order they should be built. R1 and R2 are skill text only and can ship first.
+
+### R1. One task per child, then close it (skill text)
+
+- A child gets one task sized to finish in about 40 requests: one feature, or about 15
+  files to read.
+- When the task is done **and its summary and check result are on the board**, the lead
+  closes the tab (`agent stop --close`). The next task goes to a new child.
+- If the summary is empty or says nothing about checks, the lead asks once with
+  `agent send` before closing: closing a tab throws its screen away, and after R2 the
+  summary is all that is left.
+- A child started with `--worktree` is closed only after its work is committed in that
+  worktree. The worktree itself stays.
+- `agent send` to a finished child is for a small fix to the work it just did, not for the
+  next task.
+- A task that will not fit is split before it is given out, not after the child runs long.
+
+### R2. Hand off through the board, not through the screen (skill text)
+
+- The child's summary is the handoff. When the result is long it goes to a file whose path
+  is in the summary.
+- The lead reads the task summary (`agent task show`). It does not `term read` a child's
+  whole screen to learn the result; `term read` is for a child that is stuck.
+- A new child that continues earlier work starts from the board entry and the files it
+  names. It is not given the earlier conversation.
+
+### R3. A soft budget that asks the agent to wrap up
+
+- Each task has a request budget (default 40) and a context budget (default 200k tokens).
+- When an agent passes either, the relay types one note into its tab through the input
+  gate: write your progress to the task summary and stop. The lead gets a note that the
+  task needs a new child.
+- The budget does not kill the agent. It is a prompt, so half-written work is not lost.
+- Counting needs a source of requests and context size, which the app does not have today:
+  see R5 for where they come from. For CLIs without that source the budget falls back to
+  wall-clock time since the prompt was typed (default 20 minutes), which the app can
+  already measure.
+
+### R4. Model and effort per child
+
+- `agent run` takes `--model` and `--effort` and passes them to the CLI it starts. The
+  Claude CLI has both options (`claude --help`, checked 2026-12-07); for other CLIs the
+  options are refused with a plain message until their own flags are mapped.
+- The skill gives a default table: lookups on the smallest model, implementation and
+  review on the middle one, the lead's own model only for the lead.
+
+### R5. Show how long each agent has run
+
+- Team status shows, per agent: requests so far, context size, and tokens used. A team
+  total sits above the list.
+- Source, Claude tabs only: the session record the CLI writes
+  (`~/.claude/projects/<cwd>/<session id>.jsonl`; the app already knows the session id of
+  tabs it started). Reading it is new work: a bounded tail read on a slow poll, never on
+  the UI thread. Codex, Gemini and other CLIs show no numbers until a source is found for
+  each; the status says "not available" rather than 0.
+- The status signal the app listens to (OSC 7501) carries state, not usage, as far as was
+  checked; if a CLI version adds usage to it, prefer that over reading files.
+
+### R6. The lead also starts fresh at each milestone (skill text, then a command)
+
+Last, because it is the one that can lose something that cannot be recovered: what a lead
+hands over is decisions and their reasons, and whatever the checkpoint leaves out is gone.
+
+- At the end of a milestone the lead posts a checkpoint to the board: what is done, what
+  was decided and why, what is next, and open questions.
+- **Decisions the person made are quoted in their own words**, with the date, not
+  paraphrased. Standing rules the person gave (what must be asked first, what must never
+  be done) are copied in full.
+- The maintainer (or the lead) then starts a new lead tab that reads only that checkpoint.
+  The old lead tab is closed only after the new lead has repeated the open decisions back
+  and the person has not corrected them.
+- First version: a written procedure in the skill. Later: one command, for example
+  `agent handoff`, that posts the checkpoint, opens the new lead with it and closes the
+  old tab.
+
+## Not in scope
+
+- Hard token limits or billing.
+- Changing how many children may run at once. The counts in `agentLimits.ts` stay.
+- Automatic takeover by another worker when a lease runs out. That belongs to the
+  board-server runner.
+- Sharing code with the board-server runner. Only names and rules are kept the same (a
+  budget that asks for a wrap-up, results handed over as a summary plus files).
+
+## How to tell it worked
+
+Measure the same three weeks again after R1 to R3 are in use, with the same script (add it
+to the repository first so the numbers can be reproduced):
+
+- The median agent stays near 36 requests and the share used by agents over 80 requests
+  falls well below 76%.
+- No lead session passes 200k tokens of context (after R6).
+- Weekly usage for the same amount of shipped work goes down. If it does not, the task
+  size in R1 is still too large.
+
+## Not verified
+
+- The usage shares in "Why" (one measurement, script not in the repository).
+- Whether Codex, Gemini or other CLIs expose request counts or context size anywhere.
+- Whether a Claude tab started without `--model` always uses the same model as the lead
+  (it uses the CLI's configured default; a per-project setting could differ).

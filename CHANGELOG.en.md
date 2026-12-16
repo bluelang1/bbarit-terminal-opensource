@@ -32,6 +32,7 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 ### Changed
 
 - The right-side prompt panel can be resized by dragging its left edge (drag left to widen, right to narrow; 240 to 720 px and never more than 60% of the window). The width is kept across app restarts, and double-clicking the edge resets it to the default 300 px.
+- Agent team skill (bbarit-agents): a child agent does one task and stops. The lead sizes tasks to finish in about 40 requests, reads a finished child's result from the task summary (`agent task show`) instead of its screen (`term read`), and once the summary and check result are on the board closes that tab and gives the next task to a new child. An empty summary is asked about once before closing, and a worktree child is closed only after its work is committed. This is a wording change to stop long-lived agents from using most of the usage; the app itself behaves as before.
 
 ### Fixed
 
