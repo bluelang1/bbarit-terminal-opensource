@@ -160,9 +160,14 @@ export function ApprovalRequestList({ items, onOpen, kindLabel, emptyText, label
               aria-hidden="true"
               className="approval-request-number"
               style={{
-                flexShrink: 0, width: numberWidth, textAlign: 'right',
-                fontSize: 10, lineHeight: '15px', fontVariantNumeric: 'tabular-nums',
-                color: 'rgba(255,255,255,0.35)',
+                // A column of its own: full row height, filled, bold.
+                flexShrink: 0, alignSelf: 'stretch', boxSizing: 'content-box',
+                width: numberWidth, padding: '0 6px',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: 12, fontWeight: 700, fontVariantNumeric: 'tabular-nums',
+                color: selected ? '#000' : 'rgba(255,255,255,0.92)',
+                background: selected ? KIND_COLOR[item.kind] : 'rgba(255,255,255,0.12)',
+                borderRadius: 'var(--brutal-radius)',
               }}
             >
               {index + 1}

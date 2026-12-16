@@ -216,7 +216,7 @@ import { fetchStatusesByRepo, shareInFlight } from './git/terminalGitStatus';
 import { useDialogFocus } from './a11y/dialogFocus';
 import { focusActiveTerminalSoon, noteKeyboardStaysInChrome, noteTerminalNavigation } from './a11y/regions';
 import { buildApprovalRequests, carriedEntry, nextBlockedSince, sinceCarriedOverDrop, type ApprovalRequest } from './terminal/approvalRequests';
-import { approvalsShortcutLabel } from './promptPanelTab';
+import { approvalsShortcutLabel, sessionPromptPanelTab } from './promptPanelTab';
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -13400,6 +13400,15 @@ Office project scaffold created by BBARIT Terminal.
         // not switch; the terminal must not take the focus back (src/a11y/regions.ts).
         // A confirm dialog keeps the keyboard, as with hints.toggle below.
         if (confirmModalOpenRef.current) return;
+        // Pressed again while the panel already shows that tab: close it and give the
+        // keyboard back to the terminal. (The panel is only in the DOM while open.)
+        if (document.querySelector('[data-kbd-region="prompts"]') && sessionPromptPanelTab() === 'approvals') {
+          setShowPromptLibrary(false);
+          setApprovalsFocusRequest(0);
+          noteTerminalNavigation();
+          focusActiveTerminalSoon();
+          return;
+        }
         noteKeyboardStaysInChrome();
         setShowPromptLibrary(true);
         setApprovalsFocusRequest((n) => n + 1);
