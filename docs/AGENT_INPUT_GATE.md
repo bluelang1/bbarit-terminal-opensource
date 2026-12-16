@@ -184,6 +184,22 @@ Rust 쪽 게이트가 필요해지면 `write_to_pty` 에 `origin` 을 추가하�
 - bracketed 모드에서는 본문 줄바꿈을 사람 붙여넣기와 같이 `\r` 로 바꾼다.
 - blocked 는 대기 전과 조용해진 뒤 두 번 검사한다. 쓰기 직전과 Enter 직전에 writer 를 다시
   찾고, 없으면 `disposed`.
+- **Enter 누르기 직전마다 blocked 를 다시 본다(2026-12-16, 에이전트 예산 리뷰).** 붙여넣기와 Enter
+  사이는 1.2 초 이상(`terminalSubmitDelayMs`)이라 그 사이 열린 권한 창이 Enter 를 답으로 받을 수
+  있었다. `force` 가 아니면(한도 창 Esc 예외 포함, `mayWriteWhileBlocked`) 누를 때마다(두 번 누르는
+  경우 둘 다) 검사하고, blocked 면 누르지 않고 `{ ok: false, reason: 'blocked', unsent: true }` 를
+  돌려준다(본문이 비었으면 `unsent` 없이). 붙여넣은 글은 입력창에 보내지 않은 채 남는다. 지우는 키를
+  치지 않는다: 창이 열린 동안 어떤 키든 창으로 간다. 사람의 "치는 중" 은 다시 보지 않는다: 본문~Enter
+  사이 사람 키는 보류됐다가 끝난 뒤 나가므로 Enter 를 가로채지 않는다. `force`(사용자가 누른 버튼)는
+  예전 그대로 누른다.
+  - `unsent` 를 받은 쪽은 같은 글을 다시 보내지 않는다(두 번 붙는다). 릴레이 노트(`flushNotes`):
+    그 노트는 대기열에서 빼고 나머지만 blocked 해제 뒤 보낸다. devreview 릴레이: 재시도하지 않고
+    `onGiveUp(…, 'blocked-unsent')` 로 사람에게 넘긴다. 에이전트 예산: 다시 치지 않고 리드에게만 알린다.
+    ctl `terminal.write` / `agent.send`: 오류 문구에 "Enter 를 누르지 않았고 입력창에 남았다, 다시 보내지
+    말 것" 을 더한다. 나머지 호출부(스케줄러, Telegram/Discord/Slack, 브리프, 모델 한도 전환 등)는
+    `blocked` 를 원래대로 "보내지 못함" 으로 다룬다(재시도하지 않으므로 두 번 붙지 않는다).
+- `stillWanted?: () => boolean`: 조용해진 뒤 본문을 쓰기 직전에 한 번 묻는다. false 면 쓰지 않고
+  `cancelled`. 에이전트 예산이 새 할당이 온 뒤 대기열에 남은 옛 노트를 버리는 데 쓴다.
 - `AutoInputOptions.submitDelayMs` 추가. 기본은 설계대로 `max(200, terminalSubmitDelayMs(text))`
   (에이전트 TUI). ctl `terminal.write`, 스케줄러, Telegram/Discord/Slack 은 대상이 일반 셸
   (`!isInteractiveAgentTerminal(cliType)`)이면 200 ms 를 넘긴다.

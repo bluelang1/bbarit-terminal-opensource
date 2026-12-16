@@ -103,23 +103,36 @@ herdr-core 의 모델을 따른다.
   (`normalizeAgentBudgets`). 보호 키라 에이전트는 `config get|set` 으로 읽거나 바꾸지 못한다.
 - 셈: 사용량(R5 `agentUsage.ts`)이 있으면 할당 뒤 요청 수(기준선부터)와 최근 요청의 컨텍스트 크기. 사용량이
   없는 탭(Claude 가 아닌 CLI, 세션 없음, 원격, 기록을 끝내 못 찾음)만 프롬프트를 넣은 뒤 지난 분으로 센다.
-  "넘었다" 는 한도보다 클 때다.
+  "넘었다" 는 한도보다 클 때다. 기록을 아직 따라 읽는 중(`caughtUp: false`, 앱을 다시 켠 뒤 처음부터 다시 읽는
+  경우 등)인 사용량은 "숫자 없음" 으로 본다: 기준선도 잡지 않고 판정도 하지 않는다(시간으로도 세지 않는다).
 - 할당: `agent run` 의 브리프가 들어간 때(새 세션, 기준선 0), 또는 자식의 **부모**가 보낸 `agent send` 가
-  들어간 때(자식이 blocked 가 아닐 때만, 기준선은 그때의 요청 수. 폴러가 쉬고 있었으면 다음 읽기 값). blocked
+  들어간 때(자식이 blocked 가 아닐 때만). 다시 쓰는 자식의 기준선은 할당 **뒤에** 발행된 첫 사용량(다 따라 읽은
+  것)에서 잡는다. 그때 들고 있던 지도는 쉬던 폴러의 옛 값일 수 있어 쓰지 않는다. 그 사이 몇 요청은 덜 센다. blocked
   질문에 대한 답, 자식이 위로 보고한 것, 사람이나 다른 탭이 보낸 것은 같은 할당을 잇는다. 예산 상태는 메모리에만
-  있어 앱을 다시 켜면 다음 할당까지 보지 않는다.
+  있어 앱을 다시 켜면 다음 할당까지 보지 않는다. 할당마다 번호를 붙여, 앞 할당의 노트가 게이트 대기열에 있는 동안
+  새 할당이 오면 그 노트는 쓰지 않고 버리고(`stillWanted`) 결과도 버린다.
 - 판정: 할당마다 한 번. 링크가 있는(부모가 있는) 에이전트 탭이 `working` 일 때만. 셸 탭, 최상위(리드) 탭,
   blocked·done·idle, `agent stop` 된 자식, 재생(replay) 중 보고는 건너뛴다.
+- 자식에게 쓰는 경우는 OSC 7501 을 보고한 탭뿐이다. 보고하지 않는 CLI(codex 등)는 "working" 이 최근 출력일 뿐이고
+  게이트가 질문 창을 볼 수 없으며 CLI 가 셸로 빠져도 모른다: 자식에게는 아무것도 치지 않고 리드에게만 알린다.
+  보고하는 탭도 화면 끝이 맨 셸 프롬프트처럼 보이면(`looksLikePlainShellPrompt`) 치지 않고 리드에게만 알린다.
 - 자식에게 한 줄(게이트, `force` 없음):
 
-      <bbarit budget reason="requests" used="41" limit="40">Wrap up now: write what is done, what is left and the check results to your task summary (node "$BBARIT_CTL" agent task submit or done --summary "...", long results in a file named there), then stop. Do not start new work. This is not an error.</bbarit>
+      <bbarit budget reason="requests" used="41" limit="40">Wrap up now: write what is done, what is left and the check results to your task summary (node "$BBARIT_CTL" agent task submit <#> --summary "..." or agent task done <#> --summary "..."; with no task number post the same summary with agent board post --kind done -- "..."; long results in a file named there), then stop. Do not start new work. This is not an error.</bbarit>
 
-  게이트가 거부하면(사람이 치는 중, blocked, 준비 안 됨) 다음 평가 때 다시, 3 번째 거부에서 포기한다.
+  셸이 잘못 받아도 아무것도 실행되지 않는다(`bash -n`·`zsh -n` 이 구문 오류로 거부, 테스트가 확인).
+  게이트가 거부하면(사람이 치는 중, blocked, 준비 안 됨) 다음 평가 때 다시, 3 번째 거부에서 포기한다. 붙여넣은
+  뒤 Enter 전에 질문 창이 열려 게이트가 Enter 를 누르지 않은 경우(`blocked` + `unsent`)는 글이 입력창에 보내지
+  않은 채 남아 있을 수 있어 다시 치지 않고 바로 리드에게만 알린다.
 - 부모(리드)에게 한 줄, 다른 노트와 같은 대기열·조건(`parentAcceptsNotes`)으로:
 
-      <bbarit from="t3 impl" state="budget" reason="requests" used="41" limit="40">passed its budget and was asked to wrap up. When it stops: read node "$BBARIT_CTL" agent task show, then give the rest to a new child (agent run). Do not agent send it more work.</bbarit>
+      <bbarit from="t3 impl" state="budget" reason="requests" used="41" limit="40">passed its budget and was asked to wrap up. When it stops: read node "$BBARIT_CTL" agent task show <#> (or agent board read), then give the rest to a new child (agent run). Do not agent send it more work.</bbarit>
 
-  포기한 경우 본문은 "passed its budget; the wrap-up request could not be typed (check it: … term read 60 --id <id>)."
+  자식에게 알리지 못한 경우(`delivered: false`, `why`) 앞 문장이 바뀐다(check = `… term read 60 --id <id>`):
+  - `refused`(3 번 거부): "passed its budget; the wrap-up request could not be typed (check it: <check>)."
+  - `no-status`: "passed its budget. It was not told: it does not report its status, so the app does not type into it. Check it (<check>) and decide."
+  - `shell`: "passed its budget. It was not told: its tab looks like a shell prompt (the CLI may have exited). Check it (<check>) and decide."
+  - `unsent`: "passed its budget. A prompt opened while the wrap-up request was typed, so Enter was not pressed; the text may be sitting unsent in its input box. Check it (<check>) and decide."
 - 감사 로그 `event: "budget"` (reason, used, limit, delivered). 팀 현황의 자식 줄에 "마무리 요청함" 표시.
 - 아무것도 죽이거나 닫거나 끊지 않는다. 폴러는 자식 하나라도 `working` 인 동안만 잡는다(`retain`).
   평가는 사용량이 바뀔 때, `refreshRelayTeamWorking`(상태 이벤트와 2 초 확인), 30 초 타이머(`createStatusPoller`).

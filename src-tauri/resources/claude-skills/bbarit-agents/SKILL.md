@@ -149,9 +149,10 @@ As a child you may get one line like
 `<bbarit budget reason="requests" used="41" limit="40">Wrap up now: …</bbarit>`. It is not
 an error: your task ran past its budget (requests, context size, or minutes when the app
 cannot count requests). Finish the step you are on, write what is done, what is left and the
-check results to the task summary (`agent task submit` or `agent task done --summary "…"`,
-a long result in a file named there; commit first in a worktree), then stop. Do not start
-new work. The lead gives the rest to a new child.
+check results to the task summary (`agent task submit <#> --summary "…"` or
+`agent task done <#> --summary "…"`; with no task number, post the same summary with
+`agent board post --kind done -- "…"`; a long result in a file named there; commit first in a
+worktree), then stop. Do not start new work. The lead gives the rest to a new child.
 
 ## Notes from children
 
@@ -170,9 +171,14 @@ Shell metacharacters in the body are replaced by look-alike characters:
 - `exited`: the child's process ended (finished or crashed). Read its output before
   deciding whether to rerun it.
 - `state="budget"` (`reason="requests|context|time" used=… limit=…`): the child passed its
-  budget and was asked to wrap up (or, when the note says so, could not be asked). Nothing
-  was stopped. Wait for its `done` note, read `agent task show <n>`, close it, and start a
+  budget and was asked to wrap up. Nothing was stopped. Wait for its `done` note, read
+  `agent task show <n>` (or `agent board read` when it had no task), close it, and start a
   new child for what is left. Do not `agent send` more work to the old one.
+  When the note says "It was not told", the child was NOT asked: children that do not report
+  their status (CLIs other than Claude Code, such as codex) only get this lead-only note, and
+  so does a tab that looks like a shell prompt or one where the request may sit unsent in the
+  input box. Check it with `term read 60 --id <id>` and decide (let it finish, send it the
+  wrap-up yourself, or stop it).
 - A child may also send you a free-form message the same way:
   `<bbarit from="<id> <name>">…</bbarit>`.
 

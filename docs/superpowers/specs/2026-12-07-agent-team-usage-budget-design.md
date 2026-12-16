@@ -102,15 +102,28 @@ In the order they should be built. R1 and R2 are skill text only and can ship fi
   `minutes` 20 }, 0 = off, clamped (5..1000, 20000..2000000, 1..600). A protected config path:
   agents can neither read nor change it.
 - Requests count from a baseline: 0 for the `agent run` brief (new session); for an `agent send`
-  from the child's own parent while it was not blocked, the session's request number at the
-  send (or the next read when the poller was idle). That send is the only re-arm: an answer to
+  from the child's own parent while it was not blocked, the first caught-up request number
+  published after the send (the map at the send may be an idle poller's old read; a few
+  requests are under-counted instead). That send is the only re-arm: an answer to
   a blocked question, a child reporting up, or anyone else's send keeps the assignment.
   Context is the latest request's size (not baselined). Time is used only when usage is
-  unavailable for the tab.
+  unavailable for the tab. Usage still catching up (`caughtUp: false`, e.g. a record re-read
+  from the start after an app restart) is no number: no baseline, no decision.
 - Once per assignment, only while the child is `working`; never for the top tab, shells,
   stopped children or replayed reports. The child note goes through the gate unforced; after
   3 refusals the app gives up and only the lead is told. The lead note uses the child-note
   queue. Audit log event `budget`. Team status marks the child's row.
+- Only children that report OSC 7501 are typed into. Other CLIs (codex etc.: "working" is only
+  recent output, the gate cannot see a dialog, nothing notices the CLI exiting) and tabs whose
+  screen ends in a plain shell prompt get a lead-only note ("It was not told … Check it and
+  decide").
+- Review fixes (2026-12-16): the gate re-checks `blocked` before each Enter press of unforced
+  input; a dialog that opened after the paste gets no Enter (`blocked` + `unsent`), and the
+  watcher then does not retry (the text may sit unsent in the input box) and tells the lead
+  only. Each assignment has a generation: a note still queued in the gate when a new
+  assignment arrives is dropped (`stillWanted`) and its result ignored. Notes name the task
+  number (`agent task submit|done <#>`, `agent board post --kind done` without one); a test
+  checks `bash -n` / `zsh -n` reject them.
 - Budget state is in memory: after an app restart a child is not watched until its next
   assignment. Not verified in the running app (fake gate and timers only).
 
