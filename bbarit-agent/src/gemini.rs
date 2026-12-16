@@ -526,7 +526,9 @@ fn gemini_music(config: &AppConfig, args: &Value) -> Result<String> {
         tungstenite::connect(&url).map_err(|e| anyhow!("gemini music connect failed: {e}"))?;
 
     socket.send(Message::Text(
-        json!({ "setup": { "model": MUSIC_MODEL } }).to_string(),
+        json!({ "setup": { "model": MUSIC_MODEL } })
+            .to_string()
+            .into(),
     ))?;
     let mut prompts = vec![json!({ "text": prompt, "weight": 1.0 })];
     if let Some(extra) = args.get("prompts").and_then(Value::as_array) {
@@ -537,7 +539,9 @@ fn gemini_music(config: &AppConfig, args: &Value) -> Result<String> {
         }
     }
     socket.send(Message::Text(
-        json!({ "clientContent": { "weightedPrompts": prompts } }).to_string(),
+        json!({ "clientContent": { "weightedPrompts": prompts } })
+            .to_string()
+            .into(),
     ))?;
     let mut generation_config = json!({});
     if let Some(bpm) = args.get("bpm").and_then(Value::as_u64) {
@@ -545,11 +549,13 @@ fn gemini_music(config: &AppConfig, args: &Value) -> Result<String> {
     }
     if generation_config.as_object().is_some_and(|m| !m.is_empty()) {
         socket.send(Message::Text(
-            json!({ "musicGenerationConfig": generation_config }).to_string(),
+            json!({ "musicGenerationConfig": generation_config })
+                .to_string()
+                .into(),
         ))?;
     }
     socket.send(Message::Text(
-        json!({ "playbackControl": "PLAY" }).to_string(),
+        json!({ "playbackControl": "PLAY" }).to_string().into(),
     ))?;
 
     crate::llm::emit_activity(&format!(
@@ -566,7 +572,7 @@ fn gemini_music(config: &AppConfig, args: &Value) -> Result<String> {
         }
         let message = socket.read()?;
         let text = match message {
-            Message::Text(text) => text,
+            Message::Text(text) => text.to_string(),
             Message::Binary(bytes) => String::from_utf8_lossy(&bytes).to_string(),
             Message::Close(frame) => bail!("gemini music stream closed early: {frame:?}"),
             _ => continue,
@@ -590,7 +596,7 @@ fn gemini_music(config: &AppConfig, args: &Value) -> Result<String> {
     }
     pcm.truncate(target_bytes);
     let _ = socket.send(Message::Text(
-        json!({ "playbackControl": "STOP" }).to_string(),
+        json!({ "playbackControl": "STOP" }).to_string().into(),
     ));
     let _ = socket.close(None);
 
