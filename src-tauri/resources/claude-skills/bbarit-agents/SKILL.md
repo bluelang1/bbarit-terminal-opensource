@@ -120,6 +120,82 @@ Ask the user only when something is truly ambiguous or needs their approval.
 If an agent command says the agent team is turned off, do the work in this tab yourself
 (your own CLI's subagents are fine) and say that tab agents are off.
 
+## Starting a fresh lead at a milestone
+
+A long lead rereads its whole context on every request. Hand the team to a new lead tab
+through a checkpoint at the end of a milestone, or as soon as this conversation has been
+compacted once, or when the person says Team status shows your context past about 150k. The
+new lead reads nothing but the checkpoint: what it leaves out is lost.
+
+Old lead:
+
+1. Settle the children. `agent list` must show no live child: wait for each, read its
+   summary, close it (`agent stop <id> --close`; a `--worktree` child after its commit).
+   Work cut off half-way goes into its task summary first. A child still open when your tab
+   closes is orphaned: no notes to anyone, the new lead cannot wait for or stop it, and it
+   still counts toward the 12-agent cap.
+2. Write the checkpoint file `<repo top>/.bbarit/checkpoints/<YYYY-MM-DD>-<milestone>.md` in
+   your own checkout (never in a child worktree; outside git, `.bbarit/checkpoints/` in the
+   project folder), so the new lead and the person can both open it. Never commit it; if
+   `git status` lists it, add `/.bbarit/checkpoints/` to the file that
+   `git rev-parse --git-path info/exclude` prints. Every heading, "none" when empty:
+
+   ```
+   # Checkpoint <milestone> — <date>, team <team id>
+   ## Done                what is finished, with evidence (test output, commits)
+   ## Decided             each decision, with the reason it was made
+   ## Person's decisions  verbatim, in the person's own language (not translated), dated:
+                          - 2026-12-16: "<their exact words>"
+   ## Standing rules      every rule the person gave, copied in full: what must be asked
+                          first, what must never be done, limits (push, merge, files)
+   ## Next                remaining work as task titles with role labels and order
+   ## Open questions      what is undecided, and who decides it
+   ## Where things are    branches (agent/<slug>, merged or not), worktrees, PRs, files,
+                          old task numbers still open
+   ```
+
+   Never drop the person's decisions, the standing rules, or anything that must be asked
+   first. Never paraphrase a decision of the person; if compaction lost the exact words,
+   write `(paraphrase: exact words lost)` and list it again under Open questions.
+3. Post it: `agent board post --kind decision -- "CHECKPOINT <milestone>: <file path>. Open: <questions>. Rules and decisions: in the file."`
+   (a post holds 2000 characters / 40 lines; the file holds the content). Note the post
+   number it prints and your team id (`agent board teams`, `*` marks this tab's team).
+4. Stop working: whatever you do after the post is not in it. Ask the person to open a new
+   Claude tab in the same project and paste this one line, values filled in:
+
+       Read checkpoint #<post> of BBARIT team <team id> (node "$BBARIT_CTL" agent board read --team <team id> --kind decision --search CHECKPOINT) and the file it names, then follow the bbarit-agents skill, section "Starting a fresh lead at a milestone", New lead. Do not start work yet.
+
+5. Until the person closes this tab, only answer questions about the checkpoint. Something
+   missing: add it to the file and post `CHECKPOINT <milestone> correction: …` the same way.
+
+New lead:
+
+1. Read only the checkpoint post, its file and the files it names (an old task's result:
+   `agent task show <#> --team <team id>`). Not the old conversation, not the old screens.
+2. Your first message to the person: the Person's decisions and Standing rules quoted as
+   written, the Open questions, and the next step you plan. Ask them to correct or confirm.
+   Start nothing (no task, no child, no edit) until the person replies with an explicit yes
+   ("ok", "맞아", or the lead phrase). Silence, a wait or a board post is not a yes. A
+   correction: write it down with its date and the person's words, and repeat back again.
+3. After the yes the person closes the old lead tab. Then lead as in Lead mode. This tab is
+   a new team: post your `announce` with the goal and "continues team <team id> checkpoint
+   #<post>, file <path>", post the standing rules once as a `decision` so your children read
+   them, and `agent task add` the Next items again.
+
+Not possible yet (a single `agent handoff` command is planned, not built):
+
+- The old lead cannot open the new lead. `agent run` makes it a child: it gets no lead-mode
+  reminder (relay text starts with `<bbarit`), it gets budget notes after 40 requests while
+  the old lead lives, its questions go to the old lead, and it is orphaned when that closes.
+- The new lead cannot take over the old team. It reads the old board and tasks (`--team`)
+  but cannot post there or claim, finish or cancel those tasks; open tasks are added again
+  in the new team. A board with no change for 30 days is deleted at app start: the file is
+  the copy that lasts.
+- Children do not move to the new lead: close them first (step 1).
+- The lead is not budgeted and cannot see Team status; compaction is the only sign it
+  sees of its own context size.
+- Words lost to compaction cannot be recovered; only the person can say them again.
+
 ## Working from the list
 
 A child briefed with a role label (for example `impl`) takes one task and stops:

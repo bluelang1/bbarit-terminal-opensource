@@ -137,6 +137,34 @@ herdr-core 의 모델을 따른다.
 - 아무것도 죽이거나 닫거나 끊지 않는다. 폴러는 자식 하나라도 `working` 인 동안만 잡는다(`retain`).
   평가는 사용량이 바뀔 때, `refreshRelayTeamWorking`(상태 이벤트와 2 초 확인), 30 초 타이머(`createStatusPoller`).
 
+### 5-2. 리드 교대: 마일스톤마다 새 리드 탭 (스킬 절차, 사람이 탭을 연다)
+
+설계: `docs/superpowers/specs/2026-12-07-agent-team-usage-budget-design.md` R6. 지금은 코드가 아니라 번들 스킬
+`bbarit-agents` 의 "Starting a fresh lead at a milestone" 절차다. `agent handoff` 명령은 아직 없다.
+
+- 언제: 마일스톤이 끝났을 때, 리드 대화가 한 번이라도 압축됐을 때, 또는 팀 현황에서 리드의 "지금 대화 크기" 가
+  150k 쯤을 넘었을 때(리드는 예산 대상이 아니고 팀 현황을 못 보므로 사람이 알려 준다).
+- 예전 리드: 자식을 모두 끝내고 닫는다(`agent list` 가 비어야 한다). 체크포인트 파일
+  `<리포 최상위>/.bbarit/checkpoints/<YYYY-MM-DD>-<마일스톤>.md` 를 쓴다(커밋하지 않는다; `git status` 에 보이면
+  `info/exclude` 에 `/.bbarit/checkpoints/` 를 더한다). 제목은 Done / Decided(이유와 함께) / Person's decisions(사람의
+  말 그대로, 사람의 언어로, 날짜와 함께) / Standing rules(먼저 물어야 할 것, 하면 안 되는 것을 빠짐없이 그대로) / Next /
+  Open questions / Where things are(브랜치·워크트리·PR·파일). 보드에는 `agent board post --kind decision -- "CHECKPOINT
+  …: <파일 경로> …"` 로 경로와 열린 질문만 올린다(글 하나는 2000자·40줄까지). 그 뒤로는 일하지 않는다.
+- 사람: 같은 프로젝트에 Claude 탭을 새로 열고 예전 리드가 알려 준 한 줄을 붙여 넣는다.
+
+      Read checkpoint #<post> of BBARIT team <team id> (node "$BBARIT_CTL" agent board read --team <team id> --kind decision --search CHECKPOINT) and the file it names, then follow the bbarit-agents skill, section "Starting a fresh lead at a milestone", New lead. Do not start work yet.
+
+- 새 리드: 체크포인트 글과 파일만 읽고(예전 대화·화면은 읽지 않는다), 첫 답에 사람의 결정과 상시 규칙을 그대로
+  옮겨 적고 열린 질문과 다음 단계를 보인다. 사람이 "ok"·"맞아"·리드 문구처럼 **분명히** 확인해야 시작한다. 침묵이나
+  시간이 지난 것은 확인이 아니다. 확인 뒤 사람이 예전 리드 탭을 닫는다. 새 탭은 새 팀이라 `announce` 를 다시 올리고
+  Next 를 `agent task add` 로 다시 만든다.
+- 지금 안 되는 것: 예전 리드가 새 리드를 `agent run` 으로 띄우면 자식이 된다(리드 모드 안내가 붙지 않고
+  — 릴레이 글은 `<bbarit` 로 시작해 `user-prompt-submit.sh` 가 건너뛴다 —, 예전 리드가 살아 있는 동안 R3 예산 노트를
+  받고, 질문이 예전 리드로 가고, 예전 리드를 닫으면 고아가 된다). 새 팀은 예전 팀 보드와 할 일을 `--team` 으로 읽기만
+  하고 글을 쓰거나 할 일을 잡거나 끝내거나 취소할 수 없다. 예전 리드의 자식은 새 리드로 옮겨지지 않는다(닫힌 부모의
+  자식은 `parentId ''` 로 남아 노트를 받지 못하고 전체 상한에 계속 센다). 30 일 동안 바뀌지 않은 보드는 앱 시작 때
+  지워지므로 오래 남는 것은 파일이다.
+
 ### 6. 자식의 첫 메시지 (프로토콜을 가르친다)
 
 `agent.run` 이 자식에게 넣는 첫 입력은 사용자의 프롬프트 앞에 다음을 붙인다.

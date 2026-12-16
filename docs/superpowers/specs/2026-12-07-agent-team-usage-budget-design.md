@@ -4,7 +4,9 @@ Status: **proposal, not yet approved**. Written on 2026-12-07 from a usage measu
 the maintainer's own sessions, revised the same day after a review against the code.
 R1 and R2 (skill text) are in the bbarit-agents skill; R4 (`agent run --model/--effort`,
 Claude only, with the skill's default model table) is built; R5 is built (data layer and
-Team status display, sub-agent files not read yet); R3 is built (soft budget note); R6 is not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
+Team status display, sub-agent files not read yet); R3 is built (soft budget note); R6's first
+version is built (skill procedure, the person opens the new lead tab); the `agent handoff`
+command is not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
 that exists today). The token fields and budgets of `2026-11-22-agent-mesh-design.md` are
 already built in the separate board-server runner, which starts the CLI headless and reads
 its usage report. A tab cannot use that code: these requirements apply the same rules to
@@ -250,6 +252,41 @@ hands over is decisions and their reasons, and whatever the checkpoint leaves ou
 - First version: a written procedure in the skill. Later: one command, for example
   `agent handoff`, that posts the checkpoint, opens the new lead with it and closes the
   old tab.
+
+**As built (first version, 2026-12-16).** Skill text only: `bbarit-agents/SKILL.md` section
+"Starting a fresh lead at a milestone", for humans `docs/AGENT_RELAY.md` 5-2. No code changed.
+
+- Trigger: end of a milestone, the lead's conversation compacted once, or the person sees the
+  lead's context past about 150k in Team status (R5). The lead itself is not budgeted (R3 skips
+  tabs without a relay parent, `agentBudget.ts`) and cannot see Team status.
+- The old lead closes every child first, writes the checkpoint to
+  `<repo top>/.bbarit/checkpoints/<date>-<milestone>.md` (headings Done / Decided / Person's
+  decisions / Standing rules / Next / Open questions / Where things are; not committed, added to
+  `info/exclude` if git shows it) and posts its path with `agent board post --kind decision`
+  (a post holds 2000 characters / 40 lines). Paraphrases forced by compaction are marked and
+  listed again as open questions.
+- The person opens a new Claude tab and pastes one line naming the post and team id. The new
+  lead reads only the post and the files, repeats the person's decisions and standing rules
+  back, and starts nothing until the person answers with an explicit yes (silence is not a
+  yes). Then the person closes the old lead tab.
+
+Limits found in the code (why the person opens the tab):
+
+- A tab with no relay link is its own team root (`teamRootOf`, `src/terminal/agentBoard.ts`),
+  so the new lead tab is a new team. It can read the old board (`agent board read --team`) and
+  old tasks (`agent task list|show --team`), but posts go only to its own team and task changes
+  need a caller in the team: open tasks are added again, the old ones stay.
+- `agent run` would make the new lead a child of the old one: the brief starts with `<bbarit`,
+  so the lead-mode hook skips it (`user-prompt-submit.sh`); R3 sends it budget notes while the
+  old lead lives; its blocked notes go to the old lead; when the old lead closes it becomes an
+  orphan (`parentId ''`, team and depth kept, no notes, still counted toward `maxTotal`; App.tsx
+  orphan pass, `orphanAgentLink`).
+- Children of the old lead cannot be handed over; a child left open is orphaned the same way.
+  Claims of a closed tab are released.
+- A board with no post or task change for 30 days is deleted at app start, so the checkpoint
+  file is the lasting copy.
+- Not checked: opening the new tab from the old lead with `term create claude` + `term write`
+  (not a relay child, so a new team); the procedure does not use it.
 
 ## Not in scope
 
