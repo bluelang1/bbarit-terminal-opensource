@@ -2640,6 +2640,7 @@ export const zh: Record<TranslationKey, string> = {
   'settings.agent.stt.disableMicProcessing': "禁用麦克风处理",
   'settings.agent.stt.inputBoost': "输入增益",
   'settings.shortcuts.lastCompletedTask': "转到最近任务",
+  'settings.shortcuts.approvalRequests': "审批请求列表",
   'settings.shortcuts.hintMode': "键盘提示 (输入字符点击)",
   'settings.shortcuts.nextRegion': "下一个屏幕区域 (也可离开终端)",
   'settings.shortcuts.prevRegion': "上一个屏幕区域",

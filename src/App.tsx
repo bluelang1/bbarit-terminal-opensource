@@ -216,6 +216,7 @@ import { fetchStatusesByRepo, shareInFlight } from './git/terminalGitStatus';
 import { useDialogFocus } from './a11y/dialogFocus';
 import { focusActiveTerminalSoon, noteKeyboardStaysInChrome, noteTerminalNavigation } from './a11y/regions';
 import { buildApprovalRequests, carriedEntry, nextBlockedSince, sinceCarriedOverDrop, type ApprovalRequest } from './terminal/approvalRequests';
+import { approvalsShortcutLabel } from './promptPanelTab';
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -3326,6 +3327,10 @@ function App() {
   const [octoDance, setOctoDance] = useState(false);
   const [showDatabasePanel, setShowDatabasePanel] = useState(false);
   const [showPromptLibrary, setShowPromptLibrary] = useState(false);
+  // Approval-requests shortcut (prompts.open-approvals): non-zero until the prompt panel has
+  // shown that tab and focused its list; the panel resets it through clearApprovalsFocusRequest.
+  const [approvalsFocusRequest, setApprovalsFocusRequest] = useState(0);
+  const clearApprovalsFocusRequest = useCallback(() => setApprovalsFocusRequest(0), []);
   const [showCommandPicker, setShowCommandPicker] = useState(false);
   const {
     skills: userSkills,
@@ -7191,6 +7196,9 @@ Office project scaffold created by BBARIT Terminal.
   // Prompt panel "approval requests" tab: blocked tabs across all projects, oldest first.
   // Derived from state only (no effect keyed on agentStatus, no polling).
   const approvalRequests = useMemo(() => buildApprovalRequests(projects, agentStatus), [projects, agentStatus]);
+  const approvalsShortcut = useMemo(() => {
+    try { return approvalsShortcutLabel(navigator.platform.toUpperCase().includes('MAC')); } catch { return approvalsShortcutLabel(false); }
+  }, []);
   // Switch the main view to a request's tab. Nothing is ever typed into the terminal.
   //   focus=false (click / arrow / Tab): keyboard focus stays in the list, so the terminal's
   //     activation refocus stands down. focus=true (Enter): the terminal takes focus.
@@ -13387,6 +13395,13 @@ Office project scaffold created by BBARIT Terminal.
       { id: 'project.next', handler: () => goProject(+1) },
       { id: 'project.previous', handler: () => goProject(-1) },
       { id: 'task.open-last-completed', handler: () => openPreviousCompletedTask() },
+      { id: 'prompts.open-approvals', handler: () => {
+        // Open the prompt panel on "approval requests" and focus its list. The main view does
+        // not switch; the terminal must not take the focus back (src/a11y/regions.ts).
+        noteKeyboardStaysInChrome();
+        setShowPromptLibrary(true);
+        setApprovalsFocusRequest((n) => n + 1);
+      } },
       { id: 'hints.toggle', handler: () => {
         // The overlay is not rendered in the harness window; a confirm dialog owns
         // Enter/Esc, so hints must not open over it.
@@ -24731,6 +24746,9 @@ Office project scaffold created by BBARIT Terminal.
               projectPath={activeProject?.workDir}
               approvalRequests={approvalRequests}
               onOpenApprovalRequest={openApprovalRequest}
+              approvalsFocusRequest={approvalsFocusRequest}
+              onApprovalsFocusHandled={clearApprovalsFocusRequest}
+              approvalsShortcut={approvalsShortcut}
             />
           </React.Suspense>
         )}

@@ -2696,6 +2696,7 @@ export const en = {
   'settings.agent.stt.disableMicProcessing': "Disable mic processing",
   'settings.agent.stt.inputBoost': "Input boost",
   'settings.shortcuts.lastCompletedTask': "Go to Recent Task",
+  'settings.shortcuts.approvalRequests': "Approval Requests List",
   'settings.shortcuts.hintMode': "Keyboard Hints (click by typing)",
   'settings.shortcuts.nextRegion': "Next Screen Region (also out of a terminal)",
   'settings.shortcuts.prevRegion': "Previous Screen Region",

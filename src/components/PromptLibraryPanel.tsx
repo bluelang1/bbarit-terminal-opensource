@@ -10,6 +10,13 @@ import {
   parsePromptPanelWidth,
   promptPanelDragWidth,
 } from '../promptPanelWidth';
+import {
+  KV_KEY_PROMPT_PANEL_TAB,
+  PROMPT_PANEL_DEFAULT_TAB,
+  parsePromptPanelTab,
+  visiblePromptPanelTab,
+  type PromptPanelTab,
+} from '../promptPanelTab';
 import type { ApprovalRequest } from '../terminal/approvalRequests';
 import { ApprovalRequestList } from './ApprovalRequestList';
 
@@ -32,10 +39,19 @@ interface PromptLibraryPanelProps {
   approvalRequests?: ApprovalRequest[];
   /** Switch the main view to that tab; focus=true also moves keyboard focus into it. */
   onOpenApprovalRequest?: (item: ApprovalRequest, opts: { focus: boolean; commit: boolean }) => void;
+  /**
+   * Non-zero: the approval-requests shortcut was pressed (App.tsx prompts.open-approvals).
+   * The panel shows that tab, moves focus into its list (the tab button when it is empty)
+   * and calls onApprovalsFocusHandled so a later reopen does not repeat it. Never switches
+   * the main view.
+   */
+  approvalsFocusRequest?: number;
+  onApprovalsFocusHandled?: () => void;
+  /** Shortcut label shown in the approvals tab's tooltip, e.g. "⌘⇧K". */
+  approvalsShortcut?: string;
 }
 
 const EMPTY_APPROVALS: ApprovalRequest[] = [];
-type PanelTab = 'project' | 'all' | 'approvals';
 
 const KV_KEY = 'octo-prompt-library';
 function generateId(): string {
@@ -77,17 +93,23 @@ function getPathLabel(path?: string): string {
   return parts[parts.length - 1] || normalized || path;
 }
 
-export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest }: PromptLibraryPanelProps) {
+export function PromptLibraryPanel({
+  isOpen, onClose, onSend, projectPath, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest,
+  approvalsFocusRequest = 0, onApprovalsFocusHandled, approvalsShortcut,
+}: PromptLibraryPanelProps) {
   const { t, locale } = useTranslation();
   const [entries, setEntries] = useState<PromptEntry[]>([]);
   const [filterFav, setFilterFav] = useState(false);
-  // The panel mounts when it opens: start on the approval requests when one is waiting then.
-  // Requests arriving later never switch the tab.
-  const [filterScope, setFilterScope] = useState<PanelTab>(() => (
-    onOpenApprovalRequest && approvalRequests.length > 0 ? 'approvals' : 'project'
-  ));
+  // The user's last tab (promptPanelTab.ts), restored from KV when the panel mounts.
+  // Requests arriving never switch the tab; only the user (click or shortcut) does.
+  const [savedScope, setSavedScope] = useState<PromptPanelTab>(PROMPT_PANEL_DEFAULT_TAB);
+  const filterScope = visiblePromptPanelTab(savedScope, !!onOpenApprovalRequest);
+  // Set once the user picks a tab, so a slow KV read cannot undo their choice.
+  const tabTouchedRef = useRef(false);
+  // The shortcut asked for focus in the approvals list: done after the list renders.
+  const focusApprovalsPendingRef = useRef(false);
   const approvalsTabRef = useRef<HTMLButtonElement>(null);
-  const showApprovals = filterScope === 'approvals' && !!onOpenApprovalRequest;
+  const showApprovals = filterScope === 'approvals';
   const [width, setWidth] = useState(PROMPT_PANEL_DEFAULT_WIDTH);
   const [isResizing, setIsResizing] = useState(false);
   const [handleHover, setHandleHover] = useState(false);
@@ -105,6 +127,40 @@ export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath, appro
       .catch(() => {});
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    kvGet(KV_KEY_PROMPT_PANEL_TAB)
+      .then(raw => { if (!cancelled && !tabTouchedRef.current) setSavedScope(parsePromptPanelTab(raw)); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const selectTab = useCallback((tab: PromptPanelTab) => {
+    tabTouchedRef.current = true;
+    setSavedScope(tab);
+    kvSet(KV_KEY_PROMPT_PANEL_TAB, tab).catch(e => {
+      console.error('[PromptLibrary] tab save failed:', e);
+    });
+  }, []);
+
+  // Approval-requests shortcut: show that tab (it counts as the user's pick) and ask for focus.
+  useEffect(() => {
+    if (!approvalsFocusRequest || !onOpenApprovalRequest) return;
+    selectTab('approvals');
+    focusApprovalsPendingRef.current = true;
+    onApprovalsFocusHandled?.();
+  }, [approvalsFocusRequest, onOpenApprovalRequest, onApprovalsFocusHandled, selectTab]);
+
+  // Runs after every render, after the effect above: once the list is on screen, focus its
+  // selected option (the roving Tab stop) or, with nothing waiting, the tab button. Focusing
+  // an option does not open it, so the main view stays where it is.
+  useEffect(() => {
+    if (!focusApprovalsPendingRef.current || !showApprovals) return;
+    focusApprovalsPendingRef.current = false;
+    const option = panelRef.current?.querySelector<HTMLElement>('[role="option"][tabindex="0"]');
+    (option ?? approvalsTabRef.current)?.focus({ preventScroll: true });
+  });
 
   // Closing the panel mid-drag must not leave listeners or the body styles behind.
   useEffect(() => () => stopDragRef.current?.(), []);
@@ -272,7 +328,8 @@ export function PromptLibraryPanel({ isOpen, onClose, onSend, projectPath, appro
                   data-prompt-tab={scope}
                   ref={scope === 'approvals' ? approvalsTabRef : undefined}
                   aria-pressed={active}
-                  onClick={() => setFilterScope(scope)}
+                  title={scope === 'approvals' && approvalsShortcut ? `${t('promptLib.approvals.tab')} (${approvalsShortcut})` : undefined}
+                  onClick={() => selectTab(scope)}
                   style={{
                     background: active ? 'rgba(255,255,255,0.15)' : 'none',
                     border: 'none', cursor: 'pointer', padding: '2px 6px', borderRadius: 'var(--brutal-radius)',

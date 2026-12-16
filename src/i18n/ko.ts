@@ -2698,6 +2698,7 @@ export const ko: Record<TranslationKey, string> = {
   'settings.agent.stt.disableMicProcessing': "마이크 처리 끄기",
   'settings.agent.stt.inputBoost': "입력 증폭",
   'settings.shortcuts.lastCompletedTask': "최근 작업으로 이동",
+  'settings.shortcuts.approvalRequests': "승인 요청 목록",
   'settings.shortcuts.hintMode': "키보드 힌트 (글자로 클릭)",
   'settings.shortcuts.nextRegion': "다음 화면 영역 (터미널에서 빠져나오기)",
   'settings.shortcuts.prevRegion': "이전 화면 영역",

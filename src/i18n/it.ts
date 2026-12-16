@@ -2640,6 +2640,7 @@ export const it: Record<TranslationKey, string> = {
   'settings.agent.stt.disableMicProcessing': "Disattiva elaborazione microfono",
   'settings.agent.stt.inputBoost': "Amplificazione input",
   'settings.shortcuts.lastCompletedTask': "Vai all'attività recente",
+  'settings.shortcuts.approvalRequests': "Elenco richieste di approvazione",
   'settings.shortcuts.hintMode': "Suggerimenti da tastiera (clic digitando)",
   'settings.shortcuts.nextRegion': "Area dello schermo successiva (anche dal terminale)",
   'settings.shortcuts.prevRegion': "Area dello schermo precedente",

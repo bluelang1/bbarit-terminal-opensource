@@ -2640,6 +2640,7 @@ export const ja: Record<TranslationKey, string> = {
   'settings.agent.stt.disableMicProcessing': "マイク処理を無効化",
   'settings.agent.stt.inputBoost': "入力ブースト",
   'settings.shortcuts.lastCompletedTask': "最近のタスクへ移動",
+  'settings.shortcuts.approvalRequests': "承認リクエスト一覧",
   'settings.shortcuts.hintMode': "キーボードヒント (文字でクリック)",
   'settings.shortcuts.nextRegion': "次の画面領域へ (ターミナルから抜ける)",
   'settings.shortcuts.prevRegion': "前の画面領域へ",

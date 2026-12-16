@@ -2,6 +2,7 @@
 // for the user, oldest first (list built in terminal/approvalRequests.ts). No approve/deny
 // here and nothing is ever typed into a terminal: picking an item only switches the main
 // view to that tab. Listbox with a roving tabindex: the selected option is the one Tab stop.
+// Each row starts with its order number (1, 2, 3 … in list order; hidden from screen readers).
 //   click / ArrowUp / ArrowDown / Tab / Shift+Tab  select + switch, focus stays in the list
 //   Enter                                          switch + focus that terminal
 // Tab on the last option and Shift+Tab on the first leave the list as usual.
@@ -104,6 +105,9 @@ export function ApprovalRequestList({ items, onOpen, kindLabel, emptyText, label
     if (target !== selectedIndex) select(target, true, false);
   }, [items, selectedIndex, select, onOpen]);
 
+  // One width for every number column, sized by the largest number, so the text lines up.
+  const numberWidth = `${String(items.length).length}ch`;
+
   if (items.length === 0) {
     return (
       <div style={{ padding: '10px 8px', fontSize: 11, color: 'rgba(255,255,255,0.4)' }}>{emptyText}</div>
@@ -148,24 +152,39 @@ export function ApprovalRequestList({ items, onOpen, kindLabel, emptyText, label
               borderBottom: '1px solid rgba(255,255,255,0.07)',
               borderLeft: `2px solid ${selected ? KIND_COLOR[item.kind] : 'transparent'}`,
               outline: 'none',
+              display: 'flex', alignItems: 'flex-start', gap: 6,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, minWidth: 0 }}>
-              <span style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'rgba(255,255,255,0.75)' }}>
-                {title}
-              </span>
-              <span style={{
-                flexShrink: 0, fontSize: 9, fontWeight: 700, padding: '0 4px', borderRadius: 3,
-                color: '#000', background: KIND_COLOR[item.kind],
-              }}>
-                {kindLabel(item.kind)}
-              </span>
-            </div>
-            {item.text && (
-              <div style={{ fontSize: 11, lineHeight: '1.4', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {item.text}
+            {/* Order number (request order). aria-hidden: the listbox already announces "n of m". */}
+            <span
+              aria-hidden="true"
+              className="approval-request-number"
+              style={{
+                flexShrink: 0, width: numberWidth, textAlign: 'right',
+                fontSize: 10, lineHeight: '15px', fontVariantNumeric: 'tabular-nums',
+                color: 'rgba(255,255,255,0.35)',
+              }}
+            >
+              {index + 1}
+            </span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, minWidth: 0, lineHeight: '15px' }}>
+                <span style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'rgba(255,255,255,0.75)' }}>
+                  {title}
+                </span>
+                <span style={{
+                  flexShrink: 0, fontSize: 9, fontWeight: 700, padding: '0 4px', borderRadius: 3,
+                  color: '#000', background: KIND_COLOR[item.kind],
+                }}>
+                  {kindLabel(item.kind)}
+                </span>
               </div>
-            )}
+              {item.text && (
+                <div style={{ fontSize: 11, lineHeight: '1.4', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {item.text}
+                </div>
+              )}
+            </div>
           </div>
         );
       })}

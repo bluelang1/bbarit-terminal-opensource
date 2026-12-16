@@ -11,6 +11,7 @@ vi.mock('../i18n', () => ({
   useTranslation: () => ({ t: (k: string, f?: string) => f ?? k, locale: 'en' }),
 }));
 
+import { kvGet, kvSet } from '../hooks/useKV';
 import { PromptLibraryPanel } from './PromptLibraryPanel';
 
 const req = (terminalId: string, over: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
@@ -24,7 +25,12 @@ const req = (terminalId: string, over: Partial<ApprovalRequest> = {}): ApprovalR
   ...over,
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.mocked(kvGet).mockReset();
+  vi.mocked(kvGet).mockImplementation(async () => null);
+  vi.mocked(kvSet).mockClear();
+});
 
 function renderPanel(items: ApprovalRequest[], onOpen = vi.fn(), onSend = vi.fn()) {
   const utils = render(
@@ -39,6 +45,7 @@ function renderPanel(items: ApprovalRequest[], onOpen = vi.fn(), onSend = vi.fn(
 }
 
 const tabButton = () => document.querySelector('[data-prompt-tab="approvals"]') as HTMLElement;
+const projectTab = () => document.querySelector('[data-prompt-tab="project"]') as HTMLElement;
 const options = () => screen.queryAllByRole('option');
 const selectedId = () => options().find(o => o.getAttribute('aria-selected') === 'true')?.getAttribute('data-terminal-id');
 const listbox = () => screen.getByRole('listbox');
@@ -49,30 +56,101 @@ async function openApprovalsTab() {
 }
 
 describe('PromptLibraryPanel approval requests tab', () => {
-  it('shows the count in the tab label and opens on the approvals tab when something is waiting', async () => {
+  it('shows the count in the tab label but stays on the project tab when something is waiting', async () => {
     const { onOpen, rerender } = renderPanel([req('a'), req('b'), req('c')]);
     await act(async () => {});
     expect(tabButton().textContent).toBe('promptLib.approvals.tab3');
+    expect(tabButton().getAttribute('aria-pressed')).toBe('false');
+    expect(projectTab().getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    // Requests arriving while it is open do not move the user off their tab either.
+    rerender([req('a'), req('b'), req('c'), req('d')]);
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('opens on the remembered tab and saves the tab the user picks', async () => {
+    vi.mocked(kvGet).mockImplementation(async (key: string) => (key === 'octo-prompt-panel-tab' ? 'approvals' : null));
+    renderPanel([req('a')]);
+    await act(async () => {});
     expect(tabButton().getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('listbox')).toBeTruthy();
-    expect(onOpen).not.toHaveBeenCalled();
-    // Requests arriving while it is open do not move the user off another tab.
     fireEvent.click(document.querySelector('[data-prompt-tab="all"]') as HTMLElement);
-    rerender([req('a'), req('b'), req('c'), req('d')]);
+    expect(vi.mocked(kvSet)).toHaveBeenLastCalledWith('octo-prompt-panel-tab', 'all');
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
-  it('opens on the project tab when nothing is waiting, and a later request does not switch it', async () => {
-    const { rerender } = renderPanel([]);
+  it('a slow saved-tab read does not undo a tab the user already picked', async () => {
+    let resolve: (v: string | null) => void = () => {};
+    vi.mocked(kvGet).mockImplementation((key: string) => (
+      key === 'octo-prompt-panel-tab' ? new Promise(r => { resolve = r; }) : Promise.resolve(null)
+    ));
+    renderPanel([req('a')]);
+    fireEvent.click(tabButton());
+    await act(async () => { resolve('all'); });
+    expect(tabButton().getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('garbage in the saved tab opens the project tab', async () => {
+    vi.mocked(kvGet).mockImplementation(async (key: string) => (key === 'octo-prompt-panel-tab' ? 'nope' : null));
+    renderPanel([req('a')]);
     await act(async () => {});
-    expect((document.querySelector('[data-prompt-tab="project"]') as HTMLElement).getAttribute('aria-pressed')).toBe('true');
-    rerender([req('a')]);
+    expect(projectTab().getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('the shortcut request shows the approvals tab, focuses the first item without switching, and saves the tab', async () => {
+    const onHandled = vi.fn();
+    const onOpen = vi.fn();
+    render(
+      <PromptLibraryPanel isOpen onClose={() => {}} onSend={() => {}} projectPath="/w/app"
+        approvalRequests={[req('a'), req('b')]} onOpenApprovalRequest={onOpen}
+        approvalsFocusRequest={1} onApprovalsFocusHandled={onHandled} approvalsShortcut="⌘+Shift+K" />,
+    );
+    await act(async () => {});
+    expect(tabButton().getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(options()[0]);
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onHandled).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(kvSet)).toHaveBeenCalledWith('octo-prompt-panel-tab', 'approvals');
+    expect(tabButton().getAttribute('title')).toBe('promptLib.approvals.tab (⌘+Shift+K)');
+    // The saved-tab read that lands later does not move the user off the shortcut's tab.
+    expect(screen.getByRole('listbox')).toBeTruthy();
+  });
+
+  it('the shortcut on an open panel switches from another tab and focuses the list', async () => {
+    const onOpen = vi.fn();
+    const props = { isOpen: true, onClose: () => {}, onSend: () => {}, projectPath: '/w/app', approvalRequests: [req('a')], onOpenApprovalRequest: onOpen };
+    const { rerender } = render(<PromptLibraryPanel {...props} approvalsFocusRequest={0} />);
+    await act(async () => {});
     expect(screen.queryByRole('listbox')).toBeNull();
+    rerender(<PromptLibraryPanel {...props} approvalsFocusRequest={2} />);
+    expect(document.activeElement).toBe(options()[0]);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('the shortcut with nothing waiting focuses the approvals tab button', async () => {
+    render(
+      <PromptLibraryPanel isOpen onClose={() => {}} onSend={() => {}} projectPath="/w/app"
+        approvalRequests={[]} onOpenApprovalRequest={vi.fn()} approvalsFocusRequest={1} />,
+    );
+    await act(async () => {});
+    expect(screen.getByText('promptLib.approvals.empty')).toBeTruthy();
+    expect(document.activeElement).toBe(tabButton());
+  });
+
+  it('shows each item\'s order number, hidden from screen readers', async () => {
+    renderPanel(Array.from({ length: 10 }, (_, i) => req(`t${i}`)));
+    await openApprovalsTab();
+    const nums = options().map(o => o.querySelector('.approval-request-number') as HTMLElement);
+    expect(nums.map(n => n.textContent)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+    expect(nums.every(n => n.getAttribute('aria-hidden') === 'true')).toBe(true);
+    // One width for every row (sized for "10"), so the text columns line up.
+    expect(new Set(nums.map(n => n.style.width))).toEqual(new Set(['2ch']));
   });
 
   it('when the list empties while an item has focus, focus goes to the tab button and a new item does not take it', async () => {
     const { rerender } = renderPanel([req('a')]);
-    await act(async () => {});
+    await openApprovalsTab();
     fireEvent.click(options()[0]);
     expect(document.activeElement).toBe(options()[0]);
     rerender([]);
@@ -85,7 +163,7 @@ describe('PromptLibraryPanel approval requests tab', () => {
 
   it('a held Enter (key repeat) does nothing; the first Enter is preventDefault-ed', async () => {
     const { onOpen } = renderPanel([req('a')]);
-    await act(async () => {});
+    await openApprovalsTab();
     options()[0].focus();
     const first = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
     act(() => { options()[0].dispatchEvent(first); });
