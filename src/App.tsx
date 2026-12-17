@@ -169,6 +169,7 @@ import { KV_KEY_PROJECT_PANEL_WIDTH, PROJECT_PANEL_DEFAULT_WIDTH, clampProjectPa
 import { captureDropTargets, dropSideFor, findDropTarget, type DropTargetRect } from './projectDropTargets';
 import { isClaudeSessionId, newClaudeSessionId, type ClaudeSessionSource } from './terminal/claudeSessionDir';
 import { dedicatedCodexSessionFields, restoredCodexFreshSession } from './terminal/codexSession';
+import { parseAgentLaunchOptions, sanitizeAgentLaunchOptions, type AgentLaunchOptions } from './terminal/agentLaunchOptions';
 import { applyReportedClaudeSessionToProjects, CLAUDE_SESSION_REPORTED_EVENT, isDedicatedClaudeTab, type ClaudeSessionReport } from './terminal/claudeSessionReport';
 import { sanitizeModelFallbackMark, type ModelFallbackMark } from './terminal/modelLimitFallback';
 import { CLAUDE_LIMIT_REPORTED_EVENT, MODEL_FALLBACK_EVENT, MODEL_FALLBACK_MARK_EVENT, modelLimitTabsVersion, modelSwitchIndicator, releaseHumanModelChoice, subscribeModelLimitTabs, noteModelLimitHook, syncModelFallbackMarks, type ClaudeLimitReport, type ModelFallbackEventDetail } from './terminal/modelLimitRuntime';
@@ -656,6 +657,8 @@ interface TerminalInstance {
   brokerRole?: 'developer' | 'reviewer';
   /** Switched to the fallback model by the app after the primary's limit (docs/MODEL_LIMIT_FALLBACK.md). */
   modelFallback?: ModelFallbackMark;
+  /** `agent run --model/--effort` (Claude children): kept so a later `--resume` launches the same way. */
+  agentLaunch?: AgentLaunchOptions;
 }
 
 type TerminalGitStatus = {
@@ -1945,6 +1948,7 @@ function saveProjects(projects: Project[], activeId: string | null, agentLinks?:
         claudeSessionSource: t.claudeSessionId ? (t.claudeSessionSource || undefined) : undefined,
         codexFreshSession: restoredCodexFreshSession(t),
         modelFallback: t.cliType === 'claude' ? sanitizeModelFallbackMark(t.modelFallback) : undefined,
+        agentLaunch: t.cliType === 'claude' ? sanitizeAgentLaunchOptions(t.agentLaunch) : undefined,
       })),
       activeTerminalId: p.activeTerminalId,
     })),
@@ -1994,6 +1998,7 @@ async function loadProjects(): Promise<{ projects: Project[]; activeProjectId: s
               claudeSessionSource: isClaudeSessionId(t?.claudeSessionId) ? (t?.claudeSessionSource === 'hook' ? 'hook' : 'app') : undefined,
               codexFreshSession: restoredCodexFreshSession({ cliType, codexFreshSession: t?.codexFreshSession }),
               modelFallback: cliType === 'claude' ? sanitizeModelFallbackMark(t?.modelFallback) : undefined,
+              agentLaunch: cliType === 'claude' ? sanitizeAgentLaunchOptions(t?.agentLaunch) : undefined,
             } as TerminalInstance;
           })
         : [createTerminal()];
@@ -6854,6 +6859,9 @@ Office project scaffold created by BBARIT Terminal.
       depth: agentDepth(agentLinksRef.current, terminalId),
       ...(link?.worktree ? { worktree: link.worktree } : {}),
       ...(link?.branch ? { branch: link.branch } : {}),
+      // agent run --model/--effort, from the child's tab
+      ...(term?.agentLaunch?.model ? { model: term.agentLaunch.model } : {}),
+      ...(term?.agentLaunch?.effort ? { effort: term.agentLaunch.effort } : {}),
       ...(link?.stopped ? { stopped: true } : {}),
       ...(link?.pending ? { pending: true } : {}),
       ...(link?.briefError ? { error: link.briefError } : {}),
@@ -8339,6 +8347,11 @@ Office project scaffold created by BBARIT Terminal.
         if (!allowed.includes(cliType)) return { ok: false, error: `invalid cliType: ${cliType} (${allowed.join('/')})` };
         const prompt = String(request?.prompt ?? '').trim();
         if (!prompt) return { ok: false, error: 'prompt required' };
+        // --model/--effort (agentLaunchOptions.ts): strict values, Claude only; refused before
+        // any tab, worktree or slot exists.
+        const launchCheck = parseAgentLaunchOptions(cliType, request?.model, request?.effort);
+        if (!launchCheck.ok) return { ok: false, error: launchCheck.error };
+        const launchOptions = launchCheck.options;
         // Caller token check (agentCaller.ts) — before the limit check below, never between
         // that check and the slot reservation.
         const callerCheck = await checkAgentCaller(request, cmd);
@@ -8389,6 +8402,7 @@ Office project scaffold created by BBARIT Terminal.
             activate: !caller,
             freshClaudeSession: spec.freshClaudeSession,
             freshCodexSession: spec.freshCodexSession,
+            launchOptions,
           });
           if (!terminalId) { releaseSlot(); return { ok: false, error: 'failed to create terminal' }; }
           // caller 가 없으면 parentId 가 빈 항목 — 노트·list 대상이 아니고 wait 판정용 주입 기록만 둔다.
@@ -8418,7 +8432,7 @@ Office project scaffold created by BBARIT Terminal.
             branch: worktree?.branch,
             text: prompt,
           });
-          return { ok: true, terminalId, ...(worktree ? { worktree: worktree.path, branch: worktree.branch } : {}), ...claudeSubmitWarning(cliType) };
+          return { ok: true, terminalId, ...(worktree ? { worktree: worktree.path, branch: worktree.branch } : {}), ...(launchOptions || {}), ...claudeSubmitWarning(cliType) };
         };
         // --worktree: own worktree + branch under the git top level of --workdir, else the
         // caller's cwd (as a plain run), else the project folder. Not a git repo → error, no tab.
@@ -15594,7 +15608,7 @@ Office project scaffold created by BBARIT Terminal.
     recordRecentProject({ workDir: path, displayName, styleIndex, fontIndex, customFontFamily });
   };
 
-  const addTerminal = (cliType: 'shell' | 'claude' | 'codex' | 'cursor' | 'opencode' | 'kimi' | 'gemini' | 'ollama' | 'qwen' | 'pi' | 'reasonix' | 'bbarit' | 'bbarit-oss' | 'gajae' = 'shell', autoAccept?: boolean, nameOverride?: string, workDirOverride?: string, options?: { freshClaudeSession?: boolean; freshCodexSession?: boolean; projectId?: string; activate?: boolean }): string | undefined => {
+  const addTerminal = (cliType: 'shell' | 'claude' | 'codex' | 'cursor' | 'opencode' | 'kimi' | 'gemini' | 'ollama' | 'qwen' | 'pi' | 'reasonix' | 'bbarit' | 'bbarit-oss' | 'gajae' = 'shell', autoAccept?: boolean, nameOverride?: string, workDirOverride?: string, options?: { freshClaudeSession?: boolean; freshCodexSession?: boolean; projectId?: string; activate?: boolean; launchOptions?: AgentLaunchOptions }): string | undefined => {
     // projectId: 다른 프로젝트에 만든다(기본 활성 프로젝트). activate:false: 새 탭으로 포커스를 옮기지 않는다.
     const targetProjectId = options?.projectId || activeProjectId;
     if (!targetProjectId) return undefined;
@@ -15662,6 +15676,9 @@ Office project scaffold created by BBARIT Terminal.
     Object.assign(terminal, dedicatedClaudeSessionFields(freshClaude, newClaudeSessionId));
     // "Codex (new session)": always a fresh `codex`, never `codex resume --last` (codexSession.ts).
     Object.assign(terminal, dedicatedCodexSessionFields(freshCodex));
+    // agent run --model/--effort (validated in agent.run; Claude only).
+    const agentLaunch = resolvedCliType === 'claude' ? sanitizeAgentLaunchOptions(options?.launchOptions) : undefined;
+    if (agentLaunch) terminal.agentLaunch = agentLaunch;
     // Optional per-terminal working directory (e.g. a Broker Harness git worktree),
     // so the CLI launches inside that isolated dir instead of the project root.
     if (workDirOverride && workDirOverride.trim()) terminal.lastWorkDir = workDirOverride.trim();
@@ -22971,7 +22988,7 @@ Office project scaffold created by BBARIT Terminal.
 			                            startupMode={terminal.startupMode}
 			                            codexWebSearch={agentSettings.codexWebSearch ?? true}
 			                            resumeLastSession={agentSettings.resumeLastSession ?? false}
-			                            claudeSessionId={terminal.claudeSessionId}
+			                            claudeSessionId={terminal.claudeSessionId} launchOptions={terminal.agentLaunch}
 			                            claudeSessionSource={terminal.claudeSessionSource}
 			                            codexFreshSession={terminal.codexFreshSession}
 			                            extraFlags={
@@ -23360,7 +23377,7 @@ Office project scaffold created by BBARIT Terminal.
                             startupMode={terminal.startupMode}
                             codexWebSearch={agentSettings.codexWebSearch ?? true}
 			                            resumeLastSession={agentSettings.resumeLastSession ?? false}
-			                            claudeSessionId={terminal.claudeSessionId}
+			                            claudeSessionId={terminal.claudeSessionId} launchOptions={terminal.agentLaunch}
 			                            claudeSessionSource={terminal.claudeSessionSource}
 			                            codexFreshSession={terminal.codexFreshSession}
                             extraFlags={
@@ -23667,7 +23684,7 @@ Office project scaffold created by BBARIT Terminal.
                                     startupMode={terminal.startupMode}
                                     codexWebSearch={agentSettings.codexWebSearch ?? true}
                                     resumeLastSession={agentSettings.resumeLastSession ?? false}
-                                    claudeSessionId={terminal.claudeSessionId}
+                                    claudeSessionId={terminal.claudeSessionId} launchOptions={terminal.agentLaunch}
                                     claudeSessionSource={terminal.claudeSessionSource}
                                     codexFreshSession={terminal.codexFreshSession}
                                     extraFlags={
@@ -23949,7 +23966,7 @@ Office project scaffold created by BBARIT Terminal.
 			                              startupMode={terminal.startupMode}
                             codexWebSearch={agentSettings.codexWebSearch ?? true}
 			                            resumeLastSession={agentSettings.resumeLastSession ?? false}
-			                            claudeSessionId={terminal.claudeSessionId}
+			                            claudeSessionId={terminal.claudeSessionId} launchOptions={terminal.agentLaunch}
 			                            claudeSessionSource={terminal.claudeSessionSource}
 			                            codexFreshSession={terminal.codexFreshSession}
                             extraFlags={
@@ -24288,7 +24305,7 @@ Office project scaffold created by BBARIT Terminal.
 		                                  startupMode={terminal.startupMode}
                             codexWebSearch={agentSettings.codexWebSearch ?? true}
 			                            resumeLastSession={agentSettings.resumeLastSession ?? false}
-			                            claudeSessionId={terminal.claudeSessionId}
+			                            claudeSessionId={terminal.claudeSessionId} launchOptions={terminal.agentLaunch}
 			                            claudeSessionSource={terminal.claudeSessionSource}
 			                            codexFreshSession={terminal.codexFreshSession}
                             extraFlags={
@@ -24601,7 +24618,7 @@ Office project scaffold created by BBARIT Terminal.
                           startupMode={terminal.startupMode}
                             codexWebSearch={agentSettings.codexWebSearch ?? true}
 			                            resumeLastSession={agentSettings.resumeLastSession ?? false}
-			                            claudeSessionId={terminal.claudeSessionId}
+			                            claudeSessionId={terminal.claudeSessionId} launchOptions={terminal.agentLaunch}
 			                            claudeSessionSource={terminal.claudeSessionSource}
 			                            codexFreshSession={terminal.codexFreshSession}
                             extraFlags={

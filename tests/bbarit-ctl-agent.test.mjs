@@ -29,6 +29,8 @@ import {
   taskExitCode,
   taskNumber,
   TASK_SUBS,
+  takeLaunchOptionFlags,
+  checkAgentLaunchOptions,
 } from '../scripts/bbarit-ctl.mjs';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -498,5 +500,63 @@ test('global options stop at -- (words after it reach the subcommand verbatim)',
   const badTask = spawnSync(process.execPath, [ctl, 'agent', 'task', 'claim', '3', '--verbose'], { encoding: 'utf8', env: { ...process.env, BBARIT_TERMINAL_ID: '' } });
   assert.match(badTask.stderr + badTask.stdout, /unknown option for agent task claim: --verbose/);
   assert.doesNotMatch(help.stdout, /agent board clear \[--team/);
+});
+
+test('takeLaunchOptionFlags: --model/--effort as two words or with =, removed from the list', () => {
+  const take = (list) => { const copy = [...list]; return { opts: takeLaunchOptionFlags(copy), rest: copy }; };
+  assert.deepEqual(take(['claude', 'review it']), { opts: {}, rest: ['claude', 'review it'] });
+  assert.deepEqual(take(['claude', '--model', 'haiku', '--effort', 'low', 'find it']), { opts: { model: 'haiku', effort: 'low' }, rest: ['claude', 'find it'] });
+  assert.deepEqual(take(['--model=sonnet', 'claude', 'x', '--effort=high']), { opts: { model: 'sonnet', effort: 'high' }, rest: ['claude', 'x'] });
+  // A missing value is refused; an empty `--model=` is '' (refused by the check).
+  assert.throws(() => take(['claude', 'x', '--model']), /usage: agent run .*--model <m>/);
+  assert.deepEqual(take(['claude', 'x', '--effort=']), { opts: { effort: '' }, rest: ['claude', 'x'] });
+});
+
+test('checkAgentLaunchOptions: strict model/effort values, claude only', () => {
+  assert.equal(checkAgentLaunchOptions('claude', {}), null);
+  assert.equal(checkAgentLaunchOptions('codex', {}), null);
+  for (const model of ['haiku', 'sonnet', 'opus', 'claude-sonnet-4-5', 'opus[1m]', 'claude-3.5:latest', 'a_b']) {
+    assert.equal(checkAgentLaunchOptions('claude', { model }), null, model);
+  }
+  for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) {
+    assert.equal(checkAgentLaunchOptions('claude', { effort }), null, effort);
+  }
+  const hostile = ['', ' ', 'opus x', "op'us", 'op"us', 'opus;rm -rf ~', '$(id)', '`id`', 'opus\nid', '-x', '--dangerously-skip-permissions', 'a|b', 'a&b', 'a>b', 'a/b', 'x'.repeat(101)];
+  for (const model of hostile) {
+    assert.match(checkAgentLaunchOptions('claude', { model }), /^invalid --model /, JSON.stringify(model));
+  }
+  for (const effort of ['', 'LOW', 'ultra', 'low;id', '$(id)', '-x', 'high\n']) {
+    assert.match(checkAgentLaunchOptions('claude', { effort }), /^invalid --effort .*: use low, medium, high, xhigh, max$/, JSON.stringify(effort));
+  }
+  // The refusal stays on one line even for a value with a newline.
+  assert.doesNotMatch(checkAgentLaunchOptions('claude', { model: 'a\nb' }), /\n/);
+  assert.equal(checkAgentLaunchOptions('codex', { model: 'gpt-5' }), 'codex does not take --model yet (only claude does); no tab was opened');
+  assert.equal(checkAgentLaunchOptions('gemini', { model: 'x', effort: 'low' }), 'gemini does not take --model and --effort yet (only claude does); no tab was opened');
+  assert.equal(checkAgentLaunchOptions('shell', { effort: 'low' }), 'shell does not take --effort yet (only claude does); no tab was opened');
+});
+
+test('agent table shows model/effort columns only when a child has them', () => {
+  assert.deepEqual(agentTableColumns([done, { ...working, model: 'haiku', effort: 'low' }]), ['terminalId', 'name', 'cliType', 'state', 'settled', 'exited', 'model', 'effort']);
+  assert.deepEqual(agentTableColumns([{ ...done, model: 'haiku', branch: 'agent/x' }]), ['terminalId', 'name', 'cliType', 'state', 'settled', 'exited', 'model', 'branch']);
+  assert.equal(agentRow(done).model, '-');
+  assert.equal(agentRow({ ...done, effort: 'max' }).effort, 'max');
+});
+
+test('agent run refuses bad --model/--effort locally (exit 1, no request) and documents them', () => {
+  const ctl = new URL('../scripts/bbarit-ctl.mjs', import.meta.url).pathname;
+  const env = { ...process.env, BBARIT_TERMINAL_ID: '' };
+  const run = (...args) => spawnSync(process.execPath, [ctl, '--port', '1', 'agent', 'run', ...args], { encoding: 'utf8', env, timeout: 15000 });
+  const codex = run('codex', '--model', 'gpt-5', 'fix it');
+  assert.equal(codex.status, 1);
+  assert.match(codex.stderr, /codex does not take --model yet \(only claude does\); no tab was opened/);
+  const bad = run('claude', '--model', 'opus; touch /tmp/x', 'fix it');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /invalid --model "opus; touch \/tmp\/x"/);
+  const effort = run('claude', '--effort', 'turbo', 'fix it');
+  assert.equal(effort.status, 1);
+  assert.match(effort.stderr, /invalid --effort "turbo": use low, medium, high, xhigh, max/);
+  const help = spawnSync(process.execPath, [ctl, 'agent', '--help'], { encoding: 'utf8' });
+  assert.match(help.stdout, /\[--model <m>\] \[--effort <level>\]/);
+  assert.match(help.stdout, /low, medium, high, xhigh, max/);
 });
 

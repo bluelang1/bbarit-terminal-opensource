@@ -2,7 +2,8 @@
 
 Status: **proposal, not yet approved**. Written on 2026-12-07 from a usage measurement of
 the maintainer's own sessions, revised the same day after a review against the code.
-R1 and R2 (skill text) are in the bbarit-agents skill; R3 to R6 are not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
+R1 and R2 (skill text) are in the bbarit-agents skill; R4 (`agent run --model/--effort`,
+Claude only, with the skill's default model table) is built; R3, R5 and R6 are not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
 that exists today). The token fields and budgets of `2026-11-22-agent-mesh-design.md` are
 already built in the separate board-server runner, which starts the CLI headless and reads
 its usage report. A tab cannot use that code: these requirements apply the same rules to
