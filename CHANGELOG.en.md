@@ -44,6 +44,7 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 ### Security
 
 - The agent relay now checks which tab is calling: every tab gets its own token (`BBARIT_TERM_TOKEN`), and `agent run`, `send`, `wait`, `status`, `list` and `stop` accept a caller tab only when its token matches. One tab can therefore no longer act as another tab by passing that tab's id with `--caller` or an environment variable (so the agents it starts are not linked to that tab or counted against that tab's limits), and `--caller <id>` alone no longer works (that tab's token is needed too). Requests sent without a caller (for example `agent stop <childId>`) work as before. Tabs opened before the update keep working while they still run in the PTY holder; otherwise open the tab again. Refused calls are written to the audit log. This does not stop a malicious program running as the same user.
+- Dependency security update (part 1): Rust dependencies moved to versions that fix known vulnerabilities (lockfiles only, no code change). Advisories reported by the security audit dropped from 60 to 19 for the app and from 30 to 9 for the embedded agent. The rest need newer versions of the libraries that pull them in and follow separately.
 
 ## [1.1.71] - 2026-11-13
 
