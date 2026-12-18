@@ -452,6 +452,16 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
   요청·알림에 같은 토큰이 있어야 받는다(메인 창이 다시 읽혀 토큰을 잃었으면 열려 있는 창의 첫 hello 토큰을 받아들인다).
   메인 창이 에이전트 탭 상태·제한·팀이 속한 프로젝트 테마를 `ts-pop:ctx` 로 보내고, 창 사이를 건너지 못하는 DOM 이벤트
   `octo-agent-board` 는 `ts-pop:board` 로 넘겨 준다. 하네스 창은 같은 App 을 띄우지만 `main` 창만 응답한다.
+- **사용량 숫자**(Usage numbers, 설계 [2026-12-07-agent-team-usage-budget-design.md](superpowers/specs/2026-12-07-agent-team-usage-budget-design.md)
+  R5, `src/terminal/agentUsage.ts`·`src/teamStatus/usage.ts`): 팀 현황의 에이전트 줄마다 한 줄이 더 붙는다.
+  "요청 N번" = 그 탭의 대화가 지금까지 모델을 부른 횟수, "지금 대화 크기" = 마지막 호출의 입력+캐시 저장+캐시 읽기 토큰
+  (다음 호출이 대략 싣고 갈 양), "쓴 토큰" = 입력·캐시 저장·캐시 읽기·출력의 누계(툴팁에 나눠서, 값은 매기지 않음),
+  "대화 줄이기 N번" = 압축(compaction) 횟수(1 이상일 때만). 목록 위에는 숫자가 있는 에이전트의 요청·토큰 합계와, 못 읽은
+  에이전트가 있으면 "에이전트 M개 중 N개만 셈"이 붙는다. Claude 탭(uuid 세션 id, 로컬 작업 폴더)만 숫자가 있고, Codex·Gemini·셸이나
+  세션 id 를 모르는 탭은 0 이 아니라 "사용량 볼 수 없음"이다. 탭 안에서 Claude 가 띄운 하위 에이전트(`subagents/` 파일)는 아직
+  세지 않는다. 숫자는 팀 현황(오버레이 탭이나 따로 연 창)이 열려 있는 동안에만 읽으며(App 의 폴러 하나를 그동안만 `retain()`),
+  약 15 초(긴 기록을 따라잡는 중에는 1 초)마다 바뀌므로 최대 15 초쯤 늦을 수 있다. 따로 연 창은 같은 숫자를
+  `ts-pop:ctx` 의 `members[].usage` 로 받는다. `agent run --model/--effort` 로 띄운 자식은 이름 옆에 그 모델·effort 가 보인다.
 
 - **탭 에이전트 팀 스위치**(`agents.enabled`, 설정 → 에이전트 → "탭으로 에이전트 팀 쓰기", 기본 켬, `src/terminal/agentTeamSwitch.ts`):
   끄면 앱의 에이전트 팀(앱 탭으로 여는 자식, 팀 보드·할 일, 팀 현황 보기)이 꺼진다. Claude Code 자체 서브에이전트(한 탭 안)는 상관없다.

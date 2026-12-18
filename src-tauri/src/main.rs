@@ -24,6 +24,7 @@ mod browser_bridge;
 mod bundled_skills;
 mod chrome_import;
 mod claude_design;
+mod claude_usage;
 mod code_search;
 mod collab;
 mod common;
@@ -3574,13 +3575,20 @@ fn read_env_var(name: String) -> Option<String> {
 /// is visible to the app (env or ~/.config/octo/.env, as `read_env_var`), else
 /// `~/.claude/keybindings.json`.
 fn claude_keybindings_path() -> Option<std::path::PathBuf> {
+    claude_config_dir().map(|dir| dir.join("keybindings.json"))
+}
+
+/// Claude Code's config folder: `$CLAUDE_CONFIG_DIR` when visible to the app (env or
+/// ~/.config/octo/.env, as `read_env_var`), else `~/.claude`. Same rule as
+/// src/terminal/claudeSessionDir.ts `claudeProjectSessionDir`.
+pub(crate) fn claude_config_dir() -> Option<std::path::PathBuf> {
     if let Some(dir) = get_env_value("CLAUDE_CONFIG_DIR") {
         let dir = dir.trim();
         if !dir.is_empty() {
-            return Some(std::path::PathBuf::from(dir).join("keybindings.json"));
+            return Some(std::path::PathBuf::from(dir));
         }
     }
-    dirs::home_dir().map(|home| home.join(".claude").join("keybindings.json"))
+    dirs::home_dir().map(|home| home.join(".claude"))
 }
 
 /// One context's bindings (key → action string, or null = unbound); later blocks override
@@ -10626,6 +10634,7 @@ fn main() {
             read_usage_file,
             read_env_var,
             claude_chat_keybindings,
+            claude_usage::claude_session_usage,
             agent_relay_log::agent_relay_log_append,
             agent_relay_log::agent_relay_log_tail,
             agent_relay_log::agent_relay_log_refusals,

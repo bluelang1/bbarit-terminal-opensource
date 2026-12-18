@@ -3,7 +3,8 @@
 Status: **proposal, not yet approved**. Written on 2026-12-07 from a usage measurement of
 the maintainer's own sessions, revised the same day after a review against the code.
 R1 and R2 (skill text) are in the bbarit-agents skill; R4 (`agent run --model/--effort`,
-Claude only, with the skill's default model table) is built; R3, R5 and R6 are not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
+Claude only, with the skill's default model table) is built; R5 is built (data layer and
+Team status display, sub-agent files not read yet); R3 and R6 are not built. It builds on `2026-11-16-agent-team-board-v2-design.md` (the board
 that exists today). The token fields and budgets of `2026-11-22-agent-mesh-design.md` are
 already built in the separate board-server runner, which starts the CLI headless and reads
 its usage report. A tab cannot use that code: these requirements apply the same rules to
@@ -113,6 +114,93 @@ In the order they should be built. R1 and R2 are skill text only and can ship fi
   each; the status says "not available" rather than 0.
 - The status signal the app listens to (OSC 7501) carries state, not usage, as far as was
   checked; if a CLI version adds usage to it, prefer that over reading files.
+
+**As built (data layer, 2026-12-16; no UI yet).** Record shape checked on local session
+records of Claude Code 2.1.303 to 2.1.335 (field names only):
+
+- A model call is a `"type":"assistant"` line with `message.usage.input_tokens`,
+  `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`. One call is
+  written as several lines (one per content block) with the same `message.id`; `requestId`
+  is missing on some lines. Lines are deduped on `message.id`, then `requestId`, then `uuid`.
+- `message.model == "<synthetic>"` lines (local notices, API errors) carry zero usage and are
+  not counted.
+- Sub-agents are not in the session file: they are written to
+  `<session id>/subagents/agent-*.jsonl` with `isSidechain: true`. Lines marked
+  `isSidechain: true` inside the session file are counted apart; the `subagents` folder is
+  not read yet, so sub-agent usage is not shown.
+- A compaction is a `"type":"system"`, `"subtype":"compact_boundary"` line; it is counted.
+
+Definitions:
+
+- **requests**: distinct model calls of the tab's own (non-sidechain) conversation in that
+  session file;
+- **context size**: input + cache write + cache read tokens of the latest main-chain call
+  (roughly what the next call carries);
+- **tokens used**: running sums of input, cache write, cache read and output, kept apart, plus
+  their total. No price is applied;
+- `subagentRequests` / `subagentTokens`: sidechain calls found in the session file;
+  `compactions`: compaction lines; `lastRequestAt`: time of the latest main-chain call.
+
+Where: `src-tauri/src/claude_usage.rs`, command `claude_session_usage(projectDir, sessionId, workDir)`
+(`#[tauri::command(async)]`). The front end passes the folder from `claudeProjectSessionDir`
+(the existing cwd rule and `CLAUDE_CONFIG_DIR` handling), and Rust accepts it only when it is
+a direct child of `<claude config>/projects` after resolving symlinks, the session id is a
+uuid and the record file resolves inside that folder. Each file keeps a cursor (inode, byte
+offset, running counters); a call reads at most 8 MiB of new bytes, leaves a partial last line
+for later, skips invalid lines and lines over 4 MiB, and starts over when the file shrank or
+was replaced. Only numbers and timestamps are returned. Checked against the largest local
+record (82 MB): the same call count, compaction count and last context size as a `jq` count,
+caught up in 10 reads.
+
+`src/terminal/agentUsage.ts`: eligibility (Claude tab, uuid session id, local work dir;
+otherwise `unavailable` with a reason), targets (relay children and the tabs that started
+them), the number formatter, and a poller over `createStatusPoller` (15 s, 1 s while a record
+is still catching up, 3x the last duration, 60 s cap, never overlapping). It is idle unless
+something holds it (`retain()`): Team status while open, the R3 budget later. The result is a
+map terminal id → usage. Not done yet: reading sub-agent files.
+
+**As built (display, 2026-12-16).** `src/App.tsx` creates the one poller
+(`createAgentUsagePoller(tauriAgentUsageDeps(invoke))`, never disposed: App lives as long as
+the window) and holds it through `useAgentUsage` while Team status is shown (`teamStatusShown`:
+the overlay's Team tab or the pop-out window, the same flag the guide uses). Targets come from
+`usageTargetsOf` (`src/teamStatus/usage.ts`: relay links + every project's tabs, work dir =
+`lastWorkDir`, else the project's). The numbers ride on `TeamMember.usage` (with
+`model`/`effort` from `agentLaunch`), so the pop-out window gets them through the context it
+already receives (`PopoutContext.members`, shape checked again by `asUsage` before rendering);
+there is no second data path. `AgentList` adds one muted, wrapping line per agent:
+"12 requests · context 45.2k · 1.2M tokens used · compacted 2×" (ko "요청 12번 · 지금 대화 크기
+45.2k · 쓴 토큰 1.2M · 대화 줄이기 2번"), the token breakdown and the definitions in its tooltip,
+"…" after the tokens while a long record is still being read, "usage not available" (with the
+reason in the tooltip) for ineligible tabs, "reading usage…" before the first read and "no usage
+yet" when the record cannot be read yet. Above the list: "Team: {requests} requests · {tokens}
+tokens used", plus "n of m agents counted" when some agents have no numbers; agents without a
+usage entry (closed tabs) are left out of m. Differences from the requirement above: the record is read
+incrementally from a cursor (not a bounded tail read), and no price is applied.
+
+**As built (review fixes, 2026-12-16).**
+
+- Re-renders: the poller merges each poll into the previous map and notifies only when an
+  entry changed (unchanged entries keep their object, an unchanged poll keeps the same Map),
+  and entries carry no read time. A poll with the same numbers therefore re-renders nothing
+  in App and leaves the pop-out context key unchanged. The subscription stays in App because
+  the pop-out context is built there. One read runs at a time, also across release + retain.
+- Context after a compaction: the `compact_boundary` line carries
+  `compactMetadata.postTokens`; the context size is that number until the next call. When the
+  line has none it is unknown ("–", never 0) until the next call.
+- Error states: Rust gives one error, "session record not found", for a missing record and
+  for a folder outside `<claude config>/projects` (checked lexically before the path is
+  touched, then again after resolving symlinks). The view shows "no usage yet" for the first
+  4 such reads, then "usage not available" with the reason in the tooltip; any other error
+  shows "usage not available" at once. The total line is hidden while no agent has numbers
+  yet and reads "usage not available" when none will ever report; it never shows 0 for
+  unknown.
+- Symlinked work dirs: Claude files a session under its physical cwd (`/tmp/w` is
+  `-private-tmp-w` on macOS). The command also takes the tab's work dir and, when the folder
+  the app computed has no record, tries the folder of the work dir's real path.
+- File reads: the command is `async` and runs on the blocking pool; only regular files are
+  opened (stat first, unix `O_NOFOLLOW | O_NONBLOCK`, type re-checked on the handle), and the
+  cursor lock is not held during the read. A replaced record is detected by inode (unix) and
+  by the hash of its first 256 bytes (every platform).
 
 ### R6. The lead also starts fresh at each milestone (skill text, then a command)
 

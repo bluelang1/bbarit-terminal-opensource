@@ -5,6 +5,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import * as Icons from 'lucide-react';
 import { formatBoardTime } from '../terminal/agentBoard';
+import type { AgentUsage } from '../terminal/agentUsage';
 import {
   agentActivity,
   agentLoad,
@@ -44,6 +45,11 @@ export interface TeamMember {
   open: boolean;
   since?: number;
   message?: string;
+  /** Usage numbers (R5, src/teamStatus/usage.ts); absent while not read (closed tab, view never opened). */
+  usage?: AgentUsage;
+  /** `agent run --model/--effort` of a Claude child. */
+  model?: string;
+  effort?: string;
 }
 
 export interface TeamStatusViewProps {
