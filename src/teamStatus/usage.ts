@@ -121,7 +121,7 @@ export function usageLine(u: AgentUsage, t: TsT): UsageLine {
     return { text: t('usage.na'), title: `${t(u.notFound ? 'usage.na.not-found' : 'usage.na.error')}\n${u.error}`, numbers: false };
   }
   const parts = [
-    t('usage.requests', { n: formatCompact(u.requests) }),
+    t(u.requests === 1 ? 'usage.request' : 'usage.requests', { n: formatCompact(u.requests) }),
     t('usage.context', { n: formatCompact(u.contextTokens) }),
     t('usage.tokens', { n: formatCompact(u.tokens.total) }) + (u.caughtUp ? '' : '…'),
   ];
