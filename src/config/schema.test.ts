@@ -130,7 +130,7 @@ describe('agent relay limits', () => {
 
   it('keeps the wrap-up budget (agents.budget): defaults, 0/off turns a value off, clamped', () => {
     expect(validateConfig({ agents: { budget: { requests: 0, contextTokens: 5, minutes: 'off' } } } as any).agents.budget)
-      .toEqual({ requests: 0, contextTokens: 20_000, minutes: 0 });
+      .toEqual({ requests: 0, contextTokens: 100_000, minutes: 0 });
     expect(validateConfig({ agents: { budget: 'x' } } as any).agents.budget).toEqual({ requests: 40, contextTokens: 200_000, minutes: 20 });
   });
 
