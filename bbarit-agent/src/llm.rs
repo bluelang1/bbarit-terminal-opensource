@@ -2017,7 +2017,7 @@ fn codex_responses_over_websocket(
         }
         _ => {}
     }
-    socket.send(WsMessage::Text(frame.to_string()))?;
+    socket.send(WsMessage::Text(frame.to_string().into()))?;
 
     let mut sse = String::new();
     let idle_limit = std::time::Duration::from_secs(300);
@@ -2038,7 +2038,7 @@ fn codex_responses_over_websocket(
                 ) =>
             {
                 if last_ping.elapsed() >= ping_interval {
-                    if let Err(error) = socket.send(WsMessage::Ping(Vec::new())) {
+                    if let Err(error) = socket.send(WsMessage::Ping(Default::default())) {
                         if sse.is_empty() {
                             return Err(anyhow!("codex websocket keepalive failed: {error}"));
                         }
@@ -5874,6 +5874,69 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(codex_websocket_dial(request).is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn codex_websocket_dial_builds_rustls_config_without_panicking() {
+        use tungstenite::client::IntoClientRequest;
+        // A wss:// dial makes tungstenite build its rustls ClientConfig, which
+        // needs exactly one rustls crypto provider (or an installed default).
+        // If a second provider (aws-lc-rs) ever joins the dependency tree this
+        // panics with "no process-level CryptoProvider available" — this test
+        // reaches that code without network: the local peer closes before TLS.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            drop(stream);
+        });
+        let request = format!("wss://127.0.0.1:{port}")
+            .into_client_request()
+            .unwrap();
+        let error = codex_websocket_dial(request).unwrap_err().to_string();
+        assert!(
+            error.starts_with("codex websocket connect failed"),
+            "unexpected error: {error}"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn codex_websocket_dial_round_trips_text_and_binary_over_loopback() {
+        use tungstenite::Message as WsMessage;
+        use tungstenite::client::IntoClientRequest;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Echo server, same accept() the browser bridge uses.
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            for _ in 0..2 {
+                let message = ws.read().unwrap();
+                ws.send(message).unwrap();
+            }
+            let _ = ws.close(None);
+            let _ = ws.flush();
+        });
+        let request = format!("ws://127.0.0.1:{port}")
+            .into_client_request()
+            .unwrap();
+        let mut socket = codex_websocket_dial(request).unwrap();
+        socket
+            .send(WsMessage::Text("{\"type\":\"ping\"}".to_string().into()))
+            .unwrap();
+        socket
+            .send(WsMessage::Binary(vec![0u8, 1, 2, 255].into()))
+            .unwrap();
+        match socket.read().unwrap() {
+            WsMessage::Text(text) => assert_eq!(text.as_str(), "{\"type\":\"ping\"}"),
+            other => panic!("expected text echo, got {other:?}"),
+        }
+        match socket.read().unwrap() {
+            WsMessage::Binary(bytes) => assert_eq!(&bytes[..], &[0u8, 1, 2, 255]),
+            other => panic!("expected binary echo, got {other:?}"),
+        }
+        server.join().unwrap();
     }
 
     #[test]

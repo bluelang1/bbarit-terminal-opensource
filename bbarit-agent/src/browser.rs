@@ -203,7 +203,7 @@ pub fn browser_action(args: &Value) -> Result<String> {
         );
     };
 
-    ws.send(Message::Text(command.to_string()))
+    ws.send(Message::Text(command.to_string().into()))
         .context("send command to extension")?;
     let _ = ws.flush();
 
