@@ -462,13 +462,22 @@ pub async fn init_db() -> Result<Arc<Surreal<Db>>, String> {
         // Startup backup for the SurrealDB 4.x move (db_export.rs): off the boot path, a few
         // seconds after open so the frontend's first KV reads go first. Failure only logs.
         // Runs before the importance prune so the backup sees the store as the user left it.
+        // Skipped while the last dump is under 6 h old; file and serde work inside runs on
+        // the blocking pool (see db_export.rs).
         let export_db = arc.clone();
         let export_path = path.clone();
         let prune_db = arc.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            match crate::db_export::write_export(&export_db, &export_path).await {
-                Ok(s) => safe_eprintln!(
+            match crate::db_export::write_export(
+                &export_db,
+                &export_path,
+                crate::db_export::EXPORT_MIN_INTERVAL,
+            )
+            .await
+            {
+                Ok(None) => safe_eprintln!("[db-export] skipped: last dump is under 6 h old"),
+                Ok(Some(s)) => safe_eprintln!(
                     "[db-export] wrote {} rows from {} tables to {} (v3 surql: {})",
                     s.rows,
                     s.tables,
