@@ -12721,6 +12721,8 @@ Office project scaffold created by BBARIT Terminal.
     const show = (target: Element, text: string, _e: MouseEvent) => {
       const el = getTooltip();
       el.textContent = text;
+      // Multi-line titles (e.g. Team status rows) keep their lines instead of one cut-off line.
+      el.classList.toggle('multiline', text.includes('\n'));
       el.classList.remove('visible');
       // Position
       const rect = target.getBoundingClientRect();
@@ -12732,7 +12734,8 @@ Office project scaffold created by BBARIT Terminal.
       // Keep within viewport
       if (left < 4) left = 4;
       if (left + tw > window.innerWidth - 4) left = window.innerWidth - tw - 4;
-      if (top + 30 > window.innerHeight) top = rect.top - 30;
+      const th = el.offsetHeight || 30;
+      if (top + th > window.innerHeight) top = Math.max(4, rect.top - th - 6);
       el.style.left = `${left}px`;
       el.style.top = `${top}px`;
       requestAnimationFrame(() => el.classList.add('visible'));
