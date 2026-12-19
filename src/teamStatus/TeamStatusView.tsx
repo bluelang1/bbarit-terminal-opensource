@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, 
 import * as Icons from 'lucide-react';
 import { formatBoardTime } from '../terminal/agentBoard';
 import type { AgentUsage } from '../terminal/agentUsage';
+import type { BudgetMark } from './usage';
 import {
   agentActivity,
   agentLoad,
@@ -50,6 +51,8 @@ export interface TeamMember {
   /** `agent run --model/--effort` of a Claude child. */
   model?: string;
   effort?: string;
+  /** Soft budget (R3, src/terminal/agentBudget.ts): asked to wrap up on its current task. */
+  budget?: BudgetMark;
 }
 
 export interface TeamStatusViewProps {

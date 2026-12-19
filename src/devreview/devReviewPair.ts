@@ -426,6 +426,9 @@ function createRelayWriter(opts: RelayWriterOptions): (id: string, text: string)
         if (!first && opts.isStopped()) return;
         const res = await throwToTerminal(id, text, opts.roleOf(id));
         if (res.ok || res.reason === 'cancelled') return;
+        // Pasted, then an approval dialog opened before Enter: the text sits unsent in the input
+        // box, and a retry would paste it a second time. Give up and report it instead.
+        if (res.unsent) { opts.onGiveUp(id, text, 'blocked-unsent'); return; }
         if (res.reason !== 'blocked') {
           limited += 1;
           if (limited >= RELAY_RETRY_LIMIT) { opts.onGiveUp(id, text, res.reason); return; }

@@ -9,10 +9,12 @@ import { DEFAULT_WINDOW_PIN, readWindowPin, type WindowPinState } from '../windo
 import { DEFAULT_AGENT_LIMITS, normalizeAgentLimits, type AgentLimits } from '../terminal/agentLimits';
 import { DEFAULT_AGENT_BOARD_CONFIG, normalizeAgentBoardConfig, type AgentBoardConfig } from '../terminal/agentTasks';
 import { DEFAULT_LEAD_PHRASE, agentTeamEnabled, readLeadPhrase } from '../terminal/agentTeamSwitch';
+import { DEFAULT_AGENT_BUDGETS, normalizeAgentBudgets, type AgentBudgets } from '../terminal/agentBudget';
 
 /** config.agents: relay limits plus `board` (team board lease timing, src/terminal/agentTasks.ts)
- *  and `enabled` (Settings → "Agent team in tabs", src/terminal/agentTeamSwitch.ts; default on). */
-export type AgentsConfig = AgentLimits & { enabled: boolean; leadPhrase: string; board: AgentBoardConfig & Record<string, unknown> };
+ *  and `enabled` (Settings → "Agent team in tabs", src/terminal/agentTeamSwitch.ts; default on).
+ *  `budget`: the soft wrap-up budget of a child (src/terminal/agentBudget.ts; 0 = off). */
+export type AgentsConfig = AgentLimits & { enabled: boolean; leadPhrase: string; budget: AgentBudgets; board: AgentBoardConfig & Record<string, unknown> };
 
 // ───────────────────────── Sub-types ─────────────────────────
 
@@ -563,7 +565,7 @@ export const DEFAULT_CONFIG: OctoConfig = {
   hints: { ...DEFAULT_HINTS_CONFIG },
   regionKeys: true,
   window: { ...DEFAULT_WINDOW_PIN },
-  agents: { enabled: true, leadPhrase: DEFAULT_LEAD_PHRASE, ...DEFAULT_AGENT_LIMITS, board: { ...DEFAULT_AGENT_BOARD_CONFIG } },
+  agents: { enabled: true, leadPhrase: DEFAULT_LEAD_PHRASE, ...DEFAULT_AGENT_LIMITS, budget: { ...DEFAULT_AGENT_BUDGETS }, board:{ ...DEFAULT_AGENT_BOARD_CONFIG } },
 };
 
 // ───────────────────────── Validation & Migration ─────────────────────────
@@ -658,6 +660,7 @@ export function validateConfig(raw: unknown): OctoConfig {
       enabled: agentTeamEnabled(input.agents),
       leadPhrase: readLeadPhrase(input.agents),
       ...normalizeAgentLimits(input.agents),
+      budget: normalizeAgentBudgets((input.agents as { budget?: unknown } | undefined)?.budget),
       board: normalizeAgentBoardConfig((input.agents as { board?: unknown } | undefined)?.board),
     },
   };

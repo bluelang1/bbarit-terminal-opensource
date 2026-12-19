@@ -80,3 +80,67 @@ describe('Settings → Lead agent phrase', () => {
     expect(h.update).not.toHaveBeenCalled();
   });
 });
+
+describe('Settings → Wrap-up budget per task', () => {
+  const fieldOf = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+
+  it('shows the defaults 40 / 200000 / 20', () => {
+    render(<AgentTeamSwitch />);
+    expect(fieldOf('Requests').value).toBe('40');
+    expect(fieldOf('Context (tokens)').value).toBe('200000');
+    expect(fieldOf('Minutes (CLIs without usage)').value).toBe('20');
+    expect(screen.getByText(/0 turns a value off/)).toBeTruthy();
+  });
+
+  it('saves a clamped value on blur, keeps the other budgets and agents settings', () => {
+    render(<AgentTeamSwitch />);
+    const input = fieldOf('Requests');
+    fireEvent.change(input, { target: { value: '5000' } });
+    fireEvent.blur(input);
+    expect(h.update).toHaveBeenCalledTimes(1);
+    const updater = h.update.mock.calls[0][0] as (prev: OctoConfig) => OctoConfig;
+    const prev = { ...DEFAULT_CONFIG, agents: { ...DEFAULT_CONFIG.agents, maxChildren: 3 } };
+    expect(updater(prev).agents).toEqual({ ...prev.agents, budget: { requests: 1000, contextTokens: 200_000, minutes: 20 } });
+    expect(input.value).toBe('1000');
+    expect(screen.getByRole('alert').textContent).toContain('Out of range: changed to the nearest allowed value.');
+  });
+
+  it('a negative number keeps the saved value (not the default); a small one is raised with a hint', () => {
+    h.update.mockReset();
+    render(<AgentTeamSwitch />);
+    const input = fieldOf('Requests');
+    fireEvent.change(input, { target: { value: '-3' } });
+    fireEvent.blur(input);
+    expect(h.update).not.toHaveBeenCalled();
+    expect(input.value).toBe('40');
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.change(input, { target: { value: '3' } });
+    fireEvent.blur(input);
+    expect(input.value).toBe('5');
+    expect(screen.getByRole('alert').textContent).toBe('Requests: Out of range: changed to the nearest allowed value.');
+    fireEvent.change(input, { target: { value: '12' } });
+    fireEvent.blur(input);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('0 turns a budget off; empty text keeps the saved value', () => {
+    render(<AgentTeamSwitch />);
+    const minutes = fieldOf('Minutes (CLIs without usage)');
+    fireEvent.change(minutes, { target: { value: '0' } });
+    fireEvent.keyDown(minutes, { key: 'Enter' });
+    const updater = h.update.mock.calls[0][0] as (prev: OctoConfig) => OctoConfig;
+    expect(updater(DEFAULT_CONFIG).agents.budget.minutes).toBe(0);
+    h.update.mockReset();
+    const ctx = fieldOf('Context (tokens)');
+    fireEvent.change(ctx, { target: { value: '' } });
+    fireEvent.blur(ctx);
+    expect(h.update).not.toHaveBeenCalled();
+    expect(ctx.value).toBe('200000');
+  });
+
+  it('is disabled while the agent team is off', () => {
+    h.enabled = false;
+    render(<AgentTeamSwitch />);
+    expect(fieldOf('Requests').disabled).toBe(true);
+  });
+});

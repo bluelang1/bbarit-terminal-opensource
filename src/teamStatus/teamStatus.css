@@ -301,6 +301,7 @@ button.ts-chip { cursor: pointer; font-family: inherit; }
 .ts-load span { height: 100%; background: var(--ts-chip); }
 /* Usage line (R5): wraps on narrow widths instead of pushing the row wider. */
 .ts-usage { flex-wrap: wrap; gap: 0 8px; font-variant-numeric: tabular-nums; }
+.ts-budget { color: var(--ts-blocked-ink); font-weight: 600; }
 .ts-usage-total { display: flex; flex-wrap: wrap; gap: 0 8px; font-size: 12px; font-variant-numeric: tabular-nums; margin: 0 0 4px; }
 
 /* ── Task area ──────────────────────────────────────────────────── */

@@ -5,7 +5,7 @@ import { createAgentUsagePoller, useAgentUsage, type AgentUsage, type AgentUsage
 import { AgentList, type AgentRow } from './AgentList';
 import { isPopoutContext } from './popout';
 import { makeT } from './strings';
-import { asUsage, launchLabel, usageLine, usageTargetsOf, usageTotal, usageTotalView } from './usage';
+import { asBudgetMark, asUsage, budgetMarkView, launchLabel, usageLine, usageTargetsOf, usageTotal, usageTotalView } from './usage';
 
 afterEach(cleanup);
 
@@ -104,7 +104,7 @@ describe('AgentList usage', () => {
     ];
     render(<AgentList rows={rows} now={Date.now()} locale="en" t={en} onJump={() => {}} />);
     expect(screen.getByText('12 requests · context 45.2k · 1.2M tokens used · compacted 2×')).toBeTruthy();
-    expect(screen.getByText('usage not available').getAttribute('title')).toBe('Only Claude tabs report usage.');
+    expect(screen.getByText('usage not available').closest('button')?.getAttribute('title')).toContain('Only Claude tabs report usage.');
     expect(screen.getByText('no usage yet')).toBeTruthy();
     expect(screen.getByText(/opus · high/)).toBeTruthy();
     const total = screen.getByTestId('ts-usage-total');
@@ -116,7 +116,9 @@ describe('AgentList usage', () => {
   it('should_put_the_token_breakdown_in_the_tooltip', () => {
     render(<AgentList rows={[row('a', ok(3, 121_500))]} now={Date.now()} locale="en" t={en} onJump={() => {}} />);
     const line = screen.getByText('3 requests · context 45.2k · 121k tokens used');
-    expect(line.getAttribute('title')).toContain('Tokens used: input 1k · cache write 20k · cache read 100k · output 500');
+    // One tooltip per row: the breakdown rides on the row, not on the line.
+    expect(line.getAttribute('title')).toBeNull();
+    expect(line.closest('button')?.getAttribute('title')).toContain('Tokens used: input 1k · cache write 20k · cache read 100k · output 500');
     expect(screen.getByTestId('ts-usage-total').textContent).toBe('Team: 3 requests · 121k tokens used');
   });
 
@@ -232,5 +234,34 @@ describe('pop-out context', () => {
     const sent = JSON.parse(JSON.stringify(ctx));
     expect(isPopoutContext(sent)).toBe(true);
     expect(asUsage(sent.members[0].usage)).toEqual(ok(1, 30_000));
+  });
+});
+
+describe('budget mark (R3)', () => {
+  const row = (budget?: unknown): AgentRow => ({
+    id: 'c1', name: 'impl', status: 'working', open: true,
+    held: { claimed: 0, blocked: 0, review: 0, seqs: [] }, activity: [], budget: budget as AgentRow['budget'],
+  });
+
+  it('should_show_the_wrap_up_mark_with_the_reason_in_the_tooltip', () => {
+    render(<AgentList rows={[row({ reason: 'requests', used: 41, limit: 40, delivered: true })]} now={0} locale="en" t={makeT('en')} onJump={() => {}} />);
+    const mark = screen.getByTestId('ts-budget');
+    expect(mark.textContent).toContain('asked to wrap up');
+    // The reason rides on the row's own tooltip, so two tooltips never overlap.
+    expect(mark.getAttribute('title')).toBeNull();
+    expect(mark.closest('button')?.getAttribute('title')).toMatch(/request budget \(41 of 40\)/);
+  });
+
+  it('should_say_when_the_note_could_not_be_typed_and_show_context_compactly', () => {
+    const v = budgetMarkView({ reason: 'context', used: 210_000, limit: 200_000, delivered: false }, makeT('ko'));
+    expect(v.text).toBe('마무리 요청 못 함');
+    expect(v.title).toContain('리드에게만');
+    expect(v.title).not.toContain('210000');
+  });
+
+  it('should_show_nothing_without_a_valid_mark', () => {
+    render(<AgentList rows={[row(), row({ reason: 'bogus', used: 1, limit: 1 })].map((r, i) => ({ ...r, id: `c${i}` }))} now={0} locale="en" t={makeT('en')} onJump={() => {}} />);
+    expect(screen.queryByTestId('ts-budget')).toBeNull();
+    expect(asBudgetMark({ reason: 'time', used: '3', limit: 20 })).toBeUndefined();
   });
 });

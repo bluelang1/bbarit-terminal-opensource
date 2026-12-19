@@ -183,6 +183,11 @@ body {
   transition: opacity 0.05s ease;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 }
+.octo-tooltip.multiline {
+  white-space: pre-line;
+  max-width: 420px;
+  overflow: visible;
+}
 .octo-tooltip.visible {
   opacity: 1;
 }
