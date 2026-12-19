@@ -104,7 +104,7 @@ describe('AgentList usage', () => {
     ];
     render(<AgentList rows={rows} now={Date.now()} locale="en" t={en} onJump={() => {}} />);
     expect(screen.getByText('12 requests · context 45.2k · 1.2M tokens used · compacted 2×')).toBeTruthy();
-    expect(screen.getByText('usage not available').getAttribute('title')).toBe('Only Claude tabs report usage.');
+    expect(screen.getByText('usage not available').closest('button')?.getAttribute('title')).toContain('Only Claude tabs report usage.');
     expect(screen.getByText('no usage yet')).toBeTruthy();
     expect(screen.getByText(/opus · high/)).toBeTruthy();
     const total = screen.getByTestId('ts-usage-total');
@@ -116,7 +116,9 @@ describe('AgentList usage', () => {
   it('should_put_the_token_breakdown_in_the_tooltip', () => {
     render(<AgentList rows={[row('a', ok(3, 121_500))]} now={Date.now()} locale="en" t={en} onJump={() => {}} />);
     const line = screen.getByText('3 requests · context 45.2k · 121k tokens used');
-    expect(line.getAttribute('title')).toContain('Tokens used: input 1k · cache write 20k · cache read 100k · output 500');
+    // One tooltip per row: the breakdown rides on the row, not on the line.
+    expect(line.getAttribute('title')).toBeNull();
+    expect(line.closest('button')?.getAttribute('title')).toContain('Tokens used: input 1k · cache write 20k · cache read 100k · output 500');
     expect(screen.getByTestId('ts-usage-total').textContent).toBe('Team: 3 requests · 121k tokens used');
   });
 

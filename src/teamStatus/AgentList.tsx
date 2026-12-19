@@ -78,8 +78,9 @@ export function AgentList({ rows, now, locale, t, onJump }: { rows: AgentRow[]; 
                 data-ts-row=""
                 disabled={!r.open}
                 onClick={() => onJump(r.id)}
-                // One tooltip per row: a second one on the mark would overlap this (App.css tooltips).
-                title={[r.open ? t('agents.jump', { name: r.name }) : '', budget?.title ?? ''].filter(Boolean).join('\n') || undefined}
+                // One tooltip per row: a second one on the usage line or the mark would overlap
+                // this (App.css tooltips), so their explanations ride here.
+                title={[r.open ? t('agents.jump', { name: r.name }) : '', usage?.title ?? '', budget?.title ?? ''].filter(Boolean).join('\n') || undefined}
                 aria-label={`${r.name}, ${t(`status.${r.status}`)}${r.held.seqs.length ? `, #${r.held.seqs.join(' #')}` : ''}${usage ? `, ${usage.text}` : ''}${budget ? `, ${budget.text}` : ''}`}
               >
                 <span className="ts-dot" data-state={agentTokenState(r.status)} aria-hidden="true" />
@@ -100,7 +101,7 @@ export function AgentList({ rows, now, locale, t, onJump }: { rows: AgentRow[]; 
                   <span>{r.lastAt !== undefined ? formatAge(now - r.lastAt, locale) : ''}</span>
                 </span>
                 {usage && (
-                  <span className="ts-row-sub ts-usage" data-numbers={usage.numbers ? '' : undefined} title={usage.title}>
+                  <span className="ts-row-sub ts-usage" data-numbers={usage.numbers ? '' : undefined}>
                     {usage.text}
                   </span>
                 )}
