@@ -459,8 +459,24 @@ pub async fn init_db() -> Result<Arc<Surreal<Db>>, String> {
         let housekeeping_path = path.clone();
         std::thread::spawn(move || auto_prune_db_artifacts(&housekeeping_path));
         // D12: 데이터 수준 중요도 프루닝 — 캡 초과 시 Tier2→Tier1 순서로.
+        // Startup backup for the SurrealDB 4.x move (db_export.rs): off the boot path, a few
+        // seconds after open so the frontend's first KV reads go first. Failure only logs.
+        // Runs before the importance prune so the backup sees the store as the user left it.
+        let export_db = arc.clone();
+        let export_path = path.clone();
         let prune_db = arc.clone();
         tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            match crate::db_export::write_export(&export_db, &export_path).await {
+                Ok(s) => safe_eprintln!(
+                    "[db-export] wrote {} rows from {} tables to {} (v3 surql: {})",
+                    s.rows,
+                    s.tables,
+                    s.dir.display(),
+                    s.surql_ok
+                ),
+                Err(e) => safe_eprintln!("[db-export] skipped: {e}"),
+            }
             prune_by_importance(&prune_db, &path).await;
         });
     }

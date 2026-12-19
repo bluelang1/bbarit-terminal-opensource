@@ -42,6 +42,7 @@ mod pty_backend;
 #[cfg(unix)]
 mod pty_holder;
 mod db;
+mod db_export;
 mod webview_browser;
 // semble_rs에서 벤더링한 코드 검색 라이브러리 — graph/encoder/file_walker만 사용 중
 #[allow(dead_code)]
