@@ -21,8 +21,8 @@ uuid = { version = "1", features = ["v4", "v7"] }
 rand = "0.8"
 libc = "0.2"
 urlencoding = "2"
-rusqlite = { version = "0.32", features = ["bundled"], optional = true }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"], optional = true }
+rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

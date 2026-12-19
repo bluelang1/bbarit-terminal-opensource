@@ -29,6 +29,7 @@
 use super::common::*;
 use super::config::{check_schema_name, quote_ident, redact, PgTarget, CONNECT_TIMEOUT_SECS};
 use super::copy::{self, Cell, Cols, Dump, Kind};
+use super::dyn_sql;
 use super::error::StoreError;
 use super::model::*;
 use serde_json::{json, Value};
@@ -599,7 +600,7 @@ impl PgOps {
 
     /// `board_meta.schema_version`, or None when the schema has no board tables.
     pub async fn schema_version(&self, c: &mut PgConnection) -> Result<Option<i64>, StoreError> {
-        let reg: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+        let reg: Option<String> = dyn_sql::query_scalar("SELECT to_regclass($1)::text")
             .bind(format!("{}board_meta", self.prefix))
             .fetch_one(&mut *c)
             .await
@@ -607,7 +608,7 @@ impl PgOps {
         if reg.is_none() {
             return Ok(None);
         }
-        let v: Option<String> = sqlx::query_scalar(&self.s("SELECT value FROM @@.board_meta WHERE key = 'schema_version'"))
+        let v: Option<String> = dyn_sql::query_scalar(&self.s("SELECT value FROM @@.board_meta WHERE key = 'schema_version'"))
             .fetch_optional(&mut *c)
             .await
             .map_err(|e| self.err(e))?
@@ -618,7 +619,7 @@ impl PgOps {
     /// Board table names that already exist in a schema without `board_meta` (someone else's
     /// tables): the migration must not attach indexes and triggers to them.
     pub async fn foreign_tables(&self, c: &mut PgConnection) -> Result<Vec<String>, StoreError> {
-        sqlx::query_scalar(
+        dyn_sql::query_scalar(
             "SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE n.nspname = $1 AND c.relname = ANY($2) ORDER BY 1",
         )
@@ -646,7 +647,7 @@ impl PgOps {
     /// the version, refuse foreign tables, run the steps from it (with `CREATE SCHEMA IF NOT
     /// EXISTS` only when `create_schema`) and record the version. Returns (from, steps run).
     async fn migrate_locked(&self, c: &mut PgConnection, app_version: &str, create_schema: bool) -> Result<(Option<i64>, Vec<Step>), StoreError> {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        dyn_sql::query("SELECT pg_advisory_xact_lock(hashtext($1))")
             .bind(format!("bbarit-board:{}", self.schema))
             .execute(&mut *c)
             .await
@@ -657,7 +658,7 @@ impl PgOps {
         let steps = steps_for(&self.schema, stored, create_schema).map_err(StoreError::Unavailable)?;
         for step in &steps {
             for sql in &step.sql {
-                sqlx::query(sql).execute(&mut *c).await.map_err(|e| self.err(e))?;
+                dyn_sql::query(sql).execute(&mut *c).await.map_err(|e| self.err(e))?;
             }
         }
         if !steps.is_empty() {
@@ -674,7 +675,7 @@ impl PgOps {
                 } else {
                     "INSERT INTO @@.board_meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING"
                 };
-                sqlx::query(&self.s(sql)).bind(key).bind(value).execute(&mut *c).await.map_err(|e| self.err(e))?;
+                dyn_sql::query(&self.s(sql)).bind(key).bind(value).execute(&mut *c).await.map_err(|e| self.err(e))?;
             }
         }
         Ok((stored, steps))
@@ -724,7 +725,7 @@ pub async fn migrate_on(c: &mut PgConnection, schema: &str, app_version: &str) -
     let ops = PgOps::new(schema)?;
     let (from, steps) = ops.migrate_locked(c, app_version, false).await?;
     if steps.is_empty() {
-        sqlx::query(&ops.s("INSERT INTO @@.board_meta (key, value) VALUES ('server_uid', $1) ON CONFLICT (key) DO NOTHING"))
+        dyn_sql::query(&ops.s("INSERT INTO @@.board_meta (key, value) VALUES ('server_uid', $1) ON CONFLICT (key) DO NOTHING"))
             .bind(uuid::Uuid::new_v4().to_string())
             .execute(&mut *c)
             .await
@@ -739,7 +740,7 @@ const OP_SAVEPOINT: &str = "bbarit_board_op";
 /// Take a savepoint before one `PgOps` call (pair it with `settle`; `atomically!` does both).
 /// Needs an open transaction on `c`.
 pub async fn savepoint(c: &mut PgConnection) -> Result<(), StoreError> {
-    sqlx::query(&format!("SAVEPOINT {OP_SAVEPOINT}"))
+    dyn_sql::query(&format!("SAVEPOINT {OP_SAVEPOINT}"))
         .execute(&mut *c)
         .await
         .map(|_| ())
@@ -754,15 +755,15 @@ pub async fn savepoint(c: &mut PgConnection) -> Result<(), StoreError> {
 pub async fn settle<T>(c: &mut PgConnection, result: Result<T, StoreError>) -> Result<T, StoreError> {
     match result {
         Ok(v) => {
-            sqlx::query(&format!("RELEASE SAVEPOINT {OP_SAVEPOINT}"))
+            dyn_sql::query(&format!("RELEASE SAVEPOINT {OP_SAVEPOINT}"))
                 .execute(&mut *c)
                 .await
                 .map_err(|e| db_error_kind(&e)(unavailable(redact(&e.to_string(), &[]))))?;
             Ok(v)
         }
         Err(e) => {
-            if sqlx::query(&format!("ROLLBACK TO SAVEPOINT {OP_SAVEPOINT}")).execute(&mut *c).await.is_ok() {
-                let _ = sqlx::query(&format!("RELEASE SAVEPOINT {OP_SAVEPOINT}")).execute(&mut *c).await;
+            if dyn_sql::query(&format!("ROLLBACK TO SAVEPOINT {OP_SAVEPOINT}")).execute(&mut *c).await.is_ok() {
+                let _ = dyn_sql::query(&format!("RELEASE SAVEPOINT {OP_SAVEPOINT}")).execute(&mut *c).await;
             }
             Err(e)
         }
@@ -780,7 +781,7 @@ pub async fn settle<T>(c: &mut PgConnection, result: Result<T, StoreError>) -> R
 ///     Ok(v) => { /* the task changed */ }
 ///     Err(e) => { /* nothing of it remains; record the refusal */ }
 /// }
-/// sqlx::query("INSERT INTO audit ...").execute(&mut *tx).await?;
+/// dyn_sql::query("INSERT INTO audit ...").execute(&mut *tx).await?;
 /// tx.commit().await?;
 /// ```
 #[macro_export]
@@ -802,7 +803,7 @@ macro_rules! atomically {
 /// The database server's clock in ms since the epoch (`clock_timestamp()`), for a caller that
 /// builds `Ctx.now` from the database rather than from its own clock.
 pub async fn db_now_ms(c: &mut PgConnection) -> Result<i64, StoreError> {
-    sqlx::query_scalar(&format!("SELECT {SERVER_NOW_MS}"))
+    dyn_sql::query_scalar(&format!("SELECT {SERVER_NOW_MS}"))
         .fetch_one(&mut *c)
         .await
         .map_err(|e| db_error_kind(&e)(unavailable(redact(&e.to_string(), &[]))))
@@ -819,7 +820,7 @@ impl PgOps {
              ORDER BY (home_host IS NOT DISTINCT FROM $2) DESC, last_activity_at DESC LIMIT 1{}",
             lock.sql()
         ));
-        let row = sqlx::query(&sql).bind(team).bind(host).fetch_optional(&mut *c).await.map_err(|e| self.err(e))?;
+        let row = dyn_sql::query(&sql).bind(team).bind(host).fetch_optional(&mut *c).await.map_err(|e| self.err(e))?;
         row.map(|r| -> Result<TeamRef, sqlx::Error> {
             let home: Option<String> = r.try_get(3)?;
             let synced: bool = r.try_get(4)?;
@@ -837,7 +838,7 @@ impl PgOps {
     async fn ensure_team(&self, c: &mut PgConnection, team: &str, name: Option<&str>, ctx: &Ctx) -> Result<String, StoreError> {
         let now = ctx.now;
         for _ in 0..2 {
-            let found = sqlx::query(&self.s(
+            let found = dyn_sql::query(&self.s(
                 "SELECT uid, name, deleted_at FROM @@.teams WHERE team = $1 AND home_host IS NOT DISTINCT FROM $2 FOR UPDATE",
             ))
             .bind(team)
@@ -850,7 +851,7 @@ impl PgOps {
                     (r.try_get(0).map_err(|e| self.err(e))?, r.try_get(1).map_err(|e| self.err(e))?, r.try_get(2).map_err(|e| self.err(e))?);
                 let rename = name.is_some() && name != old_name.as_deref();
                 if deleted.is_some() || rename {
-                    sqlx::query(&self.s(
+                    dyn_sql::query(&self.s(
                         "UPDATE @@.teams SET deleted_at = NULL, name = coalesce($2, name), updated_at = $3, row_version = row_version + 1
                          WHERE uid = $1",
                     ))
@@ -864,7 +865,7 @@ impl PgOps {
                 return Ok(uid);
             }
             let uid = new_id();
-            let inserted = sqlx::query(&self.s(
+            let inserted = dyn_sql::query(&self.s(
                 "INSERT INTO @@.teams (uid, team, name, home_host, home_instance, created_at, last_activity_at, origin_host, updated_at)
                  VALUES ($1, $2, $3, $4, $5, $6, $6, $4, $6) ON CONFLICT (team, home_host) DO NOTHING",
             ))
@@ -895,11 +896,11 @@ impl PgOps {
             "UPDATE @@.teams SET last_post_seq = last_post_seq + 1, last_activity_at = $2, updated_at = $2, row_version = row_version + 1
              WHERE uid = $1 RETURNING last_post_seq"
         };
-        sqlx::query_scalar(&self.s(sql)).bind(uid).bind(now).fetch_one(&mut *c).await.map_err(|e| self.err(e))
+        dyn_sql::query_scalar(&self.s(sql)).bind(uid).bind(now).fetch_one(&mut *c).await.map_err(|e| self.err(e))
     }
 
     async fn touch_team(&self, c: &mut PgConnection, uid: &str, now: i64) -> Result<(), StoreError> {
-        sqlx::query(&self.s("UPDATE @@.teams SET last_activity_at = $2, updated_at = $2, row_version = row_version + 1 WHERE uid = $1"))
+        dyn_sql::query(&self.s("UPDATE @@.teams SET last_activity_at = $2, updated_at = $2, row_version = row_version + 1 WHERE uid = $1"))
             .bind(uid)
             .bind(now)
             .execute(&mut *c)
@@ -909,7 +910,7 @@ impl PgOps {
     }
 
     async fn lock_team(&self, c: &mut PgConnection, uid: &str) -> Result<bool, StoreError> {
-        let row = sqlx::query(&self.s("SELECT uid FROM @@.teams WHERE uid = $1 FOR UPDATE"))
+        let row = dyn_sql::query(&self.s("SELECT uid FROM @@.teams WHERE uid = $1 FOR UPDATE"))
             .bind(uid)
             .fetch_optional(&mut *c)
             .await
@@ -918,11 +919,11 @@ impl PgOps {
     }
 
     async fn ids(&self, c: &mut PgConnection, sql: &str, arg: &str) -> Result<Vec<String>, StoreError> {
-        sqlx::query_scalar(&self.s(sql)).bind(arg).fetch_all(&mut *c).await.map_err(|e| self.err(e))
+        dyn_sql::query_scalar(&self.s(sql)).bind(arg).fetch_all(&mut *c).await.map_err(|e| self.err(e))
     }
 
     async fn count(&self, c: &mut PgConnection, sql: &str, arg: &str) -> Result<i64, StoreError> {
-        sqlx::query_scalar(&self.s(sql)).bind(arg).fetch_one(&mut *c).await.map_err(|e| self.err(e))
+        dyn_sql::query_scalar(&self.s(sql)).bind(arg).fetch_one(&mut *c).await.map_err(|e| self.err(e))
     }
 
     // ── Posts ────────────────────────────────────────────────────────────
@@ -931,7 +932,7 @@ impl PgOps {
         if ids.is_empty() {
             return Ok(());
         }
-        sqlx::query(&self.s(
+        dyn_sql::query(&self.s(
             "UPDATE @@.posts SET deleted_at = $2, updated_at = $2, row_version = row_version + 1 WHERE id = ANY($1) AND deleted_at IS NULL",
         ))
         .bind(ids)
@@ -960,7 +961,7 @@ impl PgOps {
         let now = ctx.now;
         let seq = self.next_seq(c, team_uid, false, now).await?;
         let id = new_id();
-        sqlx::query(&self.s(
+        dyn_sql::query(&self.s(
             "INSERT INTO @@.posts (id, team_uid, seq, ts, author_id, author_name, author_cli, author_host, kind, text, task_id, arrival, origin_host, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, nextval('@@.board_arrival_seq'), $8, $4)",
         ))
@@ -978,7 +979,7 @@ impl PgOps {
         .execute(&mut *c)
         .await
         .map_err(|e| self.err(e))?;
-        let over: Vec<String> = sqlx::query_scalar(&self.s(
+        let over: Vec<String> = dyn_sql::query_scalar(&self.s(
             "SELECT id FROM @@.posts WHERE team_uid = $1 AND deleted_at IS NULL ORDER BY seq DESC OFFSET $2",
         ))
         .bind(team_uid)
@@ -991,7 +992,7 @@ impl PgOps {
     }
 
     async fn task_id_of(&self, c: &mut PgConnection, team_uid: &str, team: &str, seq: i64) -> Result<String, StoreError> {
-        sqlx::query_scalar(&self.s("SELECT id FROM @@.tasks WHERE team_uid = $1 AND seq = $2 AND deleted_at IS NULL"))
+        dyn_sql::query_scalar(&self.s("SELECT id FROM @@.tasks WHERE team_uid = $1 AND seq = $2 AND deleted_at IS NULL"))
             .bind(team_uid)
             .bind(seq)
             .fetch_optional(&mut *c)
@@ -1007,7 +1008,7 @@ impl PgOps {
             "SELECT {TASK_COLS} FROM @@.tasks t WHERE t.team_uid = $1 AND t.seq = $2 AND t.deleted_at IS NULL{}",
             if lock { " FOR UPDATE OF t" } else { "" }
         ));
-        let row = sqlx::query(&sql).bind(team_uid).bind(seq).fetch_optional(&mut *c).await.map_err(|e| self.err(e))?;
+        let row = dyn_sql::query(&sql).bind(team_uid).bind(seq).fetch_optional(&mut *c).await.map_err(|e| self.err(e))?;
         match row {
             Some(r) => task_from_row(&r).map_err(|e| self.err(e)),
             None => Err(StoreError::NotFound(format!("no task #{seq} in team {team}"))),
@@ -1019,12 +1020,12 @@ impl PgOps {
             "SELECT {TASK_COLS} FROM @@.tasks t WHERE t.id = $1 AND t.deleted_at IS NULL{}",
             if lock { " FOR UPDATE OF t" } else { "" }
         ));
-        let row = sqlx::query(&sql).bind(id).fetch_optional(&mut *c).await.map_err(|e| self.err(e))?;
+        let row = dyn_sql::query(&sql).bind(id).fetch_optional(&mut *c).await.map_err(|e| self.err(e))?;
         row.map(|r| task_from_row(&r)).transpose().map_err(|e| self.err(e))
     }
 
     async fn deps_of(&self, c: &mut PgConnection, task_id: &str) -> Result<Vec<(i64, String)>, StoreError> {
-        sqlx::query_as(&self.s(
+        dyn_sql::query_as(&self.s(
             "SELECT x.seq, x.state FROM @@.task_deps d JOIN @@.tasks x ON x.id = d.depends_on_id
              WHERE d.task_id = $1 AND d.deleted_at IS NULL AND x.deleted_at IS NULL ORDER BY x.seq",
         ))
@@ -1054,7 +1055,7 @@ impl PgOps {
         origin_host: Option<&str>,
     ) -> Result<(), StoreError> {
         let seq = self.count(c, "SELECT coalesce(max(seq), 0) + 1 FROM @@.task_events WHERE task_id = $1", &task.id).await?;
-        sqlx::query(&self.s(
+        dyn_sql::query(&self.s(
             "INSERT INTO @@.task_events (id, task_id, team_uid, seq, ts, actor_id, actor_name, actor_host, action, from_state, to_state,
                attempt, note, data, origin_host, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $5)",
@@ -1083,7 +1084,7 @@ impl PgOps {
     /// Release claimed/blocked tasks whose lease ran out (see sqlite::expire_leases); rows
     /// another writer holds right now are skipped (the next reader gets them).
     async fn expire_leases(&self, c: &mut PgConnection, team_uid: Option<&str>, now: i64, except: Option<&str>, host: Option<&str>) -> Result<Vec<Value>, StoreError> {
-        let rows = sqlx::query(&self.s(&format!(
+        let rows = dyn_sql::query(&self.s(&format!(
             "SELECT {TASK_COLS} FROM @@.tasks t
              WHERE t.deleted_at IS NULL AND t.state IN ('claimed','blocked') AND t.lease_until IS NOT NULL AND t.lease_until < $1
                AND ($2::text IS NULL OR t.team_uid = $2) AND ($3::text IS NULL OR t.id <> $3)
@@ -1100,7 +1101,7 @@ impl PgOps {
         let app = Actor::app(host);
         let mut out = Vec::new();
         for row in rows {
-            let n = sqlx::query(&self.s(
+            let n = dyn_sql::query(&self.s(
                 "UPDATE @@.tasks SET state = 'open', owner_id = NULL, owner_name = NULL, owner_host = NULL,
                    owner_instance = NULL, lease_until = NULL, heartbeat_at = NULL, blocked_reason = NULL,
                    updated_at = $2, version = version + 1, row_version = row_version + 1
@@ -1146,13 +1147,13 @@ impl PgOps {
             "UPDATE @@.task_deps SET deleted_at = $2, updated_at = $2, row_version = row_version + 1
              WHERE (task_id = ANY($1) OR depends_on_id = ANY($1)) AND deleted_at IS NULL",
         ] {
-            sqlx::query(&self.s(sql)).bind(ids).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?;
+            dyn_sql::query(&self.s(sql)).bind(ids).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?;
         }
         Ok(())
     }
 
     async fn tombstone_dep(&self, c: &mut PgConnection, task_id: &str, depends_on_id: &str, now: i64) -> Result<u64, StoreError> {
-        Ok(sqlx::query(&self.s(
+        Ok(dyn_sql::query(&self.s(
             "UPDATE @@.task_deps SET deleted_at = $3, updated_at = $3, row_version = row_version + 1
              WHERE task_id = $1 AND depends_on_id = $2 AND deleted_at IS NULL",
         ))
@@ -1166,7 +1167,7 @@ impl PgOps {
     }
 
     async fn insert_dep(&self, c: &mut PgConnection, task_id: &str, depends_on_id: &str, team_uid: &str, ctx: &Ctx) -> Result<(), StoreError> {
-        sqlx::query(&self.s(
+        dyn_sql::query(&self.s(
             "INSERT INTO @@.task_deps AS d (task_id, depends_on_id, team_uid, origin_host, updated_at) VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (task_id, depends_on_id) DO UPDATE SET deleted_at = NULL, updated_at = excluded.updated_at,
                origin_host = excluded.origin_host, row_version = d.row_version + 1",
@@ -1189,7 +1190,7 @@ impl PgOps {
         let count = self.count(c, "SELECT count(*) FROM @@.tasks WHERE team_uid = $1 AND deleted_at IS NULL", team_uid).await?;
         let target = (limits.tasks - room).max(0);
         if count > target {
-            let ids: Vec<String> = sqlx::query_scalar(&self.s(&format!(
+            let ids: Vec<String> = dyn_sql::query_scalar(&self.s(&format!(
                 "SELECT t.id FROM @@.tasks t WHERE {PRUNABLE} ORDER BY coalesce(t.finished_at, t.updated_at), t.seq LIMIT $2"
             )))
             .bind(team_uid)
@@ -1203,7 +1204,7 @@ impl PgOps {
         let events = self.count(c, "SELECT count(*) FROM @@.task_events WHERE team_uid = $1 AND deleted_at IS NULL", team_uid).await?;
         if events > limits.events {
             let mut need = events - limits.events;
-            let candidates: Vec<(String, i64)> = sqlx::query_as(&self.s(&format!(
+            let candidates: Vec<(String, i64)> = dyn_sql::query_as(&self.s(&format!(
                 "SELECT t.id, (SELECT count(*) FROM @@.task_events e WHERE e.task_id = t.id AND e.deleted_at IS NULL) FROM @@.tasks t
                  WHERE {PRUNABLE} ORDER BY coalesce(t.finished_at, t.updated_at), t.seq"
             )))
@@ -1237,7 +1238,7 @@ impl PgOps {
             if frontier.is_empty() {
                 return Ok(false);
             }
-            let deps: Vec<String> = sqlx::query_scalar(&sql).bind(&frontier).fetch_all(&mut *c).await.map_err(|e| self.err(e))?;
+            let deps: Vec<String> = dyn_sql::query_scalar(&sql).bind(&frontier).fetch_all(&mut *c).await.map_err(|e| self.err(e))?;
             let mut next = Vec::new();
             for dep in deps {
                 if dep == target {
@@ -1257,7 +1258,7 @@ impl PgOps {
     }
 
     async fn brief_list(&self, c: &mut PgConnection, sql: &str, id: &str) -> Result<Vec<Value>, StoreError> {
-        let rows: Vec<(i64, String, String)> = sqlx::query_as(&self.s(sql)).bind(id).fetch_all(&mut *c).await.map_err(|e| self.err(e))?;
+        let rows: Vec<(i64, String, String)> = dyn_sql::query_as(&self.s(sql)).bind(id).fetch_all(&mut *c).await.map_err(|e| self.err(e))?;
         Ok(rows.into_iter().map(|(seq, title, state)| json!({ "seq": seq, "title": title, "state": state })).collect())
     }
 
@@ -1307,7 +1308,7 @@ impl PgOps {
                 ctx,
             )
             .await?;
-        let row = sqlx::query(&self.s(&format!("SELECT {POST_COLS} FROM @@.posts p WHERE p.id = $1")))
+        let row = dyn_sql::query(&self.s(&format!("SELECT {POST_COLS} FROM @@.posts p WHERE p.id = $1")))
             .bind(&id)
             .fetch_one(&mut *c)
             .await
@@ -1329,7 +1330,7 @@ impl PgOps {
         };
         let uid = t.uid.as_str();
         let cursor: i64 = match &spec.cursor_tab {
-            Some(tab) => sqlx::query_scalar(&self.s("SELECT arrival FROM @@.cursors WHERE team_uid = $1 AND tab_id = $2"))
+            Some(tab) => dyn_sql::query_scalar(&self.s("SELECT arrival FROM @@.cursors WHERE team_uid = $1 AND tab_id = $2"))
                 .bind(uid)
                 .bind(tab)
                 .fetch_optional(&mut *c)
@@ -1345,7 +1346,7 @@ impl PgOps {
             AND ($6::text IS NULL OR p.text ILIKE $6 ESCAPE E'\\\\')
             AND ($7::text IS NULL OR p.author_id IS DISTINCT FROM $7)
             AND ($8::text IS NULL OR p.kind <> $8)";
-        let matched: i64 = sqlx::query_scalar(&self.s(&format!("SELECT count(*) FROM @@.posts p WHERE {FILTER}")))
+        let matched: i64 = dyn_sql::query_scalar(&self.s(&format!("SELECT count(*) FROM @@.posts p WHERE {FILTER}")))
             .bind(uid)
             .bind(spec.seq_after)
             .bind(cursor)
@@ -1357,7 +1358,7 @@ impl PgOps {
             .fetch_one(&mut *c)
             .await
             .map_err(|e| self.err(e))?;
-        let rows = sqlx::query(&self.s(&format!(
+        let rows = dyn_sql::query(&self.s(&format!(
             "SELECT {POST_COLS}, p.arrival FROM @@.posts p WHERE {FILTER} ORDER BY {} LIMIT $9",
             if cursor_read { "p.arrival ASC" } else { "p.seq DESC" }
         )))
@@ -1383,7 +1384,7 @@ impl PgOps {
         let last_arrival = pairs.last().map(|(_, a)| *a);
         let posts: Vec<Value> = pairs.into_iter().map(|(p, _)| p).collect();
         let announcements: Vec<Value> = if spec.pinned {
-            let rows = sqlx::query(&self.s(&format!(
+            let rows = dyn_sql::query(&self.s(&format!(
                 "SELECT {POST_COLS} FROM @@.posts p WHERE p.team_uid = $1 AND p.deleted_at IS NULL AND p.kind = 'announce'
                  ORDER BY p.seq DESC LIMIT $2"
             )))
@@ -1403,7 +1404,7 @@ impl PgOps {
         if let Some(tab) = &spec.cursor_tab {
             let newest = self.count(c, "SELECT coalesce(max(arrival), 0) FROM @@.posts WHERE team_uid = $1", uid).await?;
             let target = if more > 0 { last_arrival.unwrap_or(cursor) } else { newest.max(cursor) };
-            sqlx::query(&self.s(
+            dyn_sql::query(&self.s(
                 "INSERT INTO @@.cursors AS c (team_uid, tab_id, arrival) VALUES ($1, $2, $3)
                  ON CONFLICT (team_uid, tab_id) DO UPDATE SET arrival = GREATEST(c.arrival, excluded.arrival)",
             ))
@@ -1438,7 +1439,7 @@ impl PgOps {
     }
 
     pub async fn teams(&self, c: &mut PgConnection) -> Result<Vec<Value>, StoreError> {
-        let rows = sqlx::query(&self.s(
+        let rows = dyn_sql::query(&self.s(
             "SELECT t.team, t.name, t.last_post_seq, t.last_activity_at,
                     count(p.id), count(DISTINCT p.author_id), min(p.ts), max(p.ts),
                     (SELECT count(*) FROM @@.tasks k WHERE k.team_uid = t.uid AND k.deleted_at IS NULL
@@ -1497,7 +1498,7 @@ impl PgOps {
 
     /// How many teams "Clean up old teams" would retire now (nothing is changed).
     pub async fn stale_count(&self, c: &mut PgConnection, now: i64, max_age_ms: i64) -> Result<i64, StoreError> {
-        sqlx::query_scalar(&self.s(
+        dyn_sql::query_scalar(&self.s(
             "SELECT count(*) FROM (SELECT t.uid FROM @@.teams t LEFT JOIN @@.posts p ON p.team_uid = t.uid AND p.deleted_at IS NULL
              WHERE t.deleted_at IS NULL
              GROUP BY t.uid HAVING greatest(t.last_activity_at, coalesce(max(p.ts), 0)) < $1) x",
@@ -1510,7 +1511,7 @@ impl PgOps {
 
     /// Teams idle since before `cutoff` (no lock; `retire_team` re-checks under the team lock).
     async fn stale_candidates(&self, c: &mut PgConnection, cutoff: i64) -> Result<Vec<String>, StoreError> {
-        sqlx::query_scalar(&self.s(
+        dyn_sql::query_scalar(&self.s(
             "SELECT t.uid FROM @@.teams t LEFT JOIN @@.posts p ON p.team_uid = t.uid AND p.deleted_at IS NULL
              WHERE t.deleted_at IS NULL
              GROUP BY t.uid HAVING greatest(t.last_activity_at, coalesce(max(p.ts), 0)) < $1",
@@ -1525,7 +1526,7 @@ impl PgOps {
     /// false when it became active meanwhile (checked under its row lock).
     async fn retire_team(&self, c: &mut PgConnection, uid: &str, cutoff: i64, now: i64) -> Result<bool, StoreError> {
         // Re-check under the team lock: it may have become active meanwhile.
-        let last: Option<i64> = sqlx::query_scalar(&self.s(
+        let last: Option<i64> = dyn_sql::query_scalar(&self.s(
             "SELECT greatest(t.last_activity_at,
                     coalesce((SELECT max(p.ts) FROM @@.posts p WHERE p.team_uid = t.uid AND p.deleted_at IS NULL), 0))
              FROM @@.teams t WHERE t.uid = $1 AND t.deleted_at IS NULL FOR UPDATE",
@@ -1542,8 +1543,8 @@ impl PgOps {
         self.tombstone_posts(c, &posts, now).await?;
         let tasks = self.ids(c, "SELECT id FROM @@.tasks WHERE team_uid = $1 AND deleted_at IS NULL", uid).await?;
         self.tombstone_tasks(c, &tasks, now).await?;
-        sqlx::query(&self.s("DELETE FROM @@.cursors WHERE team_uid = $1")).bind(uid).execute(&mut *c).await.map_err(|e| self.err(e))?;
-        sqlx::query(&self.s("UPDATE @@.teams SET deleted_at = $2, updated_at = $2, row_version = row_version + 1 WHERE uid = $1"))
+        dyn_sql::query(&self.s("DELETE FROM @@.cursors WHERE team_uid = $1")).bind(uid).execute(&mut *c).await.map_err(|e| self.err(e))?;
+        dyn_sql::query(&self.s("UPDATE @@.teams SET deleted_at = $2, updated_at = $2, row_version = row_version + 1 WHERE uid = $1"))
             .bind(uid)
             .bind(now)
             .execute(&mut *c)
@@ -1557,26 +1558,26 @@ impl PgOps {
     async fn purge_tombstones(&self, c: &mut PgConnection, now: i64) -> Result<(), StoreError> {
         let purge_before = now - TOMBSTONE_RETENTION_MS;
         for table in ["posts", "task_events", "task_deps", "tasks", "teams"] {
-            sqlx::query(&self.s(&format!("DELETE FROM @@.{table} WHERE deleted_at IS NOT NULL AND deleted_at < $1")))
+            dyn_sql::query(&self.s(&format!("DELETE FROM @@.{table} WHERE deleted_at IS NOT NULL AND deleted_at < $1")))
                 .bind(purge_before)
                 .execute(&mut *c)
                 .await
                 .map_err(|e| self.err(e))?;
         }
         // Finished remote notes (stage 3c) after OUTBOX_RETENTION_MS; only where the table exists.
-        let has_outbox: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        let has_outbox: bool = dyn_sql::query_scalar("SELECT to_regclass($1) IS NOT NULL")
             .bind(format!("{}outbox", self.prefix))
             .fetch_one(&mut *c)
             .await
             .map_err(|e| self.err(e))?;
         if has_outbox {
-            sqlx::query(&self.s("DELETE FROM @@.outbox WHERE state <> 'pending' AND coalesce(handled_at, created_at) < $1"))
+            dyn_sql::query(&self.s("DELETE FROM @@.outbox WHERE state <> 'pending' AND coalesce(handled_at, created_at) < $1"))
                 .bind(now - OUTBOX_RETENTION_MS)
                 .execute(&mut *c)
                 .await
                 .map_err(|e| self.err(e))?;
         }
-        sqlx::query(&self.s("DELETE FROM @@.cursors WHERE team_uid NOT IN (SELECT uid FROM @@.teams)"))
+        dyn_sql::query(&self.s("DELETE FROM @@.cursors WHERE team_uid NOT IN (SELECT uid FROM @@.teams)"))
             .execute(&mut *c)
             .await
             .map_err(|e| self.err(e))?;
@@ -1626,7 +1627,7 @@ impl PgOps {
             )));
         }
         let seq = self.next_seq(c, &uid, true, now).await?;
-        sqlx::query(&self.s(
+        dyn_sql::query(&self.s(
             "INSERT INTO @@.tasks (id, team_uid, seq, parent_id, title, body, state, priority, needs_review,
                created_by_id, created_by_name, created_by_host, max_attempts, labels, created_at, updated_at, origin_host)
              VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, $8, $9, $10, $11, $12, $13, $14, $14, $15)",
@@ -1704,7 +1705,7 @@ impl PgOps {
         let row = match target {
             Some(t) => self.load_task(c, uid, team, t.seq, false).await?,
             None => {
-                let next: Option<i64> = sqlx::query_scalar(&self.s(&format!(
+                let next: Option<i64> = dyn_sql::query_scalar(&self.s(&format!(
                     "SELECT t.seq FROM @@.tasks t WHERE t.team_uid = $1 AND t.deleted_at IS NULL AND t.state = 'open' AND NOT {UNMET}
                      AND {PG_LABEL_MATCH}
                      ORDER BY t.priority DESC, t.seq LIMIT 1 FOR UPDATE OF t SKIP LOCKED"
@@ -1717,7 +1718,7 @@ impl PgOps {
                 match next {
                     Some(seq) => self.load_task(c, uid, team, seq, false).await?,
                     None => {
-                        let (open, waiting): (i64, i64) = sqlx::query_as(&self.s(&format!(
+                        let (open, waiting): (i64, i64) = dyn_sql::query_as(&self.s(&format!(
                             "SELECT count(*), count(*) FILTER (WHERE {UNMET}) FROM @@.tasks t
                              WHERE t.team_uid = $1 AND t.deleted_at IS NULL AND t.state = 'open' AND {PG_LABEL_MATCH}"
                         )))
@@ -1755,7 +1756,7 @@ impl PgOps {
                        blocked_reason = NULL, updated_at = $6, version = version + 1, row_version = row_version + 1
                      WHERE id = $1 AND state = 'open' AND deleted_at IS NULL",
                 );
-                sqlx::query(&sql)
+                dyn_sql::query(&sql)
                     .bind(id)
                     .bind(owner)
                     .bind(&actor.name)
@@ -1774,7 +1775,7 @@ impl PgOps {
                        owner_instance = $6, updated_at = $5, version = version + 1, row_version = row_version + 1
                      WHERE id = $1 AND state = 'claimed' AND owner_id = $2 AND deleted_at IS NULL",
                 );
-                sqlx::query(&sql)
+                dyn_sql::query(&sql)
                     .bind(id)
                     .bind(owner)
                     .bind(&reason)
@@ -1792,7 +1793,7 @@ impl PgOps {
                        owner_instance = $5, updated_at = $4, version = version + 1, row_version = row_version + 1
                      WHERE id = $1 AND state = 'blocked' AND owner_id = $2 AND deleted_at IS NULL",
                 );
-                sqlx::query(&sql)
+                dyn_sql::query(&sql)
                     .bind(id)
                     .bind(owner)
                     .bind(now + lease)
@@ -1810,7 +1811,7 @@ impl PgOps {
                        row_version = row_version + 1
                      WHERE id = $1 AND state = $3 AND owner_id = $2 AND deleted_at IS NULL",
                 );
-                sqlx::query(&sql).bind(id).bind(owner).bind(&from).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?.rows_affected()
+                dyn_sql::query(&sql).bind(id).bind(owner).bind(&from).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?.rows_affected()
             }
             Action::Done | Action::Submit => {
                 let r = result.clone().unwrap_or_default();
@@ -1825,7 +1826,7 @@ impl PgOps {
                        row_version = row_version + 1
                      WHERE id = $1 AND state = 'claimed' AND owner_id = $2 AND deleted_at IS NULL",
                 );
-                sqlx::query(&sql)
+                dyn_sql::query(&sql)
                     .bind(id)
                     .bind(owner)
                     .bind(to)
@@ -1847,7 +1848,7 @@ impl PgOps {
                     "UPDATE @@.tasks SET state = 'done', finished_at = $2, updated_at = $2, version = version + 1, row_version = row_version + 1
                      WHERE id = $1 AND state = 'review' AND deleted_at IS NULL",
                 );
-                sqlx::query(&sql).bind(id).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?.rows_affected()
+                dyn_sql::query(&sql).bind(id).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?.rows_affected()
             }
             Action::Reject => {
                 attempt_after = row.attempt + 1;
@@ -1857,7 +1858,7 @@ impl PgOps {
                        updated_at = $3, version = version + 1, row_version = row_version + 1
                      WHERE id = $1 AND state = 'review' AND deleted_at IS NULL",
                 );
-                sqlx::query(&sql)
+                dyn_sql::query(&sql)
                     .bind(id)
                     .bind(reason.as_ref().map(|r| format!("rejected: {r}")))
                     .bind(now)
@@ -1872,7 +1873,7 @@ impl PgOps {
                        blocked_reason = NULL, updated_at = $5, version = version + 1, row_version = row_version + 1
                      WHERE id = $1 AND state = $3 AND owner_id = $2 AND deleted_at IS NULL",
                 );
-                sqlx::query(&sql)
+                dyn_sql::query(&sql)
                     .bind(id)
                     .bind(owner)
                     .bind(&from)
@@ -1894,7 +1895,7 @@ impl PgOps {
                        updated_at = $3, version = version + 1, row_version = row_version + 1
                      WHERE id = $1 AND state = $2 AND deleted_at IS NULL",
                 );
-                sqlx::query(&sql).bind(id).bind(&from).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?.rows_affected()
+                dyn_sql::query(&sql).bind(id).bind(&from).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?.rows_affected()
             }
             Action::Cancel => {
                 let sql = self.s(
@@ -1902,7 +1903,7 @@ impl PgOps {
                        updated_at = $3, version = version + 1, row_version = row_version + 1
                      WHERE id = $1 AND state = $2 AND deleted_at IS NULL",
                 );
-                sqlx::query(&sql).bind(id).bind(&from).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?.rows_affected()
+                dyn_sql::query(&sql).bind(id).bind(&from).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?.rows_affected()
             }
             Action::Edit => {
                 if op.review.is_some() {
@@ -1923,7 +1924,7 @@ impl PgOps {
                        updated_at = $9, version = version + 1, row_version = row_version + 1
                      WHERE id = $1 AND version = $2 AND deleted_at IS NULL",
                 );
-                sqlx::query(&sql)
+                dyn_sql::query(&sql)
                     .bind(id)
                     .bind(row.version)
                     .bind(&title)
@@ -1949,7 +1950,7 @@ impl PgOps {
                     return Err(StoreError::Conflict(format!("#{on_seq} is cancelled: it cannot be a dependency")));
                 }
                 if action == Action::DepAdd {
-                    let exists: i64 = sqlx::query_scalar(&self.s(
+                    let exists: i64 = dyn_sql::query_scalar(&self.s(
                         "SELECT count(*) FROM @@.task_deps WHERE task_id = $1 AND depends_on_id = $2 AND deleted_at IS NULL",
                     ))
                     .bind(id)
@@ -1972,7 +1973,7 @@ impl PgOps {
                     return Err(StoreError::NotFound(format!("#{seq} does not depend on #{on_seq}")));
                 }
                 let sql = self.s("UPDATE @@.tasks SET updated_at = $2, version = version + 1, row_version = row_version + 1 WHERE id = $1");
-                sqlx::query(&sql).bind(id).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?.rows_affected()
+                dyn_sql::query(&sql).bind(id).bind(now).execute(&mut *c).await.map_err(|e| self.err(e))?.rows_affected()
             }
         };
         if n == 0 {
@@ -2014,8 +2015,8 @@ impl PgOps {
         }
         // Under a savepoint: a failing lookup must not leave the caller's transaction aborted.
         // (Refused outside a transaction block, where a failure aborts nothing.)
-        let saved = sqlx::query("SAVEPOINT bbarit_board_lookup").execute(&mut *c).await.is_ok();
-        let lost: Result<bool, sqlx::Error> = sqlx::query_scalar(&self.s(
+        let saved = dyn_sql::query("SAVEPOINT bbarit_board_lookup").execute(&mut *c).await.is_ok();
+        let lost: Result<bool, sqlx::Error> = dyn_sql::query_scalar(&self.s(
             "SELECT EXISTS (SELECT 1 FROM @@.task_events e
                WHERE e.task_id = $1 AND e.deleted_at IS NULL AND e.action IN ('lease_expired', 'auto_release')
                  AND e.data IS NOT NULL AND (e.data::jsonb ->> 'ownerId') = $2
@@ -2028,9 +2029,9 @@ impl PgOps {
         .await;
         if saved {
             if lost.is_err() {
-                let _ = sqlx::query("ROLLBACK TO SAVEPOINT bbarit_board_lookup").execute(&mut *c).await;
+                let _ = dyn_sql::query("ROLLBACK TO SAVEPOINT bbarit_board_lookup").execute(&mut *c).await;
             }
-            let _ = sqlx::query("RELEASE SAVEPOINT bbarit_board_lookup").execute(&mut *c).await;
+            let _ = dyn_sql::query("RELEASE SAVEPOINT bbarit_board_lookup").execute(&mut *c).await;
         }
         match lost {
             Ok(true) => StoreError::LeaseLost(refused.into_message()),
@@ -2039,7 +2040,7 @@ impl PgOps {
     }
     /// How many leases of one team ran out (claimed or blocked past `lease_until`).
     async fn expired_count(&self, c: &mut PgConnection, uid: &str, now: i64) -> Result<i64, StoreError> {
-        sqlx::query_scalar(&self.s(
+        dyn_sql::query_scalar(&self.s(
             "SELECT count(*) FROM @@.tasks WHERE team_uid = $1 AND deleted_at IS NULL AND state IN ('claimed','blocked') AND lease_until < $2",
         ))
         .bind(uid)
@@ -2098,7 +2099,7 @@ impl PgOps {
              AND ($9::text IS NULL OR t.title ILIKE $9 ESCAPE E'\\\\' OR t.body ILIKE $9 ESCAPE E'\\\\')"
         );
         let stale_before = now - stale;
-        let matched: i64 = sqlx::query_scalar(&self.s(&format!("SELECT count(*) FROM @@.tasks t WHERE {filter}")))
+        let matched: i64 = dyn_sql::query_scalar(&self.s(&format!("SELECT count(*) FROM @@.tasks t WHERE {filter}")))
             .bind(&uid)
             .bind(state_filter)
             .bind(&stored)
@@ -2111,7 +2112,7 @@ impl PgOps {
             .fetch_one(&mut *c)
             .await
             .map_err(|e| self.err(e))?;
-        let rows = sqlx::query(&self.s(&format!(
+        let rows = dyn_sql::query(&self.s(&format!(
             "SELECT {TASK_COLS} FROM @@.tasks t WHERE {filter}
              ORDER BY CASE t.state WHEN 'claimed' THEN 0 WHEN 'blocked' THEN 1 WHEN 'review' THEN 2 WHEN 'open' THEN 3
                                    WHEN 'failed' THEN 4 WHEN 'done' THEN 5 ELSE 6 END, t.priority DESC, t.seq
@@ -2132,7 +2133,7 @@ impl PgOps {
         .map_err(|e| self.err(e))?;
         let rows = rows.iter().map(task_from_row).collect::<Result<Vec<_>, _>>().map_err(|e| self.err(e))?;
         let mut deps: HashMap<String, Vec<(i64, String)>> = HashMap::new();
-        let dep_rows: Vec<(String, i64, String)> = sqlx::query_as(&self.s(
+        let dep_rows: Vec<(String, i64, String)> = dyn_sql::query_as(&self.s(
             "SELECT d.task_id, x.seq, x.state FROM @@.task_deps d JOIN @@.tasks x ON x.id = d.depends_on_id
              WHERE d.team_uid = $1 AND d.deleted_at IS NULL AND x.deleted_at IS NULL ORDER BY x.seq",
         ))
@@ -2143,7 +2144,7 @@ impl PgOps {
         for (task, seq, state) in dep_rows {
             deps.entry(task).or_default().push((seq, state));
         }
-        let by_state: Vec<(String, i64)> = sqlx::query_as(&self.s(
+        let by_state: Vec<(String, i64)> = dyn_sql::query_as(&self.s(
             "SELECT state, count(*) FROM @@.tasks WHERE team_uid = $1 AND deleted_at IS NULL GROUP BY state",
         ))
         .bind(&uid)
@@ -2153,7 +2154,7 @@ impl PgOps {
         for (s, n) in by_state {
             counts.insert(s, json!(n));
         }
-        let (waiting, stale_n): (i64, i64) = sqlx::query_as(&self.s(&format!(
+        let (waiting, stale_n): (i64, i64) = dyn_sql::query_as(&self.s(&format!(
             "SELECT count(*) FILTER (WHERE t.state = 'open' AND {UNMET}),
                     count(*) FILTER (WHERE t.state IN ('claimed','blocked') AND t.updated_at < $2)
              FROM @@.tasks t WHERE t.team_uid = $1 AND t.deleted_at IS NULL"
@@ -2236,7 +2237,7 @@ impl PgOps {
         };
         let mut out = json!({ "team": team, "task": task, "deps": deps, "dependents": dependents, "children": children, "parentTask": parent, "expired": expired });
         if history {
-            let rows = sqlx::query(&self.s(
+            let rows = dyn_sql::query(&self.s(
                 "SELECT seq, ts, actor_id, actor_name, actor_host, action, from_state, to_state, attempt, note, data, id
                  FROM @@.task_events WHERE task_id = $1 AND deleted_at IS NULL ORDER BY seq DESC LIMIT $2",
             ))
@@ -2279,13 +2280,13 @@ impl PgOps {
         };
         let from = "FROM @@.task_events e JOIN @@.tasks x ON x.id = e.task_id
                     WHERE e.team_uid = $1 AND e.deleted_at IS NULL AND x.deleted_at IS NULL AND e.ts > $2";
-        let matched: i64 = sqlx::query_scalar(&self.s(&format!("SELECT count(*) {from}")))
+        let matched: i64 = dyn_sql::query_scalar(&self.s(&format!("SELECT count(*) {from}")))
             .bind(&team_ref.uid)
             .bind(since)
             .fetch_one(&mut *c)
             .await
             .map_err(|e| self.err(e))?;
-        let rows = sqlx::query(&self.s(&format!(
+        let rows = dyn_sql::query(&self.s(&format!(
             "SELECT e.seq, e.ts, e.actor_id, e.actor_name, e.actor_host, e.action, e.from_state, e.to_state, e.attempt,
                     e.note, e.id, x.seq {from} ORDER BY e.ts DESC, e.id DESC LIMIT $3"
         )))
@@ -2322,7 +2323,7 @@ impl PgOps {
 
     /// See sqlite::lease_tick (only the lease columns change; no team lock needed).
     pub async fn lease_tick(&self, c: &mut PgConnection, instance: &str, alive: &[String], now: i64, lease: i64) -> Result<Value, StoreError> {
-        let renewed: Vec<String> = sqlx::query_scalar(&self.s(
+        let renewed: Vec<String> = dyn_sql::query_scalar(&self.s(
             "UPDATE @@.tasks SET lease_until = $1, heartbeat_at = $2, row_version = row_version + 1
              WHERE deleted_at IS NULL AND state IN ('claimed','blocked') AND owner_instance = $3 AND owner_id = ANY($4)
              RETURNING id",
@@ -2347,7 +2348,7 @@ impl PgOps {
         if !is_held(&row.state) || row.owner_instance.as_deref() != Some(instance) || owner.is_some_and(|o| row.owner_id.as_deref() != Some(o)) {
             return Ok(None);
         }
-        let n = sqlx::query(&self.s(
+        let n = dyn_sql::query(&self.s(
             "UPDATE @@.tasks SET state = 'open', owner_id = NULL, owner_name = NULL, owner_host = NULL, owner_instance = NULL,
                lease_until = NULL, heartbeat_at = NULL, blocked_reason = NULL, updated_at = $3, version = version + 1,
                row_version = row_version + 1
@@ -2384,7 +2385,7 @@ impl PgOps {
 
     /// Ids of the tasks `owner_id` holds through `instance`.
     async fn held_ids(&self, c: &mut PgConnection, instance: &str, owner_id: &str) -> Result<Vec<String>, StoreError> {
-        sqlx::query_scalar(&self.s(
+        dyn_sql::query_scalar(&self.s(
             "SELECT id FROM @@.tasks WHERE deleted_at IS NULL AND state IN ('claimed','blocked') AND owner_id = $1 AND owner_instance = $2",
         ))
         .bind(owner_id)
@@ -2414,7 +2415,7 @@ impl PgOps {
 
     /// Tasks held (claimed or blocked) by tabs on `host`, by team and number.
     pub async fn held_on_host(&self, c: &mut PgConnection, host: &str) -> Result<Vec<Value>, StoreError> {
-        let rows = sqlx::query(&self.s(
+        let rows = dyn_sql::query(&self.s(
             "SELECT t.id, tm.team, t.seq, t.state, t.owner_id, t.owner_name, t.owner_instance, t.lease_until, t.heartbeat_at
              FROM @@.tasks t JOIN @@.teams tm ON tm.uid = t.team_uid
              WHERE t.deleted_at IS NULL AND t.state IN ('claimed','blocked') AND t.owner_host = $1 ORDER BY tm.team, t.seq",
@@ -2443,7 +2444,7 @@ impl PgOps {
 
     /// Adopt one held task for `instance` (a single guarded UPDATE); 1 when it was adopted.
     async fn adopt_one(&self, c: &mut PgConnection, instance: &str, a: &LeaseItem, now: i64, lease: i64) -> Result<u64, StoreError> {
-        Ok(sqlx::query(&self.s(
+        Ok(dyn_sql::query(&self.s(
             "UPDATE @@.tasks SET owner_instance = $2, lease_until = $3, heartbeat_at = $4, row_version = row_version + 1
              WHERE id = $1 AND deleted_at IS NULL AND state IN ('claimed','blocked') AND owner_instance = $5",
         ))
@@ -2492,7 +2493,7 @@ impl PgOps {
 
     /// Live teams, posts and tasks (status line).
     pub async fn counts(&self, c: &mut PgConnection) -> Result<Value, StoreError> {
-        let (teams, posts, tasks): (i64, i64, i64) = sqlx::query_as(&self.s(
+        let (teams, posts, tasks): (i64, i64, i64) = dyn_sql::query_as(&self.s(
             "SELECT (SELECT count(*) FROM @@.teams WHERE deleted_at IS NULL),
                     (SELECT count(*) FROM @@.posts WHERE deleted_at IS NULL),
                     (SELECT count(*) FROM @@.tasks WHERE deleted_at IS NULL)",
@@ -2508,7 +2509,7 @@ impl PgOps {
     pub async fn export_dump(&self, c: &mut PgConnection) -> Result<Dump, StoreError> {
         let mut dump = Dump::default();
         for (table, cols) in copy::TABLES {
-            let rows = sqlx::query(&self.select_sql(table, cols)).fetch_all(&mut *c).await.map_err(|e| self.err(e))?;
+            let rows = dyn_sql::query(&self.select_sql(table, cols)).fetch_all(&mut *c).await.map_err(|e| self.err(e))?;
             let out = dump.rows_mut(table);
             for r in &rows {
                 let mut cells = Vec::with_capacity(cols.len());
@@ -2528,14 +2529,14 @@ impl PgOps {
     /// teams it already has are skipped, tombstoned teams in the way are removed for good.
     /// One transaction; rows go in multi-row INSERTs of up to IMPORT_CHUNK rows.
     pub async fn import_dump(&self, c: &mut PgConnection, dump: Dump, merge: bool) -> Result<Value, StoreError> {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        dyn_sql::query("SELECT pg_advisory_xact_lock(hashtext($1))")
             .bind(format!("bbarit-board-copy:{}", self.schema))
             .execute(&mut *c)
             .await
             .map_err(|e| self.err(e))?;
         let mut existing = copy::Existing::default();
         let rows: Vec<(String, String, Option<String>, bool)> =
-            sqlx::query_as(&self.s("SELECT uid, team, home_host, deleted_at IS NOT NULL FROM @@.teams"))
+            dyn_sql::query_as(&self.s("SELECT uid, team, home_host, deleted_at IS NOT NULL FROM @@.teams"))
                 .fetch_all(&mut *c)
                 .await
                 .map_err(|e| self.err(e))?;
@@ -2545,13 +2546,13 @@ impl PgOps {
         let copy::Plan { dump: plan, skipped, purge } = copy::plan(dump, &existing, merge).map_err(StoreError::Conflict)?;
         if !purge.is_empty() {
             for table in copy::PURGE_TABLES {
-                sqlx::query(&self.s(&format!("DELETE FROM @@.{table} WHERE team_uid = ANY($1)")))
+                dyn_sql::query(&self.s(&format!("DELETE FROM @@.{table} WHERE team_uid = ANY($1)")))
                     .bind(&purge)
                     .execute(&mut *c)
                     .await
                     .map_err(|e| self.err(e))?;
             }
-            sqlx::query(&self.s("DELETE FROM @@.teams WHERE uid = ANY($1)")).bind(&purge).execute(&mut *c).await.map_err(|e| self.err(e))?;
+            dyn_sql::query(&self.s("DELETE FROM @@.teams WHERE uid = ANY($1)")).bind(&purge).execute(&mut *c).await.map_err(|e| self.err(e))?;
         }
         let mut arrivals = copy::ArrivalMap::default();
         for (table, cols) in copy::TABLES {
@@ -2563,7 +2564,7 @@ impl PgOps {
                 "posts" => {
                     // New read positions from this server's sequence, handed out in the
                     // export's read order (the values of one call sort in allocation order).
-                    let mut fresh: Vec<i64> = sqlx::query_scalar(&self.s("SELECT nextval('@@.board_arrival_seq') FROM generate_series(1, $1)"))
+                    let mut fresh: Vec<i64> = dyn_sql::query_scalar(&self.s("SELECT nextval('@@.board_arrival_seq') FROM generate_series(1, $1)"))
                         .bind(rows.len() as i64)
                         .fetch_all(&mut *c)
                         .await
@@ -2597,7 +2598,7 @@ impl PgOps {
                     values.push(format!("({})", ps.join(", ")));
                 }
                 let sql = self.s(&format!("INSERT INTO @@.{table} ({names}) VALUES {}", values.join(", ")));
-                let mut q = sqlx::query(&sql);
+                let mut q = dyn_sql::query(&sql);
                 for row in chunk {
                     for (cell, (_, kind)) in row.iter().zip(cols.iter()) {
                         q = match (cell, kind) {
@@ -2744,7 +2745,7 @@ impl PgStore {
     /// A REPEATABLE READ READ ONLY transaction (one snapshot for counts and rows).
     async fn snapshot(&self) -> Result<Transaction<'static, Postgres>, StoreError> {
         let mut tx = self.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await.map_err(|e| self.ops.err(e))?;
+        dyn_sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await.map_err(|e| self.ops.err(e))?;
         Ok(tx)
     }
 
@@ -2794,7 +2795,7 @@ impl PgStore {
             "applied": false,
         });
         if apply && steps.is_empty() {
-            sqlx::query(&self.s("INSERT INTO @@.board_meta (key, value) VALUES ('server_uid', $1) ON CONFLICT (key) DO NOTHING"))
+            dyn_sql::query(&self.s("INSERT INTO @@.board_meta (key, value) VALUES ('server_uid', $1) ON CONFLICT (key) DO NOTHING"))
                 .bind(uuid::Uuid::new_v4().to_string())
                 .execute(&mut *c)
                 .await
@@ -2835,27 +2836,27 @@ impl PgStore {
         let store = PgStore::new(target.clone(), app_version);
         let res: Result<(), String> = async {
             let e = |e: sqlx::Error| target.redact(&e.to_string());
-            let version: String = sqlx::query_scalar("SHOW server_version").fetch_one(&mut c).await.map_err(e)?;
+            let version: String = dyn_sql::query_scalar("SHOW server_version").fetch_one(&mut c).await.map_err(e)?;
             out["serverVersion"] = json!(version);
-            let tls: Option<bool> = sqlx::query_scalar("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
+            let tls: Option<bool> = dyn_sql::query_scalar("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
                 .fetch_optional(&mut c)
                 .await
                 .map_err(e)?;
             out["tls"] = json!(tls.unwrap_or(false));
             let (user, db): (String, String) =
-                sqlx::query_as("SELECT current_user::text, current_database()::text").fetch_one(&mut c).await.map_err(e)?;
+                dyn_sql::query_as("SELECT current_user::text, current_database()::text").fetch_one(&mut c).await.map_err(e)?;
             out["user"] = json!(user);
             out["database"] = json!(db);
-            let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)")
+            let exists: bool = dyn_sql::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)")
                 .bind(&schema)
                 .fetch_one(&mut c)
                 .await
                 .map_err(e)?;
             out["schemaExists"] = json!(exists);
             let can_create: bool = if exists {
-                sqlx::query_scalar("SELECT has_schema_privilege($1, 'CREATE')").bind(&schema).fetch_one(&mut c).await.map_err(e)?
+                dyn_sql::query_scalar("SELECT has_schema_privilege($1, 'CREATE')").bind(&schema).fetch_one(&mut c).await.map_err(e)?
             } else {
-                sqlx::query_scalar("SELECT has_database_privilege(current_database(), 'CREATE')").fetch_one(&mut c).await.map_err(e)?
+                dyn_sql::query_scalar("SELECT has_database_privilege(current_database(), 'CREATE')").fetch_one(&mut c).await.map_err(e)?
             };
             out["canCreate"] = json!(can_create);
             let stored = store.stored_version(&mut c).await.map_err(clean_err)?;
@@ -2864,7 +2865,7 @@ impl PgStore {
                 let mut all = true;
                 let outbox: &[&str] = if stored.is_some_and(|v| v >= 4) { &["outbox"] } else { &[] };
                 for t in ["teams", "posts", "cursors", "tasks", "task_deps", "task_events", "board_meta", "hosts"].iter().chain(outbox) {
-                    let ok: bool = sqlx::query_scalar("SELECT has_table_privilege($1, 'SELECT, INSERT, UPDATE, DELETE')")
+                    let ok: bool = dyn_sql::query_scalar("SELECT has_table_privilege($1, 'SELECT, INSERT, UPDATE, DELETE')")
                         .bind(format!("{}{t}", store.prefix))
                         .fetch_one(&mut c)
                         .await
@@ -2873,14 +2874,14 @@ impl PgStore {
                 }
                 // Writes also draw from the two sequences and fire the server_seq trigger.
                 for seq in ["board_server_seq", "board_arrival_seq"] {
-                    let ok: bool = sqlx::query_scalar("SELECT has_sequence_privilege($1, 'USAGE')")
+                    let ok: bool = dyn_sql::query_scalar("SELECT has_sequence_privilege($1, 'USAGE')")
                         .bind(format!("{}{seq}", store.prefix))
                         .fetch_one(&mut c)
                         .await
                         .map_err(e)?;
                     all &= ok;
                 }
-                let ok: bool = sqlx::query_scalar("SELECT has_function_privilege($1, 'EXECUTE')")
+                let ok: bool = dyn_sql::query_scalar("SELECT has_function_privilege($1, 'EXECUTE')")
                     .bind(format!("{}board_set_server_seq()", store.prefix))
                     .fetch_one(&mut c)
                     .await
@@ -3275,7 +3276,7 @@ impl PgStore {
     /// other instance id when the name belongs to another machine.
     pub async fn sync_register(&self, host: &str, instance: &str) -> Result<Option<String>, String> {
         let pool = self.pool().await?;
-        sqlx::query(&self.s(&format!(
+        dyn_sql::query(&self.s(&format!(
             "INSERT INTO @@.hosts (host, instance_id, first_seen, last_seen, app_version) VALUES ($1, $2, {SERVER_NOW_MS}, {SERVER_NOW_MS}, $3)
              ON CONFLICT (host) DO NOTHING",
         )))
@@ -3285,7 +3286,7 @@ impl PgStore {
         .execute(pool)
         .await
         .map_err(|e| self.err(e))?;
-        let owner: String = sqlx::query_scalar(&self.s("SELECT instance_id FROM @@.hosts WHERE host = $1"))
+        let owner: String = dyn_sql::query_scalar(&self.s("SELECT instance_id FROM @@.hosts WHERE host = $1"))
             .bind(host)
             .fetch_one(pool)
             .await
@@ -3294,7 +3295,7 @@ impl PgStore {
             return Ok(Some(owner));
         }
         // Every round says this computer is alive (takeover guards read last_seen).
-        sqlx::query(&self.s(&format!("UPDATE @@.hosts SET last_seen = {SERVER_NOW_MS}, app_version = $3 WHERE host = $1 AND instance_id = $2")))
+        dyn_sql::query(&self.s(&format!("UPDATE @@.hosts SET last_seen = {SERVER_NOW_MS}, app_version = $3 WHERE host = $1 AND instance_id = $2")))
             .bind(host)
             .bind(instance)
             .bind(&self.app_version)
@@ -3318,7 +3319,7 @@ impl PgStore {
         // Stage 3c: this installation must still hold its name (a restore elsewhere may have
         // replaced it). The row is held FOR SHARE until commit, so a takeover waits for an
         // in-flight push, and a push after the takeover writes nothing.
-        let holds: Option<i32> = sqlx::query_scalar(&self.s("SELECT 1 FROM @@.hosts WHERE host = $1 AND instance_id = $2 FOR SHARE"))
+        let holds: Option<i32> = dyn_sql::query_scalar(&self.s("SELECT 1 FROM @@.hosts WHERE host = $1 AND instance_id = $2 FOR SHARE"))
             .bind(host)
             .bind(instance)
             .fetch_optional(&mut *tx)
@@ -3346,7 +3347,7 @@ impl PgStore {
             }
             v
         };
-        let homes: Vec<(String, Option<String>)> = sqlx::query_as(&self.s("SELECT uid, home_host FROM @@.teams WHERE uid = ANY($1) FOR SHARE"))
+        let homes: Vec<(String, Option<String>)> = dyn_sql::query_as(&self.s("SELECT uid, home_host FROM @@.teams WHERE uid = ANY($1) FOR SHARE"))
             .bind(&batch_uids)
             .fetch_all(&mut *tx)
             .await
@@ -3391,7 +3392,7 @@ impl PgStore {
                         row[copy::col_index(cols, "team")].text().unwrap_or_default(),
                         row[copy::col_index(cols, "home_host")].text(),
                     );
-                    let old: Vec<String> = sqlx::query_scalar(&self.s(
+                    let old: Vec<String> = dyn_sql::query_scalar(&self.s(
                         "SELECT uid FROM @@.teams WHERE team = $1 AND home_host IS NOT DISTINCT FROM $2 AND uid <> $3 AND deleted_at IS NOT NULL",
                     ))
                     .bind(team)
@@ -3404,13 +3405,13 @@ impl PgStore {
                         continue;
                     }
                     for t in copy::PURGE_TABLES {
-                        sqlx::query(&self.s(&format!("DELETE FROM @@.{t} WHERE team_uid = ANY($1)")))
+                        dyn_sql::query(&self.s(&format!("DELETE FROM @@.{t} WHERE team_uid = ANY($1)")))
                             .bind(&old)
                             .execute(&mut *tx)
                             .await
                             .map_err(|e| self.err(e))?;
                     }
-                    sqlx::query(&self.s("DELETE FROM @@.teams WHERE uid = ANY($1)")).bind(&old).execute(&mut *tx).await.map_err(|e| self.err(e))?;
+                    dyn_sql::query(&self.s("DELETE FROM @@.teams WHERE uid = ANY($1)")).bind(&old).execute(&mut *tx).await.map_err(|e| self.err(e))?;
                 }
             }
             let pk = sync_pk(table);
@@ -3449,28 +3450,28 @@ impl PgStore {
                 ))
             };
             for chunk in rows.chunks(IMPORT_CHUNK) {
-                sqlx::query("SAVEPOINT push_chunk").execute(&mut *tx).await.map_err(|e| self.err(e))?;
+                dyn_sql::query("SAVEPOINT push_chunk").execute(&mut *tx).await.map_err(|e| self.err(e))?;
                 let chunk_sql = sql_for(chunk.len());
-                let mut q = sqlx::query(&chunk_sql);
+                let mut q = dyn_sql::query(&chunk_sql);
                 for row in chunk {
                     q = bind_cells(q, row, cols);
                 }
                 match q.execute(&mut *tx).await {
                     Ok(r) => {
-                        sqlx::query("RELEASE SAVEPOINT push_chunk").execute(&mut *tx).await.map_err(|e| self.err(e))?;
+                        dyn_sql::query("RELEASE SAVEPOINT push_chunk").execute(&mut *tx).await.map_err(|e| self.err(e))?;
                         out.written += r.rows_affected();
                         if (r.rows_affected() as usize) < chunk.len() {
                             self.count_ignored(&mut tx, table, cols, chunk, &mut out).await?;
                         }
                     }
                     Err(_) => {
-                        sqlx::query("ROLLBACK TO SAVEPOINT push_chunk").execute(&mut *tx).await.map_err(|e| self.err(e))?;
+                        dyn_sql::query("ROLLBACK TO SAVEPOINT push_chunk").execute(&mut *tx).await.map_err(|e| self.err(e))?;
                         let one = sql_for(1);
                         for row in chunk {
-                            sqlx::query("SAVEPOINT push_row").execute(&mut *tx).await.map_err(|e| self.err(e))?;
-                            match bind_cells(sqlx::query(&one), row, cols).execute(&mut *tx).await {
+                            dyn_sql::query("SAVEPOINT push_row").execute(&mut *tx).await.map_err(|e| self.err(e))?;
+                            match bind_cells(dyn_sql::query(&one), row, cols).execute(&mut *tx).await {
                                 Ok(r) => {
-                                    sqlx::query("RELEASE SAVEPOINT push_row").execute(&mut *tx).await.map_err(|e| self.err(e))?;
+                                    dyn_sql::query("RELEASE SAVEPOINT push_row").execute(&mut *tx).await.map_err(|e| self.err(e))?;
                                     out.written += r.rows_affected();
                                     if r.rows_affected() == 0 {
                                         self.count_ignored(&mut tx, table, cols, std::slice::from_ref(row), &mut out).await?;
@@ -3481,7 +3482,7 @@ impl PgStore {
                                     if !matches!(e, sqlx::Error::Database(_)) {
                                         return Err(self.err(e));
                                     }
-                                    sqlx::query("ROLLBACK TO SAVEPOINT push_row").execute(&mut *tx).await.map_err(|e| self.err(e))?;
+                                    dyn_sql::query("ROLLBACK TO SAVEPOINT push_row").execute(&mut *tx).await.map_err(|e| self.err(e))?;
                                     out.refused += 1;
                                     if out.reason.is_none() {
                                         out.reason = Some(clean_err(self.err(e)).trim_start_matches("team board unavailable: ").to_string());
@@ -3494,7 +3495,7 @@ impl PgStore {
             }
         }
         let _ = now;
-        sqlx::query(&self.s(&format!("UPDATE @@.hosts SET last_seen = {SERVER_NOW_MS}, app_version = $2 WHERE host = $1 AND instance_id = $3")))
+        dyn_sql::query(&self.s(&format!("UPDATE @@.hosts SET last_seen = {SERVER_NOW_MS}, app_version = $2 WHERE host = $1 AND instance_id = $3")))
             .bind(host)
             .bind(&self.app_version)
             .bind(instance)
@@ -3513,7 +3514,7 @@ impl PgStore {
         let where_pk = pk.iter().enumerate().map(|(i, k)| format!("{k} = ${}", i + 1)).collect::<Vec<_>>().join(" AND ");
         let sql = self.s(&format!("SELECT row_version, {team} FROM @@.{table} WHERE {where_pk}"));
         for row in chunk {
-            let mut q = sqlx::query_as::<_, (i64, Option<String>)>(&sql);
+            let mut q = dyn_sql::query_as::<_, (i64, Option<String>)>(&sql);
             for k in pk {
                 q = q.bind(row[copy::col_index(cols, k)].text().unwrap_or_default().to_string());
             }
@@ -3543,7 +3544,7 @@ impl PgStore {
         let mut tx = pool.begin().await.map_err(|e| self.err(e))?;
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         loop {
-            let got: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+            let got: bool = dyn_sql::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
                 .bind(seq_lock_key(&self.target.schema))
                 .fetch_one(&mut *tx)
                 .await
@@ -3557,7 +3558,7 @@ impl PgStore {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let last: Option<i64> = sqlx::query_scalar("SELECT pg_sequence_last_value($1::regclass)")
+        let last: Option<i64> = dyn_sql::query_scalar("SELECT pg_sequence_last_value($1::regclass)")
             .bind(format!("{}board_server_seq", self.prefix))
             .fetch_one(&mut *tx)
             .await
@@ -3573,7 +3574,7 @@ impl PgStore {
     pub async fn sync_pull(&self, host: &str, after: i64, upto: i64, limit: i64) -> Result<(Dump, Vec<(usize, Option<i64>)>), String> {
         let pool = self.pool().await?;
         let mut tx = pool.begin().await.map_err(|e| self.err(e))?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await.map_err(|e| self.err(e))?;
+        dyn_sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await.map_err(|e| self.err(e))?;
         let mut dump = Dump::default();
         let mut stats = Vec::new();
         for (table, cols) in super::sync_core::SYNC_TABLES {
@@ -3587,7 +3588,7 @@ impl PgStore {
                 "SELECT {list}, x.server_seq FROM @@.{table} x WHERE x.server_seq > $1 AND x.server_seq <= $2 AND {elsewhere}
                  ORDER BY x.server_seq LIMIT $4"
             ));
-            let rows = sqlx::query(&sql).bind(after).bind(upto).bind(host).bind(limit).fetch_all(&mut *tx).await.map_err(|e| self.err(e))?;
+            let rows = dyn_sql::query(&sql).bind(after).bind(upto).bind(host).bind(limit).fetch_all(&mut *tx).await.map_err(|e| self.err(e))?;
             let mut last = None;
             let out = dump.rows_mut(table);
             for r in &rows {
@@ -3611,7 +3612,7 @@ impl PgStore {
         }
         if !missing.is_empty() {
             let list = copy::col_list(copy::TEAMS);
-            let rows = sqlx::query(&self.s(&format!("SELECT {list} FROM @@.teams WHERE uid = ANY($1) AND home_host IS DISTINCT FROM $2")))
+            let rows = dyn_sql::query(&self.s(&format!("SELECT {list} FROM @@.teams WHERE uid = ANY($1) AND home_host IS DISTINCT FROM $2")))
                 .bind(&missing)
                 .bind(host)
                 .fetch_all(&mut *tx)
@@ -3642,16 +3643,16 @@ impl PgStore {
     /// of the privilege check), and two computers doing it at once read the same winner.
     pub async fn sync_identity(&self) -> Result<(String, i64), String> {
         let pool = self.pool().await?;
-        sqlx::query(&self.s("INSERT INTO @@.board_meta (key, value) VALUES ('server_uid', $1) ON CONFLICT (key) DO NOTHING"))
+        dyn_sql::query(&self.s("INSERT INTO @@.board_meta (key, value) VALUES ('server_uid', $1) ON CONFLICT (key) DO NOTHING"))
             .bind(uuid::Uuid::new_v4().to_string())
             .execute(pool)
             .await
             .map_err(|e| self.err(e))?;
-        let uid: Option<String> = sqlx::query_scalar(&self.s("SELECT value FROM @@.board_meta WHERE key = 'server_uid'"))
+        let uid: Option<String> = dyn_sql::query_scalar(&self.s("SELECT value FROM @@.board_meta WHERE key = 'server_uid'"))
             .fetch_one(pool)
             .await
             .map_err(|e| self.err(e))?;
-        let last: Option<i64> = sqlx::query_scalar("SELECT pg_sequence_last_value($1::regclass)")
+        let last: Option<i64> = dyn_sql::query_scalar("SELECT pg_sequence_last_value($1::regclass)")
             .bind(format!("{}board_server_seq", self.prefix))
             .fetch_one(pool)
             .await
@@ -3662,7 +3663,7 @@ impl PgStore {
     /// Every registered computer: (host, instance_id, last_seen, age by the server's clock).
     pub async fn sync_hosts(&self) -> Result<Vec<(String, String, i64, i64)>, String> {
         let pool = self.pool().await?;
-        sqlx::query_as(&self.s(&format!("SELECT host, instance_id, last_seen, {SERVER_NOW_MS} - last_seen FROM @@.hosts ORDER BY host")))
+        dyn_sql::query_as(&self.s(&format!("SELECT host, instance_id, last_seen, {SERVER_NOW_MS} - last_seen FROM @@.hosts ORDER BY host")))
             .fetch_all(pool)
             .await
             .map_err(|e| self.err(e))
@@ -3671,7 +3672,7 @@ impl PgStore {
     /// Was `instance` replaced on name `host` by a restore (version-4 tables only)?
     pub async fn replaced_by_restore(&self, host: &str, instance: &str) -> Result<bool, String> {
         let pool = self.pool().await?;
-        let r: Option<Option<String>> = sqlx::query_scalar(&self.s("SELECT replaced_instance FROM @@.hosts WHERE host = $1"))
+        let r: Option<Option<String>> = dyn_sql::query_scalar(&self.s("SELECT replaced_instance FROM @@.hosts WHERE host = $1"))
             .bind(host)
             .fetch_optional(pool)
             .await
@@ -3685,7 +3686,7 @@ impl PgStore {
     #[allow(clippy::type_complexity)]
     pub async fn team_homes(&self, uids: &[String]) -> Result<Vec<(String, Option<String>, i64, Option<i64>, i64, Option<i64>)>, String> {
         let pool = self.pool().await?;
-        sqlx::query_as(&self.s(&format!(
+        dyn_sql::query_as(&self.s(&format!(
             "SELECT t.uid, t.home_host, t.row_version, t.deleted_at,
                     {SERVER_NOW_MS} - greatest(coalesce(h.last_seen, 0), t.last_activity_at, t.updated_at), h.last_seen
              FROM @@.teams t LEFT JOIN @@.hosts h ON h.host = t.home_host WHERE t.uid = ANY($1)"
@@ -3699,13 +3700,13 @@ impl PgStore {
     /// Live teams homed on `host` (uids).
     pub async fn teams_homed_on(&self, host: &str) -> Result<Vec<String>, String> {
         let pool = self.pool().await?;
-        sqlx::query_scalar(&self.s("SELECT uid FROM @@.teams WHERE home_host = $1 AND deleted_at IS NULL")).bind(host).fetch_all(pool).await.map_err(|e| self.err(e))
+        dyn_sql::query_scalar(&self.s("SELECT uid FROM @@.teams WHERE home_host = $1 AND deleted_at IS NULL")).bind(host).fetch_all(pool).await.map_err(|e| self.err(e))
     }
 
     /// Live teams homed on `host`, with their live tasks and notes (the restore preview).
     pub async fn restore_counts(&self, host: &str) -> Result<(i64, i64, i64), String> {
         let pool = self.pool().await?;
-        sqlx::query_as(&self.s(
+        dyn_sql::query_as(&self.s(
             "SELECT (SELECT count(*) FROM @@.teams WHERE home_host = $1 AND deleted_at IS NULL),
                     (SELECT count(*) FROM @@.tasks x JOIN @@.teams t ON t.uid = x.team_uid
                       WHERE t.home_host = $1 AND t.deleted_at IS NULL AND x.deleted_at IS NULL),
@@ -3723,9 +3724,9 @@ impl PgStore {
     pub async fn sync_fetch_teams(&self, home: Option<&str>, uids: &[String]) -> Result<Dump, String> {
         let pool = self.pool().await?;
         let mut tx = pool.begin().await.map_err(|e| self.err(e))?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await.map_err(|e| self.err(e))?;
+        dyn_sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await.map_err(|e| self.err(e))?;
         let team_uids: Vec<String> = match home {
-            Some(h) => sqlx::query_scalar(&self.s("SELECT uid FROM @@.teams WHERE home_host = $1 AND deleted_at IS NULL"))
+            Some(h) => dyn_sql::query_scalar(&self.s("SELECT uid FROM @@.teams WHERE home_host = $1 AND deleted_at IS NULL"))
                 .bind(h)
                 .fetch_all(&mut *tx)
                 .await
@@ -3737,7 +3738,7 @@ impl PgStore {
             let key = if table == "teams" { "uid" } else { "team_uid" };
             let order = if table == "posts" { "arrival" } else { "server_seq" };
             let sql = self.s(&format!("SELECT {} FROM @@.{table} WHERE {key} = ANY($1) ORDER BY {order}", copy::col_list(cols)));
-            let rows = sqlx::query(&sql).bind(&team_uids).fetch_all(&mut *tx).await.map_err(|e| self.err(e))?;
+            let rows = dyn_sql::query(&sql).bind(&team_uids).fetch_all(&mut *tx).await.map_err(|e| self.err(e))?;
             for r in &rows {
                 dump.rows_mut(table).push(self.cells(r, cols)?);
             }
@@ -3752,7 +3753,7 @@ impl PgStore {
     pub async fn take_over_host(&self, host: &str, old: &str, new: &str, min_age_ms: i64, v4: bool) -> Result<bool, String> {
         let pool = self.pool().await?;
         let mark = if v4 { ", replaced_instance = $2" } else { "" };
-        let r = sqlx::query(&self.s(&format!(
+        let r = dyn_sql::query(&self.s(&format!(
             "UPDATE @@.hosts SET instance_id = $3, last_seen = {SERVER_NOW_MS}, app_version = $5{mark}
              WHERE host = $1 AND instance_id = $2 AND last_seen <= {SERVER_NOW_MS} - $4",
         )))
@@ -3785,7 +3786,7 @@ impl PgStore {
     ) -> Result<Result<i64, Refused>, String> {
         let pool = self.pool().await?;
         let mut tx = pool.begin().await.map_err(|e| self.err(e))?;
-        let row: Option<(String, Option<String>, i64, Option<i64>, i64)> = sqlx::query_as(&self.s(
+        let row: Option<(String, Option<String>, i64, Option<i64>, i64)> = dyn_sql::query_as(&self.s(
             "SELECT team, home_host, row_version, deleted_at, greatest(last_activity_at, updated_at) FROM @@.teams WHERE uid = $1 FOR UPDATE",
         ))
         .bind(uid)
@@ -3808,7 +3809,7 @@ impl PgStore {
         // Server clock; the latest sign of life is the home's last sync or the team's own last
         // change, whichever is later (a team still changing is never taken).
         let (seen, server_now): (Option<i64>, i64) =
-            sqlx::query_as(&self.s(&format!("SELECT (SELECT last_seen FROM @@.hosts WHERE host = $1), {SERVER_NOW_MS}")))
+            dyn_sql::query_as(&self.s(&format!("SELECT (SELECT last_seen FROM @@.hosts WHERE host = $1), {SERVER_NOW_MS}")))
                 .bind(&home)
                 .fetch_one(&mut *tx)
                 .await
@@ -3817,7 +3818,7 @@ impl PgStore {
         if server_now - seen < min_age_ms {
             return Ok(Err(("home_alive", format!("{home} was seen less than {} hours ago; it may still be working on this team", min_age_ms / 3_600_000))));
         }
-        let clash: Option<Option<i64>> = sqlx::query_scalar(&self.s("SELECT deleted_at FROM @@.teams WHERE team = $1 AND home_host = $2 AND uid <> $3"))
+        let clash: Option<Option<i64>> = dyn_sql::query_scalar(&self.s("SELECT deleted_at FROM @@.teams WHERE team = $1 AND home_host = $2 AND uid <> $3"))
             .bind(&team)
             .bind(host)
             .bind(uid)
@@ -3828,7 +3829,7 @@ impl PgStore {
             Some(None) => return Ok(Err(("same_team_here", "this computer already has a live team for the same tab".into()))),
             Some(Some(_)) => {
                 // This computer's own retired team with the same root id: removed for good (as a push does).
-                let old: Vec<String> = sqlx::query_scalar(&self.s("SELECT uid FROM @@.teams WHERE team = $1 AND home_host = $2 AND uid <> $3"))
+                let old: Vec<String> = dyn_sql::query_scalar(&self.s("SELECT uid FROM @@.teams WHERE team = $1 AND home_host = $2 AND uid <> $3"))
                     .bind(&team)
                     .bind(host)
                     .bind(uid)
@@ -3836,13 +3837,13 @@ impl PgStore {
                     .await
                     .map_err(|e| self.err(e))?;
                 for t in copy::PURGE_TABLES {
-                    sqlx::query(&self.s(&format!("DELETE FROM @@.{t} WHERE team_uid = ANY($1)"))).bind(&old).execute(&mut *tx).await.map_err(|e| self.err(e))?;
+                    dyn_sql::query(&self.s(&format!("DELETE FROM @@.{t} WHERE team_uid = ANY($1)"))).bind(&old).execute(&mut *tx).await.map_err(|e| self.err(e))?;
                 }
-                sqlx::query(&self.s("DELETE FROM @@.teams WHERE uid = ANY($1)")).bind(&old).execute(&mut *tx).await.map_err(|e| self.err(e))?;
+                dyn_sql::query(&self.s("DELETE FROM @@.teams WHERE uid = ANY($1)")).bind(&old).execute(&mut *tx).await.map_err(|e| self.err(e))?;
             }
             None => {}
         }
-        let next: Option<i64> = sqlx::query_scalar(&self.s(
+        let next: Option<i64> = dyn_sql::query_scalar(&self.s(
             "UPDATE @@.teams SET home_host = $2, home_instance = $3, origin_host = $2, updated_at = $4, row_version = row_version + 1
              WHERE uid = $1 AND home_host = $5 AND row_version = $6 RETURNING row_version",
         ))
@@ -3871,12 +3872,12 @@ impl PgStore {
         let mut out = Vec::new();
         for n in notes {
             let mut tx = pool.begin().await.map_err(|e| self.err(e))?;
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            dyn_sql::query("SELECT pg_advisory_xact_lock(hashtext($1))")
                 .bind(format!("bbarit-board-outbox:{}:{}", self.target.schema, n.team_uid))
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| self.err(e))?;
-            let there: bool = sqlx::query_scalar(&self.s("SELECT EXISTS (SELECT 1 FROM @@.outbox WHERE id = $1)"))
+            let there: bool = dyn_sql::query_scalar(&self.s("SELECT EXISTS (SELECT 1 FROM @@.outbox WHERE id = $1)"))
                 .bind(&n.id)
                 .fetch_one(&mut *tx)
                 .await
@@ -3888,7 +3889,7 @@ impl PgStore {
             }
             // A note for the sender's own team (it took the team over after queuing it) is
             // stored too: the sender, now the home, delivers it like any other.
-            let home: Option<(Option<String>, Option<i64>)> = sqlx::query_as(&self.s("SELECT home_host, deleted_at FROM @@.teams WHERE uid = $1"))
+            let home: Option<(Option<String>, Option<i64>)> = dyn_sql::query_as(&self.s("SELECT home_host, deleted_at FROM @@.teams WHERE uid = $1"))
                 .bind(&n.team_uid)
                 .fetch_optional(&mut *tx)
                 .await
@@ -3896,7 +3897,7 @@ impl PgStore {
             let refusal = match home {
                 None | Some((_, Some(_))) => Some("team_gone"),
                 _ => {
-                    let (team_n, mine_n): (i64, i64) = sqlx::query_as(&self.s(
+                    let (team_n, mine_n): (i64, i64) = dyn_sql::query_as(&self.s(
                         "SELECT (SELECT count(*) FROM @@.outbox WHERE team_uid = $1 AND state = 'pending'),
                                 (SELECT count(*) FROM @@.outbox WHERE from_instance = $2 AND state = 'pending')",
                     ))
@@ -3915,7 +3916,7 @@ impl PgStore {
                 }
             };
             if refusal.is_none() {
-                sqlx::query(&self.s(
+                dyn_sql::query(&self.s(
                     "INSERT INTO @@.outbox (id, team_uid, from_host, from_instance, author_id, author_name, author_cli, kind, text, created_at)
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (id) DO NOTHING",
                 ))
@@ -3943,13 +3944,13 @@ impl PgStore {
     /// left out.
     pub async fn outbox_states(&self, ids: &[String]) -> Result<Vec<(String, String, Option<String>)>, String> {
         let pool = self.pool().await?;
-        sqlx::query_as(&self.s("SELECT id, state, reason FROM @@.outbox WHERE id = ANY($1)")).bind(ids).fetch_all(pool).await.map_err(|e| self.err(e))
+        dyn_sql::query_as(&self.s("SELECT id, state, reason FROM @@.outbox WHERE id = ANY($1)")).bind(ids).fetch_all(pool).await.map_err(|e| self.err(e))
     }
 
     /// The poster gives up on a note the home has not taken yet. False: the home already took it.
     pub async fn outbox_withdraw(&self, id: &str, now: i64) -> Result<bool, String> {
         let pool = self.pool().await?;
-        let r = sqlx::query(&self.s("UPDATE @@.outbox SET state = 'withdrawn', reason = 'expired', handled_at = $2 WHERE id = $1 AND state = 'pending'"))
+        let r = dyn_sql::query(&self.s("UPDATE @@.outbox SET state = 'withdrawn', reason = 'expired', handled_at = $2 WHERE id = $1 AND state = 'pending'"))
             .bind(id)
             .bind(now)
             .execute(pool)
@@ -3962,7 +3963,7 @@ impl PgStore {
     pub async fn inbox_pending(&self, host: &str, limit: i64) -> Result<Vec<OutboxNote>, String> {
         let pool = self.pool().await?;
         #[allow(clippy::type_complexity)]
-        let rows: Vec<(String, String, String, String, Option<String>, Option<String>, String, String, i64, bool, bool)> = sqlx::query_as(&self.s(
+        let rows: Vec<(String, String, String, String, Option<String>, Option<String>, String, String, i64, bool, bool)> = dyn_sql::query_as(&self.s(
             "SELECT o.id, o.team_uid, o.from_host, o.author_id, o.author_name, o.author_cli, o.kind, o.text, o.created_at,
                     t.deleted_at IS NOT NULL,
                     EXISTS (SELECT 1 FROM @@.hosts h WHERE h.host = o.from_host AND h.instance_id = o.from_instance)
@@ -3997,7 +3998,7 @@ impl PgStore {
     pub async fn inbox_mark(&self, results: &[(String, &'static str, Option<&'static str>)], now: i64) -> Result<(), String> {
         let pool = self.pool().await?;
         for (id, state, reason) in results {
-            sqlx::query(&self.s("UPDATE @@.outbox SET state = $2, reason = $3, handled_at = $4 WHERE id = $1 AND state = 'pending'"))
+            dyn_sql::query(&self.s("UPDATE @@.outbox SET state = $2, reason = $3, handled_at = $4 WHERE id = $1 AND state = 'pending'"))
                 .bind(id)
                 .bind(*state)
                 .bind(*reason)

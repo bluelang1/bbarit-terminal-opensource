@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
-use sqlx::{mysql::MySqlPool, postgres::PgPool, Column, Row, TypeInfo};
+// The query console runs SQL the user typed on purpose, so dynamic statements are passed to
+// sqlx 0.9 through `AssertSqlSafe`.
+use sqlx::{mysql::MySqlPool, postgres::PgPool, AssertSqlSafe, Column, Row, TypeInfo};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -218,7 +220,8 @@ pub async fn db_list_tables(
             } else {
                 "SHOW TABLES".to_string()
             };
-            let rows = sqlx::query(&query)
+            // sqlx 0.9 wants dynamic SQL asserted; same quote-doubling as before the upgrade.
+            let rows = sqlx::query(AssertSqlSafe(query))
                 .fetch_all(p)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -269,7 +272,7 @@ pub async fn db_describe_table(
                 table.replace('\'', "''"),
                 db_clause
             );
-            let rows = sqlx::query(&query)
+            let rows = sqlx::query(AssertSqlSafe(query))
                 .fetch_all(p)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -339,7 +342,7 @@ pub async fn db_execute_query(
                 } else {
                     query.clone()
                 };
-                let rows = tokio::time::timeout(timeout, sqlx::query(&limited_query).fetch_all(p))
+                let rows = tokio::time::timeout(timeout, sqlx::query(AssertSqlSafe(limited_query)).fetch_all(p))
                     .await
                     .map_err(|_| format!("Query timeout ({}s)", QUERY_TIMEOUT_SECS))?
                     .map_err(|e| e.to_string())?;
@@ -372,7 +375,7 @@ pub async fn db_execute_query(
                     execution_time_ms: start.elapsed().as_millis() as u64,
                 })
             } else {
-                let result = tokio::time::timeout(timeout, sqlx::query(&query).execute(p))
+                let result = tokio::time::timeout(timeout, sqlx::query(AssertSqlSafe(query.as_str())).execute(p))
                     .await
                     .map_err(|_| format!("Query timeout ({}s)", QUERY_TIMEOUT_SECS))?
                     .map_err(|e| e.to_string())?;
@@ -392,7 +395,7 @@ pub async fn db_execute_query(
                 } else {
                     query.clone()
                 };
-                let rows = tokio::time::timeout(timeout, sqlx::query(&limited_query).fetch_all(p))
+                let rows = tokio::time::timeout(timeout, sqlx::query(AssertSqlSafe(limited_query)).fetch_all(p))
                     .await
                     .map_err(|_| format!("Query timeout ({}s)", QUERY_TIMEOUT_SECS))?
                     .map_err(|e| e.to_string())?;
@@ -425,7 +428,7 @@ pub async fn db_execute_query(
                     execution_time_ms: start.elapsed().as_millis() as u64,
                 })
             } else {
-                let result = tokio::time::timeout(timeout, sqlx::query(&query).execute(p))
+                let result = tokio::time::timeout(timeout, sqlx::query(AssertSqlSafe(query.as_str())).execute(p))
                     .await
                     .map_err(|_| format!("Query timeout ({}s)", QUERY_TIMEOUT_SECS))?
                     .map_err(|e| e.to_string())?;

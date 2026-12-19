@@ -136,7 +136,7 @@ impl Fixture {
             }
             Some(t) => run(async {
                 let mut c = pg_raw(t).await;
-                sqlx::query_scalar::<_, String>(sql).fetch_all(&mut c).await.unwrap()
+                crate::dyn_sql::query_scalar::<_,String>(sql).fetch_all(&mut c).await.unwrap()
             }),
         }
     }
@@ -146,7 +146,7 @@ impl Fixture {
             None => rusqlite::Connection::open(self.db()).unwrap().query_row(sql, [], |r| r.get(0)).unwrap(),
             Some(t) => run(async {
                 let mut c = pg_raw(t).await;
-                sqlx::query_scalar::<_, i64>(sql).fetch_one(&mut c).await.unwrap()
+                crate::dyn_sql::query_scalar::<_,i64>(sql).fetch_one(&mut c).await.unwrap()
             }),
         }
     }
@@ -158,7 +158,7 @@ impl Fixture {
             }
             Some(t) => run(async {
                 let mut c = pg_raw(t).await;
-                sqlx::raw_sql(sql).execute(&mut c).await.unwrap();
+                crate::dyn_sql::raw_sql(sql).execute(&mut c).await.unwrap();
             }),
         }
     }
@@ -183,7 +183,7 @@ fn remove_test_schema(t: &PgTarget) {
     let statement = format!("DROP SCHEMA IF EXISTS {} CASCADE", super::config::quote_ident(&t.schema));
     run(async {
         if let Ok(mut c) = sqlx::PgConnection::connect_with(&t.opts).await {
-            let _ = sqlx::query(&statement).execute(&mut c).await;
+            let _ = crate::dyn_sql::query(&statement).execute(&mut c).await;
             let _ = c.close().await;
         }
     });
@@ -199,7 +199,7 @@ fn pg_test_target(schema: &str) -> PgTarget {
 /// A plain connection whose search_path is the fixture's schema (for raw checks).
 async fn pg_raw(t: &PgTarget) -> sqlx::PgConnection {
     let mut c = sqlx::PgConnection::connect_with(&t.opts).await.unwrap();
-    sqlx::query(&format!("SET search_path TO {}", super::config::quote_ident(&t.schema))).execute(&mut c).await.unwrap();
+    crate::dyn_sql::query(&format!("SET search_path TO {}", super::config::quote_ident(&t.schema))).execute(&mut c).await.unwrap();
     c
 }
 
@@ -1903,8 +1903,8 @@ mod pg_only {
         assert_eq!(run(store.sync_register("mac-v", "inst-v")).unwrap(), None);
         let (created, host): (String, Option<String>) = run(async {
             let mut c = pg_raw(&bare.0).await;
-            let created = sqlx::query_scalar("SELECT value FROM board_meta WHERE key = 'created_by_app_version'").fetch_one(&mut c).await.unwrap();
-            let host = sqlx::query_scalar("SELECT app_version FROM hosts WHERE host = 'mac-v'").fetch_one(&mut c).await.unwrap();
+            let created = crate::dyn_sql::query_scalar("SELECT value FROM board_meta WHERE key = 'created_by_app_version'").fetch_one(&mut c).await.unwrap();
+            let host = crate::dyn_sql::query_scalar("SELECT app_version FROM hosts WHERE host = 'mac-v'").fetch_one(&mut c).await.unwrap();
             (created, host)
         });
         assert_eq!(created, TEST_APP_VERSION);
@@ -1962,7 +1962,7 @@ mod pg_only {
         let q = super::super::config::quote_ident(&bare.0.schema);
         run(async {
             let mut c = sqlx::PgConnection::connect_with(&bare.0.opts).await.unwrap();
-            sqlx::raw_sql(&format!("CREATE SCHEMA {q}; CREATE TABLE {q}.tasks (id int, what text)")).execute(&mut c).await.unwrap();
+            crate::dyn_sql::raw_sql(&format!("CREATE SCHEMA {q}; CREATE TABLE {q}.tasks (id int, what text)")).execute(&mut c).await.unwrap();
         });
         let store = test_pg(bare.0.clone());
         let e = run(store.migrate(false)).unwrap_err();
@@ -2066,7 +2066,7 @@ mod pg_on_connection {
         let cleared = ops.clear(&mut tx, "req", &cx(1_010)).await.unwrap();
         assert_eq!(cleared["removed"], 2, "the note and the done note");
         let own = format!("INSERT INTO {}.app_log (msg) VALUES ('request 1')", super::super::config::quote_ident(&t.schema));
-        sqlx::query(&own).execute(&mut *tx).await.unwrap();
+        crate::dyn_sql::query(&own).execute(&mut *tx).await.unwrap();
         if commit {
             tx.commit().await.unwrap();
         } else {
@@ -2123,7 +2123,7 @@ mod pg_on_connection {
                 b.await.unwrap();
             }
             let mut admin = connect(&t).await;
-            let on_server: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE application_name = $1")
+            let on_server: i64 = crate::dyn_sql::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE application_name = $1")
                 .bind(&app)
                 .fetch_one(&mut admin)
                 .await
@@ -2133,7 +2133,7 @@ mod pg_on_connection {
             // A connection the caller takes from the same pool sees the store's write.
             let mut c = pool.acquire().await.unwrap();
             let sql = format!("SELECT count(*) FROM {}.posts", super::super::config::quote_ident(&t.schema));
-            let n: i64 = sqlx::query_scalar(&sql).fetch_one(&mut *c).await.unwrap();
+            let n: i64 = crate::dyn_sql::query_scalar(&sql).fetch_one(&mut *c).await.unwrap();
             assert_eq!(n, 1);
             drop(c);
             // `close` leaves a caller's pool open; closing the caller's pool stops the store.
@@ -2216,7 +2216,7 @@ mod pg_on_connection {
 
     /// Everything in a schema: relations by kind, functions, triggers by table, as sorted text.
     async fn objects(c: &mut sqlx::PgConnection, schema: &str) -> Vec<String> {
-        sqlx::query_scalar(
+        crate::dyn_sql::query_scalar(
             "SELECT x FROM (
                SELECT c.relkind::text || ':' || c.relname AS x FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1
                UNION ALL SELECT 'function:' || p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1
@@ -2253,7 +2253,7 @@ mod pg_on_connection {
             let mut tx = c.begin().await.unwrap();
             let e = board_store_atomically(&ops, &mut tx).await.unwrap_err();
             assert!(e.to_string().starts_with("task limit reached: team guarded has 0 tasks"), "{e}");
-            sqlx::query(&own).execute(&mut *tx).await.unwrap();
+            crate::dyn_sql::query(&own).execute(&mut *tx).await.unwrap();
             // The transaction is still usable for the store too.
             let ok = crate::atomically!(&mut *tx, |c| ops.post(c, "guarded", &input("t1", "note", "after"), &cx(3))).await.unwrap();
             assert_eq!(ok["seq"], 1);
@@ -2268,7 +2268,7 @@ mod pg_on_connection {
     /// `atomically!` around a `task add` that is refused (the team row it created goes too).
     async fn board_store_atomically(ops: &PgOps, conn: &mut sqlx::PgConnection) -> Result<Value, StoreError> {
         let r = crate::atomically!(&mut *conn, |c| ops.task_write(c, "guarded", &add_op("x", false), &member("lead"), &cx(2))).await;
-        let teams: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {}.teams WHERE team = 'guarded'", super::super::config::quote_ident(ops.schema())))
+        let teams: i64 = crate::dyn_sql::query_scalar(&format!("SELECT count(*) FROM {}.teams WHERE team = 'guarded'", super::super::config::quote_ident(ops.schema())))
             .fetch_one(&mut *conn)
             .await
             .unwrap();
@@ -2288,7 +2288,7 @@ mod pg_on_connection {
             let (mut a, mut b) = (connect(&t).await, connect(&t).await);
             ops.post(&mut a, "hot", &input("t1", "note", "first"), &cx(1)).await.unwrap();
             let mut tx = a.begin().await.unwrap();
-            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await.unwrap();
+            crate::dyn_sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await.unwrap();
             ops.teams(&mut tx).await.unwrap(); // the snapshot starts here
             ops.post(&mut b, "hot", &input("t2", "note", "meanwhile"), &cx(2)).await.unwrap();
             let e = ops.post(&mut tx, "hot", &input("t1", "note", "late"), &cx(3)).await.unwrap_err();
@@ -2306,7 +2306,7 @@ mod pg_on_connection {
         let t = own.0.clone();
         let q = super::super::config::quote_ident(&t.schema);
         let applied = run(async {
-            sqlx::query(&format!("CREATE SCHEMA {q}")).execute(&mut connect(&t).await).await.unwrap();
+            crate::dyn_sql::query(&format!("CREATE SCHEMA {q}")).execute(&mut connect(&t).await).await.unwrap();
             let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
             let runs: Vec<_> = (0..2)
                 .map(|_| {
@@ -2344,7 +2344,7 @@ mod pg_on_connection {
             let statement = format!("DROP ROLE IF EXISTS \"{}\"", self.role);
             run(async {
                 if let Ok(mut c) = sqlx::PgConnection::connect_with(&self.admin.opts).await {
-                    let _ = sqlx::query(&statement).execute(&mut c).await;
+                    let _ = crate::dyn_sql::query(&statement).execute(&mut c).await;
                     let _ = c.close().await;
                 }
             });
@@ -2364,11 +2364,11 @@ mod pg_on_connection {
         let role = format!("\"{}\"", guard.role);
         run(async {
             let mut c = connect(&admin).await;
-            sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'test'; CREATE SCHEMA {q} AUTHORIZATION {role}"))
+            crate::dyn_sql::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'test'; CREATE SCHEMA {q} AUTHORIZATION {role}"))
                 .execute(&mut c)
                 .await
                 .unwrap();
-            let can_create: bool = sqlx::query_scalar("SELECT has_database_privilege($1, current_database(), 'CREATE')")
+            let can_create: bool = crate::dyn_sql::query_scalar("SELECT has_database_privilege($1, current_database(), 'CREATE')")
                 .bind(&guard.role)
                 .fetch_one(&mut c)
                 .await
@@ -2397,7 +2397,7 @@ mod pg_on_connection {
             tx.commit().await.unwrap();
             assert_eq!(again, pg::Migrated { from: Some(pg::SCHEMA_VERSION), to: pg::SCHEMA_VERSION, applied: vec![] });
             // Exactly the tables the store says it owns.
-            let tables: Vec<String> = sqlx::query_scalar("SELECT tablename::text FROM pg_tables WHERE schemaname = $1 ORDER BY 1")
+            let tables: Vec<String> = crate::dyn_sql::query_scalar("SELECT tablename::text FROM pg_tables WHERE schemaname = $1 ORDER BY 1")
                 .bind(&schema)
                 .fetch_all(&mut c)
                 .await
@@ -2528,13 +2528,13 @@ mod sync_two_machines {
         fn pg_exec(&self, sql: &str) {
             run(async {
                 let mut c = pg_raw(&self.target).await;
-                sqlx::raw_sql(sql).execute(&mut c).await.unwrap();
+                crate::dyn_sql::raw_sql(sql).execute(&mut c).await.unwrap();
             });
         }
         fn pg_count(&self, sql: &str) -> i64 {
             run(async {
                 let mut c = pg_raw(&self.target).await;
-                sqlx::query_scalar::<_, i64>(sql).fetch_one(&mut c).await.unwrap()
+                crate::dyn_sql::query_scalar::<_,i64>(sql).fetch_one(&mut c).await.unwrap()
             })
         }
     }
@@ -2705,7 +2705,7 @@ mod sync_two_machines {
             run(async {
                 let mut c = pg_raw(&target).await;
                 let mut tx = c.begin().await.unwrap();
-                sqlx::query("UPDATE teams SET name = 'late name', row_version = row_version + 1 WHERE team = 'slow'")
+                crate::dyn_sql::query("UPDATE teams SET name = 'late name', row_version = row_version + 1 WHERE team = 'slow'")
                     .execute(&mut *tx)
                     .await
                     .unwrap();
@@ -2908,7 +2908,7 @@ mod sync_two_machines {
             run(async {
                 let mut c = pg_raw(&target).await;
                 let mut tx = c.begin().await.unwrap();
-                sqlx::query("UPDATE teams SET name = 'held', row_version = row_version + 1").execute(&mut *tx).await.unwrap();
+                crate::dyn_sql::query("UPDATE teams SET name = 'held', row_version = row_version + 1").execute(&mut *tx).await.unwrap();
                 tx_started.send(()).unwrap();
                 // Hold the lock until the pull has answered (not for a fixed time: a slow
                 // machine could otherwise let the pull's wait outlast the writer), 30 s at most.
@@ -3289,11 +3289,11 @@ mod sync_two_machines {
             let mut c = pg_raw(&target).await;
             for step in steps.iter().filter(|s| s.version <= 3) {
                 for sql in &step.sql {
-                    sqlx::raw_sql(sql).execute(&mut c).await.unwrap();
+                    crate::dyn_sql::raw_sql(sql).execute(&mut c).await.unwrap();
                 }
             }
             let q = super::super::config::quote_ident(&target.schema);
-            sqlx::raw_sql(&format!("INSERT INTO {q}.board_meta (key, value) VALUES ('schema_version', '3')")).execute(&mut c).await.unwrap();
+            crate::dyn_sql::raw_sql(&format!("INSERT INTO {q}.board_meta (key, value) VALUES ('schema_version', '3')")).execute(&mut c).await.unwrap();
         });
         let a = BoardStore::Sqlite(test_sqlite(dir.join("a.db")));
         let b = BoardStore::Sqlite(test_sqlite(dir.join("b.db")));
@@ -3424,7 +3424,7 @@ mod sync_two_machines {
         let q = super::super::config::quote_ident(&new.0.schema);
         let count = |sql: &str| run(async {
             let mut c = pg_raw(&new.0).await;
-            sqlx::query_scalar::<_, i64>(sql).fetch_one(&mut c).await.unwrap()
+            crate::dyn_sql::query_scalar::<_,i64>(sql).fetch_one(&mut c).await.unwrap()
         });
         assert_eq!(count(&format!("SELECT count(*) FROM {q}.teams WHERE team = 'lead'")), 1);
         assert_eq!(t.status(A)["serverEvent"], "server_replaced");
