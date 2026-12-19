@@ -6874,18 +6874,7 @@ async fn capture_screenshot() -> Result<String, String> {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        use screenshots::Screen;
-
-        let screens = Screen::all().map_err(|e| format!("Failed to enumerate displays: {}", e))?;
-        let screen = screens
-            .first()
-            .ok_or_else(|| "No display found".to_string())?;
-        let image = screen
-            .capture()
-            .map_err(|e| format!("Failed to capture screen: {}", e))?;
-        image
-            .save(&filename_png)
-            .map_err(|e| format!("Failed to save screenshot: {}", e))?;
+        capture_primary_monitor_png(std::path::Path::new(&filename_png))?;
         return Ok(filename_png);
     }
 
@@ -6925,6 +6914,19 @@ async fn capture_screen_video(path: String) -> Result<String, String> {
     }
 }
 
+/// Off macOS: capture the primary monitor (else the first one) to a PNG with xcap.
+#[cfg(not(target_os = "macos"))]
+fn capture_primary_monitor_png(path: &std::path::Path) -> Result<(), String> {
+    let monitors = xcap::Monitor::all().map_err(|e| format!("Failed to enumerate displays: {e}"))?;
+    let monitor = monitors
+        .iter()
+        .find(|m| m.is_primary().unwrap_or(false))
+        .or_else(|| monitors.first())
+        .ok_or_else(|| "No display found".to_string())?;
+    let image = monitor.capture_image().map_err(|e| format!("Failed to capture screen: {e}"))?;
+    image.save(path).map_err(|e| format!("Failed to save screenshot: {e}"))
+}
+
 #[tauri::command]
 async fn capture_screen_png_base64() -> Result<String, String> {
     use base64::Engine as _;
@@ -6952,13 +6954,7 @@ async fn capture_screen_png_base64() -> Result<String, String> {
 
     #[cfg(not(target_os = "macos"))]
     {
-        use screenshots::Screen;
-        let screens = Screen::all().map_err(|e| format!("Failed to enumerate displays: {e}"))?;
-        let screen = screens.first().ok_or_else(|| "No display found".to_string())?;
-        let image = screen.capture().map_err(|e| format!("Failed to capture screen: {e}"))?;
-        image
-            .save(&filename)
-            .map_err(|e| format!("Failed to save screenshot: {e}"))?;
+        capture_primary_monitor_png(&filename)?;
     }
 
     let bytes = std::fs::read(&filename).map_err(|e| e.to_string())?;

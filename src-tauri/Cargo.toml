@@ -39,7 +39,6 @@ futures = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls"] }
 libc = "0.2"
 portable-pty = "0.8"
-screenshots = "0.8.10"
 base64 = "0.22"
 rand = "0.8"
 sysinfo = "0.33"
@@ -112,6 +111,11 @@ tauri-plugin-drag = "2"
 # Local Whisper (offline STT) is macOS-only. On Windows it pulls in whisper.cpp
 # (CMake /MD) which conflicts with esaxx-rs (/MT static CRT) at link time
 # (LNK2038 RuntimeLibrary mismatch). Most users don't use voice, so we exclude it.
+# Screen capture off macOS (macOS uses /usr/sbin/screencapture). xcap replaces the
+# deprecated `screenshots` crate, whose Wayland path pulled quick-xml 0.28 (RUSTSEC-2026-0194/0195).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+xcap = "0.10.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = "0.14"
 hound = "3.5"

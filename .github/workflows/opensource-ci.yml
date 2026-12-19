@@ -89,12 +89,18 @@ jobs:
             libssl-dev \
             libwebkit2gtk-4.1-dev \
             libxdo-dev \
+            libpipewire-0.3-dev \
+            libspa-0.2-dev \
+            libxcb1-dev \
+            libxcb-randr0-dev \
+            libxcb-shm0-dev \
+            libegl-dev \
+            libgbm-dev \
             pkg-config \
             wget
-      # Pinned: Rust 1.100 changed type inference and the Linux-only `screenshots`
-      # 0.8.10 dependency no longer compiles (E0277 `!: ReadAll`, rust-lang/rust#148922).
-      # Go back to `stable` once that crate is upgraded or replaced.
-      - uses: dtolnay/rust-toolchain@1.99.1
+      # Was pinned to 1.99.1 for the Linux-only `screenshots` crate (did not compile on
+      # Rust 1.100); it is replaced by xcap, so CI follows stable again.
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
