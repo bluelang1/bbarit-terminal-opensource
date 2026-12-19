@@ -86,7 +86,6 @@ export function AgentList({ rows, now, locale, t, onJump }: { rows: AgentRow[]; 
                   {r.name}
                   {r.cli ? <span className="ts-muted"> · {r.cli}</span> : null}
                   {launch ? <span className="ts-muted ts-launch"> · {launch}</span> : null}
-                  {budget ? <span className="ts-muted ts-budget" data-testid="ts-budget" title={budget.title}> · {budget.text}</span> : null}
                 </span>
                 <span>{t(`status.${r.status}`)}{r.held.seqs.length ? ` #${r.held.seqs[0]}` : ''}</span>
                 <span className="ts-row-sub">
@@ -102,6 +101,12 @@ export function AgentList({ rows, now, locale, t, onJump }: { rows: AgentRow[]; 
                 {usage && (
                   <span className="ts-row-sub ts-usage" data-numbers={usage.numbers ? '' : undefined} title={usage.title}>
                     {usage.text}
+                  </span>
+                )}
+                {/* Own line: the name line is cut with "…" in a narrow panel and would hide it. */}
+                {budget && (
+                  <span className="ts-row-sub ts-budget" data-testid="ts-budget" data-delivered={bm?.delivered ? '' : undefined} title={budget.title}>
+                    ⚑ {budget.text}
                   </span>
                 )}
               </button>
