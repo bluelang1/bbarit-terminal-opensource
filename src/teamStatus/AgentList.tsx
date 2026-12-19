@@ -78,7 +78,8 @@ export function AgentList({ rows, now, locale, t, onJump }: { rows: AgentRow[]; 
                 data-ts-row=""
                 disabled={!r.open}
                 onClick={() => onJump(r.id)}
-                title={r.open ? t('agents.jump', { name: r.name }) : undefined}
+                // One tooltip per row: a second one on the mark would overlap this (App.css tooltips).
+                title={[r.open ? t('agents.jump', { name: r.name }) : '', budget?.title ?? ''].filter(Boolean).join('\n') || undefined}
                 aria-label={`${r.name}, ${t(`status.${r.status}`)}${r.held.seqs.length ? `, #${r.held.seqs.join(' #')}` : ''}${usage ? `, ${usage.text}` : ''}${budget ? `, ${budget.text}` : ''}`}
               >
                 <span className="ts-dot" data-state={agentTokenState(r.status)} aria-hidden="true" />
@@ -105,7 +106,7 @@ export function AgentList({ rows, now, locale, t, onJump }: { rows: AgentRow[]; 
                 )}
                 {/* Own line: the name line is cut with "…" in a narrow panel and would hide it. */}
                 {budget && (
-                  <span className="ts-row-sub ts-budget" data-testid="ts-budget" data-delivered={bm?.delivered ? '' : undefined} title={budget.title}>
+                  <span className="ts-row-sub ts-budget" data-testid="ts-budget" data-delivered={bm?.delivered ? '' : undefined}>
                     ⚑ {budget.text}
                   </span>
                 )}

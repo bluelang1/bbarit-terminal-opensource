@@ -245,7 +245,9 @@ describe('budget mark (R3)', () => {
     render(<AgentList rows={[row({ reason: 'requests', used: 41, limit: 40, delivered: true })]} now={0} locale="en" t={makeT('en')} onJump={() => {}} />);
     const mark = screen.getByTestId('ts-budget');
     expect(mark.textContent).toContain('asked to wrap up');
-    expect(mark.getAttribute('title')).toMatch(/request budget \(41 of 40\)/);
+    // The reason rides on the row's own tooltip, so two tooltips never overlap.
+    expect(mark.getAttribute('title')).toBeNull();
+    expect(mark.closest('button')?.getAttribute('title')).toMatch(/request budget \(41 of 40\)/);
   });
 
   it('should_say_when_the_note_could_not_be_typed_and_show_context_compactly', () => {

@@ -99,7 +99,7 @@ herdr-core 의 모델을 따른다.
 `src/terminal/agentBudget.ts`, 배선은 App.tsx(`agentBudgetWatcher`, `agentBudgetDepsRef`).
 
 - 예산: 설정 → 에이전트 → "에이전트 팀" 의 `agents.budget` { `requests` 40, `contextTokens` 200000,
-  `minutes` 20 }. 0 은 끔. 범위는 requests 5..1000, contextTokens 20000..2000000, minutes 1..600
+  `minutes` 20 }. 0 은 끔. 범위는 requests 5..1000, contextTokens 100000..2000000, minutes 1..600
   (`normalizeAgentBudgets`). 보호 키라 에이전트는 `config get|set` 으로 읽거나 바꾸지 못한다.
 - 셈: 사용량(R5 `agentUsage.ts`)이 있으면 할당 뒤 요청 수(기준선부터)와 최근 요청의 컨텍스트 크기. 사용량이
   없는 탭(Claude 가 아닌 CLI, 세션 없음, 원격, 기록을 끝내 못 찾음)만 프롬프트를 넣은 뒤 지난 분으로 센다.

@@ -140,6 +140,8 @@ describe('normalizeAgentBudgets', () => {
     expect(normalizeAgentBudgets({ requests: 1, contextTokens: 9e9, minutes: 12.7 })).toEqual({ requests: 5, contextTokens: 2_000_000, minutes: 12 });
     expect(normalizeAgentBudgets({ requests: -3, contextTokens: NaN, minutes: '30' })).toEqual(DEFAULT_AGENT_BUDGETS);
     expect(normalizeAgentBudgets([1, 2])).toEqual(DEFAULT_AGENT_BUDGETS);
+    // A fresh child is ~50-60k after one request: the floor sits above that.
+    expect(normalizeAgentBudgets({ contextTokens: 20_000 }).contextTokens).toBe(100_000);
   });
 });
 

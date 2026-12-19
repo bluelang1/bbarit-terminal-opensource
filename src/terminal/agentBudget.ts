@@ -30,14 +30,16 @@ export const DEFAULT_AGENT_BUDGETS: AgentBudgets = { requests: 40, contextTokens
 
 export const AGENT_BUDGET_BOUNDS: Record<keyof AgentBudgets, [number, number]> = {
   requests: [5, 1000],
-  contextTokens: [20_000, 2_000_000],
+  // A fresh Claude child already sits at ~50-60k after its first request; a lower floor
+  // would ask it to wrap up before it starts (seen in the dev check, 2026-12-19).
+  contextTokens: [100_000, 2_000_000],
   minutes: [1, 600],
 };
 
 /**
  * config.agents.budget → budgets. 0, `false` or `"off"` turns a dimension off; another finite
  * number is truncated and clamped to its range (requests 5..1000, contextTokens
- * 20000..2000000, minutes 1..600); anything else (missing, negative, NaN, text) is the default.
+ * 100000..2000000, minutes 1..600); anything else (missing, negative, NaN, text) is the default.
  */
 export function normalizeAgentBudgets(raw: unknown): AgentBudgets {
   const v = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;

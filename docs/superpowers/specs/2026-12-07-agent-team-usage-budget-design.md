@@ -99,7 +99,7 @@ In the order they should be built. R1 and R2 are skill text only and can ship fi
 `src/App.tsx`; details and the exact note texts in `docs/AGENT_RELAY.md` section 5-1.
 
 - Settings → Agent → Agent team: `agents.budget` { `requests` 40, `contextTokens` 200000,
-  `minutes` 20 }, 0 = off, clamped (5..1000, 20000..2000000, 1..600). A protected config path:
+  `minutes` 20 }, 0 = off, clamped (5..1000, 100000..2000000, 1..600). A protected config path:
   agents can neither read nor change it.
 - Requests count from a baseline: 0 for the `agent run` brief (new session); for an `agent send`
   from the child's own parent while it was not blocked, the first caught-up request number
