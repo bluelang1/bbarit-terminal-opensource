@@ -97,13 +97,44 @@ describe('TeamStatusView', () => {
 
   it('shows the empty state when there is no team', async () => {
     const src = fakeSource({ teams: async () => [] });
-    const p = props(src);
+    const p = props(src, { projectTeamIds: [] });
     render(<TeamStatusView {...p} />);
     await settle();
     await settle();
     expect(screen.getByText('No agent team in this project')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Copy command/ }));
     expect(p.onCopy).toHaveBeenCalled();
+  });
+
+  it('the summary Agents tile counts the same agents as the Agents list', async () => {
+    const src = fakeSource();
+    const members = () => [
+      { id: 't1', name: 'lead', status: 'idle', open: true },
+      { id: 't4', name: 'builder', status: 'blocked', open: true },
+      { id: 't5', name: 'tester', status: 'working', open: true },
+      { id: 't6', name: 'gone', status: 'exited', open: false },
+    ];
+    const { container } = render(<TeamStatusView {...props(src, { membersOf: members })} />);
+    await settle();
+    await settle();
+    const tile = container.querySelector('.ts-summary .ts-tile-value')?.textContent;
+    const list = container.querySelector('#ts-agents-title .ts-count')?.textContent;
+    expect(list).toBe('4');
+    expect(tile).toBe(list);
+    expect(container.querySelector('.ts-sentence')?.textContent).toMatch(/^4 agents/);
+  });
+
+  it('shows a relay team of this project before its lead posts to the board', async () => {
+    const tasks = vi.fn(async () => ({ tasks: [] }));
+    const src = fakeSource({ teams: async () => [], tasks });
+    const { container } = render(<TeamStatusView {...props(src, { projectTeamIds: ['t1'] })} />);
+    await settle();
+    await settle();
+    expect(screen.queryByText('No agent team in this project')).toBeNull();
+    const picker = screen.getByRole('combobox', { name: /team/i }) as HTMLSelectElement;
+    expect(picker.value).toBe('t1');
+    expect(picker.disabled).toBe(false);
+    expect(container.querySelector('#ts-agents-title .ts-count')?.textContent).toBe('2');
   });
 });
 

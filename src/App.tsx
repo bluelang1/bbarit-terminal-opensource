@@ -211,7 +211,7 @@ import { createAgentUsagePoller, tauriAgentUsageDeps, useAgentUsage } from './te
 import { createAgentBudgetWatcher, normalizeAgentBudgets, type BudgetChild, type BudgetOutcome, type GateResult } from './terminal/agentBudget';
 import { usageTargetsOf } from './teamStatus/usage';
 import './teamStatus/teamStatus.css';
-import { badgeCount, badgeLabel, badgeSeverity, badgeText, limitUsage, needsYou, projectTeams, teamMemberIds, teamStatusSurface, type NeedsYouItem } from './teamStatus/model';
+import { badgeCount, badgeLabel, badgeSeverity, badgeText, limitUsage, needsYou, projectTeams, relayTeamIds, teamMemberIds, teamStatusSurface, type NeedsYouItem } from './teamStatus/model';
 import { SERVER_WATCH_POLL_MS, useTeamWatch } from './teamStatus/watch';
 import { POPOUT_EVENT, POPOUT_LABEL, POPOUT_SIZE, contextKey, newPopoutToken, popoutUrl, serveRequest, type PopoutContext } from './teamStatus/popout';
 import type { ActionResult, HumanTaskSub, TeamBoardSource } from './teamStatus/source';
@@ -6297,7 +6297,8 @@ Office project scaffold created by BBARIT Terminal.
     const agents = needsYou([], teamMembersOf(team).map((m) => ({ id: m.id, name: m.name, status: m.status, message: m.message })), [], Date.now());
     return [...(teamWatch.needs.get(team) || []), ...agents];
   };
-  const projectTeamMap = projectTeams(projects.map((p) => ({ id: p.id, terminalIds: p.terminals.map((tm) => tm.id) })), agentLinksRef.current, teamWatch.teams);
+  // Board teams plus relay teams that have not written to the board yet (Team status lists them).
+  const projectTeamMap = projectTeams(projects.map((p) => ({ id: p.id, terminalIds: p.terminals.map((tm) => tm.id) })), agentLinksRef.current, [...new Set([...teamWatch.teams, ...relayTeamIds(agentLinksRef.current)])]);
   const projectNeeds = (projectId: string): NeedsYouItem[] => (projectTeamMap.get(projectId) || []).flatMap(teamNeeds);
   /** Open Team status for `team`; `projectId` is the project the request came from (the team is remembered there). */
   const openTeamStatus = (team?: string, projectId?: string) => {

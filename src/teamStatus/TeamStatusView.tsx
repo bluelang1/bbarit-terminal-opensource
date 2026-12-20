@@ -19,6 +19,7 @@ import {
   pickDefaultTeam,
   stateBarSentence,
   summarize,
+  withProjectTeams,
   type DisplayState,
   type LimitUsage,
   type NeedsYouItem,
@@ -28,7 +29,7 @@ import { AgentList, type AgentRow } from './AgentList';
 import { LimitsCard, MachinesCard } from './LimitsCard';
 import { NeedsYouList } from './NeedsYouList';
 import { Sparkline, StateBar, StateIcon, TabBar } from './parts';
-import { useSyncStatus, useTeamBoard, type ActionResult, type HumanTaskSub, type OutboxEntry, type TeamBoardSource } from './source';
+import { useSyncStatus, useTeamBoard, type ActionResult, type BoardTeam, type HumanTaskSub, type OutboxEntry, type TeamBoardSource, type TeamSnapshot } from './source';
 import { canOfferTakeover, groupTeamsByHome, hoursAgo, needsTableUpgrade, normalizeAdoptPreview, parseBoardRefusal, type AdoptPreview } from '../terminal/agentBoardStorage';
 import { AddTaskForm, TaskBoard, TaskFilters, TaskList, emptyFilters, type FilterState } from './TaskArea';
 import { TaskDrawer } from './TaskDrawer';
@@ -123,19 +124,24 @@ export function TeamStatusView(props: TeamStatusViewProps) {
     if (props.requested?.team) { pickedRef.current = true; setTeam(props.requested.team); }
   }, [requestNonce]);
 
+  // The board's teams plus this project's relay teams that have not written to the board yet
+  // (children started with `agent run`, no task or note): those have no tasks to read.
+  const teams: BoardTeam[] = withProjectTeams(board.teams, props.projectTeamIds, (id) => membersOf(id)[0]?.name);
+  const boardHasTeam = board.teams.some((x) => x.team === team);
+
   // Settle on a team once the list is known (never while the board is unavailable).
-  const teamIdsKey = board.teams.map((x) => x.team).join(',');
+  const teamIdsKey = teams.map((x) => x.team).join(',');
   useEffect(() => {
     if (board.error || board.loading && !board.teams.length) return;
-    if (team && board.teams.some((x) => x.team === team)) return;
-    const next = pickDefaultTeam(board.teams, props.projectTeamIds, readStore(TEAM_KEY(projectId)));
+    if (team && teams.some((x) => x.team === team)) return;
+    const next = pickDefaultTeam(teams, props.projectTeamIds, readStore(TEAM_KEY(projectId)));
     if (next !== team) setTeam(next);
   }, [teamIdsKey, board.error, board.loading]);
 
   // A team of another computer is remembered for the project only when the person picked it.
   const pickedRef = useRef(false);
-  const teamsRef = useRef(board.teams);
-  teamsRef.current = board.teams;
+  const teamsRef = useRef(teams);
+  teamsRef.current = teams;
   useEffect(() => {
     if (!team) return;
     const row = teamsRef.current.find((x) => x.team === team);
@@ -170,12 +176,16 @@ export function TeamStatusView(props: TeamStatusViewProps) {
   useEffect(() => { setFilters(emptyFilters()); setDrawer(null); setAdding(false); setActionError(''); setAdoptAsk(null); setNotice(''); }, [team]);
 
   const info = board.info;
-  const teamRow = board.teams.find((x) => x.team === team);
+  const teamRow = teams.find((x) => x.team === team);
   // Copied from another machine by sync (the host marks it): read-only here, stale not evaluated.
   const mirror = !!teamRow?.mirror;
   // Until the team list is known nothing says whose team this is: no actions yet.
-  const listPending = board.loading && !teamRow;
-  const snap = board.snapshot?.team === team ? board.snapshot : null;
+  const listPending = board.loading && !boardHasTeam;
+  // A relay team not on the board yet has nothing to read: shown as an empty board once the
+  // list is known (its first task or note puts it on the board and the reads take over).
+  const relayOnly = !!team && !!teamRow && !boardHasTeam && !board.loading && !board.error;
+  const emptySnap = useMemo<TeamSnapshot | null>(() => (relayOnly ? { team, teamName: teamRow?.teamName, tasks: [], events: [], posts: [], at: Date.now() } : null), [relayOnly, team]);
+  const snap = board.snapshot?.team === team ? board.snapshot : emptySnap;
   // This computer's waiting notes for a copy: read again whenever the board was read (the
   // existing poller) or a note was posted / dismissed here; never a poller of its own.
   const outboxKey = `${team}|${mirror ? 1 : 0}|${snap?.at ?? 0}|${outboxNonce}`;
@@ -200,8 +210,8 @@ export function TeamStatusView(props: TeamStatusViewProps) {
   });
   const feed = useMemo(() => buildFeed(snap?.events || [], snap?.posts || [], 50), [snap]);
   const doneSeries = bucketCounts(snap?.events || [], isDoneEvent, now, 10 * 60_000, 12);
-  /** This team's live agents, root tab left out (the limits card shows the app-wide total/max). */
-  const live = members.filter((m) => m.id !== team && m.open && m.status !== 'exited').length;
+  /** This team's agents: the same rows as the Agents list (the lead and its relay children). */
+  const live = rows.length;
 
   // Needs-you changes: one tint fade for new items (not on first load) and a polite
   // announcement at most once per 10 s.
@@ -328,7 +338,7 @@ export function TeamStatusView(props: TeamStatusViewProps) {
   const sentence = stateBarSentence(summary, (s) => stateLabel(locale, s), (n) => t('summary.tasks', { n }));
 
   // ── States of the view (section 7) ──
-  const noTeam = !board.loading && !board.error && !team && board.teams.length === 0;
+  const noTeam = !board.loading && !board.error && !team && teams.length === 0;
 
   const banner = board.error ? (
     <div className="ts-banner" role="alert">
@@ -339,13 +349,13 @@ export function TeamStatusView(props: TeamStatusViewProps) {
     </div>
   ) : null;
 
-  const teamGroups = groupTeamsByHome(board.teams);
-  const teamOption = (x: (typeof board.teams)[number]) => <option key={x.team} value={x.team}>{x.teamName ? `${x.teamName} (${x.team.slice(0, 10)})` : x.team}{x.mirror && x.homeHost ? ` · ${x.homeHost}` : ''}</option>;
+  const teamGroups = groupTeamsByHome(teams);
+  const teamOption = (x: BoardTeam) => <option key={x.team} value={x.team}>{x.teamName ? `${x.teamName} (${x.team.slice(0, 10)})` : x.team}{x.mirror && x.homeHost ? ` · ${x.homeHost}` : ''}</option>;
   const header = (
     <div className="ts-header">
       <span className="ts-title">{t('team')}</span>
-      <select value={team} onChange={(e) => { pickedRef.current = true; setTeam(e.target.value); }} aria-label={t('team.select')} disabled={!board.teams.length}>
-        {!board.teams.some((x) => x.team === team) && <option value={team}>{team || '-'}</option>}
+      <select value={team} onChange={(e) => { pickedRef.current = true; setTeam(e.target.value); }} aria-label={t('team.select')} disabled={!teams.length}>
+        {!teams.some((x) => x.team === team) &&<option value={team}>{team || '-'}</option>}
         {teamGroups.others.length === 0
           ? teamGroups.mine.map(teamOption)
           : <>
