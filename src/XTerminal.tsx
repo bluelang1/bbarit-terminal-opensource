@@ -44,7 +44,8 @@ import { AGENT_STATUS_EVENT, decideAgentAlert, isUserLooking, readAgentStatusLog
 import { probeRestoredPty } from './terminal/restoredPty';
 import { awaitingRestartBanner, clearAwaitingRestart, decsetPrefix, decsetReset, exitedBannerText, isAliveInHolderError, markAwaitingRestart, markRecoveredHandled, omittedBytesLine, planAfterProbe, recoveredPtyFor, recoveredStartPlan, type RecoveredPty } from './terminal/ptyRecovery';
 import { shouldNotifyReady } from './terminal/readyNotify';
-import { claudeSessionArgsToFlags, isLocalWorkDir, resolveClaudeSessionArgs, type ClaudeSessionSource } from './terminal/claudeSessionDir';
+import { claudeSessionArgsToFlags, isLocalWorkDir, resolveClaudeSessionArgs, type ClaudeSessionSource, type ClaudeTranscript } from './terminal/claudeSessionDir';
+import { claudeChildSessionsIo, loadClaudeChildSessionIds, openClaudeSessionIds } from './terminal/claudeChildSessions';
 import { looksLikeAgentUiReady, looksLikePlainShellPrompt, stripTerminalControls, stripInjectedEcho } from './terminal/agentReadiness';
 import { normalizeCliFlagLines, shellQuoteArg } from './terminal/cliCommandArgs';
 import { wrapPosixCliCheck } from './terminal/cliLaunchCommand';
@@ -3808,13 +3809,30 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       // Bundled SessionStart hook settings (`--settings`): reports this tab's session id
       // so the next launch resumes it. Local, non-Windows work dirs only.
       let claudeHookSettings = '';
-      if (cliType === 'claude') {
+      // Only a launch that can type the startup command needs the flag, so these skip the
+      // session lookup (directory listing + transcript reads): a PTY holder reattach and an
+      // exited tab waiting for Enter (never sent), and a reused PTY whose CLI already started
+      // and showed its UI. A reused PTY whose CLI never started may still get the command
+      // (shouldRunStartupCommand below), so it keeps the lookup.
+      const reusedState = ptyAlreadyExists ? terminalStates.get(terminalId) : undefined;
+      const cliAlreadyRunning = !!reusedState && reusedState.autoStartedCliType === cliType && reusedState.agentUiReadyCliType === cliType;
+      // Same conditions as the branches below (recoveredStartPlan / pendingRestartBanner).
+      const attachOrBanner = !ptyAlreadyExists && (!!recoveredPtyFor(terminalId) || awaitingRestartBanner(terminalId) !== undefined);
+      const willSendStartup = !cliAlreadyRunning && !attachOrBanner;
+      if (cliType === 'claude' && willSendStartup) {
         claudeSessionFlags = claudeSessionArgsToFlags(await resolveClaudeSessionArgs(
           { workDir, sessionId: claudeSessionIdRef.current, sessionSource: claudeSessionSourceRef.current, resumeLastSession },
           {
             getHomeDir: () => invoke<string>('get_home_dir'),
             readDirectory: (path) => invoke<Array<{ name: string; is_dir: boolean }>>('read_directory', { path }),
             getClaudeConfigDir: () => invoke<string | null>('read_env_var', { name: 'CLAUDE_CONFIG_DIR' }),
+            listTranscripts: (dir) => invoke<ClaudeTranscript[]>('claude_transcripts', { dir }),
+            // Relay children (file + this run) and open tabs with their own session.
+            excludedSessionIds: async () => {
+              const ids = await loadClaudeChildSessionIds(claudeChildSessionsIo);
+              for (const id of openClaudeSessionIds()) ids.add(id);
+              return ids;
+            },
           },
         ));
         if (!isWindows && isLocalWorkDir(workDir)) {

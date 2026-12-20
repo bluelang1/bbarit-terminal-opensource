@@ -403,7 +403,7 @@ pub const BUSY: &str = "session record is being read";
 /// Open `path` for reading only if it is a regular file: stat first (no open of a FIFO or
 /// device, which could block), then open without following a final symlink and without
 /// blocking, and check the opened handle is the same regular file.
-fn open_regular(path: &Path) -> Result<(File, std::fs::Metadata), String> {
+pub(crate) fn open_regular(path: &Path) -> Result<(File, std::fs::Metadata), String> {
     let pre = std::fs::symlink_metadata(path).map_err(|_| NOT_READABLE.to_string())?;
     if !pre.file_type().is_file() {
         return Err("session record is not a file".into());
@@ -511,6 +511,18 @@ pub fn resolve_session_file(projects_root: &Path, project_dir: &str, session_id:
     if !is_uuid(session_id) {
         return Err("sessionId must be a uuid".into());
     }
+    let canon_dir = resolve_project_folder(projects_root, project_dir)?;
+    let file = canon_dir.join(format!("{}.jsonl", session_id.to_ascii_lowercase()));
+    let canon_file = file.canonicalize().map_err(|_| NOT_FOUND.to_string())?;
+    if canon_file.parent() != Some(canon_dir.as_path()) {
+        return Err(NOT_FOUND.into());
+    }
+    Ok(canon_file)
+}
+
+/// The canonical `project_dir`, only when it is a direct child of `projects_root` after
+/// resolving symlinks (also used by `claude_transcripts` in main.rs).
+pub fn resolve_project_folder(projects_root: &Path, project_dir: &str) -> Result<PathBuf, String> {
     let dir = Path::new(project_dir.trim());
     if !dir.is_absolute() || dir.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
         return Err("project folder must be an absolute path".into());
@@ -532,12 +544,7 @@ pub fn resolve_session_file(projects_root: &Path, project_dir: &str, session_id:
     if canon_dir.parent() != Some(root.as_path()) {
         return Err(NOT_FOUND.into());
     }
-    let file = canon_dir.join(format!("{}.jsonl", session_id.to_ascii_lowercase()));
-    let canon_file = file.canonicalize().map_err(|_| NOT_FOUND.to_string())?;
-    if canon_file.parent() != Some(canon_dir.as_path()) {
-        return Err(NOT_FOUND.into());
-    }
-    Ok(canon_file)
+    Ok(canon_dir)
 }
 
 /// The one error for a record that is missing or not inside the Claude projects folder

@@ -171,6 +171,7 @@ import { isClaudeSessionId, newClaudeSessionId, type ClaudeSessionSource } from 
 import { dedicatedCodexSessionFields, restoredCodexFreshSession } from './terminal/codexSession';
 import { parseAgentLaunchOptions, sanitizeAgentLaunchOptions, type AgentLaunchOptions } from './terminal/agentLaunchOptions';
 import { applyReportedClaudeSessionToProjects, CLAUDE_SESSION_REPORTED_EVENT, isDedicatedClaudeTab, type ClaudeSessionReport } from './terminal/claudeSessionReport';
+import { claudeChildSessionsIo, recordClaudeChildSession, setOpenClaudeSessionsProvider } from './terminal/claudeChildSessions';
 import { sanitizeModelFallbackMark, type ModelFallbackMark } from './terminal/modelLimitFallback';
 import { CLAUDE_LIMIT_REPORTED_EVENT, MODEL_FALLBACK_EVENT, MODEL_FALLBACK_MARK_EVENT, modelLimitTabsVersion, modelSwitchIndicator, releaseHumanModelChoice, subscribeModelLimitTabs, noteModelLimitHook, syncModelFallbackMarks, type ClaudeLimitReport, type ModelFallbackEventDetail } from './terminal/modelLimitRuntime';
 import { contentFingerprint, diskChangedSinceLoad } from './utils/fileSyncGuard';
@@ -5991,6 +5992,14 @@ Office project scaffold created by BBARIT Terminal.
   // 스냅샷. 렌더에 쓰지 않으므로 ref 에 두고 영속하지 않는다. 아래 함수들은 ref 만 읽어서
   // 처음 등록한 리스너가 그대로 써도 된다.
   const agentLinksRef = useRef<Map<string, AgentLink>>(new Map());
+  // A plain Claude tab's `--continue` skips sessions owned by open tabs with their own
+  // session (relay children, "Claude (new session)"); closed children come from the file.
+  useEffect(() => {
+    setOpenClaudeSessionsProvider(() => projectsRef.current.flatMap((p) => p.terminals)
+      .filter((tm) => tm.cliType === 'claude' && isDedicatedClaudeTab(tm))
+      .map((tm) => tm.claudeSessionId as string));
+    return () => setOpenClaudeSessionsProvider(null);
+  }, []);
   const agentNoteQueueRef = useRef<PendingNotes>(new Map());
   /** agent run --worktree jobs (git runs past one bridge request); read by agent.run.result. */
   const agentRunJobsRef = useRef<Map<string, { done: boolean; at: number; result?: Record<string, unknown> }>>(new Map());
@@ -8510,6 +8519,7 @@ Office project scaffold created by BBARIT Terminal.
             freshClaudeSession: spec.freshClaudeSession,
             freshCodexSession: spec.freshCodexSession,
             launchOptions,
+            relayChild: true,
           });
           if (!terminalId) { releaseSlot(); return { ok: false, error: 'failed to create terminal' }; }
           // caller 가 없으면 parentId 가 빈 항목 — 노트·list 대상이 아니고 wait 판정용 주입 기록만 둔다.
@@ -15722,7 +15732,7 @@ Office project scaffold created by BBARIT Terminal.
     recordRecentProject({ workDir: path, displayName, styleIndex, fontIndex, customFontFamily });
   };
 
-  const addTerminal = (cliType: 'shell' | 'claude' | 'codex' | 'cursor' | 'opencode' | 'kimi' | 'gemini' | 'ollama' | 'qwen' | 'pi' | 'reasonix' | 'bbarit' | 'bbarit-oss' | 'gajae' = 'shell', autoAccept?: boolean, nameOverride?: string, workDirOverride?: string, options?: { freshClaudeSession?: boolean; freshCodexSession?: boolean; projectId?: string; activate?: boolean; launchOptions?: AgentLaunchOptions }): string | undefined => {
+  const addTerminal = (cliType: 'shell' | 'claude' | 'codex' | 'cursor' | 'opencode' | 'kimi' | 'gemini' | 'ollama' | 'qwen' | 'pi' | 'reasonix' | 'bbarit' | 'bbarit-oss' | 'gajae' = 'shell', autoAccept?: boolean, nameOverride?: string, workDirOverride?: string, options?: { freshClaudeSession?: boolean; freshCodexSession?: boolean; projectId?: string; activate?: boolean; launchOptions?: AgentLaunchOptions; relayChild?: boolean }): string | undefined => {
     // projectId: 다른 프로젝트에 만든다(기본 활성 프로젝트). activate:false: 새 탭으로 포커스를 옮기지 않는다.
     const targetProjectId = options?.projectId || activeProjectId;
     if (!targetProjectId) return undefined;
@@ -15788,6 +15798,9 @@ Office project scaffold created by BBARIT Terminal.
     // A dedicated Claude session: the tab launches `claude --session-id <uuid>` and
     // later `--resume <uuid>`, so it never shares a conversation with other tabs.
     Object.assign(terminal, dedicatedClaudeSessionFields(freshClaude, newClaudeSessionId));
+    // Relay child: remember its session so a plain Claude tab in this folder never
+    // `--continue`s it, even after the child closes or the app restarts.
+    if (options?.relayChild && terminal.claudeSessionId) void recordClaudeChildSession(terminal.claudeSessionId, claudeChildSessionsIo);
     // "Codex (new session)": always a fresh `codex`, never `codex resume --last` (codexSession.ts).
     Object.assign(terminal, dedicatedCodexSessionFields(freshCodex));
     // agent run --model/--effort (validated in agent.run; Claude only).
@@ -16197,6 +16210,12 @@ Office project scaffold created by BBARIT Terminal.
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void tauriListen<ClaudeSessionReport>(CLAUDE_SESSION_REPORTED_EVENT, (event) => {
+      // A relay child's new session (/clear, compact, a restart): record it too, so a plain
+      // Claude tab never `--continue`s it (claudeChildSessions.ts).
+      const report = event.payload;
+      if (report && typeof report.terminalId === 'string' && agentLinksRef.current.has(report.terminalId)) {
+        void recordClaudeChildSession(String(report.sessionId || ''), claudeChildSessionsIo);
+      }
       setProjects((prev) => applyReportedClaudeSessionToProjects(prev, event.payload));
     }).then((fn) => {
       if (disposed) fn();

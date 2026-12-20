@@ -3533,6 +3533,254 @@ fn read_usage_file(path: String) -> Result<String, String> {
     read_small_local_file(&path, dirs::home_dir())
 }
 
+/// One Claude Code transcript (`<session id>.jsonl`) in a project session folder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaudeTranscript {
+    id: String,
+    modified_ms: u64,
+    /// The first user message is an `agent run` brief (docs/AGENT_RELAY.md), so this is a
+    /// relay child's session. Checked only for the newest `RELAY_CHECK_NEWEST` transcripts.
+    relay_child: bool,
+    /// Holds a user message (resumable). None = not checked (older than the newest
+    /// `RELAY_CHECK_NEWEST`) or the head read ended before one.
+    has_user_message: Option<bool>,
+}
+
+/// Bytes read from a transcript's head when looking for its first user message. Claude
+/// writes mode/permission/attachment lines (skills, CLAUDE.md) before it, ~17 KB in practice.
+const TRANSCRIPT_HEAD_BYTES: u64 = 256 * 1024;
+/// Only the newest transcripts are opened: the plain-tab decision walks newest first.
+const RELAY_CHECK_NEWEST: usize = 32;
+
+/// True when `text` (a first user message) is the brief `agent run` types into a child:
+/// `<bbarit from="…" reach="…">` (with a parent) or `<bbarit worktree="…">`, possibly inside
+/// Claude's `<pasted_content …>` wrapper. A plain `agent send` message (`<bbarit from="…">`
+/// without `reach`) is not a brief.
+fn is_relay_brief(text: &str) -> bool {
+    let mut t = text.trim_start();
+    if let Some(rest) = t.strip_prefix("<pasted_content") {
+        match rest.find('>') {
+            Some(end) => t = rest[end + 1..].trim_start(),
+            None => return false,
+        }
+    }
+    let first_line = t.lines().next().unwrap_or("");
+    (first_line.starts_with("<bbarit from=\"") && first_line.contains("\" reach=\""))
+        || first_line.starts_with("<bbarit worktree=\"")
+}
+
+/// Text of a transcript line when it is a real (non-meta) user message.
+fn user_message_text(line: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if v.get("type")?.as_str()? != "user" || v.get("isMeta").and_then(|m| m.as_bool()) == Some(true) {
+        return None;
+    }
+    match v.get("message")?.get("content")? {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .find(|i| i.get("type").and_then(|t| t.as_str()) == Some("text"))
+            .and_then(|i| i.get("text")?.as_str().map(str::to_string)),
+        _ => None,
+    }
+}
+
+/// What the head of a transcript says: (first user message is a relay brief, whether it has
+/// a user message at all — None when unknown: unreadable, or no user line in the bytes read).
+/// Regular files only (no FIFO, device or final symlink: `claude_usage::open_regular`), at
+/// most `TRANSCRIPT_HEAD_BYTES` read, no lock held. A read problem means "not a child".
+fn scan_transcript_head(path: &std::path::Path) -> (bool, Option<bool>) {
+    use std::io::{BufRead, Read};
+    let Ok((file, _)) = claude_usage::open_regular(path) else { return (false, None) };
+    let reader = std::io::BufReader::new(file.take(TRANSCRIPT_HEAD_BYTES));
+    let mut read: u64 = 0;
+    for line in reader.split(b'\n') {
+        let Ok(line) = line else { return (false, None) };
+        read += line.len() as u64 + 1;
+        let Ok(line) = std::str::from_utf8(&line) else { continue };
+        if let Some(text) = user_message_text(line) {
+            return (is_relay_brief(&text), Some(true));
+        }
+    }
+    // The whole file was read without a user line (e.g. only ai-title / agent-name lines):
+    // there is no conversation to resume. Hitting the read limit leaves it unknown.
+    (false, if read < TRANSCRIPT_HEAD_BYTES { Some(false) } else { None })
+}
+
+/// Transcripts in a Claude Code project folder, newest first (file mtime, the order
+/// `claude --continue` uses). Non-files, other extensions and unreadable entries are skipped.
+fn list_claude_transcripts(dir: &std::path::Path) -> Result<Vec<ClaudeTranscript>, String> {
+    let mut out = list_claude_transcript_files(dir)?;
+    for t in out.iter_mut().take(RELAY_CHECK_NEWEST) {
+        (t.relay_child, t.has_user_message) = scan_transcript_head(&dir.join(format!("{}.jsonl", t.id)));
+    }
+    Ok(out)
+}
+
+fn list_claude_transcript_files(dir: &std::path::Path) -> Result<Vec<ClaudeTranscript>, String> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else { continue };
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || id.is_empty() {
+            continue;
+        }
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        out.push(ClaudeTranscript { id: id.to_string(), modified_ms, relay_child: false, has_user_message: None });
+    }
+    out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.id.cmp(&b.id)));
+    Ok(out)
+}
+
+/// Claude transcripts of a local project session folder (src/terminal/claudeSessionDir.ts),
+/// so a plain Claude tab can skip a relay child's session. Async: directory listing.
+/// Only a direct child of Claude's projects folder (`$CLAUDE_CONFIG_DIR/projects` or
+/// `~/.claude/projects`, the folder claudeSessionDir.ts resolves) is listed.
+#[tauri::command(async)]
+fn claude_transcripts(dir: String) -> Result<Vec<ClaudeTranscript>, String> {
+    let root = claude_config_dir().ok_or("no Claude config folder")?.join("projects");
+    transcripts_in_projects_root(&root, &dir)
+}
+
+fn transcripts_in_projects_root(projects_root: &std::path::Path, dir: &str) -> Result<Vec<ClaudeTranscript>, String> {
+    let dir = dir.trim();
+    if dir.is_empty() || dir.contains("://") || dir.starts_with("ssh:") {
+        return Err("not a local path".into());
+    }
+    if !std::path::Path::new(dir).is_absolute() {
+        return Err("path must be absolute".into());
+    }
+    let canon = claude_usage::resolve_project_folder(projects_root, dir)?;
+    list_claude_transcripts(&canon)
+}
+
+#[cfg(test)]
+mod claude_transcripts_tests {
+    use super::{claude_transcripts, is_relay_brief, list_claude_transcripts, transcripts_in_projects_root};
+
+    /// Head lines Claude writes before the first user message (shape seen in real transcripts).
+    fn transcript(first_user: serde_json::Value) -> String {
+        let lines = [
+            serde_json::json!({ "type": "permission-mode", "permissionMode": "default" }),
+            serde_json::json!({ "type": "attachment", "attachment": { "content": "x".repeat(8000) } }),
+            serde_json::json!({ "type": "user", "isMeta": true, "message": { "role": "user", "content": "<bbarit from=\"9 x\" reach=\"y\">" } }),
+            serde_json::json!({ "type": "user", "message": { "role": "user", "content": first_user } }),
+            serde_json::json!({ "type": "assistant", "message": { "role": "assistant", "content": "ok" } }),
+        ];
+        lines.iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    #[test]
+    fn flags_transcripts_whose_first_user_message_is_a_relay_brief() {
+        let dir = std::env::temp_dir().join(format!("bbarit-relay-transcripts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let brief = "\n\n<pasted_content id=\"d17a\">\n<bbarit from=\"1797754 lead\" reach=\"node \\\"$BBARIT_CTL\\\" agent send 1797754 \\\"<message>\\\"\">\nYou were started by another agent";
+        std::fs::write(dir.join("child.jsonl"), transcript(serde_json::json!(brief))).unwrap();
+        std::fs::write(dir.join("normal.jsonl"), transcript(serde_json::json!([{ "type": "text", "text": "fix the login bug" }]))).unwrap();
+        // A later message quoting a brief does not make a normal session a child.
+        let mut normal2 = transcript(serde_json::json!("hello"));
+        normal2.push_str(&format!("{}\n", serde_json::json!({ "type": "user", "message": { "content": brief } })));
+        std::fs::write(dir.join("normal2.jsonl"), normal2).unwrap();
+        let list = list_claude_transcripts(&dir).unwrap();
+        let flag = |id: &str| list.iter().find(|t| t.id == id).unwrap().relay_child;
+        assert!(flag("child"));
+        assert!(!flag("normal"));
+        assert!(!flag("normal2"));
+        #[cfg(unix)]
+        {
+            // A symlinked transcript is never opened (and is not listed: not a regular file).
+            std::os::unix::fs::symlink(dir.join("child.jsonl"), dir.join("link.jsonl")).unwrap();
+            assert!(list_claude_transcripts(&dir).unwrap().iter().all(|t| t.id != "link"));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn recognises_only_agent_run_briefs() {
+        assert!(is_relay_brief("<bbarit from=\"1 a\" reach=\"node x agent send 1 \\\"<m>\\\"\">\nhi"));
+        assert!(is_relay_brief("  <pasted_content id=\"a\">\n<bbarit worktree=\"/w\" branch=\"b\">\nx"));
+        // agent send wraps a message as <bbarit from="…">text</bbarit>: not a brief.
+        assert!(!is_relay_brief("<bbarit from=\"1 a\">please review</bbarit>"));
+        assert!(!is_relay_brief("fix <bbarit from=\"1\" reach=\"x\">"));
+        assert!(!is_relay_brief("<pasted_content id=\"a\""));
+    }
+
+    #[test]
+    fn lists_jsonl_files_newest_first() {
+        let dir = std::env::temp_dir().join(format!("bbarit-transcripts-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub.jsonl")).unwrap();
+        let old = dir.join("old-session.jsonl");
+        let new = dir.join("new-session.jsonl");
+        std::fs::write(&old, "{}").unwrap();
+        std::fs::write(&new, "{}").unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(past).unwrap();
+        let list = list_claude_transcripts(&dir).unwrap();
+        let ids: Vec<&str> = list.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["new-session", "old-session"]);
+        assert!(list[0].modified_ms > list[1].modified_ms);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn refuses_remote_relative_and_missing_dirs() {
+        assert_eq!(claude_transcripts("ssh://host/x".into()), Err("not a local path".into()));
+        assert_eq!(claude_transcripts("rel/x".into()), Err("path must be absolute".into()));
+        assert!(claude_transcripts("/definitely/not/here/bbarit".into()).is_err());
+    }
+
+    #[test]
+    fn lists_only_folders_directly_under_the_projects_root() {
+        let base = std::env::temp_dir().join(format!("bbarit-transcripts-root-{}", std::process::id()));
+        let root = base.join("projects");
+        let project = root.join("-Users-me-repo");
+        let outside = base.join("elsewhere");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(project.join("s.jsonl"), "{}").unwrap();
+        std::fs::write(outside.join("s.jsonl"), "{}").unwrap();
+        let ok = transcripts_in_projects_root(&root, project.to_str().unwrap()).unwrap();
+        assert_eq!(ok.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["s"]);
+        assert!(transcripts_in_projects_root(&root, outside.to_str().unwrap()).is_err());
+        assert!(transcripts_in_projects_root(&root, root.to_str().unwrap()).is_err());
+        let dotted = format!("{}/../elsewhere", root.display());
+        assert!(transcripts_in_projects_root(&root, &dotted).is_err());
+        #[cfg(unix)]
+        {
+            // A project-looking symlink under the root that points outside is refused.
+            std::os::unix::fs::symlink(&outside, root.join("-link")).unwrap();
+            assert!(transcripts_in_projects_root(&root, root.join("-link").to_str().unwrap()).is_err());
+        }
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn reports_whether_a_transcript_holds_a_user_message() {
+        let dir = std::env::temp_dir().join(format!("bbarit-transcripts-user-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Shape of a 278-byte leftover: only title / agent-name lines, nothing to resume.
+        std::fs::write(dir.join("empty.jsonl"), "{\"type\":\"ai-title\",\"title\":\"x\"}\n{\"type\":\"agent-name\",\"name\":\"y\"}\n").unwrap();
+        std::fs::write(dir.join("real.jsonl"), transcript(serde_json::json!("hello"))).unwrap();
+        // A head bigger than the read limit with no user line: unknown, not "empty".
+        let big = format!("{}\n", serde_json::json!({ "type": "attachment", "content": "x".repeat(300 * 1024) }));
+        std::fs::write(dir.join("big.jsonl"), big).unwrap();
+        let list = list_claude_transcripts(&dir).unwrap();
+        let has = |id: &str| list.iter().find(|t| t.id == id).unwrap().has_user_message;
+        assert_eq!(has("empty"), Some(false));
+        assert_eq!(has("real"), Some(true));
+        assert_eq!(has("big"), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
 #[cfg(test)]
 mod usage_file_tests {
     use super::read_small_local_file;
@@ -10628,6 +10876,7 @@ fn main() {
             resolve_bundled_agent,
             resolve_browser_cli,
             claude_hook_settings_path,
+            claude_transcripts,
             read_usage_file,
             read_env_var,
             claude_chat_keybindings,

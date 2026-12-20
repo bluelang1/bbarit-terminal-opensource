@@ -44,7 +44,34 @@ export type ClaudeContinueProbe = {
   readDirectory: (path: string) => Promise<readonly DirEntryLike[]>;
   /** CLAUDE_CONFIG_DIR as the app sees it; absent/empty means ~/.claude. */
   getClaudeConfigDir?: () => Promise<string | null | undefined>;
+  /** Transcripts of the session folder, newest first (file mtime). Local dirs only. */
+  listTranscripts?: (dir: string) => Promise<readonly ClaudeTranscript[]>;
+  /** Session ids a plain tab must not continue: relay children and other tabs' own sessions. */
+  excludedSessionIds?: () => Promise<Iterable<string>>;
 };
+
+/**
+ * relayChild: the host found an `agent run` brief as the first user message (Rust
+ * `claude_transcripts`), so it is a child's session even with no record of it (children
+ * started before the record file existed). Checked for the newest transcripts only.
+ */
+/** hasUserMessage: false = the whole file holds no user message (nothing to resume); null/absent = not checked. */
+export type ClaudeTranscript = { id: string; modifiedMs: number; relayChild?: boolean; hasUserMessage?: boolean | null };
+
+/**
+ * Session flag for a plain Claude tab (no session id of its own), given the folder's
+ * transcripts newest first and the sessions it must skip. Candidates are session files
+ * that are not known to be empty (hasUserMessage false) and are not excluded:
+ * - the newest candidate is also the newest transcript -> `--continue` (Claude picks it);
+ * - otherwise -> `--resume` the newest candidate explicitly;
+ * - no candidate -> a fresh session (no flag).
+ */
+export function pickPlainClaudeSession(transcripts: readonly ClaudeTranscript[], excluded: ReadonlySet<string>): ClaudeSessionArgs {
+  const isExcluded = (t: ClaudeTranscript) => t.relayChild === true || excluded.has(t.id.toLowerCase());
+  const pick = transcripts.find((t) => isClaudeSessionId(t.id) && t.hasUserMessage !== false && !isExcluded(t));
+  if (!pick) return { kind: 'none' };
+  return pick === transcripts[0] ? { kind: 'continue' } : { kind: 'resume', sessionId: pick.id };
+}
 
 /** Session folder for this probe, honouring CLAUDE_CONFIG_DIR. A failed lookup falls back to ~/.claude. */
 async function probeSessionDir(probe: ClaudeContinueProbe, workDir: string): Promise<string> {
@@ -125,7 +152,8 @@ export type ClaudeSessionArgs =
  * - a tab with its own session id resumes that exact conversation when its
  *   transcript exists and otherwise creates it with `--session-id`, so the
  *   tab never shares a conversation with sibling tabs;
- * - a tab without an id keeps the shared "continue the latest" behavior;
+ * - a tab without an id keeps the shared "continue the latest" behavior, except that it
+ *   skips relay children's and other tabs' own sessions (pickPlainClaudeSession);
  * - a hook-reported id follows resumeLastSession: off means a fresh session (no flag).
  */
 export async function resolveClaudeSessionArgs(
@@ -144,6 +172,20 @@ export async function resolveClaudeSessionArgs(
     }
   }
   if (!options.resumeLastSession) return { kind: 'none' };
+  // Plain tab: never continue a relay child's (or another tab's own) session. Remote dirs
+  // and probes without a transcript listing keep the plain `--continue` check.
+  if (isLocalWorkDir(options.workDir) && probe.listTranscripts && probe.excludedSessionIds) {
+    try {
+      const transcripts = await probe.listTranscripts(await probeSessionDir(probe, options.workDir));
+      let excluded = new Set<string>();
+      try {
+        excluded = new Set([...(await probe.excludedSessionIds())].map((id) => String(id).toLowerCase()));
+      } catch { /* nothing known to skip */ }
+      return pickPlainClaudeSession(transcripts, excluded);
+    } catch {
+      // Listing failed (folder missing on a first run, or an older host): fall through.
+    }
+  }
   return (await shouldContinueClaudeSession(options.workDir, probe)) ? { kind: 'continue' } : { kind: 'none' };
 }
 
