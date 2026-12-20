@@ -227,7 +227,7 @@ export function formatBudgetLeadNote(opts: {
   if (opts.delivered) what = 'passed its budget and was asked to wrap up.';
   else if (opts.why === 'no-status') what = `passed its budget. It was not told: it does not report its status, so the app does not type into it. Check it (${check}) and decide.`;
   else if (opts.why === 'shell') what = `passed its budget. It was not told: its tab looks like a shell prompt (the CLI may have exited). Check it (${check}) and decide.`;
-  else if (opts.why === 'unsent') what = `passed its budget. A prompt opened while the wrap-up request was typed, so Enter was not pressed; the text may be sitting unsent in its input box. Check it (${check}) and decide.`;
+  else if (opts.why === 'unsent') what = `passed its budget. A prompt opened while the wrap-up request was typed, so Enter was not pressed; the text is sitting unsent in its input box and is submitted once the prompt is answered (unless someone types there first). Do not send it again; check it (${check}) if needed.`;
   else what = `passed its budget; the wrap-up request could not be typed (check it: ${check}).`;
   return `<bbarit from="${from}" state="budget" reason="${opts.reason}" used="${int(opts.used)}" limit="${int(opts.limit)}">${what} `
     + `When it stops: read ${CTL_REF} agent task show <#> (or agent board read), then give the rest to a new child (agent run). Do not agent send it more work.</bbarit>`;

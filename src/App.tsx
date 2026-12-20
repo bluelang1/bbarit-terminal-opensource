@@ -44,7 +44,7 @@ import { CustomFontPicker } from './components/CustomFontPicker';
 import { looksLikePlainShellPrompt, looksLikeCompiling } from './terminal/agentReadiness';
 import { lastCommandOf, subscribeLastCommands, lastCommandsVersion } from './terminal/lastCommand';
 import { equalizeLayoutRatios } from './terminal/terminalLayoutEqualize';
-import { autoInputRefusalMessage, dropQueuedAutoInput, queueAutoInput, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, type AutoInputResult } from './terminal/inputGate';
+import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, queueAutoInput, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, type AutoInputResult } from './terminal/inputGate';
 import { claudeSubmitKey, claudeSubmitSpec, refreshClaudeSubmitKey, submitKeyForTerminal, type ClaudeKeybindings } from './terminal/claudeSubmitKey';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { resolveTerminalClickPath } from './terminal/openTerminalPath';
@@ -5138,12 +5138,21 @@ Office project scaffold created by BBARIT Terminal.
     const cliType = projectsRef.current.flatMap((p) => p.terminals).find((t) => t.id === terminalId)?.cliType;
     void queueAutoInput(terminalId, job.command, { source: 'scheduler', submit: true, submitDelayMs: gateSubmitDelayFor(cliType) }).then(async (res) => {
       if (res.ok) return;
-      console.warn('[scheduler] not sent:', job.command, res.reason);
-      try {
-        let granted = await notifIsPermissionGranted();
-        if (!granted) granted = (await notifRequestPermission()) === 'granted';
-        if (granted) notifSend({ title: '⏰ 스케줄 실행 실패', body: `${job.command} — ${autoInputRefusalMessage(res.reason)}` });
-      } catch { /* notifications unavailable */ }
+      console.warn('[scheduler] not sent:', job.command, res.reason, res.unsent ? '(pending)' : '');
+      const notify = async (title: string, body: string) => {
+        try {
+          let granted = await notifIsPermissionGranted();
+          if (!granted) granted = (await notifRequestPermission()) === 'granted';
+          if (granted) notifSend({ title, body });
+        } catch { /* notifications unavailable */ }
+      };
+      // Text left behind an approval dialog is queued, not failed: the gate submits it once the
+      // dialog is answered. Report the final outcome only when it was not sent.
+      if (followUnsent(res, (o) => { if (o.outcome !== 'sent') void notify('⏰ 스케줄 실행 실패', `${job.command} — ${unsentOutcomeMessage(o)}`); })) {
+        await notify('⏰ 스케줄 대기', `${job.command} — ${autoInputResultMessage(res)}`);
+        return;
+      }
+      await notify('⏰ 스케줄 실행 실패', `${job.command} — ${autoInputRefusalMessage(res.reason)}`);
     });
     return { ok: true };
   }, []);
@@ -8421,7 +8430,7 @@ Office project scaffold created by BBARIT Terminal.
         });
         if (!result.ok) {
           const error = result.reason === 'blocked'
-            ? (result.unsent ? 'agent is waiting for input; the text was typed but Enter was not pressed (it is left in the input box: do not send it again)' : 'agent is waiting for input')
+            ? (result.unsent ? 'agent is waiting for input; the text was typed but Enter was not pressed yet (it waits in the input box and is submitted once the prompt is answered: do not send it again)' : 'agent is waiting for input')
             : result.reason === 'typing'
               ? 'user is typing'
               : `terminal not writable: ${result.reason}`;
@@ -8630,7 +8639,7 @@ Office project scaffold created by BBARIT Terminal.
         });
         if (!result.ok) {
           const error = result.reason === 'blocked'
-            ? (result.unsent ? 'agent is waiting for input; the text was typed but Enter was not pressed (it is left in the input box: do not send it again)' : 'agent is waiting for input')
+            ? (result.unsent ? 'agent is waiting for input; the text was typed but Enter was not pressed yet (it waits in the input box and is submitted once the prompt is answered: do not send it again)' : 'agent is waiting for input')
             : result.reason === 'typing'
               ? 'user is typing'
               : `terminal not writable: ${result.reason}`;
@@ -10864,7 +10873,9 @@ Office project scaffold created by BBARIT Terminal.
         const replyAutoInputResult = (res: AutoInputResult, chatId: string, label: string, okText: string) => {
           if (res.ok) telegramSend(okText, chatId);
           else if (res.reason === 'no-writer') telegramSend(`⚠️ terminal not ready (${label})`, chatId);
-          else telegramSend(`⚠️ ${autoInputRefusalMessage(res.reason)} (${label})`, chatId);
+          else if (followUnsent(res, (o) => telegramSend(`${o.outcome === 'sent' ? '✅' : '⚠️'} ${unsentOutcomeMessage(o)} (${label})`, chatId))) {
+            telegramSend(`⏳ ${autoInputResultMessage(res)} (${label})`, chatId);
+          } else telegramSend(`⚠️ ${autoInputRefusalMessage(res.reason)} (${label})`, chatId);
         };
 
         const writeToTerminalWhenReady = (proj: Project, term: TerminalInstance, command: string, chatId: string) => {
@@ -11355,7 +11366,9 @@ Office project scaffold created by BBARIT Terminal.
               const sentCmd = cmd;
               void queueAutoInput(binding.terminal.id, sentCmd, { source: 'discord', submit: true, submitDelayMs: gateSubmitDelayFor(binding.terminal.cliType) }).then((res) => {
                 if (res.ok) discordSend(`✅ ran (${boundLabel}): ${sentCmd}`, channelId);
-                else discordSend(`⚠️ ${autoInputRefusalMessage(res.reason)} (${boundLabel})`, channelId);
+                else if (followUnsent(res, (o) => discordSend(`${o.outcome === 'sent' ? '✅' : '⚠️'} ${unsentOutcomeMessage(o)} (${boundLabel})`, channelId))) {
+                  discordSend(`⏳ ${autoInputResultMessage(res)} (${boundLabel})`, channelId);
+                } else discordSend(`⚠️ ${autoInputRefusalMessage(res.reason)} (${boundLabel})`, channelId);
               });
             }
           } catch {
@@ -11696,7 +11709,9 @@ Office project scaffold created by BBARIT Terminal.
               const sentCmd = cmd;
               void queueAutoInput(binding.terminal.id, sentCmd, { source: 'slack', submit: true, submitDelayMs: gateSubmitDelayFor(binding.terminal.cliType) }).then((res) => {
                 if (res.ok) slackSend(`ran (${boundLabel}): ${sentCmd}`, channelId);
-                else slackSend(`⚠️ ${autoInputRefusalMessage(res.reason)} (${boundLabel})`, channelId);
+                else if (followUnsent(res, (o) => slackSend(`${o.outcome === 'sent' ? '' : '⚠️ '}${unsentOutcomeMessage(o)} (${boundLabel})`, channelId))) {
+                  slackSend(`${autoInputResultMessage(res)} (${boundLabel})`, channelId);
+                } else slackSend(`⚠️ ${autoInputRefusalMessage(res.reason)} (${boundLabel})`, channelId);
               });
             }
           } catch {

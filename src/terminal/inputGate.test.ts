@@ -19,6 +19,14 @@ import {
   setInputGateFallbackWriter,
   setInputGateHost,
   writeHumanInput,
+  disposeInputGate,
+  pendingUnsentText,
+  autoInputRefusalMessage,
+  autoInputResultMessage,
+  followUnsent,
+  unsentOutcomeMessage,
+  UNSENT_SETTLE_MS,
+  type UnsentOutcome,
 } from './inputGate';
 import { BRACKETED_PASTE_END, BRACKETED_PASTE_START } from './pasteChunks';
 
@@ -163,7 +171,7 @@ describe('queueAutoInput', () => {
     expect(t.writes.map((w) => w.data)).toEqual(['wrap up now']);
     t.env.state = 'blocked'; // permission prompt opens before Enter
     await vi.advanceTimersByTimeAsync(3000);
-    expect(await p).toEqual({ ok: false, reason: 'blocked', unsent: true });
+    expect(await p).toMatchObject({ ok: false, reason: 'blocked', unsent: true });
     expect(t.writes.map((w) => w.data)).toEqual(['wrap up now']); // no Enter, nothing typed to clear it
     // A request that pasted nothing is a plain 'blocked'.
     const q = queueAutoInput(T, 'later', { source: 'agent' });
@@ -179,8 +187,116 @@ describe('queueAutoInput', () => {
     expect(t.writes.map((w) => w.data)).toEqual(['/cost', '\x1b[13;2u']);
     t.env.state = 'blocked';
     await vi.advanceTimersByTimeAsync(1000);
-    expect(await p).toEqual({ ok: false, reason: 'blocked', unsent: true });
+    const res = await p;
+    expect(res).toMatchObject({ ok: false, reason: 'blocked', unsent: true });
     expect(t.writes.map((w) => w.data)).toEqual(['/cost', '\x1b[13;2u']);
+    // After the dialog only the owed second press is sent.
+    t.env.state = 'working';
+    await vi.advanceTimersByTimeAsync(QUIET_MS + UNSENT_SETTLE_MS);
+    expect(await (res.ok ? undefined : res.pending)).toEqual({ outcome: 'sent' });
+    expect(t.writes.map((w) => w.data)).toEqual(['/cost', '\x1b[13;2u', '\x1b[13;2u']);
+  });
+
+  describe('text left unsent behind a dialog', () => {
+    async function leaveUnsent(text = 'wrap up now') {
+      const t = fakeTerminal({ state: 'working' });
+      const p = queueAutoInput(T, text, { source: 'agent', submitDelayMs: 500 });
+      await vi.advanceTimersByTimeAsync(100);
+      t.env.state = 'blocked';
+      await vi.advanceTimersByTimeAsync(600);
+      const res = await p;
+      if (res.ok || !res.pending) throw new Error('expected unsent');
+      let outcome: UnsentOutcome | null = null;
+      void res.pending.then((o) => { outcome = o; });
+      return { t, res, outcome: () => outcome };
+    }
+
+    it('presses Enter once after the dialog is answered and the person is quiet, never re-pastes', async () => {
+      const { t, outcome } = await leaveUnsent();
+      expect(pendingUnsentText(T)).toBe('wrap up now');
+      await vi.advanceTimersByTimeAsync(10_000); // dialog still open: nothing
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now']);
+      // The person answers the dialog with a key (while blocked): that answers it, no takeover.
+      writeHumanInput(T, '1', t.write);
+      t.env.state = 'working';
+      await vi.advanceTimersByTimeAsync(QUIET_MS - 500);
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now', '1']); // waits for quiet
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now', '1', '\r']);
+      expect(outcome()).toEqual({ outcome: 'sent' });
+      expect(pendingUnsentText(T)).toBeNull();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(t.writes.filter((w) => w.data === 'wrap up now')).toHaveLength(1);
+      expect(t.writes.filter((w) => w.data === '\r')).toHaveLength(1);
+    });
+
+    it('drops the record when a person types into the tab with no dialog open', async () => {
+      const { t, outcome } = await leaveUnsent();
+      t.env.state = 'working';
+      await vi.advanceTimersByTimeAsync(200);
+      writeHumanInput(T, 'x', t.write); // took the box over
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outcome()).toEqual({ outcome: 'dropped', why: 'human' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now', 'x']);
+    });
+
+    it('a later request waits for the pending text instead of being glued to it', async () => {
+      const { t, outcome } = await leaveUnsent();
+      // While the dialog is open a new request is refused as before (nothing pasted).
+      const q1 = queueAutoInput(T, 'second', { source: 'scheduler', submitDelayMs: 200 });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await q1).toEqual({ ok: false, reason: 'blocked' });
+      t.env.state = 'working';
+      const q2 = queueAutoInput(T, 'third', { source: 'scheduler', submitDelayMs: 200 });
+      await vi.advanceTimersByTimeAsync(QUIET_MS + 2000);
+      expect(outcome()).toEqual({ outcome: 'sent' });
+      expect((await q2).ok).toBe(true);
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now', '\r', 'third', '\r']);
+    });
+
+    it('a forced click with no dialog open takes the box over; one aimed at the dialog does not', async () => {
+      const { t, outcome } = await leaveUnsent();
+      const k = queueAutoInput(T, '\r', { source: 'telegram', submit: false, force: true }); // answers the dialog
+      await vi.advanceTimersByTimeAsync(50);
+      expect((await k).ok).toBe(true);
+      expect(outcome()).toBeNull();
+      t.env.state = 'working';
+      const b = queueAutoInput(T, 'go', { source: 'button', force: true, submitDelayMs: 200 });
+      await vi.advanceTimersByTimeAsync(300);
+      expect((await b).ok).toBe(true);
+      expect(outcome()).toEqual({ outcome: 'dropped', why: 'human' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now', '\r', 'go', '\r']);
+    });
+
+    it('bridge messages: queued first, then the final outcome', async () => {
+      const { t, res } = await leaveUnsent();
+      expect(autoInputResultMessage(res)).toContain('자동으로 누릅니다');
+      expect(autoInputResultMessage({ ok: false, reason: 'blocked' })).toBe(autoInputRefusalMessage('blocked'));
+      const seen: string[] = [];
+      expect(followUnsent(res, (o) => seen.push(unsentOutcomeMessage(o)))).toBe(true);
+      expect(followUnsent({ ok: false, reason: 'typing' }, () => seen.push('x'))).toBe(false);
+      t.env.state = 'working';
+      await vi.advanceTimersByTimeAsync(QUIET_MS + 1000);
+      expect(seen).toEqual([unsentOutcomeMessage({ outcome: 'sent' })]);
+    });
+
+    it('drops without Enter on agent stop, terminal close or when the agent stops reporting', async () => {
+      let r = await leaveUnsent();
+      dropQueuedAutoInput(T);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(r.outcome()).toEqual({ outcome: 'dropped', why: 'cancelled' });
+      r = await leaveUnsent('b');
+      disposeInputGate(T);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(r.outcome()).toEqual({ outcome: 'dropped', why: 'disposed' });
+      r = await leaveUnsent('c');
+      r.t.env.state = undefined;
+      await vi.advanceTimersByTimeAsync(QUIET_MS + 1000);
+      expect(r.outcome()).toEqual({ outcome: 'dropped', why: 'gone' });
+      expect(r.t.writes.map((w) => w.data)).toEqual(['c']);
+    });
   });
 
   it('forced input still presses Enter into a dialog that opened after the paste', async () => {

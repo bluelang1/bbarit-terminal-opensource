@@ -387,10 +387,15 @@ function submitTerminalInput(id: string): void {
 async function throwToTerminal(id: string, text: string, role?: DevReviewRole): Promise<AutoInputResult> {
   const res = await queueAutoInput(id, text, { source: 'devreview', submit: true, fallbackWrite: ptyWriter(id) });
   if (!res.ok) return res;
-  // Kimi (K2.7 Code) absorbs a too-early carriage return into the text instead of
-  // submitting it, so follow up with spaced CRs — for Kimi only. Each one is skipped if the
-  // human typed after our Enter (a stray CR would submit their half-typed prompt), and they
-  // go through the gate, so none of them lands on a blocked approval dialog.
+  followUpSubmit(id, role);
+  return res;
+}
+
+// Kimi (K2.7 Code) absorbs a too-early carriage return into the text instead of
+// submitting it, so follow up with spaced CRs — for Kimi only. Each one is skipped if the
+// human typed after our Enter (a stray CR would submit their half-typed prompt), and they
+// go through the gate, so none of them lands on a blocked approval dialog.
+function followUpSubmit(id: string, role?: DevReviewRole): void {
   if (role === 'kimi') {
     const enterAt = Date.now();
     for (const d of [1500, 3500, 6000]) {
@@ -400,7 +405,6 @@ async function throwToTerminal(id: string, text: string, role?: DevReviewRole): 
       }, d);
     }
   }
-  return res;
 }
 
 // Refused relays are retried on the relay-loop cadence, in order per terminal, so a message
@@ -427,8 +431,16 @@ function createRelayWriter(opts: RelayWriterOptions): (id: string, text: string)
         const res = await throwToTerminal(id, text, opts.roleOf(id));
         if (res.ok || res.reason === 'cancelled') return;
         // Pasted, then an approval dialog opened before Enter: the text sits unsent in the input
-        // box, and a retry would paste it a second time. Give up and report it instead.
-        if (res.unsent) { opts.onGiveUp(id, text, 'blocked-unsent'); return; }
+        // box and the gate presses Enter itself once the dialog is answered. Wait for that (as
+        // long as a plain 'blocked' would be retried); never retry, which would paste it twice.
+        // Dropped (a person took the box over, the agent stopped or the tab closed): hand over.
+        if (res.unsent) {
+          const outcome = res.pending ? await res.pending : null;
+          if (outcome?.outcome === 'sent') { followUpSubmit(id, opts.roleOf(id)); return; }
+          if (opts.isStopped()) return;
+          opts.onGiveUp(id, text, outcome ? `unsent, ${outcome.why}` : 'blocked-unsent');
+          return;
+        }
         if (res.reason !== 'blocked') {
           limited += 1;
           if (limited >= RELAY_RETRY_LIMIT) { opts.onGiveUp(id, text, res.reason); return; }
