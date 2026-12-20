@@ -25,6 +25,8 @@ import {
   autoInputResultMessage,
   followUnsent,
   unsentOutcomeMessage,
+  cancelPendingUnsent,
+  setInputGateTailReader,
   UNSENT_SETTLE_MS,
   type UnsentOutcome,
 } from './inputGate';
@@ -36,12 +38,14 @@ interface Write { data: string; at: number }
 
 function fakeTerminal(opts: { bracketed?: boolean; state?: AgentTabState } = {}) {
   const writes: Write[] = [];
-  const env = { bracketed: !!opts.bracketed, state: opts.state as AgentTabState | undefined, attached: true };
+  const env = { bracketed: !!opts.bracketed, state: opts.state as AgentTabState | undefined, attached: true, running: true, replaying: false };
   const write = (data: string) => { writes.push({ data, at: Date.now() }); };
   setInputGateHost({
     getWriter: (id) => (id === T && env.attached ? write : null),
     getAgentState: () => env.state,
     isBracketedPaste: () => env.bracketed,
+    isAgentRunning: () => env.running,
+    isReplaying: () => env.replaying,
   });
   return { writes, env, write, text: () => writes.map((w) => w.data).join('') };
 }
@@ -255,7 +259,7 @@ describe('queueAutoInput', () => {
       expect(t.writes.map((w) => w.data)).toEqual(['wrap up now', '\r', 'third', '\r']);
     });
 
-    it('a forced click with no dialog open takes the box over; one aimed at the dialog does not', async () => {
+    it('a forced click with no dialog open submits the pending text with its own (merged); one aimed at the dialog does not', async () => {
       const { t, outcome } = await leaveUnsent();
       const k = queueAutoInput(T, '\r', { source: 'telegram', submit: false, force: true }); // answers the dialog
       await vi.advanceTimersByTimeAsync(50);
@@ -265,9 +269,74 @@ describe('queueAutoInput', () => {
       const b = queueAutoInput(T, 'go', { source: 'button', force: true, submitDelayMs: 200 });
       await vi.advanceTimersByTimeAsync(300);
       expect((await b).ok).toBe(true);
-      expect(outcome()).toEqual({ outcome: 'dropped', why: 'human' });
+      // 'go' lands in the box after 'wrap up now' and one Enter submits both together: reported
+      // honestly as merged (delivered), and the gate presses no Enter of its own afterwards.
+      expect(outcome()).toEqual({ outcome: 'merged' });
       await vi.advanceTimersByTimeAsync(10_000);
       expect(t.writes.map((w) => w.data)).toEqual(['wrap up now', '\r', 'go', '\r']);
+    });
+
+    it('a forced key with no dialog open that does not submit is a takeover', async () => {
+      const { t, outcome } = await leaveUnsent();
+      t.env.state = 'working';
+      const k = queueAutoInput(T, '\x1b', { source: 'slack', submit: false, force: true });
+      await vi.advanceTimersByTimeAsync(50);
+      expect((await k).ok).toBe(true);
+      expect(outcome()).toEqual({ outcome: 'dropped', why: 'human' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now', '\x1b']);
+    });
+
+    it('drops as gone, no Enter, when the agent cleared its status on exit (rollup still idle)', async () => {
+      const { t, outcome } = await leaveUnsent();
+      t.env.state = 'idle';
+      t.env.running = false; // state=clear: records emptied, reported stays true
+      await vi.advanceTimersByTimeAsync(QUIET_MS + 1000);
+      expect(outcome()).toEqual({ outcome: 'dropped', why: 'gone' });
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now']);
+    });
+
+    it('drops as gone, no Enter, when the last rows show a plain shell prompt', async () => {
+      const { t, outcome } = await leaveUnsent();
+      const reads: string[] = [];
+      setInputGateTailReader(async (id) => { reads.push(id); return 'Resume this session with:\nclaude --resume x\n$ '; });
+      t.env.state = 'idle'; // a crash can leave the last status behind
+      await vi.advanceTimersByTimeAsync(QUIET_MS + 1000);
+      expect(reads).toContain(T);
+      expect(outcome()).toEqual({ outcome: 'dropped', why: 'gone' });
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now']);
+    });
+
+    it('presses when the last rows show the agent input box', async () => {
+      const { t, outcome } = await leaveUnsent();
+      setInputGateTailReader(() => '> wrap up now\n  ? for shortcuts');
+      t.env.state = 'working';
+      await vi.advanceTimersByTimeAsync(QUIET_MS + 1000);
+      expect(outcome()).toEqual({ outcome: 'sent' });
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now', '\r']);
+    });
+
+    it('does nothing while saved output is replayed', async () => {
+      const { t, outcome } = await leaveUnsent();
+      t.env.replaying = true;
+      t.env.state = 'working';
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(outcome()).toBeNull();
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now']);
+      t.env.replaying = false;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(outcome()).toEqual({ outcome: 'sent' });
+    });
+
+    it('cancelPendingUnsent drops only the given source', async () => {
+      const { t, outcome } = await leaveUnsent();
+      expect(cancelPendingUnsent(T, 'devreview')).toBe(false); // queued by 'agent'
+      expect(cancelPendingUnsent(T, 'agent')).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outcome()).toEqual({ outcome: 'dropped', why: 'cancelled' });
+      t.env.state = 'working';
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(t.writes.map((w) => w.data)).toEqual(['wrap up now']);
     });
 
     it('bridge messages: queued first, then the final outcome', async () => {
@@ -282,7 +351,7 @@ describe('queueAutoInput', () => {
       expect(seen).toEqual([unsentOutcomeMessage({ outcome: 'sent' })]);
     });
 
-    it('drops without Enter on agent stop, terminal close or when the agent stops reporting', async () => {
+    it('drops without Enter on agent stop, terminal close or when the tab status is lost (unknown)', async () => {
       let r = await leaveUnsent();
       dropQueuedAutoInput(T);
       await vi.advanceTimersByTimeAsync(0);
@@ -292,9 +361,10 @@ describe('queueAutoInput', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(r.outcome()).toEqual({ outcome: 'dropped', why: 'disposed' });
       r = await leaveUnsent('c');
-      r.t.env.state = undefined;
+      r.t.env.state = undefined; // stale-status cleanup or pop-out detach: cannot confirm
       await vi.advanceTimersByTimeAsync(QUIET_MS + 1000);
-      expect(r.outcome()).toEqual({ outcome: 'dropped', why: 'gone' });
+      expect(r.outcome()).toEqual({ outcome: 'dropped', why: 'unknown' });
+      expect(unsentOutcomeMessage({ outcome: 'dropped', why: 'unknown' })).toContain('확인할 수 없어');
       expect(r.t.writes.map((w) => w.data)).toEqual(['c']);
     });
   });

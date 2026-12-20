@@ -6,6 +6,7 @@ import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
 import { terminalSubmitDelayMs } from './terminalSubmit';
 import { stripBracketedPasteEnd, writePasteChunked } from './pasteChunks';
+import { looksLikePlainShellPrompt } from './agentReadiness';
 
 export const QUIET_MS = 3000;
 export const MAX_WAIT_MS = 20000;
@@ -69,14 +70,19 @@ export type AutoInputResult =
     };
 
 /**
- * What became of text left unsent behind a dialog. Dropped: `human` (a person typed into the tab
- * or clicked a forced input while no dialog was open: they took over the input box), `gone`
- * (the agent stopped reporting status, e.g. it exited), `disposed` (terminal closed), `cancelled`
- * (dropQueuedAutoInput, e.g. agent stop).
+ * What became of text left unsent behind a dialog. `sent`: the gate pressed the owed Enter.
+ * `merged`: a forced input (a person's click or remote key) with no dialog open was written after
+ * it and submitted, so the text went out together with that input (do not send it again).
+ * Dropped, no Enter pressed: `human` (a person typed into the tab, or a forced input that did
+ * not submit, while no dialog was open: they took over the input box), `gone` (the agent ended:
+ * it cleared its status or a shell prompt shows), `unknown` (the tab's status was lost, e.g. the
+ * stale-status cleanup or a pop-out detach: whether the agent still runs cannot be confirmed),
+ * `disposed` (terminal closed), `cancelled` (dropQueuedAutoInput / cancelPendingUnsent).
  */
 export type UnsentOutcome =
   | { outcome: 'sent' }
-  | { outcome: 'dropped'; why: 'human' | 'gone' | 'disposed' | 'cancelled' };
+  | { outcome: 'merged' }
+  | { outcome: 'dropped'; why: 'human' | 'gone' | 'unknown' | 'disposed' | 'cancelled' };
 
 /** How long the tab must have left `blocked` before the pending Enter (the TUI redraws its input). */
 export const UNSENT_SETTLE_MS = 500;
@@ -86,6 +92,14 @@ export interface InputGateHost {
   getWriter?: (terminalId: string) => PtyWriter | null | undefined;
   getAgentState?: (terminalId: string) => AgentTabState | undefined;
   isBracketedPaste?: (terminalId: string) => boolean;
+  /**
+   * A status-reporting agent still runs in the tab (programStatus agentProgramRunning). After
+   * Claude Code exits it sends `state=clear` and the rollup reads idle, so the state alone cannot
+   * tell. Asked before pressing a pending Enter; absent = no answer (not checked).
+   */
+  isAgentRunning?: (terminalId: string) => boolean;
+  /** Saved output is being replayed into the tab: no pending Enter is pressed meanwhile. */
+  isReplaying?: (terminalId: string) => boolean;
 }
 
 export interface InputGateClock {
@@ -130,6 +144,9 @@ interface GateState {
 
 let host: InputGateHost | null = null;
 let fallbackWriterResolver: ((terminalId: string) => PtyWriter | null | undefined) | null = null;
+/** Last rows of a terminal as plain text (App's readTerminalTail), for the shell-prompt check. */
+type TailReader = (terminalId: string) => Promise<string> | string;
+let tailReader: TailReader | null = null;
 /** Bytes for one submit press and how many presses (2: the first only closes a menu). */
 export interface SubmitSpec { key: string; presses?: number }
 type SubmitKeyResolver = (terminalId: string, text: string) => string | SubmitSpec | null | undefined;
@@ -149,6 +166,12 @@ function gateFor(terminalId: string): GateState {
 }
 
 export function setInputGateHost(next: InputGateHost | null): void { host = next; }
+
+/**
+ * App registers how to read a terminal's last rows. Right before a pending Enter the gate drops
+ * the text as `gone` when they look like a plain shell prompt (the agent crashed to the shell).
+ */
+export function setInputGateTailReader(reader: TailReader | null): void { tailReader = reader; }
 
 /** App 이 terminalWritersRef 를 쓰기 함수 공급원으로 등록한다(호스트 다음 순위). */
 export function setInputGateFallbackWriter(resolver: ((terminalId: string) => PtyWriter | null | undefined) | null): void {
@@ -188,6 +211,7 @@ export function resetInputGate(): void {
   gates.clear();
   host = null;
   fallbackWriterResolver = null;
+  tailReader = null;
   submitKeyResolver = null;
   clock = defaultClock;
 }
@@ -221,6 +245,18 @@ function dropPending(g: GateState, why: Extract<UnsentOutcome, { outcome: 'dropp
   if (!rec) return;
   g.pending = null;
   rec.settle({ outcome: 'dropped', why });
+}
+
+/**
+ * Drops this terminal's pending unsent text without pressing Enter (`cancelled`), e.g. when the
+ * caller that queued it stopped. With `source`, only text that source queued. The text stays in
+ * the input box. True when one was dropped.
+ */
+export function cancelPendingUnsent(terminalId: string, source?: AutoInputSource): boolean {
+  const g = gates.get(terminalId);
+  if (!g?.pending || (source && g.pending.source !== source)) return false;
+  dropPending(g, 'cancelled');
+  return true;
 }
 
 /** The text this terminal holds unsent behind a dialog, if any (for display; never re-send it). */
@@ -351,7 +387,10 @@ function mayWriteWhileBlocked(text: string, opts: AutoInputOptions): boolean {
   return opts.closeLimitDialog === true && opts.submit === false && text === '\x1b';
 }
 
-async function runAutoInput(terminalId: string, text: string, opts: AutoInputOptions, epoch: number): Promise<AutoInputResult> {
+async function runAutoInput(
+  terminalId: string, text: string, opts: AutoInputOptions, epoch: number,
+  takeover: { rec: PendingUnsent | null },
+): Promise<AutoInputResult> {
   const quietMs = opts.quietMs ?? QUIET_MS;
   const maxWaitMs = opts.maxWaitMs ?? MAX_WAIT_MS;
   const submit = opts.submit !== false;
@@ -372,12 +411,13 @@ async function runAutoInput(terminalId: string, text: string, opts: AutoInputOpt
   if (!mayWriteWhileBlocked(text, opts) && isBlocked(terminalId)) return { ok: false, reason: 'blocked' };
 
   // 2b. Text left unsent behind a dialog sits in the input box. A forced request (a person's
-  // click) with no dialog open takes the box over; one aimed at the dialog leaves it. Others wait
-  // until the gate submitted or dropped it, so they are never pasted after it (glued together).
+  // click) with no dialog open takes the box over (queueAutoInput settles the record once this
+  // request ended: `merged` if it submitted, else `human`); one aimed at the dialog leaves it.
+  // Others wait until the gate submitted or dropped it, so they are never pasted after it.
   const pg = gateFor(terminalId);
   if (pg.pending) {
     if (opts.force) {
-      if (!isBlocked(terminalId)) dropPending(pg, 'human');
+      if (!isBlocked(terminalId)) { takeover.rec = pg.pending; pg.pending = null; }
     } else if (!mayWriteWhileBlocked(text, opts)) {
       const waitStart = clock.now();
       while (pg.pending) {
@@ -475,25 +515,48 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
  * Waits until the tab left `blocked` (for UNSENT_SETTLE_MS), no automatic write is running and
  * the person has been quiet for the request's quiet window, then presses the owed Enter. Polls
  * like the rest of the gate: the 7501 state is read through the host, not pushed. Human keys
- * typed with no dialog open drop the record in writeHumanInput.
+ * typed with no dialog open drop the record in writeHumanInput. Nothing happens while saved
+ * output is replayed. Right before Enter it confirms the agent still runs (agentEndedWhy, and the
+ * shell-prompt check on the last rows); an Enter must never land in a shell.
  */
 async function watchPending(terminalId: string, g: GateState, rec: PendingUnsent): Promise<void> {
   let unblockedSince: number | null = null;
   while (g.pending === rec) {
     await clock.sleep(POLL_MS);
     if (g.pending !== rec) return;
+    if (host?.isReplaying?.(terminalId)) { unblockedSince = null; continue; }
     const state = host?.getAgentState?.(terminalId);
     if (state === 'blocked') { unblockedSince = null; continue; }
-    // The agent no longer reports (exited, or the host went away): the input box is gone, and an
-    // Enter would land in a shell.
-    if (state === undefined) { dropPending(g, 'gone'); return; }
+    const ended = agentEndedWhy(terminalId);
+    if (ended) { dropPending(g, ended); return; }
     const now = clock.now();
     if (unblockedSince === null) unblockedSince = now;
     if (now - unblockedSince < UNSENT_SETTLE_MS) continue;
     if (g.writing || isHumanTyping(terminalId, rec.quietMs, now)) continue;
+    if (tailReader) {
+      let tail = '';
+      try { tail = await tailReader(terminalId); } catch { tail = ''; }
+      if (g.pending !== rec) return;
+      if (looksLikePlainShellPrompt(tail)) { dropPending(g, 'gone'); return; }
+      // The read is async: look again at what may have changed meanwhile.
+      if (host?.isReplaying?.(terminalId) || isBlocked(terminalId)) { unblockedSince = null; continue; }
+      if (g.writing || isHumanTyping(terminalId, rec.quietMs)) continue;
+    }
     const pressed = await pressPending(terminalId, g, rec);
     if (pressed === 'blocked') unblockedSince = null;
   }
+}
+
+/**
+ * Why the input box that held the pending text cannot be trusted any more, or null. `unknown`:
+ * the tab has no status (the 10-minute stale-status cleanup or a pop-out detach reset it, or the
+ * host went away), so it cannot be confirmed either way. `gone`: the agent cleared its status
+ * on exit (`state=clear`: the rollup still reads idle, so the state alone does not tell).
+ */
+function agentEndedWhy(terminalId: string): 'gone' | 'unknown' | null {
+  if (host?.getAgentState?.(terminalId) === undefined) return 'unknown';
+  if (host?.isAgentRunning && !host.isAgentRunning(terminalId)) return 'gone';
+  return null;
 }
 
 /** Presses the owed submit keys. 'blocked': a dialog opened again between two presses. */
@@ -504,7 +567,9 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
     while (rec.presses > 0) {
       if (g.pending !== rec) return 'stopped';
       if (g.cancelled) { dropPending(g, 'cancelled'); return 'stopped'; }
-      if (isBlocked(terminalId)) return 'blocked';
+      if (isBlocked(terminalId) || host?.isReplaying?.(terminalId)) return 'blocked';
+      const ended = agentEndedWhy(terminalId);
+      if (ended) { dropPending(g, ended); return 'stopped'; }
       const enter = resolveWriter(terminalId, rec.opts);
       if (!enter) { dropPending(g, 'disposed'); return 'stopped'; }
       enter(rec.key);
@@ -527,8 +592,19 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
 export function queueAutoInput(terminalId: string, text: string, opts: AutoInputOptions): Promise<AutoInputResult> {
   const g = gateFor(terminalId);
   const epoch = g.epoch;
-  const run = (): Promise<AutoInputResult> => runAutoInput(terminalId, text, opts, epoch)
-    .catch((): AutoInputResult => ({ ok: false, reason: 'disposed' }));
+  const run = async (): Promise<AutoInputResult> => {
+    const takeover: { rec: PendingUnsent | null } = { rec: null };
+    const res = await runAutoInput(terminalId, text, opts, epoch, takeover)
+      .catch((): AutoInputResult => ({ ok: false, reason: 'disposed' }));
+    // A forced input written after pending text with no dialog open: if it pressed Enter (a
+    // submitting request, or raw bytes carrying CR) the pending text went out with it.
+    const rec = takeover.rec;
+    if (rec) {
+      const submitted = res.ok && (opts.submit !== false || text.includes('\r'));
+      rec.settle(submitted ? { outcome: 'merged' } : { outcome: 'dropped', why: 'human' });
+    }
+    return res;
+  };
   const result = g.chain.then(run, run);
   g.chain = result.catch(() => undefined);
   return result;
@@ -556,11 +632,13 @@ export function autoInputResultMessage(res: Extract<AutoInputResult, { ok: false
 /** The follow-up once pending text was submitted or dropped. */
 export function unsentOutcomeMessage(o: UnsentOutcome): string {
   if (o.outcome === 'sent') return '승인 창이 닫혀 입력창에 남아 있던 글을 보냈습니다';
+  if (o.outcome === 'merged') return '입력창에 남아 있던 글이 사용자가 보낸 입력과 함께 제출됐습니다';
   switch (o.why) {
     case 'human': return '사용자가 입력창을 직접 다뤄 남아 있던 글은 자동으로 보내지 않았습니다';
     case 'gone': return '에이전트가 끝나 입력창에 남아 있던 글을 보내지 못했습니다';
+    case 'unknown': return '에이전트 상태를 확인할 수 없어 입력창에 남아 있던 글을 보내지 않았습니다(입력창을 확인하세요)';
     case 'disposed': return '터미널이 닫혀 입력창에 남아 있던 글을 보내지 못했습니다';
-    case 'cancelled': return '에이전트를 멈춰 입력창에 남아 있던 글을 보내지 않았습니다';
+    case 'cancelled': return '자동 입력을 멈춰 입력창에 남아 있던 글을 보내지 않았습니다';
     default: return '입력창에 남아 있던 글을 보내지 않았습니다';
   }
 }
