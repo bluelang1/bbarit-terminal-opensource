@@ -127,7 +127,7 @@ export default function TeamStatusPage() {
               requested={ctx.team ? { team: ctx.team, nonce: ctx.nonce } : undefined}
               projectId={ctx.projectId}
               projectTeamIds={ctx.projectTeamIds}
-              membersOf={(team) => (team === ctx.team ? ctx.members : [])}
+              membersOf={(team) => (team === ctx.team ? ctx.members : ctx.projectTeamNames?.[team] ? [{ id: team, name: ctx.projectTeamNames[team], status: 'idle', open: true }] : [])}
               limits={ctx.limits}
               staleMs={ctx.staleMs}
               onJump={(tabId) => send(POPOUT_EVENT.jump, { tabId })}

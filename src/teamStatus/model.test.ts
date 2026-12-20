@@ -30,6 +30,7 @@ import {
   parseHex,
   pickDefaultTeam,
   projectTeams,
+  relayTeamIds,
   stateBarSegments,
   summarize,
   teamMemberIds,
@@ -38,6 +39,7 @@ import {
   tokenValue,
   tokensPass,
   triesUsed,
+  withProjectTeams,
 } from './model';
 
 const MIN = 60_000;
@@ -250,6 +252,15 @@ describe('limits and teams', () => {
     const m = projectTeams(projects, links, ['root', 'other', 'solo', 'gone']);
     expect(m.get('P1')).toEqual(['root']);
     expect(m.get('P2')).toEqual(['other', 'solo']);
+  });
+
+  it('lists relay teams before any board post and adds them to the picker list', () => {
+    expect(relayTeamIds(links).sort()).toEqual(['other', 'root']);
+    expect(relayTeamIds(new Map())).toEqual([]);
+    const board = [{ team: 'root', teamName: 'lead', updatedTs: 5 }];
+    expect(withProjectTeams(board, ['root', 'other', 'other'], (id) => (id === 'other' ? 'planner' : undefined)))
+      .toEqual([{ team: 'root', teamName: 'lead', updatedTs: 5 }, { team: 'other', teamName: 'planner' }]);
+    expect(withProjectTeams([], ['solo'], () => undefined)).toEqual([{ team: 'solo' }]);
   });
 
   it('picks the remembered team, else the active project team, else the most recent', () => {

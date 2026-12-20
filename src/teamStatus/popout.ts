@@ -33,6 +33,8 @@ export interface PopoutContext {
   nonce: number;
   projectId: string;
   projectTeamIds: string[];
+  /** Lead tab names of projectTeamIds (relay-only teams have no board name yet). */
+  projectTeamNames?: Record<string, string>;
   locale: string;
   surface: 'tinted' | 'neutral';
   /** The theme of the project that owns the team. */

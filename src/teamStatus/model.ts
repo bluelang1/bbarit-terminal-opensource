@@ -393,6 +393,32 @@ export function teamMemberIds(links: ReadonlyMap<string, AgentLink>, team: strin
 }
 
 /**
+ * Teams the relay links form: the root of every relay child. A team exists from its first
+ * `agent run`, before its lead writes anything to the board.
+ */
+export function relayTeamIds(links: ReadonlyMap<string, AgentLink>): string[] {
+  const out = new Set<string>();
+  for (const l of links.values()) {
+    const root = teamRootOf(links, l.childId);
+    if (root && root !== l.childId) out.add(root);
+  }
+  return [...out];
+}
+
+/**
+ * The team picker's list: the board teams, then this project's teams that are not on the board
+ * yet (relay children started, nothing posted). Those come with no tasks; `nameOf` names them.
+ */
+export function withProjectTeams<T extends { team: string; teamName?: string }>(boardTeams: readonly T[], projectTeamIds: readonly string[], nameOf: (team: string) => string | undefined): Array<T | { team: string; teamName?: string }> {
+  const known = new Set(boardTeams.map((x) => x.team));
+  const extra = [...new Set(projectTeamIds)].filter((id) => id && !known.has(id)).map((team) => {
+    const teamName = nameOf(team);
+    return teamName ? { team, teamName } : { team };
+  });
+  return [...boardTeams, ...extra];
+}
+
+/**
  * Which project each board team belongs to: the project holding the team's root tab, else
  * the project holding one of its relay children. Teams with no open tab are left out.
  */
