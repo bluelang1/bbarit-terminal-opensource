@@ -211,7 +211,7 @@ export function TeamStatusView(props: TeamStatusViewProps) {
   const feed = useMemo(() => buildFeed(snap?.events || [], snap?.posts || [], 50), [snap]);
   const doneSeries = bucketCounts(snap?.events || [], isDoneEvent, now, 10 * 60_000, 12);
   /** This team's agents: the same rows as the Agents list (the lead and its relay children). */
-  const live = rows.length;
+  const agentCount = rows.length; // same rows as the Agents list (stopped agents included)
 
   // Needs-you changes: one tint fade for new items (not on first load) and a polite
   // announcement at most once per 10 s.
@@ -382,7 +382,7 @@ export function TeamStatusView(props: TeamStatusViewProps) {
   const summaryStrip = (
     <section className="ts-card ts-summary" aria-label={t('summary.label')}>
       <div className="ts-tiles">
-        <div className="ts-tile"><span className="ts-tile-label">{t('summary.agents')}</span><span className="ts-tile-value">{live}</span></div>
+        <div className="ts-tile"><span className="ts-tile-label">{t('summary.agents')}</span><span className="ts-tile-value">{agentCount}</span></div>
         {(['claimed', 'waiting', 'review', 'failed'] as const).filter((s) => summary.counts[s] > 0).map((s) => (
           <div className="ts-tile" key={s} data-state={s}><span className="ts-tile-label"><StateIcon state={s} />{stateLabel(locale, s)}</span><span className="ts-tile-value">{summary.counts[s]}</span></div>
         ))}
@@ -392,7 +392,7 @@ export function TeamStatusView(props: TeamStatusViewProps) {
         </div>
       </div>
       <div className="ts-sentence">
-        {t('summary.sentence', { live, parts: (['claimed', 'waiting', 'review', 'failed', 'done'] as const).map((s) => `${summary.counts[s]} ${stateLabel(locale, s)}`).join(' · ') })}
+        {t('summary.sentence', { live: agentCount, parts: (['claimed', 'waiting', 'review', 'failed', 'done'] as const).map((s) => `${summary.counts[s]} ${stateLabel(locale, s)}`).join(' · ') })}
       </div>
       <StateBar summary={summary} sentence={sentence} active={filters.states} onToggle={toggleState} locale={locale} t={t} />
     </section>

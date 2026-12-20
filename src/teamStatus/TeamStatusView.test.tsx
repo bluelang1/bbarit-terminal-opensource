@@ -4,7 +4,7 @@ import type { BoardTask } from '../terminal/agentTasks';
 import { emitAgentBoardEvent } from '../terminal/agentBoard';
 import type { TeamBoardSource } from './source';
 import { loadTeamBoard } from './source';
-import { TeamStatusView, type TeamStatusViewProps } from './TeamStatusView';
+import { TeamStatusView, type TeamMember, type TeamStatusViewProps } from './TeamStatusView';
 import { readTeamWatch } from './watch';
 
 const NOW = Date.now();
@@ -108,7 +108,7 @@ describe('TeamStatusView', () => {
 
   it('the summary Agents tile counts the same agents as the Agents list', async () => {
     const src = fakeSource();
-    const members = () => [
+    const members = (): TeamMember[] => [
       { id: 't1', name: 'lead', status: 'idle', open: true },
       { id: 't4', name: 'builder', status: 'blocked', open: true },
       { id: 't5', name: 'tester', status: 'working', open: true },

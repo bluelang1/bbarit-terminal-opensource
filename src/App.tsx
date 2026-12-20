@@ -6342,6 +6342,7 @@ Office project scaffold created by BBARIT Terminal.
     nonce: teamPopout.nonce,
     projectId: popoutProjectId,
     projectTeamIds: projectTeamMap.get(popoutProjectId) || [],
+    projectTeamNames: Object.fromEntries((projectTeamMap.get(popoutProjectId) || []).map((id) => [id, teamMembersOf(id)[0]?.name || id])),
     locale,
     surface: teamStatusSurface(popoutStyle),
     theme: {
