@@ -11,7 +11,7 @@
 // Roles: developer (agent) · reviewer (agent) · broker (BBARIT) · final approver (user).
 
 import { invoke } from '@tauri-apps/api/core';
-import { lastHumanInputAt, queueAutoInput, type AutoInputResult } from '../terminal/inputGate';
+import { cancelPendingUnsent, lastHumanInputAt, queueAutoInput, type AutoInputResult, type UnsentOutcome } from '../terminal/inputGate';
 import { ensureProjectWikiScaffold, getProjectWikiPaths, ensureSharedWikiScaffold, getSharedWikiPaths } from '../notes/wiki';
 import { codeGraphCliSource } from './codeGraphCli';
 import { judge as mechanicalJudge, snapshotSource, cycleTable, CYCLE_LABELS, type SourceBaseline, type CycleState } from './brokerMechanic';
@@ -384,29 +384,50 @@ function submitTerminalInput(id: string): void {
 // Throw input into a terminal by id. The gate sends the text and, after
 // max(200ms, terminalSubmitDelayMs(text)), one separate Enter — Claude Code / Codex treat a
 // large write as a "[Pasted Content]" block and would otherwise absorb a trailing \r.
-async function throwToTerminal(id: string, text: string, role?: DevReviewRole): Promise<AutoInputResult> {
+async function throwToTerminal(id: string, text: string, role: DevReviewRole | undefined, isStopped: () => boolean): Promise<AutoInputResult> {
   const res = await queueAutoInput(id, text, { source: 'devreview', submit: true, fallbackWrite: ptyWriter(id) });
   if (!res.ok) return res;
-  // Kimi (K2.7 Code) absorbs a too-early carriage return into the text instead of
-  // submitting it, so follow up with spaced CRs — for Kimi only. Each one is skipped if the
-  // human typed after our Enter (a stray CR would submit their half-typed prompt), and they
-  // go through the gate, so none of them lands on a blocked approval dialog.
+  followUpSubmit(id, role, isStopped);
+  return res;
+}
+
+// Kimi (K2.7 Code) absorbs a too-early carriage return into the text instead of
+// submitting it, so follow up with spaced CRs — for Kimi only. Each one is skipped if the
+// human typed after our Enter (a stray CR would submit their half-typed prompt) or the harness
+// stopped meanwhile, and they go through the gate, so none of them lands on a blocked dialog.
+function followUpSubmit(id: string, role: DevReviewRole | undefined, isStopped: () => boolean): void {
   if (role === 'kimi') {
     const enterAt = Date.now();
     for (const d of [1500, 3500, 6000]) {
       setTimeout(() => {
-        if (lastHumanInputAt(id) > enterAt) return;
+        if (isStopped() || lastHumanInputAt(id) > enterAt) return;
         submitTerminalInput(id);
       }, d);
     }
   }
-  return res;
 }
 
 // Refused relays are retried on the relay-loop cadence, in order per terminal, so a message
 // the gate held back is delayed, never silently dropped. While the agent is blocked on an
 // approval dialog the relay waits as long as the harness runs; other refusals (human typing,
 // no writer) give up after RELAY_RETRY_LIMIT attempts and call onGiveUp.
+// Waits for the gate's outcome of text left unsent behind a dialog. The harness can stop at many
+// places, so this polls isStopped and, once stopped, cancels the pending Enter this broker queued
+// (the gate then settles it as cancelled; the text stays in the input box).
+const PENDING_STOP_POLL_MS = 1000;
+async function pendingUnlessStopped(id: string, pending: Promise<UnsentOutcome>, isStopped: () => boolean): Promise<UnsentOutcome> {
+  let settled = false;
+  void pending.then(() => { settled = true; });
+  while (!settled) {
+    if (isStopped()) {
+      cancelPendingUnsent(id, 'devreview');
+      return { outcome: 'dropped', why: 'cancelled' };
+    }
+    await Promise.race([pending, sleep(PENDING_STOP_POLL_MS)]);
+  }
+  return pending;
+}
+
 const RELAY_RETRY_MS = 6000;
 const RELAY_RETRY_LIMIT = 20;
 interface RelayWriterOptions {
@@ -424,11 +445,21 @@ function createRelayWriter(opts: RelayWriterOptions): (id: string, text: string)
       // The first attempt always runs (final "merge complete" relays are sent right before stop).
       for (let first = true; ; first = false) {
         if (!first && opts.isStopped()) return;
-        const res = await throwToTerminal(id, text, opts.roleOf(id));
+        const res = await throwToTerminal(id, text, opts.roleOf(id), opts.isStopped);
         if (res.ok || res.reason === 'cancelled') return;
         // Pasted, then an approval dialog opened before Enter: the text sits unsent in the input
-        // box, and a retry would paste it a second time. Give up and report it instead.
-        if (res.unsent) { opts.onGiveUp(id, text, 'blocked-unsent'); return; }
+        // box and the gate presses Enter itself once the dialog is answered. Wait for that (as
+        // long as a plain 'blocked' would be retried); never retry, which would paste it twice.
+        // `merged`: a person's forced input submitted it along with theirs (delivered; no resend).
+        // Dropped (a person took the box over, the agent ended or the tab closed): hand over.
+        // Stopping the harness meanwhile cancels the gate's pending Enter (no Enter after stop).
+        if (res.unsent) {
+          const outcome = res.pending ? await pendingUnlessStopped(id, res.pending, opts.isStopped) : null;
+          if (outcome?.outcome === 'sent') { followUpSubmit(id, opts.roleOf(id), opts.isStopped); return; }
+          if (outcome?.outcome === 'merged' || opts.isStopped()) return;
+          opts.onGiveUp(id, text, outcome ? `unsent, ${outcome.why}` : 'blocked-unsent');
+          return;
+        }
         if (res.reason !== 'blocked') {
           limited += 1;
           if (limited >= RELAY_RETRY_LIMIT) { opts.onGiveUp(id, text, res.reason); return; }

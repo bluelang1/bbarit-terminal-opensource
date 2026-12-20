@@ -39,7 +39,7 @@ import {
   trimFeedForArchive,
   workflowBriefing,
 } from './devReviewPair';
-import { resetInputGate, setInputGateHost } from '../terminal/inputGate';
+import { pendingUnsentText, resetInputGate, setInputGateHost } from '../terminal/inputGate';
 
 beforeEach(() => {
   // Broker writes go through the per-terminal auto-input gate; a chain left waiting on a
@@ -2229,6 +2229,88 @@ describe('devReviewPair auto-input gate', () => {
       expect(standby).toBeGreaterThanOrEqual(0);
       expect(data[standby + 1]).toBe('\r');
       handle?.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for text left unsent behind a dialog instead of stopping, and never pastes it twice', async () => {
+    vi.useFakeTimers();
+    const writes: Array<Record<string, unknown>> = [];
+    let revState: 'working' | 'blocked' = 'working';
+    invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'write_to_pty') {
+        writes.push(args || {});
+        // A permission dialog opens right after the briefing is pasted, before its Enter.
+        if (args?.terminalId === 'rev-term' && String(args.data || '').includes('This terminal is the REVIEW AGENT')) revState = 'blocked';
+      }
+      return '';
+    });
+    setInputGateHost({ getAgentState: (id) => (id === 'rev-term' ? revState : undefined) });
+    const events: Array<{ kind: string; message?: string }> = [];
+    try {
+      const handle = await startDevReviewPair(
+        {
+          developer: 'claude', reviewer: 'codex', goal: 'unsent relay',
+          workDir: '/repo/.octo-tmp/broker-wt-unsent', projectName: 'test-project', autoRelay: false,
+        },
+        () => ({ developerId: 'dev-term', reviewerId: 'rev-term' }),
+        (e) => { events.push(e as { kind: string; message?: string }); },
+        { managed: { branch: 'broker/unsent', worktreeDir: '/repo/.octo-tmp/broker-wt-unsent', repoDir: '/repo' } },
+      );
+      const revData = () => writes.filter((w) => w.terminalId === 'rev-term').map((w) => String(w.data || ''));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(revState).toBe('blocked');
+      expect(revData().filter((d) => d.includes('This terminal is the REVIEW AGENT'))).toHaveLength(1);
+      expect(revData()).not.toContain('\r');
+
+      revState = 'working'; // the dialog was answered
+      await vi.advanceTimersByTimeAsync(12_000);
+      const data = revData();
+      const standby = data.findIndex((d) => d.includes('This terminal is the REVIEW AGENT'));
+      expect(data[standby + 1]).toBe('\r');
+      expect(data.filter((d) => d.includes('This terminal is the REVIEW AGENT'))).toHaveLength(1);
+      expect(events.some((e) => /could not deliver/.test(e.message || ''))).toBe(false);
+      handle?.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stopping the harness cancels the gate\'s pending Enter for text left behind a dialog', async () => {
+    vi.useFakeTimers();
+    const writes: Array<Record<string, unknown>> = [];
+    let revState: 'working' | 'blocked' = 'working';
+    invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'write_to_pty') {
+        writes.push(args || {});
+        if (args?.terminalId === 'rev-term' && String(args.data || '').includes('This terminal is the REVIEW AGENT')) revState = 'blocked';
+      }
+      return '';
+    });
+    setInputGateHost({ getAgentState: (id) => (id === 'rev-term' ? revState : undefined) });
+    const events: Array<{ kind: string; message?: string }> = [];
+    try {
+      const handle = await startDevReviewPair(
+        {
+          developer: 'claude', reviewer: 'codex', goal: 'unsent then stop',
+          workDir: '/repo/.octo-tmp/broker-wt-unsent-stop', projectName: 'test-project', autoRelay: false,
+        },
+        () => ({ developerId: 'dev-term', reviewerId: 'rev-term' }),
+        (e) => { events.push(e as { kind: string; message?: string }); },
+        { managed: { branch: 'broker/unsent-stop', worktreeDir: '/repo/.octo-tmp/broker-wt-unsent-stop', repoDir: '/repo' } },
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(pendingUnsentText('rev-term')).toContain('This terminal is the REVIEW AGENT');
+      handle?.stop();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(pendingUnsentText('rev-term')).toBeNull();
+      revState = 'working';
+      await vi.advanceTimersByTimeAsync(30_000);
+      const revData = writes.filter((w) => w.terminalId === 'rev-term').map((w) => String(w.data || ''));
+      expect(revData).not.toContain('\r');
+      expect(revData.filter((d) => d.includes('This terminal is the REVIEW AGENT'))).toHaveLength(1);
+      expect(events.some((e) => /could not deliver/.test(e.message || ''))).toBe(false);
     } finally {
       vi.useRealTimers();
     }

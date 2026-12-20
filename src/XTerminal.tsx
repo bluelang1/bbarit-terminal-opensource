@@ -546,6 +546,8 @@ setInputGateHost({
   getWriter: (terminalId) => terminalStates.get(terminalId)?.writeToPty ?? null,
   getAgentState: getTerminalAgentState,
   isBracketedPaste: (terminalId) => !!terminalStates.get(terminalId)?.term?.modes?.bracketedPasteMode,
+  isAgentRunning: isTerminalAgentRunning,
+  isReplaying: (terminalId) => !!terminalStates.get(terminalId)?.replayingOutput,
 });
 
 // Model limit fallback (docs/MODEL_LIMIT_FALLBACK.md): 7501 state, replay flag and the last

@@ -193,11 +193,43 @@ Rust 쪽 게이트가 필요해지면 `write_to_pty` 에 `origin` 을 추가하�
   사이 사람 키는 보류됐다가 끝난 뒤 나가므로 Enter 를 가로채지 않는다. `force`(사용자가 누른 버튼)는
   예전 그대로 누른다.
   - `unsent` 를 받은 쪽은 같은 글을 다시 보내지 않는다(두 번 붙는다). 릴레이 노트(`flushNotes`):
-    그 노트는 대기열에서 빼고 나머지만 blocked 해제 뒤 보낸다. devreview 릴레이: 재시도하지 않고
-    `onGiveUp(…, 'blocked-unsent')` 로 사람에게 넘긴다. 에이전트 예산: 다시 치지 않고 리드에게만 알린다.
-    ctl `terminal.write` / `agent.send`: 오류 문구에 "Enter 를 누르지 않았고 입력창에 남았다, 다시 보내지
-    말 것" 을 더한다. 나머지 호출부(스케줄러, Telegram/Discord/Slack, 브리프, 모델 한도 전환 등)는
-    `blocked` 를 원래대로 "보내지 못함" 으로 다룬다(재시도하지 않으므로 두 번 붙지 않는다).
+    그 노트는 대기열에서 빼고 나머지만 blocked 해제 뒤 보낸다. 에이전트 예산: 다시 치지 않고 리드에게만
+    알린다(게이트가 나중에 Enter 를 누른다고 적는다). ctl `terminal.write` / `agent.send`: 오류 문구에
+    "Enter 를 아직 누르지 않았고 입력창에서 기다리다 창에 답하면 제출된다, 다시 보내지 말 것" 을 더한다.
+- **입력창에 남은 글(pending unsent)을 게이트가 끝까지 맡는다(2026-12-20, #102 리뷰 후속).** 위처럼
+  Enter 직전에 막히면 게이트는 터미널마다 하나의 기록 `{text, at, source, 남은 Enter 횟수}` 를 남기고
+  결과에 `pending: Promise<UnsentOutcome>` 을 붙인다(`{ outcome: 'sent' }`, `{ outcome: 'merged' }`
+  또는 `{ outcome: 'dropped', why: 'human' | 'gone' | 'unknown' | 'disposed' | 'cancelled' }`).
+  - 재생 중(`isReplaying`, 저장된 PTY 출력 재생)에는 아무것도 하지 않는다.
+  - Enter 직전 확인(셸에 Enter 를 넣지 않는다): 상태가 없으면(`getAgentState` undefined: 10 분 stale
+    정리, 팝아웃 분리, 호스트 없음) `unknown` — 확인할 수 없음이지 "에이전트 종료" 가 아니다. 상태는
+    있는데 `isAgentRunning`(`agentProgramRunning`)이 false 면 `gone`: Claude Code 는 끝날 때
+    `state=clear` 를 보내 레코드가 비고 rollup 은 idle 로 읽힌다. App 이 `setInputGateTailReader` 로 등록한
+    마지막 12 줄이 `looksLikePlainShellPrompt`(sendToChild 와 같은 검사)면 `gone`. 읽기는 비동기라 읽은
+    뒤 blocked·재생·사람 입력을 다시 본다.
+  - 제출: 게이트는 7501 상태를 밀어 받지 않고 호스트의 `getAgentState` 를 `POLL_MS` 로 읽는다. 탭이
+    `blocked` 를 벗어난 지 `UNSENT_SETTLE_MS`(500 ms) 이상, 다른 자동 쓰기가 없고, 사람이 그 요청의
+    `quietMs`(기본 3 초) 동안 조용하면 남은 Enter 만 누른다(두 번 누르는 제출키는 못 누른 횟수만). 글은
+    다시 붙여넣지 않는다. 누르는 동안 다시 blocked 가 되면 멈추고 다음 해제를 기다린다. Enter 는
+    원래 요청의 쓰기 함수 해석(`fallbackWrite` 포함)을 그대로 쓴다.
+  - 버림(Enter 없이, 글은 입력창에 그대로): 승인 창이 없을 때(`blocked` 아님) 사람이 그 탭에 친 키
+    (`writeHumanInput`, 마우스·질의 응답 제외)는 `human` — 사람이 입력창을 넘겨받았다. **승인 창이 열린
+    동안 친 키는 창의 답이라 버리지 않는다**(키보드로 승인하는 일반 경우). 위 Enter 직전 확인의
+    `gone`/`unknown`, `disposeInputGate` 는 `disposed`, `dropQueuedAutoInput`(agent stop)과
+    `cancelPendingUnsent(terminalId, source?)`(그 출처가 넣은 기록만)는 `cancelled`.
+  - 뒤따르는 요청: forced 가 아닌 새 요청은 기록이 끝날 때까지 기다린다(그 글 뒤에 이어 붙지 않게).
+    그 사이 탭이 blocked 면 예전처럼 바로 `blocked`(붙여넣지 않음), `maxWaitMs` 를 넘겨도 `blocked`.
+    forced 요청은 기다리지 않는다: 창이 열려 있으면 창의 답이라 기록을 두고, 없으면 기록을 넘겨받아
+    그대로 쓴다. 그 요청이 끝나 Enter 를 눌렀으면(`submit` 이거나 바이트에 CR) 남은 글은 그 입력 뒤에
+    이어 붙은 채 함께 제출된 것이라 `merged`(보내진 것으로 다루고 다시 보내지 않는다), 아니면 `human`.
+  - 호출부: Telegram/Discord/Slack 과 스케줄러는 `autoInputResultMessage(res)` 로 "글은 넣었고 승인 창에
+    답하면 Enter 를 누른다" 를 먼저 알리고, `followUnsent(res, …)` 로 받은 결과를 `unsentOutcomeMessage`
+    로 이어서 알린다(스케줄러는 `dropped` 일 때만 실패 알림). devreview 릴레이는 멈추지 않고 결과를
+    기다린다: `sent` 면 끝(Kimi 추가 CR 포함, 하네스가 멈췄으면 추가 CR 생략), `merged` 면 끝, `dropped` 면
+    `onGiveUp(…, 'unsent, <why>')` 로 사람에게 넘긴다. 기다리는 동안 하네스가 멈추면(멈추는 곳이 많아
+    1 초마다 `isStopped` 확인) `cancelPendingUnsent(id, 'devreview')` 로 게이트의 Enter 를 취소하고 조용히
+    끝난다. 다시 붙여넣는 재시도는 어디에도 없다.
+  - 보기용: `pendingUnsentText(terminalId)`. 다시 보내는 데 쓰지 않는다.
 - `stillWanted?: () => boolean`: 조용해진 뒤 본문을 쓰기 직전에 한 번 묻는다. false 면 쓰지 않고
   `cancelled`. 에이전트 예산이 새 할당이 온 뒤 대기열에 남은 옛 노트를 버리는 데 쓴다.
 - `AutoInputOptions.submitDelayMs` 추가. 기본은 설계대로 `max(200, terminalSubmitDelayMs(text))`
