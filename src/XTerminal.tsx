@@ -3809,7 +3809,17 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       // Bundled SessionStart hook settings (`--settings`): reports this tab's session id
       // so the next launch resumes it. Local, non-Windows work dirs only.
       let claudeHookSettings = '';
-      if (cliType === 'claude') {
+      // Only a launch that can type the startup command needs the flag, so these skip the
+      // session lookup (directory listing + transcript reads): a PTY holder reattach and an
+      // exited tab waiting for Enter (never sent), and a reused PTY whose CLI already started
+      // and showed its UI. A reused PTY whose CLI never started may still get the command
+      // (shouldRunStartupCommand below), so it keeps the lookup.
+      const reusedState = ptyAlreadyExists ? terminalStates.get(terminalId) : undefined;
+      const cliAlreadyRunning = !!reusedState && reusedState.autoStartedCliType === cliType && reusedState.agentUiReadyCliType === cliType;
+      // Same conditions as the branches below (recoveredStartPlan / pendingRestartBanner).
+      const attachOrBanner = !ptyAlreadyExists && (!!recoveredPtyFor(terminalId) || awaitingRestartBanner(terminalId) !== undefined);
+      const willSendStartup = !cliAlreadyRunning && !attachOrBanner;
+      if (cliType === 'claude' && willSendStartup) {
         claudeSessionFlags = claudeSessionArgsToFlags(await resolveClaudeSessionArgs(
           { workDir, sessionId: claudeSessionIdRef.current, sessionSource: claudeSessionSourceRef.current, resumeLastSession },
           {

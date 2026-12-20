@@ -227,7 +227,9 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
   것이면 `pickPlainClaudeSession` 이 그 밖의 가장 최근 대화를 `--resume` 하거나 새로 시작한다
   (Rust `claude_transcripts` 가 mtime 순 목록을 주고, 최근 32개는 첫 사용자 메시지가 브리프
   `<bbarit from="…" reach="…">`·`<bbarit worktree="…">` 이면 `relayChild` 로 표시한다 — 기록 없는
-  옛 자식용, 앞 256 KB 만 읽음). Codex 자식도 같은 이유로 "Codex (새 대화)"
+  옛 자식용, 앞 256 KB 만 읽음; 사용자 메시지가 없는 파일은 `hasUserMessage: false` 로 이어 열 후보에서
+  뺀다). 목록은 Claude projects 폴더 바로 아래 폴더만 준다. 기록 파일은 dev·설치 앱이 함께 쓰므로 쓸 때마다
+  다시 읽어 합치고(깨진 파일은 `.bak` 로 남김), 자식의 hook 보고(`/clear` 등) 세션도 기록한다. Codex 자식도 같은 이유로 "Codex (새 대화)"
   경로(`freshCodexSession` → `codexFreshSession`)로 만든다: 이어 보기 설정이 켜져 있어도
   `codex resume --last` 대신 새 `codex` 로 시작한다(src/terminal/codexSession.ts). 탭 이름은
   `--name` 또는 `<cliType> (agent)`.

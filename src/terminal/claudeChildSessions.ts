@@ -15,25 +15,50 @@ export const CHILD_SESSIONS_CAP = 500;
 
 export type ChildSessionEntry = { id: string; at: number };
 
-/** Entries from the file text; anything malformed is dropped, never thrown. */
-export function parseChildSessions(text: string | null | undefined): ChildSessionEntry[] {
+/**
+ * Entries from the file text. Bad entries are dropped; null when the text is not this
+ * file's shape at all (corrupt), so a writer can keep it aside instead of overwriting it.
+ * Empty text is an empty list.
+ */
+export function parseChildSessionsStrict(text: string | null | undefined): ChildSessionEntry[] | null {
+  const raw = String(text || '');
+  if (!raw.trim()) return [];
   try {
-    const parsed = JSON.parse(String(text || '')) as { sessions?: unknown } | null;
-    const list = Array.isArray(parsed?.sessions) ? parsed.sessions : [];
-    return list.flatMap((e: unknown) => {
+    const parsed = JSON.parse(raw) as { sessions?: unknown } | null;
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.sessions)) return null;
+    return parsed.sessions.flatMap((e: unknown) => {
       const entry = e as { id?: unknown; at?: unknown } | null;
       if (!entry || !isClaudeSessionId(entry.id)) return [];
       return [{ id: entry.id.toLowerCase(), at: typeof entry.at === 'number' && Number.isFinite(entry.at) ? entry.at : 0 }];
     });
   } catch {
-    return [];
+    return null;
   }
+}
+
+/** Entries from the file text; anything malformed is dropped, never thrown. */
+export function parseChildSessions(text: string | null | undefined): ChildSessionEntry[] {
+  return parseChildSessionsStrict(text) ?? [];
 }
 
 /** Add (or refresh) an id, newest first, capped. */
 export function addChildSession(entries: readonly ChildSessionEntry[], id: string, now: number, cap = CHILD_SESSIONS_CAP): ChildSessionEntry[] {
-  const key = id.toLowerCase();
-  return [{ id: key, at: now }, ...entries.filter((e) => e.id !== key)].slice(0, cap);
+  return mergeChildSessions(entries, [{ id, at: now }], cap);
+}
+
+/** Union of both lists (one entry per id, the latest `at`), newest first, capped. */
+export function mergeChildSessions(a: readonly ChildSessionEntry[], b: readonly ChildSessionEntry[], cap = CHILD_SESSIONS_CAP): ChildSessionEntry[] {
+  const byId = new Map<string, number>();
+  for (const e of [...a, ...b]) {
+    const key = e.id.toLowerCase();
+    byId.set(key, Math.max(byId.get(key) ?? -Infinity, e.at));
+  }
+  return [...byId].map(([id, at]) => ({ id, at })).sort((x, y) => y.at - x.at || x.id.localeCompare(y.id)).slice(0, cap);
+}
+
+/** read_file's error for a missing file (std "No such file or directory (os error 2)"). */
+function isMissingFileError(err: unknown): boolean {
+  return /no such file|not found|does not exist|os error 2\b|cannot find/i.test(String((err as { message?: unknown })?.message ?? err));
 }
 
 export function serializeChildSessions(entries: readonly ChildSessionEntry[]): string {
@@ -57,23 +82,38 @@ function filePath(home: string): string {
   return `${home.replace(/[\\/]+$/, '')}/${CHILD_SESSIONS_FILE}`;
 }
 
-// Ids recorded in this run: excluded even if the file write failed or is still pending.
-const recordedThisRun = new Set<string>();
+// Ids recorded in this run: excluded even if the file write failed or is still pending,
+// and written again with every record so a concurrent writer cannot drop them for good.
+const recordedThisRun = new Map<string, number>();
 let writeChain: Promise<void> = Promise.resolve();
 
 /**
- * Remember a relay child's Claude session id. Writes are serialized (read-modify-write);
- * a failure only loses the record for later app runs.
+ * Remember a relay child's Claude session id. The dev and the installed app share the
+ * file, so each write re-reads it right before writing and merges (file ∪ this run's ids,
+ * newest 500); write_file replaces it atomically (temp file + rename). Writes in this
+ * process are serialized. A file that cannot be read (other than missing) is left alone;
+ * a corrupt one is copied to `<file>.bak` before it is replaced. A failure only loses
+ * the record for later app runs.
  */
 export function recordClaudeChildSession(id: string, io: ChildSessionsIo, now: () => number = Date.now): Promise<void> {
   if (!isClaudeSessionId(id)) return Promise.resolve();
-  recordedThisRun.add(id.toLowerCase());
+  recordedThisRun.set(id.toLowerCase(), now());
   writeChain = writeChain.then(async () => {
     try {
       const path = filePath(await io.getHomeDir());
       let text = '';
-      try { text = await io.readFile(path); } catch { /* first record: no file yet */ }
-      await io.writeFile(path, serializeChildSessions(addChildSession(parseChildSessions(text), id, now())));
+      try {
+        text = await io.readFile(path);
+      } catch (err) {
+        if (!isMissingFileError(err)) return; // unreadable: never overwrite what we cannot see
+      }
+      let existing = parseChildSessionsStrict(text);
+      if (existing === null) {
+        await io.writeFile(`${path}.bak`, text);
+        existing = [];
+      }
+      const mine = [...recordedThisRun].map(([sid, at]) => ({ id: sid, at }));
+      await io.writeFile(path, serializeChildSessions(mergeChildSessions(existing, mine)));
     } catch { /* keep launching; the in-memory record still applies */ }
   });
   return writeChain;
@@ -81,7 +121,7 @@ export function recordClaudeChildSession(id: string, io: ChildSessionsIo, now: (
 
 /** Child session ids from the file plus this run's records. A missing file is an empty list. */
 export async function loadClaudeChildSessionIds(io: Pick<ChildSessionsIo, 'getHomeDir' | 'readFile'>): Promise<Set<string>> {
-  const ids = new Set(recordedThisRun);
+  const ids = new Set(recordedThisRun.keys());
   try {
     const text = await io.readFile(filePath(await io.getHomeDir()));
     for (const e of parseChildSessions(text)) ids.add(e.id);

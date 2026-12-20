@@ -16210,6 +16210,12 @@ Office project scaffold created by BBARIT Terminal.
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void tauriListen<ClaudeSessionReport>(CLAUDE_SESSION_REPORTED_EVENT, (event) => {
+      // A relay child's new session (/clear, compact, a restart): record it too, so a plain
+      // Claude tab never `--continue`s it (claudeChildSessions.ts).
+      const report = event.payload;
+      if (report && typeof report.terminalId === 'string' && agentLinksRef.current.has(report.terminalId)) {
+        void recordClaudeChildSession(String(report.sessionId || ''), claudeChildSessionsIo);
+      }
       setProjects((prev) => applyReportedClaudeSessionToProjects(prev, event.payload));
     }).then((fn) => {
       if (disposed) fn();

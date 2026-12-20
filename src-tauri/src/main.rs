@@ -3542,6 +3542,9 @@ struct ClaudeTranscript {
     /// The first user message is an `agent run` brief (docs/AGENT_RELAY.md), so this is a
     /// relay child's session. Checked only for the newest `RELAY_CHECK_NEWEST` transcripts.
     relay_child: bool,
+    /// Holds a user message (resumable). None = not checked (older than the newest
+    /// `RELAY_CHECK_NEWEST`) or the head read ended before one.
+    has_user_message: Option<bool>,
 }
 
 /// Bytes read from a transcript's head when looking for its first user message. Claude
@@ -3583,21 +3586,26 @@ fn user_message_text(line: &str) -> Option<String> {
     }
 }
 
-/// Whether a transcript's first user message is a relay brief. Regular files only (no FIFO,
-/// device or final symlink: `claude_usage::open_regular`), at most `TRANSCRIPT_HEAD_BYTES`
-/// read, no lock held. Any read problem counts as "not a child".
-fn transcript_is_relay_child(path: &std::path::Path) -> bool {
+/// What the head of a transcript says: (first user message is a relay brief, whether it has
+/// a user message at all — None when unknown: unreadable, or no user line in the bytes read).
+/// Regular files only (no FIFO, device or final symlink: `claude_usage::open_regular`), at
+/// most `TRANSCRIPT_HEAD_BYTES` read, no lock held. A read problem means "not a child".
+fn scan_transcript_head(path: &std::path::Path) -> (bool, Option<bool>) {
     use std::io::{BufRead, Read};
-    let Ok((file, _)) = claude_usage::open_regular(path) else { return false };
+    let Ok((file, _)) = claude_usage::open_regular(path) else { return (false, None) };
     let reader = std::io::BufReader::new(file.take(TRANSCRIPT_HEAD_BYTES));
+    let mut read: u64 = 0;
     for line in reader.split(b'\n') {
-        let Ok(line) = line else { return false };
+        let Ok(line) = line else { return (false, None) };
+        read += line.len() as u64 + 1;
         let Ok(line) = std::str::from_utf8(&line) else { continue };
         if let Some(text) = user_message_text(line) {
-            return is_relay_brief(&text);
+            return (is_relay_brief(&text), Some(true));
         }
     }
-    false
+    // The whole file was read without a user line (e.g. only ai-title / agent-name lines):
+    // there is no conversation to resume. Hitting the read limit leaves it unknown.
+    (false, if read < TRANSCRIPT_HEAD_BYTES { Some(false) } else { None })
 }
 
 /// Transcripts in a Claude Code project folder, newest first (file mtime, the order
@@ -3605,7 +3613,7 @@ fn transcript_is_relay_child(path: &std::path::Path) -> bool {
 fn list_claude_transcripts(dir: &std::path::Path) -> Result<Vec<ClaudeTranscript>, String> {
     let mut out = list_claude_transcript_files(dir)?;
     for t in out.iter_mut().take(RELAY_CHECK_NEWEST) {
-        t.relay_child = transcript_is_relay_child(&dir.join(format!("{}.jsonl", t.id)));
+        (t.relay_child, t.has_user_message) = scan_transcript_head(&dir.join(format!("{}.jsonl", t.id)));
     }
     Ok(out)
 }
@@ -3625,7 +3633,7 @@ fn list_claude_transcript_files(dir: &std::path::Path) -> Result<Vec<ClaudeTrans
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        out.push(ClaudeTranscript { id: id.to_string(), modified_ms, relay_child: false });
+        out.push(ClaudeTranscript { id: id.to_string(), modified_ms, relay_child: false, has_user_message: None });
     }
     out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.id.cmp(&b.id)));
     Ok(out)
@@ -3633,22 +3641,29 @@ fn list_claude_transcript_files(dir: &std::path::Path) -> Result<Vec<ClaudeTrans
 
 /// Claude transcripts of a local project session folder (src/terminal/claudeSessionDir.ts),
 /// so a plain Claude tab can skip a relay child's session. Async: directory listing.
+/// Only a direct child of Claude's projects folder (`$CLAUDE_CONFIG_DIR/projects` or
+/// `~/.claude/projects`, the folder claudeSessionDir.ts resolves) is listed.
 #[tauri::command(async)]
 fn claude_transcripts(dir: String) -> Result<Vec<ClaudeTranscript>, String> {
+    let root = claude_config_dir().ok_or("no Claude config folder")?.join("projects");
+    transcripts_in_projects_root(&root, &dir)
+}
+
+fn transcripts_in_projects_root(projects_root: &std::path::Path, dir: &str) -> Result<Vec<ClaudeTranscript>, String> {
     let dir = dir.trim();
     if dir.is_empty() || dir.contains("://") || dir.starts_with("ssh:") {
         return Err("not a local path".into());
     }
-    let path = std::path::Path::new(dir);
-    if !path.is_absolute() {
+    if !std::path::Path::new(dir).is_absolute() {
         return Err("path must be absolute".into());
     }
-    list_claude_transcripts(path)
+    let canon = claude_usage::resolve_project_folder(projects_root, dir)?;
+    list_claude_transcripts(&canon)
 }
 
 #[cfg(test)]
 mod claude_transcripts_tests {
-    use super::{claude_transcripts, is_relay_brief, list_claude_transcripts};
+    use super::{claude_transcripts, is_relay_brief, list_claude_transcripts, transcripts_in_projects_root};
 
     /// Head lines Claude writes before the first user message (shape seen in real transcripts).
     fn transcript(first_user: serde_json::Value) -> String {
@@ -3720,6 +3735,49 @@ mod claude_transcripts_tests {
         assert_eq!(claude_transcripts("ssh://host/x".into()), Err("not a local path".into()));
         assert_eq!(claude_transcripts("rel/x".into()), Err("path must be absolute".into()));
         assert!(claude_transcripts("/definitely/not/here/bbarit".into()).is_err());
+    }
+
+    #[test]
+    fn lists_only_folders_directly_under_the_projects_root() {
+        let base = std::env::temp_dir().join(format!("bbarit-transcripts-root-{}", std::process::id()));
+        let root = base.join("projects");
+        let project = root.join("-Users-me-repo");
+        let outside = base.join("elsewhere");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(project.join("s.jsonl"), "{}").unwrap();
+        std::fs::write(outside.join("s.jsonl"), "{}").unwrap();
+        let ok = transcripts_in_projects_root(&root, project.to_str().unwrap()).unwrap();
+        assert_eq!(ok.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["s"]);
+        assert!(transcripts_in_projects_root(&root, outside.to_str().unwrap()).is_err());
+        assert!(transcripts_in_projects_root(&root, root.to_str().unwrap()).is_err());
+        let dotted = format!("{}/../elsewhere", root.display());
+        assert!(transcripts_in_projects_root(&root, &dotted).is_err());
+        #[cfg(unix)]
+        {
+            // A project-looking symlink under the root that points outside is refused.
+            std::os::unix::fs::symlink(&outside, root.join("-link")).unwrap();
+            assert!(transcripts_in_projects_root(&root, root.join("-link").to_str().unwrap()).is_err());
+        }
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn reports_whether_a_transcript_holds_a_user_message() {
+        let dir = std::env::temp_dir().join(format!("bbarit-transcripts-user-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Shape of a 278-byte leftover: only title / agent-name lines, nothing to resume.
+        std::fs::write(dir.join("empty.jsonl"), "{\"type\":\"ai-title\",\"title\":\"x\"}\n{\"type\":\"agent-name\",\"name\":\"y\"}\n").unwrap();
+        std::fs::write(dir.join("real.jsonl"), transcript(serde_json::json!("hello"))).unwrap();
+        // A head bigger than the read limit with no user line: unknown, not "empty".
+        let big = format!("{}\n", serde_json::json!({ "type": "attachment", "content": "x".repeat(300 * 1024) }));
+        std::fs::write(dir.join("big.jsonl"), big).unwrap();
+        let list = list_claude_transcripts(&dir).unwrap();
+        let has = |id: &str| list.iter().find(|t| t.id == id).unwrap().has_user_message;
+        assert_eq!(has("empty"), Some(false));
+        assert_eq!(has("real"), Some(true));
+        assert_eq!(has("big"), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 

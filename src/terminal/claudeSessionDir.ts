@@ -55,22 +55,22 @@ export type ClaudeContinueProbe = {
  * `claude_transcripts`), so it is a child's session even with no record of it (children
  * started before the record file existed). Checked for the newest transcripts only.
  */
-export type ClaudeTranscript = { id: string; modifiedMs: number; relayChild?: boolean };
+/** hasUserMessage: false = the whole file holds no user message (nothing to resume); null/absent = not checked. */
+export type ClaudeTranscript = { id: string; modifiedMs: number; relayChild?: boolean; hasUserMessage?: boolean | null };
 
 /**
  * Session flag for a plain Claude tab (no session id of its own), given the folder's
- * transcripts newest first and the sessions it must skip:
- * - newest transcript is not excluded -> `--continue` (Claude picks that same one);
- * - newest is excluded -> `--resume` the newest one that is not;
- * - every transcript is excluded, or none exists -> a fresh session (no flag).
+ * transcripts newest first and the sessions it must skip. Candidates are session files
+ * that are not known to be empty (hasUserMessage false) and are not excluded:
+ * - the newest candidate is also the newest transcript -> `--continue` (Claude picks it);
+ * - otherwise -> `--resume` the newest candidate explicitly;
+ * - no candidate -> a fresh session (no flag).
  */
 export function pickPlainClaudeSession(transcripts: readonly ClaudeTranscript[], excluded: ReadonlySet<string>): ClaudeSessionArgs {
-  const usable = transcripts.filter((t) => isClaudeSessionId(t.id));
-  if (usable.length === 0) return { kind: 'none' };
   const isExcluded = (t: ClaudeTranscript) => t.relayChild === true || excluded.has(t.id.toLowerCase());
-  if (!isExcluded(usable[0])) return { kind: 'continue' };
-  const other = usable.find((t) => !isExcluded(t));
-  return other ? { kind: 'resume', sessionId: other.id } : { kind: 'none' };
+  const pick = transcripts.find((t) => isClaudeSessionId(t.id) && t.hasUserMessage !== false && !isExcluded(t));
+  if (!pick) return { kind: 'none' };
+  return pick === transcripts[0] ? { kind: 'continue' } : { kind: 'resume', sessionId: pick.id };
 }
 
 /** Session folder for this probe, honouring CLAUDE_CONFIG_DIR. A failed lookup falls back to ~/.claude. */

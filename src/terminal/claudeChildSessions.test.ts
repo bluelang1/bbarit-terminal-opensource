@@ -6,8 +6,10 @@ import {
   CHILD_SESSIONS_FILE,
   addChildSession,
   loadClaudeChildSessionIds,
+  mergeChildSessions,
   openClaudeSessionIds,
   parseChildSessions,
+  parseChildSessionsStrict,
   recordClaudeChildSession,
   resetClaudeChildSessionsForTest,
   serializeChildSessions,
@@ -45,7 +47,20 @@ describe('pickPlainClaudeSession', () => {
 
   it('matches ids case-insensitively and ignores non-session file names', () => {
     expect(pickPlainClaudeSession([t(CHILD.toUpperCase(), 5), t(PARENT, 3)], new Set([CHILD]))).toEqual({ kind: 'resume', sessionId: PARENT });
-    expect(pickPlainClaudeSession([t('agent-abc', 9), t(PARENT, 3)], new Set())).toEqual({ kind: 'continue' });
+    // A newer non-session file: name the session instead of trusting --continue's pick.
+    expect(pickPlainClaudeSession([t('agent-abc', 9), t(PARENT, 3)], new Set())).toEqual({ kind: 'resume', sessionId: PARENT });
+  });
+
+  it('never resumes a transcript without a user message', () => {
+    const empty = (id: string, modifiedMs: number): ClaudeTranscript => ({ id, modifiedMs, hasUserMessage: false });
+    // Newest is a child, next is a 278-byte title-only leftover: resume the real one after it.
+    expect(pickPlainClaudeSession([t(CHILD, 9), empty(OLDER, 8), { ...t(PARENT, 3), hasUserMessage: true }], new Set([CHILD])))
+      .toEqual({ kind: 'resume', sessionId: PARENT });
+    expect(pickPlainClaudeSession([empty(OLDER, 8), t(PARENT, 3)], new Set())).toEqual({ kind: 'resume', sessionId: PARENT });
+    expect(pickPlainClaudeSession([t(CHILD, 9), empty(OLDER, 8)], new Set([CHILD]))).toEqual({ kind: 'none' });
+    // Unknown (not checked) still counts as resumable.
+    expect(pickPlainClaudeSession([t(CHILD, 9), { ...t(PARENT, 3), hasUserMessage: null }], new Set([CHILD])))
+      .toEqual({ kind: 'resume', sessionId: PARENT });
   });
 });
 
@@ -146,6 +161,33 @@ describe('child session store', () => {
     expect(serializeChildSessions([])).toContain('"version": 1');
   });
 
+  it('merges with ids another app wrote in between instead of dropping them', async () => {
+    const io = memoryIo();
+    const file = `/Users/me/${CHILD_SESSIONS_FILE}`;
+    await recordClaudeChildSession(CHILD, io, () => 10);
+    // The installed app rewrites the file with only its own id (it read before our write).
+    io.files.set(file, serializeChildSessions([{ id: OLDER, at: 12 }]));
+    await recordClaudeChildSession(CHILD2, io, () => 13);
+    expect(parseChildSessions(io.files.get(file)).map((e) => e.id)).toEqual([CHILD2, OLDER, CHILD]);
+    expect(mergeChildSessions([{ id: CHILD, at: 1 }, { id: OLDER, at: 5 }], [{ id: CHILD, at: 3 }], 2)).toEqual([{ id: OLDER, at: 5 }, { id: CHILD, at: 3 }]);
+  });
+
+  it('keeps a corrupt file as .bak and never overwrites an unreadable one', async () => {
+    const file = `/Users/me/${CHILD_SESSIONS_FILE}`;
+    const io = memoryIo('{"sessions": [ truncated');
+    await recordClaudeChildSession(CHILD, io, () => 10);
+    expect(io.files.get(`${file}.bak`)).toBe('{"sessions": [ truncated');
+    expect(parseChildSessions(io.files.get(file))).toEqual([{ id: CHILD, at: 10 }]);
+    expect(parseChildSessionsStrict('[1,2]')).toBeNull();
+    expect(parseChildSessionsStrict('')).toEqual([]);
+
+    resetClaudeChildSessionsForTest();
+    const writes: string[] = [];
+    const locked = { getHomeDir: async () => '/h', readFile: async () => { throw new Error('Permission denied (os error 13)'); }, writeFile: async (p: string) => { writes.push(p); } };
+    await recordClaudeChildSession(CHILD2, locked);
+    expect(writes).toEqual([]);
+  });
+
   it('keeps this run\'s ids when the file cannot be written or read', async () => {
     const io = { getHomeDir: async () => '/h', readFile: async () => { throw new Error('denied'); }, writeFile: async () => { throw new Error('denied'); } };
     await recordClaudeChildSession(CHILD, io);
@@ -165,5 +207,15 @@ describe('App wiring', () => {
     expect(appSource).toMatch(/relayChild: true/);
     expect(appSource).toMatch(/options\?\.relayChild && terminal\.claudeSessionId\) void recordClaudeChildSession/);
     expect(appSource).toMatch(/setOpenClaudeSessionsProvider\(/);
+  });
+
+  it('records a relay child\'s hook-reported session (e.g. after /clear)', () => {
+    expect(appSource).toMatch(/agentLinksRef\.current\.has\(report\.terminalId\)\) \{\s*void recordClaudeChildSession\(/);
+  });
+
+  it('skips the session lookup only when the startup command cannot be sent', () => {
+    const xterm = readFileSync(path.resolve(__dirname, '../XTerminal.tsx'), 'utf8');
+    expect(xterm).toMatch(/const attachOrBanner = !ptyAlreadyExists && \(!!recoveredPtyFor\(terminalId\) \|\| awaitingRestartBanner\(terminalId\) !== undefined\);/);
+    expect(xterm).toMatch(/if \(cliType === 'claude' && willSendStartup\) \{/);
   });
 });
