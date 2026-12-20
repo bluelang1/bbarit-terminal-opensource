@@ -55,6 +55,8 @@ compile_error!("board-store needs at least one engine: the `sqlite` or the `pg` 
 pub mod common;
 pub mod config;
 pub mod copy;
+#[cfg(feature = "pg")]
+mod dyn_sql;
 pub mod error;
 pub mod model;
 #[cfg(feature = "pg")]

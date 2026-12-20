@@ -16,19 +16,25 @@ authors = ["you"]
 edition = "2021"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "~2.7.6", features = [] }
 
 [features]
 default = []
 
 [dependencies]
 # "unstable": Window::add_child(child webview) for the internal browser.
-tauri = { version = "2", features = ["protocol-asset", "unstable", "macos-private-api"] }
-tauri-plugin-shell = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-clipboard-manager = "2"
-tauri-plugin-notification = "2"
+# Tauri 2.12 line: tauri-plugin-updater 2.14 (zip 9) needs tauri ^2.12. The lock stays on
+# tauri 2.12.x, dialog 2.8.x and fs 2.7.x (their next releases need tauri 2.13); keep the
+# @tauri-apps/* npm packages on the same major.minor as these crates.
+# Every tauri crate (tauri, tauri-build, tauri-plugin-*) is pinned with `~` to its minor so a
+# plain `cargo update` cannot move the Rust side to 2.13 while npm stays on 2.12.x. Raise
+# the Rust and npm minors together.
+tauri = { version = "~2.12.7", features = ["protocol-asset", "unstable", "macos-private-api"] }
+tauri-plugin-shell = "~2.6.0"
+tauri-plugin-dialog = "~2.8.4"
+tauri-plugin-opener = "~2.7.3"
+tauri-plugin-clipboard-manager = "~2.5.0"
+tauri-plugin-notification = "~2.8.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -36,7 +42,6 @@ futures = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls"] }
 libc = "0.2"
 portable-pty = "0.8"
-screenshots = "0.8.10"
 base64 = "0.22"
 rand = "0.8"
 sysinfo = "0.33"
@@ -57,8 +62,12 @@ cbc = { version = "0.1", features = ["alloc"] }
 aes-gcm = "0.10"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha1 = "0.10"
-sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "mysql", "postgres", "json"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+# `mysql-rsa` keeps sqlx 0.8's RSA password exchange for non-TLS MySQL
+# (caching_sha2_password); sqlx 0.9 made it opt-in.
+sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls", "mysql", "mysql-rsa", "postgres", "json"] }
+# libsqlite3-sys is shared with sqlx-sqlite (links = "sqlite3"); sqlx 0.9 accepts
+# < 0.41, so rusqlite stays at 0.43 (libsqlite3-sys 0.40) until sqlx widens it.
+rusqlite = { version = "0.43", features = ["bundled"] }
 urlencoding = "2"
 notify = { version = "7", features = ["macos_fsevent"] }
 font-kit = "0.14"
@@ -66,7 +75,7 @@ dirs = "5"
 # Vendored copy with an Origin/Host guard on its control WebSocket; see
 # vendor/tauri-plugin-mcp-bridge/README.md.
 tauri-plugin-mcp-bridge = { path = "vendor/tauri-plugin-mcp-bridge" }
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = "~2.5.5"
 
 # Internalized BBARIT coding agent: compiled INTO this app binary (no separate
 # exe). The app re-execs itself with BBARIT_AGENT_MODE=1 to run the agent TUI.
@@ -98,13 +107,18 @@ tree-sitter-ruby = "0.23"
 tree-sitter-php = "0.23"
 tree-sitter-swift = "0.7"
 model2vec-rs = "0.2.0"
-tauri-plugin-updater = "2.10.1"
-tauri-plugin-process = "2.3.1"
-tauri-plugin-drag = "2"
+tauri-plugin-updater = "~2.14.1"
+tauri-plugin-process = "~2.4.0"
+tauri-plugin-drag = "~2.1.1"
 
 # Local Whisper (offline STT) is macOS-only. On Windows it pulls in whisper.cpp
 # (CMake /MD) which conflicts with esaxx-rs (/MT static CRT) at link time
 # (LNK2038 RuntimeLibrary mismatch). Most users don't use voice, so we exclude it.
+# Screen capture off macOS (macOS uses /usr/sbin/screencapture). xcap replaces the
+# deprecated `screenshots` crate, whose Wayland path pulled quick-xml 0.28 (RUSTSEC-2026-0194/0195).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+xcap = "0.10.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = "0.14"
 hound = "3.5"

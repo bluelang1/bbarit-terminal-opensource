@@ -3428,8 +3428,6 @@ fn google_vertex_adc_token(config: &AppConfig, provider_id: &str) -> Result<Stri
 /// signed JWT assertion (no gcloud dependency).
 fn google_vertex_sa_token(sa: &Value) -> Result<String> {
     use base64::Engine;
-    use rsa::pkcs8::DecodePrivateKey;
-    use rsa::signature::{SignatureEncoding, Signer};
 
     let client_email = sa["client_email"]
         .as_str()
@@ -3455,12 +3453,10 @@ fn google_vertex_sa_token(sa: &Value) -> Result<String> {
         .to_string(),
     );
     let signing_input = format!("{header}.{claims}");
-
-    let key = rsa::RsaPrivateKey::from_pkcs8_pem(private_key)
-        .map_err(|error| anyhow!("invalid service-account private key: {error}"))?;
-    let signing_key = rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(key);
-    let signature = signing_key.sign(signing_input.as_bytes());
-    let jwt = format!("{signing_input}.{}", b64.encode(signature.to_bytes()));
+    let jwt = format!(
+        "{signing_input}.{}",
+        rs256_sign_b64url(private_key, &signing_input)?
+    );
 
     let client = Client::new();
     let response = client
@@ -3479,6 +3475,24 @@ fn google_vertex_sa_token(sa: &Value) -> Result<String> {
         .as_str()
         .map(ToOwned::to_owned)
         .ok_or_else(|| anyhow!("no access_token in response: {value}"))
+}
+
+/// RS256 (RSASSA-PKCS1-v1_5 + SHA-256) signature of `signing_input` with a
+/// PKCS#8 PEM private key, base64url-encoded without padding (JWT signature part).
+fn rs256_sign_b64url(private_key_pem: &str, signing_input: &str) -> Result<String> {
+    use base64::Engine;
+    use rsa::pkcs8::DecodePrivateKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+
+    let key = rsa::PrivateKey::from_pkcs8_pem(private_key_pem)
+        .map_err(|error| anyhow!("invalid service-account private key: {error}"))?;
+    // rsa 0.10 signs with sha2 0.11 (digest 0.11); use its re-export rather than
+    // the crate-level sha2 0.10, whose Sha256 does not satisfy rsa's Digest bound.
+    let signing_key = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(key);
+    let signature = signing_key
+        .try_sign(signing_input.as_bytes())
+        .map_err(|error| anyhow!("failed to sign service-account assertion: {error}"))?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature.to_bytes()))
 }
 
 fn bedrock_converse(
@@ -5646,6 +5660,41 @@ fn finalize_tool_arguments(name: &str, partial: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Vertex service-account JWT is signed RS256 (PKCS#1 v1.5 + SHA-256).
+    /// Guards the rsa 0.10 port: the signature must verify with the matching
+    /// public key, and a non-PEM key must be rejected with a clear error.
+    #[test]
+    fn rs256_signature_verifies_with_the_public_key() {
+        use base64::Engine;
+        use rsa::Generate;
+        use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+        use rsa::signature::Verifier;
+
+        // Generated at run time: a PEM private key in the repo would trip gitleaks.
+        let key = rsa::PrivateKey::generate();
+        let pem = key.to_pkcs8_pem(LineEnding::LF).expect("encode test key");
+        let input = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0";
+
+        let encoded = rs256_sign_b64url(&pem, input).expect("sign");
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&encoded)
+            .expect("base64url");
+        let signature = rsa::pkcs1v15::Signature::try_from(bytes.as_slice()).expect("signature");
+        let verifying_key =
+            rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(key.to_public_key());
+        verifying_key
+            .verify(input.as_bytes(), &signature)
+            .expect("signature verifies");
+        assert!(verifying_key.verify(b"tampered", &signature).is_err());
+
+        let error = rs256_sign_b64url("not a pem", input).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("invalid service-account private key")
+        );
+    }
 
     /// Esc during an active stream must surface as a read ERROR through
     /// BufReader::read_line. `ErrorKind::Interrupted` specifically must never
