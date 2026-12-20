@@ -403,7 +403,7 @@ pub const BUSY: &str = "session record is being read";
 /// Open `path` for reading only if it is a regular file: stat first (no open of a FIFO or
 /// device, which could block), then open without following a final symlink and without
 /// blocking, and check the opened handle is the same regular file.
-fn open_regular(path: &Path) -> Result<(File, std::fs::Metadata), String> {
+pub(crate) fn open_regular(path: &Path) -> Result<(File, std::fs::Metadata), String> {
     let pre = std::fs::symlink_metadata(path).map_err(|_| NOT_READABLE.to_string())?;
     if !pre.file_type().is_file() {
         return Err("session record is not a file".into());

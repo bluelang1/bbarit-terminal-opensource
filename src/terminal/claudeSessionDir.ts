@@ -50,7 +50,12 @@ export type ClaudeContinueProbe = {
   excludedSessionIds?: () => Promise<Iterable<string>>;
 };
 
-export type ClaudeTranscript = { id: string; modifiedMs: number };
+/**
+ * relayChild: the host found an `agent run` brief as the first user message (Rust
+ * `claude_transcripts`), so it is a child's session even with no record of it (children
+ * started before the record file existed). Checked for the newest transcripts only.
+ */
+export type ClaudeTranscript = { id: string; modifiedMs: number; relayChild?: boolean };
 
 /**
  * Session flag for a plain Claude tab (no session id of its own), given the folder's
@@ -62,9 +67,9 @@ export type ClaudeTranscript = { id: string; modifiedMs: number };
 export function pickPlainClaudeSession(transcripts: readonly ClaudeTranscript[], excluded: ReadonlySet<string>): ClaudeSessionArgs {
   const usable = transcripts.filter((t) => isClaudeSessionId(t.id));
   if (usable.length === 0) return { kind: 'none' };
-  const isExcluded = (id: string) => excluded.has(id.toLowerCase());
-  if (!isExcluded(usable[0].id)) return { kind: 'continue' };
-  const other = usable.find((t) => !isExcluded(t.id));
+  const isExcluded = (t: ClaudeTranscript) => t.relayChild === true || excluded.has(t.id.toLowerCase());
+  if (!isExcluded(usable[0])) return { kind: 'continue' };
+  const other = usable.find((t) => !isExcluded(t));
   return other ? { kind: 'resume', sessionId: other.id } : { kind: 'none' };
 }
 

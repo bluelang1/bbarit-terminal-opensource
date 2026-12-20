@@ -3539,11 +3539,78 @@ fn read_usage_file(path: String) -> Result<String, String> {
 struct ClaudeTranscript {
     id: String,
     modified_ms: u64,
+    /// The first user message is an `agent run` brief (docs/AGENT_RELAY.md), so this is a
+    /// relay child's session. Checked only for the newest `RELAY_CHECK_NEWEST` transcripts.
+    relay_child: bool,
+}
+
+/// Bytes read from a transcript's head when looking for its first user message. Claude
+/// writes mode/permission/attachment lines (skills, CLAUDE.md) before it, ~17 KB in practice.
+const TRANSCRIPT_HEAD_BYTES: u64 = 256 * 1024;
+/// Only the newest transcripts are opened: the plain-tab decision walks newest first.
+const RELAY_CHECK_NEWEST: usize = 32;
+
+/// True when `text` (a first user message) is the brief `agent run` types into a child:
+/// `<bbarit from="…" reach="…">` (with a parent) or `<bbarit worktree="…">`, possibly inside
+/// Claude's `<pasted_content …>` wrapper. A plain `agent send` message (`<bbarit from="…">`
+/// without `reach`) is not a brief.
+fn is_relay_brief(text: &str) -> bool {
+    let mut t = text.trim_start();
+    if let Some(rest) = t.strip_prefix("<pasted_content") {
+        match rest.find('>') {
+            Some(end) => t = rest[end + 1..].trim_start(),
+            None => return false,
+        }
+    }
+    let first_line = t.lines().next().unwrap_or("");
+    (first_line.starts_with("<bbarit from=\"") && first_line.contains("\" reach=\""))
+        || first_line.starts_with("<bbarit worktree=\"")
+}
+
+/// Text of a transcript line when it is a real (non-meta) user message.
+fn user_message_text(line: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if v.get("type")?.as_str()? != "user" || v.get("isMeta").and_then(|m| m.as_bool()) == Some(true) {
+        return None;
+    }
+    match v.get("message")?.get("content")? {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .find(|i| i.get("type").and_then(|t| t.as_str()) == Some("text"))
+            .and_then(|i| i.get("text")?.as_str().map(str::to_string)),
+        _ => None,
+    }
+}
+
+/// Whether a transcript's first user message is a relay brief. Regular files only (no FIFO,
+/// device or final symlink: `claude_usage::open_regular`), at most `TRANSCRIPT_HEAD_BYTES`
+/// read, no lock held. Any read problem counts as "not a child".
+fn transcript_is_relay_child(path: &std::path::Path) -> bool {
+    use std::io::{BufRead, Read};
+    let Ok((file, _)) = claude_usage::open_regular(path) else { return false };
+    let reader = std::io::BufReader::new(file.take(TRANSCRIPT_HEAD_BYTES));
+    for line in reader.split(b'\n') {
+        let Ok(line) = line else { return false };
+        let Ok(line) = std::str::from_utf8(&line) else { continue };
+        if let Some(text) = user_message_text(line) {
+            return is_relay_brief(&text);
+        }
+    }
+    false
 }
 
 /// Transcripts in a Claude Code project folder, newest first (file mtime, the order
 /// `claude --continue` uses). Non-files, other extensions and unreadable entries are skipped.
 fn list_claude_transcripts(dir: &std::path::Path) -> Result<Vec<ClaudeTranscript>, String> {
+    let mut out = list_claude_transcript_files(dir)?;
+    for t in out.iter_mut().take(RELAY_CHECK_NEWEST) {
+        t.relay_child = transcript_is_relay_child(&dir.join(format!("{}.jsonl", t.id)));
+    }
+    Ok(out)
+}
+
+fn list_claude_transcript_files(dir: &std::path::Path) -> Result<Vec<ClaudeTranscript>, String> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
         let name = entry.file_name();
@@ -3558,7 +3625,7 @@ fn list_claude_transcripts(dir: &std::path::Path) -> Result<Vec<ClaudeTranscript
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        out.push(ClaudeTranscript { id: id.to_string(), modified_ms });
+        out.push(ClaudeTranscript { id: id.to_string(), modified_ms, relay_child: false });
     }
     out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.id.cmp(&b.id)));
     Ok(out)
@@ -3581,7 +3648,54 @@ fn claude_transcripts(dir: String) -> Result<Vec<ClaudeTranscript>, String> {
 
 #[cfg(test)]
 mod claude_transcripts_tests {
-    use super::{claude_transcripts, list_claude_transcripts};
+    use super::{claude_transcripts, is_relay_brief, list_claude_transcripts};
+
+    /// Head lines Claude writes before the first user message (shape seen in real transcripts).
+    fn transcript(first_user: serde_json::Value) -> String {
+        let lines = [
+            serde_json::json!({ "type": "permission-mode", "permissionMode": "default" }),
+            serde_json::json!({ "type": "attachment", "attachment": { "content": "x".repeat(8000) } }),
+            serde_json::json!({ "type": "user", "isMeta": true, "message": { "role": "user", "content": "<bbarit from=\"9 x\" reach=\"y\">" } }),
+            serde_json::json!({ "type": "user", "message": { "role": "user", "content": first_user } }),
+            serde_json::json!({ "type": "assistant", "message": { "role": "assistant", "content": "ok" } }),
+        ];
+        lines.iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    #[test]
+    fn flags_transcripts_whose_first_user_message_is_a_relay_brief() {
+        let dir = std::env::temp_dir().join(format!("bbarit-relay-transcripts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let brief = "\n\n<pasted_content id=\"d17a\">\n<bbarit from=\"1797754 lead\" reach=\"node \\\"$BBARIT_CTL\\\" agent send 1797754 \\\"<message>\\\"\">\nYou were started by another agent";
+        std::fs::write(dir.join("child.jsonl"), transcript(serde_json::json!(brief))).unwrap();
+        std::fs::write(dir.join("normal.jsonl"), transcript(serde_json::json!([{ "type": "text", "text": "fix the login bug" }]))).unwrap();
+        // A later message quoting a brief does not make a normal session a child.
+        let mut normal2 = transcript(serde_json::json!("hello"));
+        normal2.push_str(&format!("{}\n", serde_json::json!({ "type": "user", "message": { "content": brief } })));
+        std::fs::write(dir.join("normal2.jsonl"), normal2).unwrap();
+        let list = list_claude_transcripts(&dir).unwrap();
+        let flag = |id: &str| list.iter().find(|t| t.id == id).unwrap().relay_child;
+        assert!(flag("child"));
+        assert!(!flag("normal"));
+        assert!(!flag("normal2"));
+        #[cfg(unix)]
+        {
+            // A symlinked transcript is never opened (and is not listed: not a regular file).
+            std::os::unix::fs::symlink(dir.join("child.jsonl"), dir.join("link.jsonl")).unwrap();
+            assert!(list_claude_transcripts(&dir).unwrap().iter().all(|t| t.id != "link"));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn recognises_only_agent_run_briefs() {
+        assert!(is_relay_brief("<bbarit from=\"1 a\" reach=\"node x agent send 1 \\\"<m>\\\"\">\nhi"));
+        assert!(is_relay_brief("  <pasted_content id=\"a\">\n<bbarit worktree=\"/w\" branch=\"b\">\nx"));
+        // agent send wraps a message as <bbarit from="…">text</bbarit>: not a brief.
+        assert!(!is_relay_brief("<bbarit from=\"1 a\">please review</bbarit>"));
+        assert!(!is_relay_brief("fix <bbarit from=\"1\" reach=\"x\">"));
+        assert!(!is_relay_brief("<pasted_content id=\"a\""));
+    }
 
     #[test]
     fn lists_jsonl_files_newest_first() {

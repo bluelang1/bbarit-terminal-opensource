@@ -36,6 +36,13 @@ describe('pickPlainClaudeSession', () => {
     expect(pickPlainClaudeSession([], new Set())).toEqual({ kind: 'none' });
   });
 
+  it('skips transcripts the host flagged as relay children even with no record', () => {
+    const flagged = (id: string, modifiedMs: number): ClaudeTranscript => ({ id, modifiedMs, relayChild: true });
+    expect(pickPlainClaudeSession([flagged(CHILD, 5), t(PARENT, 3)], new Set())).toEqual({ kind: 'resume', sessionId: PARENT });
+    expect(pickPlainClaudeSession([flagged(CHILD, 5), flagged(CHILD2, 4)], new Set())).toEqual({ kind: 'none' });
+    expect(pickPlainClaudeSession([{ ...t(PARENT, 5), relayChild: false }, flagged(CHILD, 4)], new Set())).toEqual({ kind: 'continue' });
+  });
+
   it('matches ids case-insensitively and ignores non-session file names', () => {
     expect(pickPlainClaudeSession([t(CHILD.toUpperCase(), 5), t(PARENT, 3)], new Set([CHILD]))).toEqual({ kind: 'resume', sessionId: PARENT });
     expect(pickPlainClaudeSession([t('agent-abc', 9), t(PARENT, 3)], new Set())).toEqual({ kind: 'continue' });
@@ -60,6 +67,11 @@ describe('resolveClaudeSessionArgs for a plain tab', () => {
 
   it('skips a relay child that wrote the latest transcript', async () => {
     expect(await resolveClaudeSessionArgs(plain, probe([t(CHILD, 9), t(PARENT, 1)], [CHILD])))
+      .toEqual({ kind: 'resume', sessionId: PARENT });
+  });
+
+  it('skips an unrecorded child the host flagged from its brief', async () => {
+    expect(await resolveClaudeSessionArgs(plain, probe([{ ...t(CHILD, 9), relayChild: true }, t(PARENT, 1)], [])))
       .toEqual({ kind: 'resume', sessionId: PARENT });
   });
 

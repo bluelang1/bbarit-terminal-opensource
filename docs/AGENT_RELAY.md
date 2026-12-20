@@ -225,7 +225,9 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
   `--continue` 가 자식 대화를 잇지 않게, 자식 세션 id 를 `~/.config/octo/claude-child-sessions.json`
   (`src/terminal/claudeChildSessions.ts`, 최근 500개)에 남기고, 가장 최근 대화가 자식이나 열린 전용 탭의
   것이면 `pickPlainClaudeSession` 이 그 밖의 가장 최근 대화를 `--resume` 하거나 새로 시작한다
-  (Rust `claude_transcripts` 가 mtime 순 목록을 준다). Codex 자식도 같은 이유로 "Codex (새 대화)"
+  (Rust `claude_transcripts` 가 mtime 순 목록을 주고, 최근 32개는 첫 사용자 메시지가 브리프
+  `<bbarit from="…" reach="…">`·`<bbarit worktree="…">` 이면 `relayChild` 로 표시한다 — 기록 없는
+  옛 자식용, 앞 256 KB 만 읽음). Codex 자식도 같은 이유로 "Codex (새 대화)"
   경로(`freshCodexSession` → `codexFreshSession`)로 만든다: 이어 보기 설정이 켜져 있어도
   `codex resume --last` 대신 새 `codex` 로 시작한다(src/terminal/codexSession.ts). 탭 이름은
   `--name` 또는 `<cliType> (agent)`.
