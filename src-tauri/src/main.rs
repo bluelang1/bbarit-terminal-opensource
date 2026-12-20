@@ -3533,6 +3533,82 @@ fn read_usage_file(path: String) -> Result<String, String> {
     read_small_local_file(&path, dirs::home_dir())
 }
 
+/// One Claude Code transcript (`<session id>.jsonl`) in a project session folder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaudeTranscript {
+    id: String,
+    modified_ms: u64,
+}
+
+/// Transcripts in a Claude Code project folder, newest first (file mtime, the order
+/// `claude --continue` uses). Non-files, other extensions and unreadable entries are skipped.
+fn list_claude_transcripts(dir: &std::path::Path) -> Result<Vec<ClaudeTranscript>, String> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else { continue };
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || id.is_empty() {
+            continue;
+        }
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        out.push(ClaudeTranscript { id: id.to_string(), modified_ms });
+    }
+    out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.id.cmp(&b.id)));
+    Ok(out)
+}
+
+/// Claude transcripts of a local project session folder (src/terminal/claudeSessionDir.ts),
+/// so a plain Claude tab can skip a relay child's session. Async: directory listing.
+#[tauri::command(async)]
+fn claude_transcripts(dir: String) -> Result<Vec<ClaudeTranscript>, String> {
+    let dir = dir.trim();
+    if dir.is_empty() || dir.contains("://") || dir.starts_with("ssh:") {
+        return Err("not a local path".into());
+    }
+    let path = std::path::Path::new(dir);
+    if !path.is_absolute() {
+        return Err("path must be absolute".into());
+    }
+    list_claude_transcripts(path)
+}
+
+#[cfg(test)]
+mod claude_transcripts_tests {
+    use super::{claude_transcripts, list_claude_transcripts};
+
+    #[test]
+    fn lists_jsonl_files_newest_first() {
+        let dir = std::env::temp_dir().join(format!("bbarit-transcripts-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub.jsonl")).unwrap();
+        let old = dir.join("old-session.jsonl");
+        let new = dir.join("new-session.jsonl");
+        std::fs::write(&old, "{}").unwrap();
+        std::fs::write(&new, "{}").unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(past).unwrap();
+        let list = list_claude_transcripts(&dir).unwrap();
+        let ids: Vec<&str> = list.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["new-session", "old-session"]);
+        assert!(list[0].modified_ms > list[1].modified_ms);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn refuses_remote_relative_and_missing_dirs() {
+        assert_eq!(claude_transcripts("ssh://host/x".into()), Err("not a local path".into()));
+        assert_eq!(claude_transcripts("rel/x".into()), Err("path must be absolute".into()));
+        assert!(claude_transcripts("/definitely/not/here/bbarit".into()).is_err());
+    }
+}
+
 #[cfg(test)]
 mod usage_file_tests {
     use super::read_small_local_file;
@@ -10628,6 +10704,7 @@ fn main() {
             resolve_bundled_agent,
             resolve_browser_cli,
             claude_hook_settings_path,
+            claude_transcripts,
             read_usage_file,
             read_env_var,
             claude_chat_keybindings,
