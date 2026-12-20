@@ -151,8 +151,19 @@ Build/test gotchas:
   "com.bbarit.terminal.source"`, `pkill/killall octo-ui` hit the user's own app (and
   the Claude session inside it). Address the dev app only by pid from
   `pgrep -f 'src-tauri/target/debug/octo-ui$'`; quit it with
-  `npm run ctl -- --port 9323 js "window.__TAURI__.core.invoke('plugin:process|exit')"`
-  (normal quit path, keeps held terminals); System Events keystrokes are blocked by TCC.
+  `npm run ctl -- --port 9323 js "window.__TAURI__.core.invoke('plugin:process|exit', { code: 0 })"`
+  (`code` is required or the call fails and the app stays up; the ctl call itself never
+  returns, so run it in the background and confirm with pgrep) (normal quit path, keeps
+  held terminals); System Events keystrokes are blocked by TCC.
+- A dev launch writes defaults for new settings into the shared ~/.config/octo/config.json;
+  back it up before and restore after a dev check. Protected paths (agents.budget and the
+  other PROTECTED_CONFIG_PATHS in src/terminal/agentBoardStorage.ts) are not picked up from
+  an edited file by a running app: change them through the Settings UI. Debug builds keep
+  their SurrealDB under ~/.config/octo-dev/. Editing App.tsx reloads the page and drops
+  in-memory state (budget marks, relay links), so set up a check after the last edit.
+- To move between terminal tabs from a list while keeping keyboard focus in the list, call
+  `noteKeyboardStaysInChrome()` (src/a11y/regions.ts) first; `openTaskCompleteTarget`
+  records recent projects and the previous location, so do not use it for browsing.
 - PTY holder: release builds default `terminal.ptyHolder` on and `keepRunningOnQuit` true
   (only `"off"`/false disable); debug builds need explicit `"on"`/true in
   ~/.config/octo/config.json (shared with the installed app: back up and restore).
@@ -193,7 +204,22 @@ Build/test gotchas:
   src/terminal/terminalStripLayout.ts (observer on the wrapper only). fit reserves a 14 px
   scrollbar lane; the alternate buffer gives it to text, resized on `onBufferChange`.
 - App.css has a global `[title] { position: relative }` (tooltips): an absolutely
-  positioned element that carries `title` needs its own `[title]` override.
+  positioned element that carries `title` needs its own `[title]` override. Titles are
+  shown by App.tsx's custom `.octo-tooltip` (one line, ellipsis; a title with `\n` is shown
+  multi-line). Nested elements with their own title overlap the parent's tooltip: put one
+  title on the row and join the explanations with `\n`.
+- Type-check like CI with `npx tsc -b` (project references). `tsc --noEmit -p .` misses
+  test files under tsconfig.app.json; vitest does not type-check at all.
+- Automatic input waits behind a permission dialog: queueAutoInput re-checks blocked before
+  Enter and returns `unsent` (text left in the box); the gate then owns one pending record
+  per terminal and presses only the owed Enter after the dialog is answered. Callers never
+  paste the same text again. Docs: docs/AGENT_INPUT_GATE.md.
+- New Tauri commands that read user files: check the path as text (and canonicalize into
+  the allowed root), open regular files only, bound the read, never hold a lock during IO
+  (src-tauri/src/claude_usage.rs `open_regular`).
+- SurrealDB stays on 2.7 (RocksDB) until the phase-2 move to 4.x (SurrealKV, which cannot
+  read 2.x stores): every start writes ~/.config/octo/bbarit.db.export/ (JSON dump + v3
+  .surql) for that import (src-tauri/src/db_export.rs).
 - Last command (src/terminal/lastCommand.ts): shells commit on Enter only if the line was
   echoed on the cursor row (password prompts are not); agent tabs commit when OSC 7501
   reports work starting, since Enter is a newline there. Only human input and clicked
