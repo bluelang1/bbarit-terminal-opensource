@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [1.1.72] - 2026-12-20
+
 ### 추가
 
 - 에이전트 팀의 마무리 기준(설정 → 에이전트 → 에이전트 팀): 자식 에이전트가 한 번 받은 일에서 요청 40번, 대화 크기 20만 토큰(사용량을 못 읽는 CLI는 20분)을 넘으면, 앱이 그 탭에 "지금까지 한 일·남은 일·검사 결과를 할 일 요약에 적고 멈추라"는 한 줄을 한 번만 넣고, 리드에게는 남은 일을 새 자식에게 맡기라고 알립니다. 에이전트를 끄거나 끊지 않으며, 사람이 치는 중이거나 승인을 기다리면 기다렸다가 넣고(세 번 안 되면 리드에게만 알림), 팀 현황의 그 줄에 "마무리 요청함"이 표시됩니다. 상태를 알리지 않는 CLI(Claude Code 가 아닌 codex 등)와 셸 프롬프트로 보이는 탭에는 아무것도 넣지 않고 리드에게만 알립니다. 세 값은 각각 0으로 끌 수 있고 에이전트는 바꿀 수 없습니다.- 오른쪽 프롬프트 패널의 "승인 요청" 탭: 모든 프로젝트·모든 탭에서 나를 기다리는 에이전트(승인·질문·로그인)를 요청이 온 순서대로 앞에 순번(1, 2, 3 …)을 붙여 한두 줄(프로젝트·탭 이름과 짧은 내용)로 보여 줍니다(앱을 다시 켜면 이미 기다리던 요청은 앱이 다시 확인한 순서로 놓임). 항목을 클릭하거나 위·아래 화살표, Tab·Shift+Tab으로 옮기면 왼쪽 화면이 그 탭으로 바뀌고 키보드는 목록에 남으며, Enter를 누르면 그 터미널로 들어갑니다. ⌘+Shift+K(Windows·Linux는 Ctrl+Shift+K)를 누르면 패널이 이 탭으로 열리고 키보드가 목록으로 옮겨 가며, 왼쪽 화면은 그대로 두고, 한 번 더 누르면 패널이 닫힙니다(설정 → 단축키에도 표시). 패널은 마지막으로 고른 탭(현재 프로젝트·전체·승인 요청)을 기억해 다음에 열 때와 앱을 다시 켠 뒤에도 그 탭으로 열립니다. 탭 이름과 닫힌 패널의 가장자리 버튼에 기다리는 개수가 표시되며, 이 탭은 터미널에 아무것도 입력하지 않습니다(승인·거절 버튼 없음). 시작 가이드에 이 탭을 소개하는 단계가 추가됐습니다.
@@ -321,7 +323,8 @@
 - 내장 에이전트는 신뢰한 프로젝트에서만 `.mcp.json`과 `.bbarit/models.json`을 읽고, `/trust no`가 앱의 자동 승인 실행 옵션보다 우선합니다.
 - 취약점이 알려진 의존성을 업데이트하거나 교체하고, 쓰지 않는 의존성을 정리했습니다.
 
-[Unreleased]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.71...HEAD
+[Unreleased]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.72...HEAD
+[1.1.72]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.71...v1.1.72
 [1.1.71]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.70...v1.1.71
 [1.1.70]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.69...v1.1.70
 [1.1.69]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.68...v1.1.69

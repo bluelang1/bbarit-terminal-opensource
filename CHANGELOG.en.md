@@ -9,6 +9,8 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 
 ## [Unreleased]
 
+## [1.1.72] - 2026-12-20
+
 ### Added
 
 - Agent team wrap-up budget (Settings → Agent → Agent team): when a child agent passes 40 requests or 200k tokens of context on one assignment (20 minutes for CLIs whose usage cannot be read), the app types one line into its tab, once, asking it to write what is done, what is left and the check results to its task summary and stop, and tells the lead to give the rest to a new child. Nothing is stopped or interrupted; while a person is typing or the agent waits for approval the note waits (after three refusals only the lead is told), and Team status marks the row "asked to wrap up". CLIs that do not report their status (codex and others besides Claude Code) and tabs that look like a shell prompt are never typed into; only the lead is told. Each value can be set to 0 to turn it off, and agents cannot change them.- "Approval requests" tab in the right prompt panel: every agent waiting for you (approval, question or sign-in) across all projects and tabs, in the order the requests arrived (after an app restart, requests already waiting are ordered by when the app saw them again), one or two lines each led by its number (1, 2, 3 …) (project and tab name, short text). Clicking an item or moving with Up/Down or Tab/Shift+Tab switches the left view to that tab while the keyboard stays in the list; Enter moves into that terminal. ⌘+Shift+K (Ctrl+Shift+K on Windows and Linux) opens the panel on this tab and moves the keyboard into the list without changing the left view, and pressing it again closes the panel (also listed under Settings → Shortcuts). The panel remembers the last tab you picked (current project, All or Approval requests) and opens on it next time, also after an app restart. The tab label and the closed panel's edge button show how many are waiting, and the tab never types anything into a terminal (no approve/deny buttons). The getting-started guide has a step for it.
@@ -322,7 +324,8 @@ The first release of this fork, based on the original author's `v1.1.50`.
 - The built-in agent reads `.mcp.json` and `.bbarit/models.json` only in trusted projects, and `/trust no` takes precedence over the app's auto-approve run option.
 - Updated or replaced dependencies with known vulnerabilities and removed unused ones.
 
-[Unreleased]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.71...HEAD
+[Unreleased]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.72...HEAD
+[1.1.72]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.71...v1.1.72
 [1.1.71]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.70...v1.1.71
 [1.1.70]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.69...v1.1.70
 [1.1.69]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.68...v1.1.69

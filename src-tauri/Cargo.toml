@@ -10,7 +10,7 @@ default-members = [".", "crates/board-store"]
 [package]
 name = "octo-ui"
 default-run = "octo-ui"
-version = "1.1.71"
+version = "1.1.72"
 description = "Octo IDE - AI Coding Assistant"
 authors = ["you"]
 edition = "2021"
