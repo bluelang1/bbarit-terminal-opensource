@@ -10,10 +10,15 @@ export interface DbImportStatus {
   source: string | null;
   rows: number;
   inserted: number;
-  finalExport: boolean | null;
+  /** Final only when the 1.1.73 sidecar bbarit-dump.final names the dump's exportedAt. */
+  finalExport: boolean;
+  /** The dump's JSON `final` key, information only. */
+  finalFlag: boolean | null;
   exportedAt: string | null;
   oldStoreModifiedAt: string | null;
   oldStoreNewer: boolean | null;
+  /** exportedAt of a newer refused zero-row dump (reported, never imported). */
+  refusedNewer: string | null;
   corruptBackup: string | null;
   error: string | null;
   needsNotice: boolean;
@@ -49,15 +54,26 @@ export function dbImportNotice(
     modifiedAt: fmt(status.oldStoreModifiedAt),
     backup: status.corruptBackup ?? '',
     error: status.error ?? '',
+    refusedAt: fmt(status.refusedNewer),
   };
+  // A newer dump the previous version refused (its store read as empty) is never imported.
+  const refusedNote = status.kind === 'imported' && status.refusedNewer
+    ? ` ${fill(t('db.import.refused.note'), vars)}`
+    : '';
   if (status.corruptBackup) {
     const desc = status.kind === 'imported' ? 'db.import.reset.desc' : 'db.import.resetEmpty.desc';
-    return { id: 'db-import-reset', title: t('db.import.reset.title'), desc: fill(t(desc), vars) };
+    return { id: 'db-import-reset', title: t('db.import.reset.title'), desc: fill(t(desc), vars) + refusedNote };
   }
   switch (status.kind) {
     case 'imported': {
+      if (status.finalExport) {
+        // Current backup; only the refused dump is worth a word.
+        return refusedNote
+          ? { id: 'db-import-refused', title: t('db.import.refused.title'), desc: refusedNote.trim() }
+          : null;
+      }
       const desc = status.oldStoreNewer ? 'db.import.staleNewer.desc' : 'db.import.stale.desc';
-      return { id: 'db-import-stale', title: t('db.import.stale.title'), desc: fill(t(desc), vars) };
+      return { id: 'db-import-stale', title: t('db.import.stale.title'), desc: fill(t(desc), vars) + refusedNote };
     }
     case 'notMoved':
       return { id: 'db-import-not-moved', title: t('db.import.notMoved.title'), desc: fill(t('db.import.notMoved.desc'), vars) };

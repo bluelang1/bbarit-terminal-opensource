@@ -440,11 +440,15 @@ pub struct DbImportStatus {
     pub source: Option<String>,
     pub rows: usize,
     pub inserted: usize,
-    /// The export's `final` flag (None: 1.1.72 export without the key).
-    pub final_export: Option<bool>,
+    /// The imported dump is the final one (sidecar `bbarit-dump.final` names its exportedAt).
+    pub final_export: bool,
+    /// The dump's JSON `final` key, information only (None: 1.1.72 export without it).
+    pub final_flag: Option<bool>,
     pub exported_at: Option<String>,
     pub old_store_modified_at: Option<String>,
     pub old_store_newer: Option<bool>,
+    /// exportedAt of a newer refused zero-row dump (reported, not imported).
+    pub refused_newer: Option<String>,
     /// Set when a corrupt 4.x store was moved here and replaced this start.
     pub corrupt_backup: Option<String>,
     pub error: Option<String>,
@@ -471,10 +475,12 @@ fn import_status_from(
         source: None,
         rows: 0,
         inserted: 0,
-        final_export: None,
+        final_export: false,
+        final_flag: None,
         exported_at: None,
         old_store_modified_at: None,
         old_store_newer: None,
+        refused_newer: None,
         corrupt_backup: corrupt_backup.map(|p| p.display().to_string()),
         error: None,
         needs_notice: false,
@@ -487,10 +493,12 @@ fn import_status_from(
             s.rows = r.rows;
             s.inserted = r.inserted;
             s.final_export = r.final_export;
+            s.final_flag = r.final_flag;
             s.exported_at = Some(r.exported_at.clone());
             s.old_store_modified_at = r.old_store_modified_at.clone();
             s.old_store_newer = r.old_store_newer;
-            s.needs_notice = r.may_be_stale();
+            s.refused_newer = r.refused_newer.clone();
+            s.needs_notice = r.may_be_stale() || r.refused_newer.is_some();
         }
         Ok(ImportOutcome::NotMovedYet) => {
             s.kind = "notMoved";
@@ -547,16 +555,18 @@ fn log_import(
         Ok(ImportOutcome::AlreadyDone) => {}
         Ok(ImportOutcome::Imported(r)) => safe_eprintln!(
             "[db-import] moved {} rows ({} already present, skipped) from {} tables out of {} \
-             in {ms} ms; export final={:?} exportedAt={} old store modified={:?} newer={:?}; \
-             {} left untouched",
+             in {ms} ms; final (sidecar)={} json final={:?} exportedAt={} old store \
+             modified={:?} newer={:?} newer refused dump={:?}; {} left untouched",
             r.inserted,
             r.rows.saturating_sub(r.inserted),
             r.tables,
             r.source.display(),
             r.final_export,
+            r.final_flag,
             r.exported_at,
             r.old_store_modified_at,
             r.old_store_newer,
+            r.refused_newer,
             old_store.display()
         ),
         Ok(ImportOutcome::NotMovedYet) => safe_eprintln!(
@@ -1006,6 +1016,14 @@ mod tests {
             serde_json::to_vec(&dump).unwrap(),
         )
         .unwrap();
+        // A completed 1.1.73 final export also leaves the sidecar naming its exportedAt.
+        if final_flag == Some(true) {
+            std::fs::write(
+                dir.join(crate::db_import::FINAL_MARKER_FILE),
+                "2026-12-01T00:00:00Z",
+            )
+            .unwrap();
+        }
     }
 
     async fn checked(db: &Surreal<Db>, sql: &str) {
@@ -1032,7 +1050,8 @@ mod tests {
         let status = finish_init(&db, &path, None).await.unwrap();
         assert_eq!(status.kind, "imported");
         assert_eq!((status.rows, status.inserted), (9, 9));
-        assert_eq!(status.final_export, None);
+        assert!(!status.final_export);
+        assert_eq!(status.final_flag, None);
         assert!(status.needs_notice, "an unflagged 1.1.72 export may be stale");
 
         checked(&db, crate::KV_SCHEMA_SQL).await;
@@ -1207,26 +1226,36 @@ mod tests {
     fn import_status_needs_a_notice_only_when_the_user_should_know() {
         use crate::db_import::{ImportOutcome, ImportReport};
         let old = Path::new("/x/bbarit.db");
-        let report = |final_export| ImportReport {
+        let report = |final_export: bool, final_flag: Option<bool>| ImportReport {
             source: PathBuf::from("/x/bbarit.db.export/bbarit-dump.json"),
             rows: 3,
             inserted: 2,
             tables: 1,
             final_export,
+            final_flag,
             exported_at: "2026-12-01T00:00:00Z".into(),
             old_store_modified_at: None,
             old_store_newer: None,
+            refused_newer: None,
         };
         let s = |o: Result<ImportOutcome, String>, reset: Option<&Path>| {
             import_status_from(&o, old, reset)
         };
         assert!(!s(Ok(ImportOutcome::AlreadyDone), None).needs_notice);
         assert!(!s(Ok(ImportOutcome::FreshInstall), None).needs_notice);
-        assert!(!s(Ok(ImportOutcome::Imported(report(Some(true)))), None).needs_notice);
-        let stale = s(Ok(ImportOutcome::Imported(report(Some(false)))), None);
+        assert!(!s(Ok(ImportOutcome::Imported(report(true, Some(true)))), None).needs_notice);
+        // JSON says final but no matching sidecar: stale.
+        assert!(s(Ok(ImportOutcome::Imported(report(false, Some(true)))), None).needs_notice);
+        let stale = s(Ok(ImportOutcome::Imported(report(false, Some(false)))), None);
         assert!(stale.needs_notice);
         assert_eq!((stale.rows, stale.inserted), (3, 2));
-        assert!(s(Ok(ImportOutcome::Imported(report(None))), None).needs_notice);
+        assert!(s(Ok(ImportOutcome::Imported(report(false, None))), None).needs_notice);
+        // A newer refused dump is always mentioned.
+        let mut with_refused = report(true, Some(true));
+        with_refused.refused_newer = Some("2026-12-02T00:00:00Z".into());
+        let refused = s(Ok(ImportOutcome::Imported(with_refused)), None);
+        assert!(refused.needs_notice);
+        assert_eq!(refused.refused_newer.as_deref(), Some("2026-12-02T00:00:00Z"));
         let not_moved = s(Ok(ImportOutcome::NotMovedYet), None);
         assert_eq!((not_moved.kind, not_moved.needs_notice), ("notMoved", true));
         let failed = s(Err("boom".into()), None);

@@ -223,7 +223,9 @@ Build/test gotchas:
   DB.set, so no caller sees the store mid-import (src-tauri/src/db_import.rs). Never write
   `bbarit.db` or its `.export/`; a failed import leaves no marker and retries next start, and
   so does an old store without an export (merged later via INSERT IGNORE). The UI notice comes
-  from `db_import_status` (src/dbImportNotice.ts). 4.x refuses `null` in `option<string>`
+  from `db_import_status` (src/dbImportNotice.ts). A dump is final only when the sidecar
+  `bbarit-dump.final` holds its exportedAt (JSON `final` is info only); a newer
+  `bbarit-dump.refused.json` is reported, never imported. 4.x refuses `null` in `option<string>`
   fields (2.x took it): leave the key out instead of sending None as null.
 - Last command (src/terminal/lastCommand.ts): shells commit on Enter only if the line was
   echoed on the cursor row (password prompts are not); agent tabs commit when OSC 7501

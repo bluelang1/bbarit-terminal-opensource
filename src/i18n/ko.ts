@@ -418,6 +418,8 @@ export const ko: Record<TranslationKey, string> = {
   'db.import.reset.title': "데이터 저장소가 손상되어 새로 만들었습니다",
   'db.import.reset.desc': "손상된 저장소는 {backup} 에 보관했습니다. {exportedAt} 에 만든 백업에서 데이터를 다시 옮겼으며, 그 뒤의 변경은 들어 있지 않습니다.",
   'db.import.resetEmpty.desc': "손상된 저장소는 {backup} 에 보관했습니다. 빈 데이터로 시작합니다.",
+  'db.import.refused.title': "이전 버전의 더 최근 백업은 옮기지 않았습니다",
+  'db.import.refused.note': "{refusedAt} 에 이전 버전의 데이터가 비어 보여 그때의 백업은 거부되었고(bbarit-dump.refused.json), 옮기지 않았습니다.",
   'terminal.closeConfirmTitle': '터미널을 닫으시겠습니까?',
   'terminal.closeConfirmMessage': '이 터미널에서 프로세스가 아직 실행 중입니다.',
   // PptxEditor presets

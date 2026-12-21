@@ -10,9 +10,11 @@ const base: DbImportStatus = {
   rows: 10,
   inserted: 10,
   finalExport: false,
+  finalFlag: true,
   exportedAt: '2026-12-01T00:00:00Z',
   oldStoreModifiedAt: '2026-12-01T01:00:00Z',
   oldStoreNewer: false,
+  refusedNewer: null,
   corruptBackup: null,
   error: null,
   needsNotice: true,
@@ -33,6 +35,17 @@ describe('dbImportNotice', () => {
     expect(n.desc).toContain('2026-12-01T00:00:00Z');
     expect(n.desc).toContain(base.oldStore);
     expect(n.desc).not.toMatch(/\{\w+\}/);
+  });
+
+  it('mentions a newer refused dump, also after a final import', () => {
+    const stale = dbImportNotice({ ...base, refusedNewer: '2026-12-02T00:00:00Z' }, tEn, fmt)!;
+    expect(stale.id).toBe('db-import-stale');
+    expect(stale.desc).toContain('2026-12-02T00:00:00Z');
+    expect(stale.desc).toContain('bbarit-dump.refused.json');
+    const fin = dbImportNotice({ ...base, finalExport: true, refusedNewer: '2026-12-02T00:00:00Z' }, tEn, fmt)!;
+    expect(fin.id).toBe('db-import-refused');
+    expect(fin.desc).toContain('2026-12-02T00:00:00Z');
+    expect(dbImportNotice({ ...base, finalExport: true }, tEn, fmt)).toBeNull();
   });
 
   it('names the later change time when the old store changed after the backup', () => {
@@ -61,7 +74,7 @@ describe('dbImportNotice', () => {
 
   it('has Korean text for every key, with the same placeholders', () => {
     const keys = Object.keys(en).filter((k) => k.startsWith('db.import.')) as (keyof typeof en)[];
-    expect(keys.length).toBe(10);
+    expect(keys.length).toBe(12);
     for (const k of keys) {
       const ph = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort();
       expect(ko[k], k).toBeTruthy();

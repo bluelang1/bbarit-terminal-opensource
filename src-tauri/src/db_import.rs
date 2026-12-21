@@ -18,10 +18,15 @@
 //! - No export but an old store: no marker. The app starts without the old data, the UI
 //!   says so (db::import_status), and every start tries again; an export written later is
 //!   merged in with `INSERT IGNORE`. No old store at all: the marker says `source: "none"`.
-//! - Staleness: a 1.1.73+ export carries `final: true` when it was written on quit or before
-//!   the update restart. Any other export (start-time `final: false`, or 1.1.72 without the
-//!   key) is still imported, as the best data there is, but the UI is told once that it may
-//!   miss later changes, with the old store's newest data-file time next to `exportedAt`.
+//! - Staleness: 1.1.73+ writes the sidecar `bbarit-dump.final` (holding the dump's
+//!   `exportedAt`) only after a completed final export (quit / before the update restart) and
+//!   deletes it when any export begins or fails and when 2.x opens the store again. The dump
+//!   is final only when that sidecar names `bbarit-dump.json`'s `exportedAt`; the JSON `final`
+//!   key is information only. Any other export is still imported, as the best data there is,
+//!   but the UI is told once that it may miss later changes, with the old store's newest
+//!   data-file time next to `exportedAt`. A `bbarit-dump.refused.json` (zero-row store,
+//!   main dump kept) newer than the imported dump is reported, never imported;
+//!   `bbarit-dump.larger.json` is not read.
 //!
 //! The JSON source (not the `bbarit-v3.surql` copy) is used: it is the app-level dump the
 //! phase 1 release checked, and every field the schemas type (`string`, `bool`, `number`,
@@ -70,21 +75,68 @@ pub struct ImportReport {
     /// Rows actually inserted; the rest already existed (same id or same unique key).
     pub inserted: usize,
     pub tables: usize,
-    /// The export's `final` flag: `Some(true)` = written on quit / before the update restart
-    /// (1.1.73+), `Some(false)` = written at start, `None` = no flag (1.1.72).
-    pub final_export: Option<bool>,
+    /// The dump is the final (end-of-life) one: `bbarit-dump.json` was read and the sidecar
+    /// `bbarit-dump.final` holds exactly its `exportedAt` (1.1.73+, written on quit / before
+    /// the update restart). The JSON `final` key alone never counts.
+    pub final_export: bool,
+    /// The JSON `final` key, information only (`None` = 1.1.72 export without it).
+    pub final_flag: Option<bool>,
     pub exported_at: String,
     /// Newest modification time of the 2.x store's data files (LOG/LOCK files ignored).
     pub old_store_modified_at: Option<String>,
     /// The 2.x store changed after the export was written (`None` = unknown).
     pub old_store_newer: Option<bool>,
+    /// `exportedAt` of a `bbarit-dump.refused.json` newer than the imported dump: 1.1.73
+    /// refused to overwrite the main dump with a zero-row store. Reported, never imported.
+    pub refused_newer: Option<String>,
 }
 
 impl ImportReport {
     /// Final exports are current; anything else may miss the last changes.
     pub fn may_be_stale(&self) -> bool {
-        self.final_export != Some(true)
+        !self.final_export
     }
+}
+
+/// 1.1.73: present only after a completed final export; holds the dump's `exportedAt`.
+pub const FINAL_MARKER_FILE: &str = "bbarit-dump.final";
+/// 1.1.73: a zero-row dump that was refused (the main dump was kept).
+pub const REFUSED_JSON_FILE: &str = "bbarit-dump.refused.json";
+
+/// The sidecar makes the main dump final only when it names that dump's `exportedAt`.
+fn sidecar_marks_final(export_dir: &Path, source: &Path, exported_at: &str) -> bool {
+    if source.file_name().and_then(|n| n.to_str()) != Some(JSON_FILE) || exported_at.is_empty() {
+        return false;
+    }
+    std::fs::read_to_string(export_dir.join(FINAL_MARKER_FILE))
+        .map(|s| s.trim() == exported_at)
+        .unwrap_or(false)
+}
+
+/// `exportedAt` of the refused dump when it is newer than the imported one (by `exportedAt`,
+/// else by file time). Only the header is needed, but the file is small enough to parse.
+fn refused_newer_than(export_dir: &Path, source: &Path, exported_at: &str) -> Option<String> {
+    let path = export_dir.join(REFUSED_JSON_FILE);
+    let bytes = std::fs::read(&path).ok()?;
+    let refused_at = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|d| d.get("exportedAt").and_then(|v| v.as_str()).map(str::to_string))
+        .unwrap_or_default();
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+    let newer = match (parse(&refused_at), parse(exported_at)) {
+        (Some(r), Some(e)) => r > e,
+        _ => {
+            let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            matches!((mtime(&path), mtime(source)), (Some(r), Some(s)) if r > s)
+        }
+    };
+    newer.then(|| {
+        if refused_at.is_empty() {
+            path.display().to_string()
+        } else {
+            refused_at
+        }
+    })
 }
 
 /// The store's RocksDB diagnostics and lock files change without any data change.
@@ -192,7 +244,7 @@ fn record_key(table: &str, id: &str) -> Option<serde_json::Value> {
 struct ImportPlan {
     source: PathBuf,
     exported_at: String,
-    final_export: Option<bool>,
+    final_flag: Option<bool>,
     tables: Vec<(String, Vec<serde_json::Value>)>,
     rows: usize,
     new_ids: usize,
@@ -217,7 +269,7 @@ fn plan_from_dump(source: PathBuf, dump: serde_json::Value) -> Result<ImportPlan
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let final_export = dump.get("final").and_then(|v| v.as_bool());
+    let final_flag = dump.get("final").and_then(|v| v.as_bool());
     let serde_json::Value::Object(tables_in) = dump["tables"].clone() else {
         return Err("no tables object".to_string());
     };
@@ -257,7 +309,7 @@ fn plan_from_dump(source: PathBuf, dump: serde_json::Value) -> Result<ImportPlan
     Ok(ImportPlan {
         source,
         exported_at,
-        final_export,
+        final_flag,
         tables,
         rows,
         new_ids,
@@ -344,10 +396,20 @@ pub async fn import_once(db: &Surreal<Db>, old_db_path: &Path) -> Result<ImportO
 
     let old_store = old_db_path.to_path_buf();
     let exported_at = plan.exported_at.clone();
-    let (old_store_modified_at, old_store_newer) =
-        tokio::task::spawn_blocking(move || staleness(&old_store, &exported_at))
-            .await
-            .map_err(|e| format!("import task failed: {e}"))?;
+    let source = plan.source.clone();
+    let (old_store_modified_at, old_store_newer, final_export, refused_newer) =
+        tokio::task::spawn_blocking(move || {
+            let export_dir = export_dir_for(&old_store);
+            let (modified, newer) = staleness(&old_store, &exported_at);
+            (
+                modified,
+                newer,
+                sidecar_marks_final(&export_dir, &source, &exported_at),
+                refused_newer_than(&export_dir, &source, &exported_at),
+            )
+        })
+        .await
+        .map_err(|e| format!("import task failed: {e}"))?;
 
     // One transaction: every table plus the marker, or nothing. `RETURN id` lists only the
     // rows INSERT IGNORE actually wrote, so the count below excludes skipped ones.
@@ -361,7 +423,8 @@ pub async fn import_once(db: &Surreal<Db>, old_db_path: &Path) -> Result<ImportO
     let marker = serde_json::json!({
         "source": plan.source.display().to_string(),
         "exportedAt": plan.exported_at,
-        "final": plan.final_export,
+        "final": final_export,
+        "finalFlag": plan.final_flag,
         "importedAt": crate::db::now_iso8601(),
         "rows": plan.rows,
         "newIds": plan.new_ids,
@@ -389,10 +452,12 @@ pub async fn import_once(db: &Surreal<Db>, old_db_path: &Path) -> Result<ImportO
         rows: plan.rows,
         inserted,
         tables: table_count,
-        final_export: plan.final_export,
+        final_export,
+        final_flag: plan.final_flag,
         exported_at: plan.exported_at,
         old_store_modified_at,
         old_store_newer,
+        refused_newer,
     }))
 }
 
@@ -736,28 +801,93 @@ mod tests {
             .unwrap();
     }
 
-    /// A final export (1.1.73 quit / update restart) is current; the store is not compared.
+    /// Final only when the 1.1.73 sidecar `bbarit-dump.final` names the dump's `exportedAt`
+    /// (written as raw bytes, no newline). The JSON `final: true` alone never counts.
     #[tokio::test]
-    async fn a_final_export_is_not_stale() {
-        let dir = temp_dir("final");
+    async fn final_needs_a_sidecar_naming_the_dumps_exported_at() {
+        let now = crate::db::now_iso8601();
+        let cases: [(&str, Option<String>, bool); 5] = [
+            ("match", Some(now.clone()), true),
+            ("match-newline", Some(format!("{now}\n")), true),
+            ("mismatch", Some("2026-11-01T00:00:00Z".into()), false),
+            ("empty", Some(String::new()), false),
+            ("missing", None, false),
+        ];
+        for (tag, sidecar, expect_final) in cases {
+            let dir = temp_dir("final");
+            let old_store = dir.join("bbarit.db");
+            std::fs::create_dir_all(&old_store).unwrap();
+            std::fs::write(old_store.join("000001.sst"), b"x").unwrap();
+            let mut dump = fixture_dump();
+            dump["final"] = serde_json::json!(true);
+            dump["exportedAt"] = serde_json::json!(now);
+            write_export(&old_store, JSON_FILE, &dump);
+            if let Some(s) = sidecar {
+                std::fs::write(export_dir_for(&old_store).join(FINAL_MARKER_FILE), s).unwrap();
+            }
+
+            let db = open(&dir.join("bbarit.v4.db")).await;
+            app_schema(&db).await;
+            let r = imported(import_once(&db, &old_store).await.unwrap());
+            assert_eq!(r.final_export, expect_final, "{tag}");
+            assert_eq!(r.final_flag, Some(true), "{tag}");
+            assert_eq!(r.may_be_stale(), !expect_final, "{tag}");
+            assert_eq!(r.old_store_newer, Some(false), "{tag}");
+            let marker = select(&db, "SELECT * FROM ONLY bbarit_meta:db_import").await;
+            assert_eq!(marker[0]["final"], expect_final, "{tag}");
+            drop(db);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A matching sidecar does not make the fallback `prev.json` final: it belongs to the
+    /// main dump.
+    #[tokio::test]
+    async fn the_sidecar_never_marks_the_prev_dump_final() {
+        let dir = temp_dir("final-prev");
         let old_store = dir.join("bbarit.db");
-        std::fs::create_dir_all(&old_store).unwrap();
-        std::fs::write(old_store.join("000001.sst"), b"x").unwrap();
-        let mut dump = fixture_dump();
-        dump["final"] = serde_json::json!(true);
-        dump["exportedAt"] = serde_json::json!(crate::db::now_iso8601());
-        write_export(&old_store, JSON_FILE, &dump);
+        let dump = fixture_dump();
+        write_export(&old_store, PREV_JSON_FILE, &dump);
+        let export = export_dir_for(&old_store);
+        std::fs::write(export.join(JSON_FILE), b"{ truncated").unwrap();
+        std::fs::write(export.join(FINAL_MARKER_FILE), "2026-12-01T00:00:00Z").unwrap();
 
         let db = open(&dir.join("bbarit.v4.db")).await;
         app_schema(&db).await;
         let r = imported(import_once(&db, &old_store).await.unwrap());
-        assert_eq!(r.final_export, Some(true));
-        assert!(!r.may_be_stale());
-        assert_eq!(r.old_store_newer, Some(false));
-        let marker = select(&db, "SELECT * FROM ONLY bbarit_meta:db_import").await;
-        assert_eq!(marker[0]["final"], true);
+        assert_eq!(r.source, export.join(PREV_JSON_FILE));
+        assert!(!r.final_export);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A refused zero-row dump newer than the main dump is reported, never imported; an
+    /// older one is ignored.
+    #[tokio::test]
+    async fn a_newer_refused_dump_is_reported_not_imported() {
+        for (refused_at, expect) in [
+            ("2026-12-02T00:00:00Z", Some("2026-12-02T00:00:00Z")),
+            ("2026-11-02T00:00:00Z", None),
+        ] {
+            let dir = temp_dir("refused");
+            let old_store = dir.join("bbarit.db");
+            write_export(&old_store, JSON_FILE, &fixture_dump());
+            let refused = serde_json::json!({
+                "format": 1, "exportedAt": refused_at, "final": false, "refused": "no rows",
+                "tables": { "kv_store": [], "skills_extra": [ { "id": "skills_extra:z", "n": 1 } ] }
+            });
+            write_export(&old_store, REFUSED_JSON_FILE, &refused);
+
+            let db = open(&dir.join("bbarit.v4.db")).await;
+            app_schema(&db).await;
+            let r = imported(import_once(&db, &old_store).await.unwrap());
+            assert_eq!(r.refused_newer.as_deref(), expect, "{refused_at}");
+            assert_eq!(r.source, export_dir_for(&old_store).join(JSON_FILE));
+            assert_eq!(count(&db, "kv_store").await, 2);
+            assert_eq!(count(&db, "skills_extra").await, 0, "refused dump must not be imported");
+            drop(db);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// Start-time (`final: false`) and 1.1.72 (no key) exports are imported anyway, but marked
@@ -791,8 +921,10 @@ mod tests {
             let db = open(&dir.join("bbarit.v4.db")).await;
             app_schema(&db).await;
             let r = imported(import_once(&db, &old_store).await.unwrap());
-            assert_eq!(r.final_export, flag);
+            assert_eq!(r.final_flag, flag);
+            assert!(!r.final_export);
             assert!(r.may_be_stale());
+            assert_eq!(r.refused_newer, None);
             assert_eq!(r.exported_at, "2026-12-01T00:00:00Z");
             assert_eq!(r.old_store_newer, Some(data_later), "flag {flag:?}");
             let expected_mtime = if data_later {

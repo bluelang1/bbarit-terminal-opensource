@@ -416,6 +416,8 @@ export const en = {
   'db.import.reset.title': "The data store was damaged and was reset",
   'db.import.reset.desc': "The damaged store was kept at {backup}. Your data was moved again from the backup written at {exportedAt}; changes made after that time are not included.",
   'db.import.resetEmpty.desc': "The damaged store was kept at {backup}. The app starts with empty data.",
+  'db.import.refused.title': "A newer backup from the previous version was not moved",
+  'db.import.refused.note': "At {refusedAt} the previous version's data read as empty, so that backup was refused (bbarit-dump.refused.json) and was not moved.",
   'terminal.closeConfirmTitle': 'Close terminal?',
   'terminal.closeConfirmMessage': 'A process is still running in this terminal.',
   // PptxEditor presets
