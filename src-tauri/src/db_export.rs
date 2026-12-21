@@ -28,10 +28,12 @@
 //! `updated_at`), so the settings and projects round-trip exactly.
 //!
 //! Both files are written to `*.tmp` first and renamed into place, so a crash mid-export
-//! leaves the previous pair intact. A new dump never replaces the current one when its
-//! must-keep row count (kv_store + skills_my) is below half of the current dump's count
-//! (protects the backup after a corrupt-store reset or a partly read store); the refusal is
-//! returned as the error the caller logs.
+//! leaves the previous pair intact. A new dump never replaces the current one when it has
+//! no must-keep rows (kv_store + skills_my) while the comparison dump had some (an empty or
+//! reset store); that dump goes to `bbarit-dump.refused.json` and the refusal is returned
+//! as the error the caller logs. Any other drop is a real deletion and is written; when
+//! more than half of the must-keep rows are gone the current dump is first copied to
+//! `bbarit-dump.larger.json` (one copy, overwritten), so nothing is ever blocked for good.
 //!
 //! When: once a few seconds after every start (`"final": false`), and again at the end of
 //! the app's life (`"final": true`): on every quit through RunEvent::Exit (Cmd+Q, window
@@ -45,13 +47,13 @@
 //! [`ExportState`] lock (they share the `*.tmp` names). A final export is bounded by
 //! [`FINAL_EXPORT_TIMEOUT`]; when it runs out the previous dump stays intact.
 //!
-//! `"final": true` is only ever on a dump a completed final export wrote: a final export
-//! first rewrites an existing final dump as `"final": false`, any failed export does the
-//! same, and so does the start task as soon as the store is open. Once a final export has
-//! begun, the app's DB write commands refuse ([`refuse_writes_if_quitting`]).
-//! The half-rows guard compares a pre-update or final export with this run's accepted start
-//! export (the disk dump only when there was none); a refused dump is kept in
-//! `bbarit-dump.refused.json` (`"refused": "<reason>"`) instead of being discarded.
+//! Which dump is final: the sidecar `bbarit-dump.final` (holding that dump's `exportedAt`)
+//! is the truth; the JSON's `"final"` field is information only. The sidecar is written
+//! after a completed final export and deleted when any export begins, when one fails, and
+//! as soon as the next run opens the store (deleting it is cheap; the dump is never
+//! rewritten for it). Once a final export has begun, the app's DB write commands refuse
+//! ([`refuse_writes_if_quitting`]). The row guard compares a pre-update or final export
+//! with this run's accepted start export (the disk dump only when there was none).
 //! All serialization and file I/O runs in `spawn_blocking`, never on a tokio worker.
 
 use std::collections::BTreeSet;
@@ -77,9 +79,16 @@ pub const FINAL_EXPORT_TIMEOUT: Duration = Duration::from_secs(20);
 /// and is refused when it fails).
 pub const PRE_UPDATE_EXPORT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// A refused dump (fewer must-keep rows than half the baseline) is kept here instead of
-/// being thrown away, so a real loss can still be looked at by hand.
+/// A refused dump (no must-keep rows while the baseline had some) is kept here instead of
+/// being thrown away, so it can still be looked at by hand.
 pub const REFUSED_JSON_FILE: &str = "bbarit-dump.refused.json";
+
+/// The dump replaced by one with less than half of its must-keep rows (one copy).
+pub const LARGER_JSON_FILE: &str = "bbarit-dump.larger.json";
+
+/// Sidecar that makes `bbarit-dump.json` the final (end-of-life) dump; holds its
+/// `exportedAt`. Absent = the dump is not known to be final, whatever its JSON says.
+pub const FINAL_MARKER_FILE: &str = "bbarit-dump.final";
 
 /// Export bookkeeping for one app run. The app uses [`STATE`]; tests make their own.
 pub struct ExportState {
@@ -302,17 +311,39 @@ fn read_must_keep(path: &Path) -> Option<usize> {
         .map(|v| must_keep_rows(&v))
 }
 
-/// A dump with `new_keep` must-keep rows may replace the current one (`prev_keep` rows)
-/// only when it keeps at least half of them. A store that was reset after corruption, or
-/// read only partly, must not overwrite the last good copy.
+/// A dump with no must-keep rows never replaces one (`prev_keep` rows) that had some: a
+/// store that was reset after corruption, or not read, must not overwrite the last good
+/// copy. Any other drop, however large, is a real deletion and is written ([`large_drop`]).
 fn check_replace(new_keep: usize, prev_keep: Option<usize>) -> Result<(), String> {
     match prev_keep {
-        Some(prev) if new_keep.saturating_mul(2) < prev => Err(format!(
-            "store has {new_keep} {} rows, less than half of the {prev} in the current export; keeping it",
+        Some(prev) if new_keep == 0 && prev > 0 => Err(format!(
+            "store has no {} rows but the current export has {prev}; keeping it",
             MUST_KEEP_TABLES.join("+")
         )),
         _ => Ok(()),
     }
+}
+
+/// More than half of the must-keep rows gone: the new dump is still written, but the
+/// current one is copied to [`LARGER_JSON_FILE`] first.
+fn large_drop(new_keep: usize, prev_keep: Option<usize>) -> bool {
+    matches!(prev_keep, Some(prev) if new_keep.saturating_mul(2) < prev)
+}
+
+/// Copy the current dump to [`LARGER_JSON_FILE`] (tmp + rename, overwriting the last copy).
+/// Returns false when there is no current dump.
+fn keep_larger_copy(dir: &Path) -> Result<bool, String> {
+    let json_path = dir.join(JSON_FILE);
+    if !json_path.exists() {
+        return Ok(false);
+    }
+    let tmp = dir.join(format!("{LARGER_JSON_FILE}.tmp"));
+    std::fs::copy(&json_path, &tmp)
+        .and_then(|_| std::fs::File::open(&tmp)?.sync_all())
+        .map_err(|e| format!("copy {} failed: {e}", tmp.display()))?;
+    let path = dir.join(LARGER_JSON_FILE);
+    std::fs::rename(&tmp, &path).map_err(|e| format!("rename {} failed: {e}", path.display()))?;
+    Ok(true)
 }
 
 /// Run blocking file/serde work on tokio's blocking pool instead of a worker thread.
@@ -376,28 +407,20 @@ fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&tmp, &path).map_err(|e| format!("rename {} failed: {e}", path.display()))
 }
 
-/// If the current dump says `"final": true`, rewrite it (atomically) with `"final": false`
-/// so a dump that is no longer known to be the last word never claims it. Returns whether
-/// it changed anything; a missing or unreadable dump is left alone.
-pub fn demote_final(dir: &Path) -> Result<bool, String> {
-    let path = dir.join(JSON_FILE);
-    let Ok(bytes) = std::fs::read(&path) else {
-        return Ok(false);
-    };
-    let Ok(mut dump) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Ok(false);
-    };
-    if dump.get("final") != Some(&serde_json::Value::Bool(true)) {
-        return Ok(false);
+/// Delete the final sidecar: the dump is no longer known to be the last word. Returns
+/// whether there was one. The dump itself is never touched.
+pub fn clear_final_marker(dir: &Path) -> Result<bool, String> {
+    let path = dir.join(FINAL_MARKER_FILE);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("remove {} failed: {e}", path.display())),
     }
-    dump["final"] = serde_json::Value::Bool(false);
-    let bytes = serde_json::to_vec(&dump).map_err(|e| format!("serialize dump failed: {e}"))?;
-    // Own temp name: commit_files' bbarit-dump.json.tmp may hold a half-written new dump.
-    let tmp = dir.join(format!("{JSON_FILE}.demote.tmp"));
-    write_synced(&tmp, &bytes)?;
-    std::fs::rename(&tmp, &path)
-        .map_err(|e| format!("demote {} failed: {e}", path.display()))?;
-    Ok(true)
+}
+
+/// After a completed final export: mark `bbarit-dump.json` final (sidecar = its exportedAt).
+fn write_final_marker(dir: &Path, exported_at: &str) -> Result<(), String> {
+    replace_file(dir, FINAL_MARKER_FILE, exported_at.as_bytes())
 }
 
 /// Keep a dump the half-rows guard refused in [`REFUSED_JSON_FILE`] (never final), with
@@ -413,16 +436,16 @@ fn write_refused(dir: &Path, mut dump: serde_json::Value, reason: &str) -> Resul
 
 /// Start task, first step: a final dump left by the previous run stops being final as soon
 /// as this run can write, even if this run's start export never completes (crash).
-pub async fn demote_stale_final(db_path: &Path, state: &ExportState) -> Result<bool, String> {
+pub async fn clear_stale_final_marker(db_path: &Path, state: &ExportState) -> Result<bool, String> {
     let _one_at_a_time = state.lock.lock().await;
     let dir = export_dir_for(db_path);
-    blocking(move || demote_final(&dir)).await
+    blocking(move || clear_final_marker(&dir)).await
 }
 
 /// Write the export pair for the store at `db_path` (already opened as `db`, ns/db selected).
 /// One export runs at a time (`state.lock`). Returns `Ok(None)` when a start export finds a
 /// final export already begun (it must not overwrite the end-of-life dump). On any error
-/// the current dump is left in place but no longer claims to be final ([`demote_final`]).
+/// the current dump is left in place but is no longer marked final ([`clear_final_marker`]).
 pub async fn write_export(
     db: &Surreal<Db>,
     db_path: &Path,
@@ -445,8 +468,8 @@ pub async fn write_export(
     }
     let result = export_locked(db, &dir, kind, state).await;
     if result.is_err() {
-        let demote_dir = dir.clone();
-        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || demote_final(&demote_dir)).await {
+        let marker_dir = dir.clone();
+        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || clear_final_marker(&marker_dir)).await {
             safe_eprintln!("[db-export] {e}");
         }
     }
@@ -473,11 +496,11 @@ async fn export_locked(
     let dir = dir.to_path_buf();
     let json_path = dir.join(JSON_FILE);
 
-    // A final export may be cut off by its timeout and the process exit: drop the old
-    // dump's final claim first, so only a completed final export ever says final.
-    if kind.is_final() {
-        let demote_dir = dir.clone();
-        blocking(move || demote_final(&demote_dir).map(|_| ())).await?;
+    // Any export replaces the dump, and a final one may be cut off by its timeout and the
+    // process exit: drop the final mark first, so only a completed final export sets it.
+    {
+        let marker_dir = dir.clone();
+        blocking(move || clear_final_marker(&marker_dir).map(|_| ())).await?;
     }
 
     let mut dump = dump_tables_json(db, &crate::db::now_iso8601(), kind).await?;
@@ -497,6 +520,17 @@ async fn export_locked(
             Err(e) => format!("{reason}; keeping the new dump aside failed too: {e}"),
         });
     }
+    if large_drop(new_keep, baseline) {
+        let larger_dir = dir.clone();
+        if blocking(move || keep_larger_copy(&larger_dir)).await? {
+            safe_eprintln!(
+                "[db-export] {} rows dropped from {} to {new_keep}; the previous dump was copied to {LARGER_JSON_FILE}",
+                MUST_KEEP_TABLES.join("+"),
+                baseline.unwrap_or(0)
+            );
+        }
+    }
+    let exported_at = dump["exportedAt"].as_str().unwrap_or_default().to_string();
     let prev_keep = disk_keep;
 
     // Engine-level v3-compatible export. Its failure is logged, not fatal: the JSON dump is
@@ -530,6 +564,10 @@ async fn export_locked(
     let commit_dir = dir.clone();
     let rotate = prev_keep.is_some();
     blocking(move || commit_files(&commit_dir, &dump, surql_ok, rotate)).await?;
+    if kind.is_final() {
+        let marker_dir = dir.clone();
+        blocking(move || write_final_marker(&marker_dir, &exported_at)).await?;
+    }
     if kind == ExportKind::Start {
         state.start_keep.store(new_keep, Ordering::SeqCst);
     }
@@ -846,18 +884,22 @@ mod tests {
     }
 
     #[test]
-    fn replace_needs_at_least_half_of_the_current_rows() {
+    fn only_an_empty_store_is_refused_and_large_drops_keep_a_copy() {
         assert!(check_replace(0, None).is_ok());
         assert!(check_replace(0, Some(0)).is_ok());
         assert!(check_replace(2, Some(4)).is_ok());
         assert!(check_replace(9, Some(4)).is_ok());
-        let err = check_replace(1, Some(4)).unwrap_err();
-        assert!(
-            err.contains("less than half") && err.contains("keeping it"),
-            "{err}"
-        );
-        assert!(check_replace(0, Some(1)).is_err());
-        assert!(check_replace(49, Some(100)).is_err());
+        // A real deletion, however large, is written.
+        assert!(check_replace(1, Some(4)).is_ok());
+        assert!(check_replace(49, Some(100)).is_ok());
+        let err = check_replace(0, Some(1)).unwrap_err();
+        assert!(err.contains("has 1; keeping it"), "{err}");
+        // More than half gone: the current dump is copied aside first.
+        assert!(large_drop(1, Some(4)));
+        assert!(large_drop(49, Some(100)));
+        assert!(!large_drop(2, Some(4)));
+        assert!(!large_drop(9, Some(4)));
+        assert!(!large_drop(0, None));
     }
 
     #[test]
@@ -883,6 +925,8 @@ mod tests {
         assert_eq!(dump["final"], true);
         assert!(dump["exportedAt"].as_str().is_some_and(|s| !s.is_empty()));
         assert_eq!(kv_rows(&dump), 3);
+        // The sidecar is the truth: it names this dump's exportedAt.
+        assert_eq!(marker(&path).as_deref(), dump["exportedAt"].as_str());
         // The start export it replaced is kept one generation back.
         let prev = read_prev(&path);
         assert_eq!(prev["final"], false);
@@ -892,17 +936,22 @@ mod tests {
         let skipped =
             tauri::async_runtime::block_on(write_export(&db, &path, ExportKind::Start, state));
         assert!(skipped.unwrap().is_none());
-        assert_eq!(read_dump(&path)["final"], true);
+        assert!(marker(&path).is_some());
 
-        // Next run: the start task drops the final claim at once, then exports normally.
+        // Next run: opening the store deletes only the sidecar; the dump is not rewritten.
+        let dump_file = export_dir_for(&path).join(JSON_FILE);
+        let before = (std::fs::read(&dump_file).unwrap(), std::fs::metadata(&dump_file).unwrap().modified().unwrap());
         let next_run = leaked_state();
-        assert!(tauri::async_runtime::block_on(demote_stale_final(&path, next_run)).unwrap());
-        assert_eq!(read_dump(&path)["final"], false);
-        assert_eq!(kv_rows(&read_dump(&path)), 3);
+        assert!(tauri::async_runtime::block_on(clear_stale_final_marker(&path, next_run)).unwrap());
+        assert!(marker(&path).is_none());
+        let after = (std::fs::read(&dump_file).unwrap(), std::fs::metadata(&dump_file).unwrap().modified().unwrap());
+        assert_eq!(before, after, "the dump must not be rewritten on open");
+        assert!(!tauri::async_runtime::block_on(clear_stale_final_marker(&path, next_run)).unwrap());
         tauri::async_runtime::block_on(write_export(&db, &path, ExportKind::Start, next_run))
             .unwrap()
             .unwrap();
         assert_eq!(read_dump(&path)["final"], false);
+        assert!(marker(&path).is_none());
 
         drop(db);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -929,28 +978,26 @@ mod tests {
             write_export(&db, &path, ExportKind::Start, first_run).await.unwrap().unwrap();
         });
         final_export_with(db.clone(), path.clone(), FINAL_EXPORT_TIMEOUT, first_run).unwrap();
-        assert_eq!(read_dump(&path)["final"], true);
+        assert!(marker(&path).is_some());
 
-        // Next run lost most settings before its start export ran (no baseline yet).
+        // Next run's store came up empty before its start export ran (no baseline yet).
         tauri::async_runtime::block_on(async {
             db.query("DELETE kv_store").await.unwrap().check().unwrap();
-            add_kv(&db, 1).await;
         });
         let err = final_export_with(db.clone(), path.clone(), FINAL_EXPORT_TIMEOUT, leaked_state())
             .unwrap_err();
-        assert!(err.contains("less than half of the 4") && err.contains(REFUSED_JSON_FILE), "{err}");
-        // The good dump stays, but no longer claims to be final.
-        let dump = read_dump(&path);
-        assert_eq!(kv_rows(&dump), 4);
-        assert_eq!(dump["final"], false);
+        assert!(err.contains("has 4; keeping it") && err.contains(REFUSED_JSON_FILE), "{err}");
+        // The good dump stays, but is no longer marked final.
+        assert_eq!(kv_rows(&read_dump(&path)), 4);
+        assert!(marker(&path).is_none());
         // The refused dump is kept, never final, with the reason.
         let refused: serde_json::Value = serde_json::from_slice(
             &std::fs::read(export_dir_for(&path).join(REFUSED_JSON_FILE)).unwrap(),
         )
         .unwrap();
-        assert_eq!(kv_rows(&refused), 1);
+        assert_eq!(kv_rows(&refused), 0);
         assert_eq!(refused["final"], false);
-        assert!(refused["refused"].as_str().unwrap().contains("less than half"));
+        assert!(refused["refused"].as_str().unwrap().contains("keeping it"));
 
         drop(db);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -1000,26 +1047,33 @@ mod tests {
         assert!(err.contains("not saved"), "{err}");
     }
 
-    #[test]
-    fn demote_final_only_rewrites_a_final_dump() {
-        let dir = temp_store("demote").parent().unwrap().to_path_buf();
-        std::fs::create_dir_all(&dir).unwrap();
-        // Missing or unreadable dumps are left alone.
-        assert!(!demote_final(&dir).unwrap());
-        std::fs::write(dir.join(JSON_FILE), b"not json").unwrap();
-        assert!(!demote_final(&dir).unwrap());
-        let start = serde_json::json!({ "final": false, "tables": {} });
-        std::fs::write(dir.join(JSON_FILE), serde_json::to_vec(&start).unwrap()).unwrap();
-        assert!(!demote_final(&dir).unwrap());
-        let fin = serde_json::json!({ "final": true, "tables": { "kv_store": [{ "id": "kv_store:a" }] } });
-        std::fs::write(dir.join(JSON_FILE), serde_json::to_vec(&fin).unwrap()).unwrap();
-        assert!(demote_final(&dir).unwrap());
-        let now: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join(JSON_FILE)).unwrap()).unwrap();
-        assert_eq!(now["final"], false);
-        assert_eq!(now["tables"], fin["tables"]);
-        assert!(!dir.join(format!("{JSON_FILE}.demote.tmp")).exists());
-        let _ = std::fs::remove_dir_all(&dir);
+    fn marker(db_path: &Path) -> Option<String> {
+        std::fs::read_to_string(export_dir_for(db_path).join(FINAL_MARKER_FILE)).ok()
+    }
+
+    #[tokio::test]
+    async fn the_final_mark_is_cleared_when_an_export_begins_or_fails() {
+        let path = temp_store("marker");
+        let db = open(&path).await;
+        add_kv(&db, 2).await;
+        let dir = export_dir_for(&path);
+        // A final export sets it; the marker file never touches the dump.
+        let state = ExportState::new();
+        write_export(&db, &path, ExportKind::Final, &state).await.unwrap().unwrap();
+        assert_eq!(marker(&path).as_deref(), read_dump(&path)["exportedAt"].as_str());
+        // Any other export replaces the dump, so it clears the mark.
+        write_export(&db, &path, ExportKind::PreUpdate, &ExportState::new()).await.unwrap().unwrap();
+        assert!(marker(&path).is_none());
+        // A failed (refused) export clears it too.
+        write_export(&db, &path, ExportKind::Final, &ExportState::new()).await.unwrap().unwrap();
+        assert!(marker(&path).is_some());
+        db.query("DELETE kv_store").await.unwrap().check().unwrap();
+        assert!(write_export(&db, &path, ExportKind::Final, &ExportState::new()).await.is_err());
+        assert!(marker(&path).is_none());
+        assert!(!clear_final_marker(&dir).unwrap());
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
@@ -1067,26 +1121,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn far_fewer_rows_never_replace_the_current_dump() {
+    async fn a_large_deletion_is_written_and_the_larger_dump_kept() {
         let path = temp_store("fewer");
         let db = open(&path).await;
         add_kv(&db, 4).await;
         start_export(&db, &path).await;
         assert_eq!(kv_rows(&read_dump(&path)), 4);
+        let larger = export_dir_for(&path).join(LARGER_JSON_FILE);
 
-        // 1 of 4 left: refused, current dump untouched, no prev copy made.
+        // 1 of 4 left: written (never blocked), the 4-row dump copied to larger.json first.
         db.query("DELETE kv_store").await.unwrap().check().unwrap();
         add_kv(&db, 1).await;
-        let err = write_export(&db, &path, ExportKind::Start, &ExportState::new()).await.unwrap_err();
-        assert!(err.contains("less than half of the 4"), "{err}");
-        assert_eq!(kv_rows(&read_dump(&path)), 4);
-        assert!(!export_dir_for(&path).join(PREV_JSON_FILE).exists());
+        start_export(&db, &path).await;
+        assert_eq!(kv_rows(&read_dump(&path)), 1);
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&larger).unwrap()).unwrap();
+        assert_eq!(kv_rows(&kept), 4);
+        assert!(!export_dir_for(&path).join(format!("{LARGER_JSON_FILE}.tmp")).exists());
 
-        // Exactly half is accepted.
+        // Half or more kept: written with no new copy (the last one stays).
         add_kv(&db, 1).await;
         start_export(&db, &path).await;
         assert_eq!(kv_rows(&read_dump(&path)), 2);
-        assert_eq!(kv_rows(&read_prev(&path)), 4);
+        assert_eq!(kv_rows(&read_prev(&path)), 1);
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&larger).unwrap()).unwrap();
+        assert_eq!(kv_rows(&kept), 4);
 
         drop(db);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

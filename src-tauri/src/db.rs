@@ -470,8 +470,8 @@ pub async fn init_db() -> Result<Arc<Surreal<Db>>, String> {
         let prune_db = arc.clone();
         tokio::spawn(async move {
             // The previous run's final dump stops being final now that this run can write.
-            match crate::db_export::demote_stale_final(&export_path, &crate::db_export::STATE).await {
-                Ok(true) => safe_eprintln!("[db-export] previous final dump marked final: false"),
+            match crate::db_export::clear_stale_final_marker(&export_path, &crate::db_export::STATE).await {
+                Ok(true) => safe_eprintln!("[db-export] previous final mark cleared (store open again)"),
                 Ok(false) => {}
                 Err(e) => safe_eprintln!("[db-export] {e}"),
             }
