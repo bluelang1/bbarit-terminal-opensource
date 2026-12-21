@@ -218,7 +218,7 @@ Build/test gotchas:
   the allowed root), open regular files only, bound the read, never hold a lock during IO
   (src-tauri/src/claude_usage.rs `open_regular`).
 - SurrealDB is 4.x on SurrealKV at ~/.config/octo/bbarit.v4.db (4.x cannot read the 2.x
-  RocksDB `bbarit.db`). init_db imports the 1.1.72 backup `bbarit.db.export/bbarit-dump.json`
+  RocksDB `bbarit.db`). init_db imports the 1.1.72/1.1.73 backup `bbarit.db.export/bbarit-dump.json`
   (else `.prev.json`) once, in one transaction with the marker `bbarit_meta:db_import`, before
   DB.set, so no caller sees the store mid-import (src-tauri/src/db_import.rs). Never write
   `bbarit.db` or its `.export/`; a failed import leaves no marker and retries next start, and

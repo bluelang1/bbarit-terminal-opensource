@@ -1,10 +1,11 @@
 //! One-time import of the SurrealDB 2.x backup into the 4.x store.
 //!
 //! Why: the security fixes for RUSTSEC-2026-0453 / RUSTSEC-2026-0454 need SurrealDB 4.x, and
-//! 4.x can neither open the 2.x RocksDB store (`bbarit.db`) nor use RocksDB at all. Release
-//! 1.1.72 (phase 1) therefore wrote a copy of the user's data next to the old store on every
-//! start: `<dir>/bbarit.db.export/bbarit-dump.json` (+ `bbarit-dump.prev.json`, one
-//! generation back). This release (phase 2) opens a new SurrealKV store (`bbarit.v4.db`) and,
+//! 4.x can neither open the 2.x RocksDB store (`bbarit.db`) nor use RocksDB at all. Releases
+//! 1.1.72 and 1.1.73 (phase 1) therefore wrote a copy of the user's data next to the old store
+//! on every start (1.1.73 also on quit and before the update restart):
+//! `<dir>/bbarit.db.export/bbarit-dump.json` (+ `bbarit-dump.prev.json`, one generation back).
+//! This release (phase 2) never exports; it opens a new SurrealKV store (`bbarit.v4.db`) and,
 //! the first time, loads that JSON into it.
 //!
 //! Rules:
@@ -513,7 +514,7 @@ mod tests {
     }
 
     fn fixture_dump() -> serde_json::Value {
-        // Shape of a 1.1.72 export (db_export.rs): ids as 2.7 record-id text, NONE as null.
+        // Shape of a 1.1.72/1.1.73 export: ids as 2.7 record-id text, NONE as null.
         // Placeholder values only.
         let gallery: Vec<serde_json::Value> = (0..40)
             .map(|i| {
