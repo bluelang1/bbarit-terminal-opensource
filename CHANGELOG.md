@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [1.1.73] - 2026-12-21
+
 ### 변경
 
 - 데이터 백업(`bbarit.db.export`)을 앱을 시작할 때마다 만들고(6시간이 안 지났으면 건너뛰던 것을 없앰), 업데이트를 설치하기 전, 앱을 끌 때, 업데이트로 다시 시작하기 직전에도 만듭니다. 그래서 다음 업데이트(새 저장 방식으로 옮기는 버전)가 마지막 순간까지의 설정·프로젝트를 모두 옮길 수 있습니다. 설치 전 백업을 만들지 못하면 업데이트를 설치하지 않고 이유를 알려 줍니다. 종료와 업데이트 재시작이 보통 몇 초 늦어질 수 있고, 끌 때의 백업이 20초 안에 끝나지 않으면 기다리지 않고 직전 백업을 그대로 둡니다. 설정·내 스킬이 절반 넘게 줄었으면 새 백업을 만들기 전에 이전 백업을 `bbarit-dump.larger.json`으로 남기고, 데이터가 비어 보이면 이전 백업을 바꾸지 않고 새 백업을 `bbarit-dump.refused.json`으로 따로 남깁니다.
@@ -327,7 +329,8 @@
 - 내장 에이전트는 신뢰한 프로젝트에서만 `.mcp.json`과 `.bbarit/models.json`을 읽고, `/trust no`가 앱의 자동 승인 실행 옵션보다 우선합니다.
 - 취약점이 알려진 의존성을 업데이트하거나 교체하고, 쓰지 않는 의존성을 정리했습니다.
 
-[Unreleased]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.72...HEAD
+[Unreleased]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.73...HEAD
+[1.1.73]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.72...v1.1.73
 [1.1.72]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.71...v1.1.72
 [1.1.71]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.70...v1.1.71
 [1.1.70]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.69...v1.1.70

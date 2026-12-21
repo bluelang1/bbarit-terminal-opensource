@@ -9,6 +9,8 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 
 ## [Unreleased]
 
+## [1.1.73] - 2026-12-21
+
 ### Changed
 
 - The data backup (`bbarit.db.export`) is now made on every app start (it used to be skipped when the last one was under 6 hours old), and also before an update is installed, when the app quits, and right before it restarts for an update, so the next update (the one that moves to the new storage) can carry over every setting and project up to the last moment. If the backup before installing cannot be made, the update is not installed and the app says why. Quitting and the update restart can take a few seconds longer; if the backup at quit does not finish within 20 seconds, the app stops waiting and the previous backup stays as it was. When more than half of the settings and your own skills are gone, the previous backup is kept as `bbarit-dump.larger.json` before the new one is written; when the data looks empty, the previous backup is not replaced and the new one is kept separately as `bbarit-dump.refused.json`.
@@ -328,7 +330,8 @@ The first release of this fork, based on the original author's `v1.1.50`.
 - The built-in agent reads `.mcp.json` and `.bbarit/models.json` only in trusted projects, and `/trust no` takes precedence over the app's auto-approve run option.
 - Updated or replaced dependencies with known vulnerabilities and removed unused ones.
 
-[Unreleased]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.72...HEAD
+[Unreleased]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.73...HEAD
+[1.1.73]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.72...v1.1.73
 [1.1.72]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.71...v1.1.72
 [1.1.71]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.70...v1.1.71
 [1.1.70]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.69...v1.1.70
