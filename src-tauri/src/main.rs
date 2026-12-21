@@ -4474,6 +4474,12 @@ const RELAUNCH_WATCHDOG: Duration = Duration::from_secs(8);
 /// GOODBYE handover to the holder(s) right now (the terminals are safe whatever happens
 /// next), ask Tauri to restart, and if this process is still here after
 /// `RELAUNCH_WATCHDOG`, respawn and exit directly.
+///
+/// The SurrealDB final export (db_export.rs; the next release imports only that dump) runs
+/// here before the restart request and before the watchdog's clock starts, so neither cuts
+/// it short (≤ `FINAL_EXPORT_TIMEOUT`; the frontend just awaits this command). Writes the
+/// still-open UI makes afterwards are caught by the export RunEvent::Exit (Tauri restart)
+/// or the watchdog takes right before respawning.
 #[tauri::command(async)]
 fn app_relaunch_for_update(app: AppHandle, state: State<'_, AppState>) {
     // Held tabs survive the handover: no task lease may be released from here on.
@@ -4483,28 +4489,60 @@ fn app_relaunch_for_update(app: AppHandle, state: State<'_, AppState>) {
     state.pty_selection.on_app_exit(exit_reason_now());
     let env = app.env();
     let watchdog_app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(RELAUNCH_WATCHDOG);
-        if !claim_restart(&RESTARTING) {
-            return; // RunEvent::Exit got there first; Tauri's restart (or a quit) is under way.
-        }
-        safe_eprintln!("[update] restart request not handled within {RELAUNCH_WATCHDOG:?}; relaunching directly");
-        agent_rpc_stop_all();
-        // RunEvent::Exit never ran: in-process PTYs still need the exit sweep.
-        let in_process = watchdog_app
-            .try_state::<AppState>()
-            .is_some_and(|state| !state.pty_selection.uses_holder());
-        if in_process {
-            sweep_all_scopes_on_exit(&watchdog_app);
-        }
-        // "Quit and end all terminals" since the claim: RunEvent::Exit ends the app instead.
-        if !commit_relaunch(&RELAUNCH_FATE) {
-            safe_eprintln!("[update] quit-and-end-all requested during the relaunch; not relaunching");
-            return;
-        }
-        tauri::process::restart(&env);
-    });
-    app.request_restart();
+    relaunch_sequence(
+        || db_export::final_export_blocking("update relaunch"),
+        move || {
+            std::thread::spawn(move || {
+                std::thread::sleep(RELAUNCH_WATCHDOG);
+                if !claim_restart(&RESTARTING) {
+                    return; // RunEvent::Exit got there first; Tauri's restart (or a quit) is under way.
+                }
+                safe_eprintln!("[update] restart request not handled within {RELAUNCH_WATCHDOG:?}; relaunching directly");
+                agent_rpc_stop_all();
+                // RunEvent::Exit never ran: in-process PTYs still need the exit sweep.
+                let in_process = watchdog_app
+                    .try_state::<AppState>()
+                    .is_some_and(|state| !state.pty_selection.uses_holder());
+                if in_process {
+                    sweep_all_scopes_on_exit(&watchdog_app);
+                }
+                // RunEvent::Exit skips its export once we claimed (it waits for us instead,
+                // `EXIT_WAIT_FOR_WATCHDOG`), so take the last one here, before the fate is
+                // committed: a "quit and end all" meanwhile still wins.
+                db_export::final_export_blocking("update watchdog");
+                // "Quit and end all terminals" since the claim: RunEvent::Exit ends the app instead.
+                if !commit_relaunch(&RELAUNCH_FATE) {
+                    safe_eprintln!("[update] quit-and-end-all requested during the relaunch; not relaunching");
+                    return;
+                }
+                tauri::process::restart(&env);
+            });
+        },
+        || app.request_restart(),
+    );
+}
+
+/// Update relaunch order: final DB export first, then the watchdog's clock, then the restart
+/// request (which lets RunEvent::Exit run at any moment after it).
+fn relaunch_sequence(
+    final_export: impl FnOnce(),
+    start_watchdog: impl FnOnce(),
+    request_restart: impl FnOnce(),
+) {
+    final_export();
+    start_watchdog();
+    request_restart();
+}
+
+/// How long RunEvent::Exit waits for a watchdog that claimed the relaunch: its own sweep and
+/// final export (≤ `FINAL_EXPORT_TIMEOUT`) come before `process::restart` ends this process.
+const EXIT_WAIT_FOR_WATCHDOG: Duration =
+    Duration::from_secs(10 + db_export::FINAL_EXPORT_TIMEOUT.as_secs());
+
+/// RunEvent::Exit takes the final DB export itself unless the update watchdog claimed the
+/// relaunch (the watchdog exports right before it respawns).
+fn exit_takes_final_export(restart: ExitRestart) -> bool {
+    !matches!(restart, ExitRestart::WaitForWatchdog)
 }
 
 /// `app_relaunch_for_update` asked Tauri to restart (its RunEvent::Exit respawns the app).
@@ -4671,6 +4709,31 @@ mod pty_holder_gate_tests {
         let watchdog_first = fresh();
         assert!(claim_restart(&watchdog_first));
         assert_eq!(exit_restart_action(true, false, &watchdog_first, &open()), ExitRestart::WaitForWatchdog);
+    }
+
+    #[test]
+    fn the_update_relaunch_exports_the_db_before_the_watchdog_and_the_restart() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        super::relaunch_sequence(
+            || calls.borrow_mut().push("final_export"),
+            || calls.borrow_mut().push("start_watchdog"),
+            || calls.borrow_mut().push("request_restart"),
+        );
+        assert_eq!(*calls.borrow(), ["final_export", "start_watchdog", "request_restart"]);
+    }
+
+    #[test]
+    fn every_exit_takes_a_final_export_unless_the_watchdog_does() {
+        use super::{exit_takes_final_export, ExitRestart, EXIT_WAIT_FOR_WATCHDOG};
+        use crate::db_export::FINAL_EXPORT_TIMEOUT;
+        assert!(exit_takes_final_export(ExitRestart::Ordinary));
+        assert!(exit_takes_final_export(ExitRestart::Tauri));
+        assert!(exit_takes_final_export(ExitRestart::Quit));
+        assert!(!exit_takes_final_export(ExitRestart::WaitForWatchdog));
+        // Exit waiting for the watchdog must outlast the watchdog's own export, or the
+        // process ends before the respawn.
+        assert!(EXIT_WAIT_FOR_WATCHDOG >= FINAL_EXPORT_TIMEOUT + std::time::Duration::from_secs(10));
     }
 
     #[test]
@@ -11213,12 +11276,19 @@ fn main() {
                 if !handled {
                     sweep_all_scopes_on_exit(_app_handle);
                 }
+                // Last: the SurrealDB final export (db_export.rs) for the next release's
+                // import. The main thread is held here, so the webview can send no more
+                // commands; bounded by FINAL_EXPORT_TIMEOUT. Quit and update restart alike.
+                if exit_takes_final_export(restart) {
+                    db_export::final_export_blocking("exit");
+                }
                 match restart {
                     ExitRestart::Ordinary | ExitRestart::Tauri => {}
                     ExitRestart::WaitForWatchdog => {
                         // The watchdog's process::restart exits this process; never return
-                        // into Tauri's restart. Bounded in case the watchdog died.
-                        std::thread::sleep(Duration::from_secs(10));
+                        // into Tauri's restart. Bounded in case the watchdog died; long
+                        // enough for its final export.
+                        std::thread::sleep(EXIT_WAIT_FOR_WATCHDOG);
                         std::process::exit(0);
                     }
                     ExitRestart::Quit => {

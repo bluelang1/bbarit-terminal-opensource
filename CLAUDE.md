@@ -219,7 +219,8 @@ Build/test gotchas:
   (src-tauri/src/claude_usage.rs `open_regular`).
 - SurrealDB stays on 2.7 (RocksDB) until the phase-2 move to 4.x (SurrealKV, which cannot
   read 2.x stores): every start writes ~/.config/octo/bbarit.db.export/ (JSON dump + v3
-  .surql) for that import (src-tauri/src/db_export.rs).
+  .surql) for that import (src-tauri/src/db_export.rs), and RunEvent::Exit / the update
+  relaunch (command + watchdog) write a `"final": true` one, capped at 20 s.
 - Last command (src/terminal/lastCommand.ts): shells commit on Enter only if the line was
   echoed on the cursor row (password prompts are not); agent tabs commit when OSC 7501
   reports work starting, since Enter is a newline there. Only human input and clicked

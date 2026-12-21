@@ -10,8 +10,8 @@
 //!
 //! Layout: `<db>.export/` (sibling of `bbarit.db`):
 //! - `bbarit-dump.json` — app-level dump, the phase 2 import source:
-//!   `{ "format": 1, "surrealdb": "2.7", "exportedAt": "...", "surql": {...},
-//!      "tables": { "<table>": [ { "id": "<table>:<key>", ...fields } ] } }`
+//!   `{ "format": 1, "surrealdb": "2.7", "exportedAt": "...", "final": true|false,
+//!      "surql": {...}, "tables": { "<table>": [ { "id": "<table>:<key>", ...fields } ] } }`
 //!   `id` is the 2.7 record-id text: `kv_store:abc123`, or with a backtick-escaped key when
 //!   the key is not a plain identifier (`skills_my:`my-skill-1``).
 //! - `bbarit-dump.prev.json` — the dump that `bbarit-dump.json` replaced last time (one
@@ -31,15 +31,25 @@
 //! leaves the previous pair intact. A new dump never replaces the current one when its
 //! must-keep row count (kv_store + skills_my) is below half of the current dump's count
 //! (protects the backup after a corrupt-store reset or a partly read store); the refusal is
-//! returned as the error the caller logs. The export is skipped while the current dump is
-//! younger than [`EXPORT_MIN_INTERVAL`]: the dump only feeds the one-time phase 2 import, so
-//! a copy a few hours old is fine and the app does not rewrite it on every quick restart.
+//! returned as the error the caller logs.
+//!
+//! When: once a few seconds after every start (`"final": false`), and again at the end of
+//! the app's life (`"final": true`): on every quit through RunEvent::Exit (Cmd+Q, window
+//! close, "Quit and end all terminals") and before the update restart (main.rs
+//! `app_relaunch_for_update`, its watchdog, and RunEvent::Exit). The phase 2 build is
+//! reached only through such a restart, so the dump it imports holds every change the
+//! user made. A start export never skips (the old 6 h skip could leave a dump hours
+//! behind the store); it costs ~2 s for an 18 MB store, off the boot path.
+//! Exports are serialized by [`EXPORT_LOCK`] (they share the `*.tmp` names). A final export
+//! is bounded by [`FINAL_EXPORT_TIMEOUT`]; when it runs out the previous dump stays intact.
 //! All serialization and file I/O runs in `spawn_blocking`, never on a tokio worker.
 
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use surrealdb::engine::local::Db;
 use surrealdb::Surreal;
@@ -49,8 +59,42 @@ pub const PREV_JSON_FILE: &str = "bbarit-dump.prev.json";
 pub const SURQL_FILE: &str = "bbarit-v3.surql";
 pub const JSON_FORMAT: u64 = 1;
 
-/// The startup export is skipped while the current dump is younger than this (file mtime).
-pub const EXPORT_MIN_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Upper bound for one end-of-life export (waiting for a running start export included).
+/// An 18 MB store takes ~2 s; the cap only matters for a stuck disk or engine.
+pub const FINAL_EXPORT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// One export at a time: the start export and a final export write the same `*.tmp` files.
+static EXPORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The store path `db::init_db` opened (the export dir sits next to it).
+static STORE_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// Set once a final export has started: the start task's importance prune must not delete
+/// rows after the end-of-life dump was taken.
+static FINAL_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Called by `db::init_db` with the path it opened.
+pub fn remember_store_path(path: &Path) {
+    let _ = STORE_PATH.set(path.to_path_buf());
+}
+
+/// True once a final (end-of-life) export has begun.
+pub fn final_export_started() -> bool {
+    FINAL_STARTED.load(Ordering::SeqCst)
+}
+
+/// Start export (`"final": false`) or end-of-life export (`"final": true`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportKind {
+    Start,
+    Final,
+}
+
+impl ExportKind {
+    fn is_final(self) -> bool {
+        self == ExportKind::Final
+    }
+}
 
 /// Every table the app defines with `DEFINE TABLE`: db.rs `setup_schema`, skills_db.rs
 /// `ensure_schema`, learning_db.rs `ensure_schema`, main.rs `kv_ensure_schema`. Tables found
@@ -148,6 +192,7 @@ async fn dump_table(db: &Surreal<Db>, table: &str) -> Result<Vec<serde_json::Val
 pub async fn dump_tables_json(
     db: &Surreal<Db>,
     exported_at: &str,
+    kind: ExportKind,
 ) -> Result<serde_json::Value, String> {
     let mut names: BTreeSet<String> = KNOWN_TABLES.iter().map(|s| s.to_string()).collect();
     match defined_tables(db).await {
@@ -163,6 +208,7 @@ pub async fn dump_tables_json(
         "format": JSON_FORMAT,
         "surrealdb": "2.7",
         "exportedAt": exported_at,
+        "final": kind.is_final(),
         "tables": tables,
     }))
 }
@@ -193,20 +239,6 @@ fn check_replace(new_keep: usize, prev_keep: Option<usize>) -> Result<(), String
         )),
         _ => Ok(()),
     }
-}
-
-/// True when `path` was modified less than `min_age` before `now`. A missing file, or an
-/// mtime in the future (clock moved back), counts as stale so the export still runs.
-fn is_fresh(path: &Path, min_age: Duration, now: SystemTime) -> bool {
-    if min_age.is_zero() {
-        return false;
-    }
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|mtime| now.duration_since(mtime).ok())
-        .map(|age| age < min_age)
-        .unwrap_or(false)
 }
 
 /// Run blocking file/serde work on tokio's blocking pool instead of a worker thread.
@@ -263,30 +295,26 @@ fn commit_files(
 }
 
 /// Write the export pair for the store at `db_path` (already opened as `db`, ns/db selected).
-/// Returns `Ok(None)` without touching anything when the current dump is younger than
-/// `min_interval` (pass `Duration::ZERO` to always export).
+/// One export runs at a time ([`EXPORT_LOCK`]).
 pub async fn write_export(
     db: &Surreal<Db>,
     db_path: &Path,
-    min_interval: Duration,
-) -> Result<Option<ExportSummary>, String> {
+    kind: ExportKind,
+) -> Result<ExportSummary, String> {
+    let _one_at_a_time = EXPORT_LOCK.lock().await;
     let dir = export_dir_for(db_path);
     let json_path = dir.join(JSON_FILE);
 
-    let fresh = {
-        let (dir, json_path) = (dir.clone(), json_path.clone());
+    {
+        let dir = dir.clone();
         blocking(move || {
             std::fs::create_dir_all(&dir)
-                .map_err(|e| format!("create export dir {} failed: {e}", dir.display()))?;
-            Ok(is_fresh(&json_path, min_interval, SystemTime::now()))
+                .map_err(|e| format!("create export dir {} failed: {e}", dir.display()))
         })
-        .await?
-    };
-    if fresh {
-        return Ok(None);
+        .await?;
     }
 
-    let mut dump = dump_tables_json(db, &crate::db::now_iso8601()).await?;
+    let mut dump = dump_tables_json(db, &crate::db::now_iso8601(), kind).await?;
 
     let new_keep = must_keep_rows(&dump);
     let prev_keep = {
@@ -327,12 +355,72 @@ pub async fn write_export(
     let rotate = prev_keep.is_some();
     blocking(move || commit_files(&commit_dir, &dump, surql_ok, rotate)).await?;
 
-    Ok(Some(ExportSummary {
+    Ok(ExportSummary {
         dir,
         rows,
         tables,
         surql_ok,
-    }))
+    })
+}
+
+/// Run `f` on its own thread and wait at most `timeout` for its result. On timeout the
+/// thread is left running (the process is about to end); `write_export` only ever renames
+/// complete files into place, so an export cut off by the exit leaves the previous dump.
+fn run_bounded<T, F>(timeout: Duration, f: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("db-final-export".into())
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .map_err(|e| format!("final export thread failed to start: {e}"))?;
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err(format!("final export did not finish within {timeout:?}"))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("final export thread ended without a result".into())
+        }
+    }
+}
+
+/// End-of-life export of `db` (opened at `db_path`), blocking the caller for at most
+/// `timeout`. Callable from any thread, a tokio worker included: the export runs on its own
+/// thread inside the Tauri runtime (where the store's engine tasks live).
+pub fn final_export_with(
+    db: Arc<Surreal<Db>>,
+    db_path: PathBuf,
+    timeout: Duration,
+) -> Result<ExportSummary, String> {
+    FINAL_STARTED.store(true, Ordering::SeqCst);
+    run_bounded(timeout, move || {
+        tauri::async_runtime::block_on(write_export(&db, &db_path, ExportKind::Final))
+    })
+}
+
+/// The end-of-life export the quit / update paths call (main.rs). Does nothing when the
+/// store was never opened in this run. Logs the outcome; never fails the caller.
+pub fn final_export_blocking(why: &str) {
+    let (Some(path), Ok(db)) = (STORE_PATH.get().cloned(), crate::db::get_db()) else {
+        safe_eprintln!("[db-export] final export ({why}) skipped: store not open");
+        return;
+    };
+    let started = std::time::Instant::now();
+    match final_export_with(db, path, FINAL_EXPORT_TIMEOUT) {
+        Ok(s) => safe_eprintln!(
+            "[db-export] final export ({why}): {} rows from {} tables in {:?} (v3 surql: {})",
+            s.rows,
+            s.tables,
+            started.elapsed(),
+            s.surql_ok
+        ),
+        Err(e) => safe_eprintln!("[db-export] final export ({why}) failed: {e}"),
+    }
 }
 
 #[cfg(test)]
@@ -421,16 +509,16 @@ mod tests {
             .check()
             .unwrap();
 
-        let summary = write_export(&db, &path, Duration::ZERO)
-            .await
-            .unwrap()
-            .unwrap();
+        let summary = write_export(&db, &path, ExportKind::Start).await.unwrap();
         assert_eq!(summary.rows, 3);
         assert!(summary.tables >= KNOWN_TABLES.len());
 
         let dump = read_dump(&path);
         assert_eq!(dump["format"], 1);
         assert_eq!(dump["surrealdb"], "2.7");
+        // A start export is never the end-of-life copy.
+        assert_eq!(dump["final"], false);
+        assert!(dump["exportedAt"].as_str().is_some_and(|s| !s.is_empty()));
         let kv = dump["tables"]["kv_store"].as_array().unwrap();
         assert_eq!(kv.len(), 2);
         let projects = kv
@@ -482,14 +570,11 @@ mod tests {
             .unwrap()
             .check()
             .unwrap();
-        write_export(&db, &path, Duration::ZERO)
-            .await
-            .unwrap()
-            .unwrap();
+        write_export(&db, &path, ExportKind::Start).await.unwrap();
         assert_eq!(kv_rows(&read_dump(&path)), 1);
 
         db.query("DELETE kv_store").await.unwrap().check().unwrap();
-        let err = write_export(&db, &path, Duration::ZERO).await.unwrap_err();
+        let err = write_export(&db, &path, ExportKind::Start).await.unwrap_err();
         assert!(err.contains("keeping it"), "{err}");
         assert_eq!(kv_rows(&read_dump(&path)), 1);
 
@@ -533,22 +618,82 @@ mod tests {
     }
 
     #[test]
-    fn freshness_follows_the_dump_mtime() {
-        let dir = temp_store("fresh");
-        let file = dir.parent().unwrap().join(JSON_FILE);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let hour = Duration::from_secs(3600);
-        // Missing file: stale.
-        assert!(!is_fresh(&file, EXPORT_MIN_INTERVAL, SystemTime::now()));
-        std::fs::write(&file, b"{}").unwrap();
-        let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
-        assert!(is_fresh(&file, EXPORT_MIN_INTERVAL, mtime + hour));
-        assert!(!is_fresh(&file, EXPORT_MIN_INTERVAL, mtime + 7 * hour));
-        // mtime in the future (clock moved back): stale, so the export still runs.
-        assert!(!is_fresh(&file, EXPORT_MIN_INTERVAL, mtime - hour));
-        // Zero interval: always export.
-        assert!(!is_fresh(&file, Duration::ZERO, mtime));
-        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    fn a_final_export_from_a_plain_thread_is_marked_final_and_current() {
+        // Like RunEvent::Exit (main thread) and the update watchdog (std thread): no tokio
+        // context on the caller. The store lives in the Tauri runtime, as in the app.
+        let path = temp_store("final");
+        let db = Arc::new(tauri::async_runtime::block_on(open(&path)));
+        tauri::async_runtime::block_on(async {
+            add_kv(&db, 2).await;
+            write_export(&db, &path, ExportKind::Start).await.unwrap();
+            // Written after the start export: only the final export can carry it.
+            add_kv(&db, 1).await;
+        });
+        assert_eq!(read_dump(&path)["final"], false);
+
+        let summary = final_export_with(db.clone(), path.clone(), FINAL_EXPORT_TIMEOUT).unwrap();
+        assert_eq!(summary.rows, 3);
+        assert!(final_export_started());
+        let dump = read_dump(&path);
+        assert_eq!(dump["final"], true);
+        assert!(dump["exportedAt"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(kv_rows(&dump), 3);
+        // The start export it replaced is kept one generation back.
+        let prev = read_prev(&path);
+        assert_eq!(prev["final"], false);
+        assert_eq!(kv_rows(&prev), 2);
+
+        // The next start export replaces it and is not final again.
+        tauri::async_runtime::block_on(write_export(&db, &path, ExportKind::Start)).unwrap();
+        assert_eq!(read_dump(&path)["final"], false);
+        assert_eq!(read_prev(&path)["final"], true);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_stuck_final_export_never_holds_the_exit_past_its_cap() {
+        let started = std::time::Instant::now();
+        let err = run_bounded(Duration::from_millis(100), || -> Result<(), String> {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.contains("did not finish"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(run_bounded(Duration::from_secs(5), || Ok(7)).unwrap(), 7);
+        let err = run_bounded(Duration::from_secs(5), || -> Result<(), String> {
+            Err("boom".into())
+        })
+        .unwrap_err();
+        assert_eq!(err, "boom");
+    }
+
+    #[test]
+    fn a_commit_cut_off_midway_leaves_the_current_dump_whole() {
+        let dir = temp_store("atomic").parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = serde_json::json!({ "final": false, "tables": { "kv_store": [{ "id": "kv_store:a" }] } });
+        std::fs::write(dir.join(JSON_FILE), serde_json::to_vec(&old).unwrap()).unwrap();
+        // Leftover from a crash mid-export: never read, overwritten by the next commit.
+        std::fs::write(dir.join(format!("{JSON_FILE}.tmp")), b"{ half a dump").unwrap();
+
+        // The surql temp file is missing, so the commit fails before the JSON rename (the
+        // JSON dump is always renamed last): the current dump is untouched.
+        let new = serde_json::json!({ "final": true, "tables": { "kv_store": [] } });
+        assert!(commit_files(&dir, &new, true, true).is_err());
+        let current: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(JSON_FILE)).unwrap()).unwrap();
+        assert_eq!(current, old);
+
+        // A complete commit swaps the whole file in and leaves no temp file.
+        commit_files(&dir, &new, false, true).unwrap();
+        let current: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(JSON_FILE)).unwrap()).unwrap();
+        assert_eq!(current, new);
+        assert!(!dir.join(format!("{JSON_FILE}.tmp")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -556,26 +701,20 @@ mod tests {
         let path = temp_store("fewer");
         let db = open(&path).await;
         add_kv(&db, 4).await;
-        write_export(&db, &path, Duration::ZERO)
-            .await
-            .unwrap()
-            .unwrap();
+        write_export(&db, &path, ExportKind::Start).await.unwrap();
         assert_eq!(kv_rows(&read_dump(&path)), 4);
 
         // 1 of 4 left: refused, current dump untouched, no prev copy made.
         db.query("DELETE kv_store").await.unwrap().check().unwrap();
         add_kv(&db, 1).await;
-        let err = write_export(&db, &path, Duration::ZERO).await.unwrap_err();
+        let err = write_export(&db, &path, ExportKind::Start).await.unwrap_err();
         assert!(err.contains("less than half of the 4"), "{err}");
         assert_eq!(kv_rows(&read_dump(&path)), 4);
         assert!(!export_dir_for(&path).join(PREV_JSON_FILE).exists());
 
         // Exactly half is accepted.
         add_kv(&db, 1).await;
-        write_export(&db, &path, Duration::ZERO)
-            .await
-            .unwrap()
-            .unwrap();
+        write_export(&db, &path, ExportKind::Start).await.unwrap();
         assert_eq!(kv_rows(&read_dump(&path)), 2);
         assert_eq!(kv_rows(&read_prev(&path)), 4);
 
@@ -588,44 +727,31 @@ mod tests {
         let path = temp_store("rotate");
         let db = open(&path).await;
         add_kv(&db, 1).await;
-        write_export(&db, &path, Duration::ZERO)
-            .await
-            .unwrap()
-            .unwrap();
+        write_export(&db, &path, ExportKind::Start).await.unwrap();
         assert!(!export_dir_for(&path).join(PREV_JSON_FILE).exists());
 
         add_kv(&db, 1).await;
-        write_export(&db, &path, Duration::ZERO)
-            .await
-            .unwrap()
-            .unwrap();
+        write_export(&db, &path, ExportKind::Start).await.unwrap();
         assert_eq!(kv_rows(&read_dump(&path)), 2);
         assert_eq!(kv_rows(&read_prev(&path)), 1);
 
         add_kv(&db, 1).await;
-        write_export(&db, &path, Duration::ZERO)
-            .await
-            .unwrap()
-            .unwrap();
+        write_export(&db, &path, ExportKind::Start).await.unwrap();
         assert_eq!(kv_rows(&read_dump(&path)), 3);
         assert_eq!(kv_rows(&read_prev(&path)), 2);
 
         // A corrupt current dump is replaced but not rotated over the good prev copy.
         let dir = export_dir_for(&path);
         std::fs::write(dir.join(JSON_FILE), b"not json").unwrap();
-        write_export(&db, &path, Duration::ZERO)
-            .await
-            .unwrap()
-            .unwrap();
+        write_export(&db, &path, ExportKind::Start).await.unwrap();
         assert_eq!(kv_rows(&read_dump(&path)), 3);
         assert_eq!(kv_rows(&read_prev(&path)), 2);
         assert!(!dir.join(format!("{PREV_JSON_FILE}.tmp")).exists());
 
-        // A dump younger than the interval is left alone.
+        // No time-based skip: an export right after another still picks up new rows.
         add_kv(&db, 1).await;
-        let skipped = write_export(&db, &path, EXPORT_MIN_INTERVAL).await.unwrap();
-        assert!(skipped.is_none());
-        assert_eq!(kv_rows(&read_dump(&path)), 3);
+        write_export(&db, &path, ExportKind::Start).await.unwrap();
+        assert_eq!(kv_rows(&read_dump(&path)), 4);
 
         drop(db);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

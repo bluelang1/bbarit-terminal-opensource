@@ -9,6 +9,10 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 
 ## [Unreleased]
 
+### Changed
+
+- The data backup (`bbarit.db.export`) is now made on every app start (it used to be skipped when the last one was under 6 hours old), and once more when the app quits and right before it restarts for an update, so the next update (the one that moves to the new storage) can carry over every setting and project up to the last moment. Quitting and the update restart can take a few seconds longer; if the backup does not finish within 20 seconds, the app stops waiting and the previous backup stays as it was.
+
 ## [1.1.72] - 2026-12-20
 
 ### Added
