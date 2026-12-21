@@ -4476,22 +4476,28 @@ const RELAUNCH_WATCHDOG: Duration = Duration::from_secs(8);
 /// `RELAUNCH_WATCHDOG`, respawn and exit directly.
 ///
 /// The SurrealDB final export (db_export.rs; the next release imports only that dump) runs
-/// here before the restart request and before the watchdog's clock starts, so neither cuts
-/// it short (≤ `FINAL_EXPORT_TIMEOUT`; the frontend just awaits this command). Writes the
-/// still-open UI makes afterwards are caught by the export RunEvent::Exit (Tauri restart)
-/// or the watchdog takes right before respawning.
-#[tauri::command(async)]
-fn app_relaunch_for_update(app: AppHandle, state: State<'_, AppState>) {
-    // Held tabs survive the handover: no task lease may be released from here on.
-    agent_board::mark_exiting();
-    HANDOVER_ON_EXIT.store(true, Ordering::SeqCst);
-    RELAUNCH_REQUESTED.store(true, Ordering::SeqCst);
-    state.pty_selection.on_app_exit(exit_reason_now());
-    let env = app.env();
-    let watchdog_app = app.clone();
+/// first, awaited with a timeout (≤ `FINAL_EXPORT_TIMEOUT`, no worker blocked): before the
+/// holder handover, the restart request and the watchdog's clock, so none of them cuts it
+/// short. From then on the DB write commands refuse. The export the frontend awaited
+/// before installing (`db_export_before_update`) already checked that exporting works.
+/// RunEvent::Exit (Tauri restart) or the watchdog export once more right before respawning.
+/// Never fails: the frontend falls back to a plain `relaunch()` on an error.
+#[tauri::command]
+async fn app_relaunch_for_update(app: AppHandle) -> Result<(), String> {
     relaunch_sequence(
-        || db_export::final_export_blocking("update relaunch"),
-        move || {
+        db_export::final_export_async("update relaunch"),
+        || {
+            // Held tabs survive the handover: no task lease may be released from here on.
+            agent_board::mark_exiting();
+            HANDOVER_ON_EXIT.store(true, Ordering::SeqCst);
+            RELAUNCH_REQUESTED.store(true, Ordering::SeqCst);
+            if let Some(state) = app.try_state::<AppState>() {
+                state.pty_selection.on_app_exit(exit_reason_now());
+            }
+        },
+        || {
+            let env = app.env();
+            let watchdog_app = app.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(RELAUNCH_WATCHDOG);
                 if !claim_restart(&RESTARTING) {
@@ -4519,19 +4525,31 @@ fn app_relaunch_for_update(app: AppHandle, state: State<'_, AppState>) {
             });
         },
         || app.request_restart(),
-    );
+    )
+    .await;
+    Ok(())
 }
 
-/// Update relaunch order: final DB export first, then the watchdog's clock, then the restart
-/// request (which lets RunEvent::Exit run at any moment after it).
-fn relaunch_sequence(
-    final_export: impl FnOnce(),
+/// Update relaunch order: final DB export first (awaited), then the holder handover, the
+/// watchdog's clock, and the restart request (which lets RunEvent::Exit run at any moment).
+async fn relaunch_sequence(
+    final_export: impl std::future::Future<Output = ()>,
+    handover: impl FnOnce(),
     start_watchdog: impl FnOnce(),
     request_restart: impl FnOnce(),
 ) {
-    final_export();
+    final_export.await;
+    handover();
     start_watchdog();
     request_restart();
+}
+
+/// Before an update is installed (frontend handleUpdate, ahead of `downloadAndInstall`):
+/// export the store and fail when that does not work, so the update stops while the
+/// current build is still installed. The next release imports only this dump.
+#[tauri::command]
+async fn db_export_before_update() -> Result<(), String> {
+    db_export::export_before_update().await.map(|_| ())
 }
 
 /// How long RunEvent::Exit waits for a watchdog that claimed the relaunch: its own sweep and
@@ -4715,12 +4733,27 @@ mod pty_holder_gate_tests {
     fn the_update_relaunch_exports_the_db_before_the_watchdog_and_the_restart() {
         use std::cell::RefCell;
         let calls = RefCell::new(Vec::new());
-        super::relaunch_sequence(
-            || calls.borrow_mut().push("final_export"),
+        tauri::async_runtime::block_on(super::relaunch_sequence(
+            async {
+                calls.borrow_mut().push("final_export:start");
+                // The export awaits (e.g. its blocking pool work) before the rest may run.
+                tokio::task::yield_now().await;
+                calls.borrow_mut().push("final_export:done");
+            },
+            || calls.borrow_mut().push("holder_handover"),
             || calls.borrow_mut().push("start_watchdog"),
             || calls.borrow_mut().push("request_restart"),
+        ));
+        assert_eq!(
+            *calls.borrow(),
+            [
+                "final_export:start",
+                "final_export:done",
+                "holder_handover",
+                "start_watchdog",
+                "request_restart"
+            ]
         );
-        assert_eq!(*calls.borrow(), ["final_export", "start_watchdog", "request_restart"]);
     }
 
     #[test]
@@ -10197,6 +10230,7 @@ async fn kv_get(key: String) -> Result<Option<String>, String> {
 
 #[tauri::command]
 async fn kv_set(key: String, value: String) -> Result<(), String> {
+    db_export::refuse_writes_if_quitting()?;
     let db = kv_ensure_schema().await?;
     db.query("DELETE `kv_store` WHERE `key` = $key")
         .bind(("key", key.clone()))
@@ -10212,6 +10246,7 @@ async fn kv_set(key: String, value: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn kv_delete(key: String) -> Result<bool, String> {
+    db_export::refuse_writes_if_quitting()?;
     let db = kv_ensure_schema().await?;
     db.query("DELETE `kv_store` WHERE `key` = $key")
         .bind(("key", key))
@@ -10245,6 +10280,7 @@ async fn kv_get_many(keys: Vec<String>) -> Result<HashMap<String, String>, Strin
 
 #[tauri::command]
 async fn kv_set_many(entries: HashMap<String, String>) -> Result<(), String> {
+    db_export::refuse_writes_if_quitting()?;
     let db = kv_ensure_schema().await?;
     for (key, value) in entries {
         db.query("DELETE `kv_store` WHERE `key` = $key")
@@ -10264,6 +10300,7 @@ async fn kv_set_many(entries: HashMap<String, String>) -> Result<(), String> {
 
 #[tauri::command]
 async fn kv_migrate_from_localstorage(entries: HashMap<String, String>) -> Result<usize, String> {
+    db_export::refuse_writes_if_quitting()?;
     let db = kv_ensure_schema().await?;
     let mut count = 0usize;
     for (key, value) in entries {
@@ -11056,6 +11093,7 @@ fn main() {
             pty_prepare_handover,
             pty_cancel_handover,
             app_relaunch_for_update,
+            db_export_before_update,
             app_quit_kill_terminals,
             destroy_pty,
             debug_log,

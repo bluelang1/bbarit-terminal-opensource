@@ -220,7 +220,9 @@ Build/test gotchas:
 - SurrealDB stays on 2.7 (RocksDB) until the phase-2 move to 4.x (SurrealKV, which cannot
   read 2.x stores): every start writes ~/.config/octo/bbarit.db.export/ (JSON dump + v3
   .surql) for that import (src-tauri/src/db_export.rs), and RunEvent::Exit / the update
-  relaunch (command + watchdog) write a `"final": true` one, capped at 20 s.
+  relaunch (command + watchdog) write a `"final": true` one, capped at 20 s; after that
+  kv/skills write commands refuse. handleUpdate awaits `db_export_before_update` before
+  `downloadAndInstall` and stops the update when it fails (src/updateBackup.ts).
 - Last command (src/terminal/lastCommand.ts): shells commit on Enter only if the line was
   echoed on the cursor row (password prompts are not); agent tabs commit when OSC 7501
   reports work starting, since Enter is a newline there. Only human input and clicked

@@ -40,14 +40,24 @@
 //! reached only through such a restart, so the dump it imports holds every change the
 //! user made. A start export never skips (the old 6 h skip could leave a dump hours
 //! behind the store); it costs ~2 s for an 18 MB store, off the boot path.
-//! Exports are serialized by [`EXPORT_LOCK`] (they share the `*.tmp` names). A final export
-//! is bounded by [`FINAL_EXPORT_TIMEOUT`]; when it runs out the previous dump stays intact.
+//! Before an update is installed the frontend awaits one more export (`PreUpdate`, not
+//! final) and stops the update when it fails. Exports are serialized by the
+//! [`ExportState`] lock (they share the `*.tmp` names). A final export is bounded by
+//! [`FINAL_EXPORT_TIMEOUT`]; when it runs out the previous dump stays intact.
+//!
+//! `"final": true` is only ever on a dump a completed final export wrote: a final export
+//! first rewrites an existing final dump as `"final": false`, any failed export does the
+//! same, and so does the start task as soon as the store is open. Once a final export has
+//! begun, the app's DB write commands refuse ([`refuse_writes_if_quitting`]).
+//! The half-rows guard compares a pre-update or final export with this run's accepted start
+//! export (the disk dump only when there was none); a refused dump is kept in
+//! `bbarit-dump.refused.json` (`"refused": "<reason>"`) instead of being discarded.
 //! All serialization and file I/O runs in `spawn_blocking`, never on a tokio worker.
 
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -63,30 +73,94 @@ pub const JSON_FORMAT: u64 = 1;
 /// An 18 MB store takes ~2 s; the cap only matters for a stuck disk or engine.
 pub const FINAL_EXPORT_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// One export at a time: the start export and a final export write the same `*.tmp` files.
-static EXPORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Upper bound for the export taken before an update is installed (the update waits for it
+/// and is refused when it fails).
+pub const PRE_UPDATE_EXPORT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A refused dump (fewer must-keep rows than half the baseline) is kept here instead of
+/// being thrown away, so a real loss can still be looked at by hand.
+pub const REFUSED_JSON_FILE: &str = "bbarit-dump.refused.json";
+
+/// Export bookkeeping for one app run. The app uses [`STATE`]; tests make their own.
+pub struct ExportState {
+    /// One export at a time: every export writes the same `*.tmp` files.
+    lock: tokio::sync::Mutex<()>,
+    /// Set once a final (end-of-life) export has begun: start exports and the importance
+    /// prune stop, and the app's own DB write commands refuse ([`refuse_writes_if_quitting`]).
+    final_started: AtomicBool,
+    /// Must-keep rows of this run's accepted start export (`NO_BASELINE` = none): the
+    /// baseline for the half-rows guard of later exports in this run, so they are never
+    /// compared with a stale dump from an earlier run.
+    start_keep: AtomicUsize,
+}
+
+const NO_BASELINE: usize = usize::MAX;
+
+impl ExportState {
+    pub const fn new() -> Self {
+        Self {
+            lock: tokio::sync::Mutex::const_new(()),
+            final_started: AtomicBool::new(false),
+            start_keep: AtomicUsize::new(NO_BASELINE),
+        }
+    }
+
+    pub fn final_started(&self) -> bool {
+        self.final_started.load(Ordering::SeqCst)
+    }
+
+    fn start_keep(&self) -> Option<usize> {
+        match self.start_keep.load(Ordering::SeqCst) {
+            NO_BASELINE => None,
+            n => Some(n),
+        }
+    }
+}
+
+impl Default for ExportState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The app's export state.
+pub static STATE: ExportState = ExportState::new();
 
 /// The store path `db::init_db` opened (the export dir sits next to it).
 static STORE_PATH: OnceLock<PathBuf> = OnceLock::new();
-
-/// Set once a final export has started: the start task's importance prune must not delete
-/// rows after the end-of-life dump was taken.
-static FINAL_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Called by `db::init_db` with the path it opened.
 pub fn remember_store_path(path: &Path) {
     let _ = STORE_PATH.set(path.to_path_buf());
 }
 
-/// True once a final (end-of-life) export has begun.
+/// True once a final (end-of-life) export has begun in this run.
 pub fn final_export_started() -> bool {
-    FINAL_STARTED.load(Ordering::SeqCst)
+    STATE.final_started()
 }
 
-/// Start export (`"final": false`) or end-of-life export (`"final": true`).
+/// DB write commands (kv_set, kv_delete, skills writes …) call this first: once the final
+/// export has begun, a write would be missing from the dump the next release imports, so
+/// it is refused instead of silently lost. A write that passed this check before the flag
+/// was set and is still running is the remaining gap (milliseconds at quit).
+pub fn refuse_writes_if_quitting() -> Result<(), String> {
+    check_writes_allowed(&STATE)
+}
+
+fn check_writes_allowed(state: &ExportState) -> Result<(), String> {
+    if state.final_started() {
+        Err("BBARIT is quitting: the final data backup has been taken, so this change was not saved".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Start export, the export before an update is installed, or the end-of-life export.
+/// Only the last is `"final": true`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportKind {
     Start,
+    PreUpdate,
     Final,
 }
 
@@ -294,17 +368,73 @@ fn commit_files(
         .map_err(|e| format!("rename {} failed: {e}", json_path.display()))
 }
 
+/// Write `bytes` to `<dir>/<name>.tmp` and rename it over `<dir>/<name>`.
+fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = dir.join(name);
+    let tmp = dir.join(format!("{name}.tmp"));
+    write_synced(&tmp, bytes)?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("rename {} failed: {e}", path.display()))
+}
+
+/// If the current dump says `"final": true`, rewrite it (atomically) with `"final": false`
+/// so a dump that is no longer known to be the last word never claims it. Returns whether
+/// it changed anything; a missing or unreadable dump is left alone.
+pub fn demote_final(dir: &Path) -> Result<bool, String> {
+    let path = dir.join(JSON_FILE);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Ok(false);
+    };
+    let Ok(mut dump) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(false);
+    };
+    if dump.get("final") != Some(&serde_json::Value::Bool(true)) {
+        return Ok(false);
+    }
+    dump["final"] = serde_json::Value::Bool(false);
+    let bytes = serde_json::to_vec(&dump).map_err(|e| format!("serialize dump failed: {e}"))?;
+    // Own temp name: commit_files' bbarit-dump.json.tmp may hold a half-written new dump.
+    let tmp = dir.join(format!("{JSON_FILE}.demote.tmp"));
+    write_synced(&tmp, &bytes)?;
+    std::fs::rename(&tmp, &path)
+        .map_err(|e| format!("demote {} failed: {e}", path.display()))?;
+    Ok(true)
+}
+
+/// Keep a dump the half-rows guard refused in [`REFUSED_JSON_FILE`] (never final), with
+/// the reason, instead of discarding it.
+fn write_refused(dir: &Path, mut dump: serde_json::Value, reason: &str) -> Result<(), String> {
+    if let Some(obj) = dump.as_object_mut() {
+        obj.insert("final".into(), serde_json::Value::Bool(false));
+        obj.insert("refused".into(), serde_json::Value::String(reason.to_string()));
+    }
+    let bytes = serde_json::to_vec(&dump).map_err(|e| format!("serialize dump failed: {e}"))?;
+    replace_file(dir, REFUSED_JSON_FILE, &bytes)
+}
+
+/// Start task, first step: a final dump left by the previous run stops being final as soon
+/// as this run can write, even if this run's start export never completes (crash).
+pub async fn demote_stale_final(db_path: &Path, state: &ExportState) -> Result<bool, String> {
+    let _one_at_a_time = state.lock.lock().await;
+    let dir = export_dir_for(db_path);
+    blocking(move || demote_final(&dir)).await
+}
+
 /// Write the export pair for the store at `db_path` (already opened as `db`, ns/db selected).
-/// One export runs at a time ([`EXPORT_LOCK`]).
+/// One export runs at a time (`state.lock`). Returns `Ok(None)` when a start export finds a
+/// final export already begun (it must not overwrite the end-of-life dump). On any error
+/// the current dump is left in place but no longer claims to be final ([`demote_final`]).
 pub async fn write_export(
     db: &Surreal<Db>,
     db_path: &Path,
     kind: ExportKind,
-) -> Result<ExportSummary, String> {
-    let _one_at_a_time = EXPORT_LOCK.lock().await;
+    state: &ExportState,
+) -> Result<Option<ExportSummary>, String> {
+    let _one_at_a_time = state.lock.lock().await;
+    // Checked again under the lock: a final export may have started while we waited.
+    if kind == ExportKind::Start && state.final_started() {
+        return Ok(None);
+    }
     let dir = export_dir_for(db_path);
-    let json_path = dir.join(JSON_FILE);
-
     {
         let dir = dir.clone();
         blocking(move || {
@@ -313,15 +443,61 @@ pub async fn write_export(
         })
         .await?;
     }
+    let result = export_locked(db, &dir, kind, state).await;
+    if result.is_err() {
+        let demote_dir = dir.clone();
+        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || demote_final(&demote_dir)).await {
+            safe_eprintln!("[db-export] {e}");
+        }
+    }
+    result.map(Some)
+}
+
+/// Half-rows guard baseline. Later exports of a run compare with this run's accepted start
+/// export, not with a dump from an earlier run; with no accepted start export (refused, or
+/// not run yet) the dump on disk is the baseline.
+fn baseline_for(kind: ExportKind, state: &ExportState, disk_keep: Option<usize>) -> Option<usize> {
+    match kind {
+        ExportKind::Start => disk_keep,
+        ExportKind::PreUpdate | ExportKind::Final => state.start_keep().or(disk_keep),
+    }
+}
+
+/// The export itself; the caller holds `state.lock`.
+async fn export_locked(
+    db: &Surreal<Db>,
+    dir: &Path,
+    kind: ExportKind,
+    state: &ExportState,
+) -> Result<ExportSummary, String> {
+    let dir = dir.to_path_buf();
+    let json_path = dir.join(JSON_FILE);
+
+    // A final export may be cut off by its timeout and the process exit: drop the old
+    // dump's final claim first, so only a completed final export ever says final.
+    if kind.is_final() {
+        let demote_dir = dir.clone();
+        blocking(move || demote_final(&demote_dir).map(|_| ())).await?;
+    }
 
     let mut dump = dump_tables_json(db, &crate::db::now_iso8601(), kind).await?;
 
     let new_keep = must_keep_rows(&dump);
-    let prev_keep = {
+    let disk_keep = {
         let json_path = json_path.clone();
         blocking(move || Ok(read_must_keep(&json_path))).await?
     };
-    check_replace(new_keep, prev_keep)?;
+    let baseline = baseline_for(kind, state, disk_keep);
+    if let Err(reason) = check_replace(new_keep, baseline) {
+        let refused_dir = dir.clone();
+        let note = reason.clone();
+        let kept = blocking(move || write_refused(&refused_dir, dump, &note)).await;
+        return Err(match kept {
+            Ok(()) => format!("{reason}; the new dump was kept as {REFUSED_JSON_FILE}"),
+            Err(e) => format!("{reason}; keeping the new dump aside failed too: {e}"),
+        });
+    }
+    let prev_keep = disk_keep;
 
     // Engine-level v3-compatible export. Its failure is logged, not fatal: the JSON dump is
     // the phase 2 import source.
@@ -354,6 +530,9 @@ pub async fn write_export(
     let commit_dir = dir.clone();
     let rotate = prev_keep.is_some();
     blocking(move || commit_files(&commit_dir, &dump, surql_ok, rotate)).await?;
+    if kind == ExportKind::Start {
+        state.start_keep.store(new_keep, Ordering::SeqCst);
+    }
 
     Ok(ExportSummary {
         dir,
@@ -396,22 +575,49 @@ pub fn final_export_with(
     db: Arc<Surreal<Db>>,
     db_path: PathBuf,
     timeout: Duration,
+    state: &'static ExportState,
 ) -> Result<ExportSummary, String> {
-    FINAL_STARTED.store(true, Ordering::SeqCst);
+    state.final_started.store(true, Ordering::SeqCst);
     run_bounded(timeout, move || {
-        tauri::async_runtime::block_on(write_export(&db, &db_path, ExportKind::Final))
+        tauri::async_runtime::block_on(write_export(&db, &db_path, ExportKind::Final, state))?
+            .ok_or_else(|| "final export skipped".to_string())
     })
 }
 
-/// The end-of-life export the quit / update paths call (main.rs). Does nothing when the
-/// store was never opened in this run. Logs the outcome; never fails the caller.
-pub fn final_export_blocking(why: &str) {
-    let (Some(path), Ok(db)) = (STORE_PATH.get().cloned(), crate::db::get_db()) else {
-        safe_eprintln!("[db-export] final export ({why}) skipped: store not open");
-        return;
-    };
-    let started = std::time::Instant::now();
-    match final_export_with(db, path, FINAL_EXPORT_TIMEOUT) {
+/// Run `kind` as a task of the Tauri runtime and wait at most `timeout` without blocking a
+/// worker. On timeout the task keeps running and keeps the export lock, so a later export
+/// waits for it instead of writing the same temp files at once.
+pub async fn export_async_with(
+    db: Arc<Surreal<Db>>,
+    db_path: PathBuf,
+    kind: ExportKind,
+    timeout: Duration,
+    state: &'static ExportState,
+) -> Result<ExportSummary, String> {
+    if kind.is_final() {
+        state.final_started.store(true, Ordering::SeqCst);
+    }
+    let task = tauri::async_runtime::spawn(async move {
+        write_export(&db, &db_path, kind, state).await
+    });
+    match tokio::time::timeout(timeout, task).await {
+        Ok(Ok(Ok(Some(summary)))) => Ok(summary),
+        Ok(Ok(Ok(None))) => Err("export skipped: the final export already began".into()),
+        Ok(Ok(Err(e))) => Err(e),
+        Ok(Err(e)) => Err(format!("export task failed: {e}")),
+        Err(_) => Err(format!("export did not finish within {timeout:?}")),
+    }
+}
+
+fn open_store() -> Result<(Arc<Surreal<Db>>, PathBuf), String> {
+    match (STORE_PATH.get().cloned(), crate::db::get_db()) {
+        (Some(path), Ok(db)) => Ok((db, path)),
+        _ => Err("the data store is not open".into()),
+    }
+}
+
+fn log_final(why: &str, started: std::time::Instant, result: &Result<ExportSummary, String>) {
+    match result {
         Ok(s) => safe_eprintln!(
             "[db-export] final export ({why}): {} rows from {} tables in {:?} (v3 surql: {})",
             s.rows,
@@ -421,6 +627,43 @@ pub fn final_export_blocking(why: &str) {
         ),
         Err(e) => safe_eprintln!("[db-export] final export ({why}) failed: {e}"),
     }
+}
+
+/// The end-of-life export RunEvent::Exit and the update watchdog call (main.rs, threads
+/// without a tokio context). Does nothing when the store was never opened in this run.
+/// Logs the outcome; never fails the caller.
+pub fn final_export_blocking(why: &str) {
+    let Ok((db, path)) = open_store() else {
+        safe_eprintln!("[db-export] final export ({why}) skipped: store not open");
+        return;
+    };
+    let started = std::time::Instant::now();
+    let result = final_export_with(db, path, FINAL_EXPORT_TIMEOUT, &STATE);
+    log_final(why, started, &result);
+}
+
+/// The final export `app_relaunch_for_update` awaits (async command: no worker blocked).
+pub async fn final_export_async(why: &str) {
+    let Ok((db, path)) = open_store() else {
+        safe_eprintln!("[db-export] final export ({why}) skipped: store not open");
+        return;
+    };
+    let started = std::time::Instant::now();
+    let result = export_async_with(db, path, ExportKind::Final, FINAL_EXPORT_TIMEOUT, &STATE).await;
+    log_final(why, started, &result);
+}
+
+/// The export the frontend awaits before installing an update (`"final": false`; the app
+/// keeps running). An error stops the update: the next build can only import this dump.
+pub async fn export_before_update() -> Result<ExportSummary, String> {
+    let (db, path) = open_store()?;
+    let result =
+        export_async_with(db, path, ExportKind::PreUpdate, PRE_UPDATE_EXPORT_TIMEOUT, &STATE).await;
+    match &result {
+        Ok(s) => safe_eprintln!("[db-export] before update: {} rows from {} tables", s.rows, s.tables),
+        Err(e) => safe_eprintln!("[db-export] before update failed: {e}"),
+    }
+    result
 }
 
 #[cfg(test)]
@@ -509,7 +752,7 @@ mod tests {
             .check()
             .unwrap();
 
-        let summary = write_export(&db, &path, ExportKind::Start).await.unwrap();
+        let summary = start_export(&db, &path).await;
         assert_eq!(summary.rows, 3);
         assert!(summary.tables >= KNOWN_TABLES.len());
 
@@ -570,11 +813,11 @@ mod tests {
             .unwrap()
             .check()
             .unwrap();
-        write_export(&db, &path, ExportKind::Start).await.unwrap();
+        start_export(&db, &path).await;
         assert_eq!(kv_rows(&read_dump(&path)), 1);
 
         db.query("DELETE kv_store").await.unwrap().check().unwrap();
-        let err = write_export(&db, &path, ExportKind::Start).await.unwrap_err();
+        let err = write_export(&db, &path, ExportKind::Start, &ExportState::new()).await.unwrap_err();
         assert!(err.contains("keeping it"), "{err}");
         assert_eq!(kv_rows(&read_dump(&path)), 1);
 
@@ -625,15 +868,17 @@ mod tests {
         let db = Arc::new(tauri::async_runtime::block_on(open(&path)));
         tauri::async_runtime::block_on(async {
             add_kv(&db, 2).await;
-            write_export(&db, &path, ExportKind::Start).await.unwrap();
+            start_export(&db, &path).await;
             // Written after the start export: only the final export can carry it.
             add_kv(&db, 1).await;
         });
         assert_eq!(read_dump(&path)["final"], false);
 
-        let summary = final_export_with(db.clone(), path.clone(), FINAL_EXPORT_TIMEOUT).unwrap();
+        let state = leaked_state();
+        let summary =
+            final_export_with(db.clone(), path.clone(), FINAL_EXPORT_TIMEOUT, state).unwrap();
         assert_eq!(summary.rows, 3);
-        assert!(final_export_started());
+        assert!(state.final_started());
         let dump = read_dump(&path);
         assert_eq!(dump["final"], true);
         assert!(dump["exportedAt"].as_str().is_some_and(|s| !s.is_empty()));
@@ -643,13 +888,138 @@ mod tests {
         assert_eq!(prev["final"], false);
         assert_eq!(kv_rows(&prev), 2);
 
-        // The next start export replaces it and is not final again.
-        tauri::async_runtime::block_on(write_export(&db, &path, ExportKind::Start)).unwrap();
+        // A start export of the same run (it waited for the lock) never overwrites it.
+        let skipped =
+            tauri::async_runtime::block_on(write_export(&db, &path, ExportKind::Start, state));
+        assert!(skipped.unwrap().is_none());
+        assert_eq!(read_dump(&path)["final"], true);
+
+        // Next run: the start task drops the final claim at once, then exports normally.
+        let next_run = leaked_state();
+        assert!(tauri::async_runtime::block_on(demote_stale_final(&path, next_run)).unwrap());
         assert_eq!(read_dump(&path)["final"], false);
-        assert_eq!(read_prev(&path)["final"], true);
+        assert_eq!(kv_rows(&read_dump(&path)), 3);
+        tauri::async_runtime::block_on(write_export(&db, &path, ExportKind::Start, next_run))
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_dump(&path)["final"], false);
 
         drop(db);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn leaked_state() -> &'static ExportState {
+        Box::leak(Box::new(ExportState::new()))
+    }
+
+    async fn start_export(db: &Surreal<Db>, path: &Path) -> ExportSummary {
+        write_export(db, path, ExportKind::Start, &ExportState::new())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_refused_final_export_keeps_its_dump_aside_and_never_claims_final() {
+        let path = temp_store("refused");
+        let db = Arc::new(tauri::async_runtime::block_on(open(&path)));
+        let first_run = leaked_state();
+        tauri::async_runtime::block_on(async {
+            add_kv(&db, 4).await;
+            write_export(&db, &path, ExportKind::Start, first_run).await.unwrap().unwrap();
+        });
+        final_export_with(db.clone(), path.clone(), FINAL_EXPORT_TIMEOUT, first_run).unwrap();
+        assert_eq!(read_dump(&path)["final"], true);
+
+        // Next run lost most settings before its start export ran (no baseline yet).
+        tauri::async_runtime::block_on(async {
+            db.query("DELETE kv_store").await.unwrap().check().unwrap();
+            add_kv(&db, 1).await;
+        });
+        let err = final_export_with(db.clone(), path.clone(), FINAL_EXPORT_TIMEOUT, leaked_state())
+            .unwrap_err();
+        assert!(err.contains("less than half of the 4") && err.contains(REFUSED_JSON_FILE), "{err}");
+        // The good dump stays, but no longer claims to be final.
+        let dump = read_dump(&path);
+        assert_eq!(kv_rows(&dump), 4);
+        assert_eq!(dump["final"], false);
+        // The refused dump is kept, never final, with the reason.
+        let refused: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(export_dir_for(&path).join(REFUSED_JSON_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(kv_rows(&refused), 1);
+        assert_eq!(refused["final"], false);
+        assert!(refused["refused"].as_str().unwrap().contains("less than half"));
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn later_exports_compare_with_this_runs_start_export() {
+        let state = ExportState::new();
+        // No accepted start export yet: the dump on disk is the baseline.
+        assert_eq!(baseline_for(ExportKind::Final, &state, Some(10)), Some(10));
+        state.start_keep.store(4, Ordering::SeqCst);
+        assert_eq!(baseline_for(ExportKind::Final, &state, Some(10)), Some(4));
+        assert_eq!(baseline_for(ExportKind::PreUpdate, &state, Some(10)), Some(4));
+        // A start export always compares with the disk dump.
+        assert_eq!(baseline_for(ExportKind::Start, &state, Some(10)), Some(10));
+        assert_eq!(baseline_for(ExportKind::Start, &state, None), None);
+    }
+
+    #[tokio::test]
+    async fn a_start_export_waiting_for_the_lock_yields_to_a_final_export() {
+        let path = temp_store("race");
+        let db = Arc::new(open(&path).await);
+        add_kv(&db, 1).await;
+        let state = leaked_state();
+        let held = state.lock.lock().await;
+        let (task_db, task_path) = (db.clone(), path.clone());
+        let start = tokio::spawn(async move {
+            write_export(&task_db, &task_path, ExportKind::Start, state).await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The final export begins while the start export waits for the lock.
+        state.final_started.store(true, Ordering::SeqCst);
+        drop(held);
+        assert!(start.await.unwrap().unwrap().is_none());
+        assert!(!export_dir_for(&path).join(JSON_FILE).exists());
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn writes_are_refused_once_the_final_export_began() {
+        let state = ExportState::new();
+        assert!(check_writes_allowed(&state).is_ok());
+        state.final_started.store(true, Ordering::SeqCst);
+        let err = check_writes_allowed(&state).unwrap_err();
+        assert!(err.contains("not saved"), "{err}");
+    }
+
+    #[test]
+    fn demote_final_only_rewrites_a_final_dump() {
+        let dir = temp_store("demote").parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        // Missing or unreadable dumps are left alone.
+        assert!(!demote_final(&dir).unwrap());
+        std::fs::write(dir.join(JSON_FILE), b"not json").unwrap();
+        assert!(!demote_final(&dir).unwrap());
+        let start = serde_json::json!({ "final": false, "tables": {} });
+        std::fs::write(dir.join(JSON_FILE), serde_json::to_vec(&start).unwrap()).unwrap();
+        assert!(!demote_final(&dir).unwrap());
+        let fin = serde_json::json!({ "final": true, "tables": { "kv_store": [{ "id": "kv_store:a" }] } });
+        std::fs::write(dir.join(JSON_FILE), serde_json::to_vec(&fin).unwrap()).unwrap();
+        assert!(demote_final(&dir).unwrap());
+        let now: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(JSON_FILE)).unwrap()).unwrap();
+        assert_eq!(now["final"], false);
+        assert_eq!(now["tables"], fin["tables"]);
+        assert!(!dir.join(format!("{JSON_FILE}.demote.tmp")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -701,20 +1071,20 @@ mod tests {
         let path = temp_store("fewer");
         let db = open(&path).await;
         add_kv(&db, 4).await;
-        write_export(&db, &path, ExportKind::Start).await.unwrap();
+        start_export(&db, &path).await;
         assert_eq!(kv_rows(&read_dump(&path)), 4);
 
         // 1 of 4 left: refused, current dump untouched, no prev copy made.
         db.query("DELETE kv_store").await.unwrap().check().unwrap();
         add_kv(&db, 1).await;
-        let err = write_export(&db, &path, ExportKind::Start).await.unwrap_err();
+        let err = write_export(&db, &path, ExportKind::Start, &ExportState::new()).await.unwrap_err();
         assert!(err.contains("less than half of the 4"), "{err}");
         assert_eq!(kv_rows(&read_dump(&path)), 4);
         assert!(!export_dir_for(&path).join(PREV_JSON_FILE).exists());
 
         // Exactly half is accepted.
         add_kv(&db, 1).await;
-        write_export(&db, &path, ExportKind::Start).await.unwrap();
+        start_export(&db, &path).await;
         assert_eq!(kv_rows(&read_dump(&path)), 2);
         assert_eq!(kv_rows(&read_prev(&path)), 4);
 
@@ -727,30 +1097,30 @@ mod tests {
         let path = temp_store("rotate");
         let db = open(&path).await;
         add_kv(&db, 1).await;
-        write_export(&db, &path, ExportKind::Start).await.unwrap();
+        start_export(&db, &path).await;
         assert!(!export_dir_for(&path).join(PREV_JSON_FILE).exists());
 
         add_kv(&db, 1).await;
-        write_export(&db, &path, ExportKind::Start).await.unwrap();
+        start_export(&db, &path).await;
         assert_eq!(kv_rows(&read_dump(&path)), 2);
         assert_eq!(kv_rows(&read_prev(&path)), 1);
 
         add_kv(&db, 1).await;
-        write_export(&db, &path, ExportKind::Start).await.unwrap();
+        start_export(&db, &path).await;
         assert_eq!(kv_rows(&read_dump(&path)), 3);
         assert_eq!(kv_rows(&read_prev(&path)), 2);
 
         // A corrupt current dump is replaced but not rotated over the good prev copy.
         let dir = export_dir_for(&path);
         std::fs::write(dir.join(JSON_FILE), b"not json").unwrap();
-        write_export(&db, &path, ExportKind::Start).await.unwrap();
+        start_export(&db, &path).await;
         assert_eq!(kv_rows(&read_dump(&path)), 3);
         assert_eq!(kv_rows(&read_prev(&path)), 2);
         assert!(!dir.join(format!("{PREV_JSON_FILE}.tmp")).exists());
 
         // No time-based skip: an export right after another still picks up new rows.
         add_kv(&db, 1).await;
-        write_export(&db, &path, ExportKind::Start).await.unwrap();
+        start_export(&db, &path).await;
         assert_eq!(kv_rows(&read_dump(&path)), 4);
 
         drop(db);
