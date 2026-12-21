@@ -192,7 +192,6 @@ import { listenRemoteNoteChanges } from './collab/notesSync';
 import { aggregateProjectAgentState, type AgentTabState } from './terminal/programStatus';
 import { AGENT_STATE_LABEL, AGENT_STATUS_EVENT, BLOCKED_KIND_LABEL, blockedAlertText, clearedStatusDisplay, displayAgentState, isUserLooking, type AgentStatusEventDetail } from './terminal/agentAlert';
 import { collectBusyAgentTabs, formatBusyAgentWarning, updateInterruptsTerminals } from './terminal/busyAgentTabs';
-import { backupBeforeUpdate, formatUpdateBackupError } from './updateBackup';
 import { isAgentCli, newPetFeedMemory, petFeedTick, summaryEquals, type PetFeedRow, type PetSummary } from './pet/summary';
 import { useGuideHost } from './guide/useGuideHost';
 import { agentTeamEnabled, agentTeamRefusal, gaugeButtonLabel, refusalAfterWorktree, showStopTeamButton, showTeamStatusButton, teamBadgeCount, teamGatedNoteSend } from './terminal/agentTeamSwitch';
@@ -11881,15 +11880,6 @@ Office project scaffold created by BBARIT Terminal.
             cancelLabel: ko ? '취소' : 'Cancel',
           });
           if (!proceed) return;
-        }
-        // The next release can only import the data backup this build writes: make it
-        // before the new build is installed, and stop the update when that fails.
-        const backupError = await backupBeforeUpdate(invoke);
-        if (backupError) {
-          const { title, message } = formatUpdateBackupError(backupError, locale === 'ko' ? 'ko' : 'en');
-          const { message: showMessage } = await import('@tauri-apps/plugin-dialog');
-          await showMessage(message, { title, kind: 'error' });
-          return;
         }
         await pendingNativeUpdateRef.current.downloadAndInstall();
         // PTY holder: GOODBYE handover (sent before the restart, not at RunEvent::Exit), then

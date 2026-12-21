@@ -1,11 +1,12 @@
 //! SurrealDB embedded database shared by KV store, skills, learning, and scrum state.
 //!
-//! Uses RocksDB backend for file-based persistence at ~/.config/octo/bbarit.db
-//! (legacy stores named orchestra.db are migrated automatically on startup).
+//! SurrealDB 4.x with the SurrealKV engine, stored at ~/.config/octo/bbarit.v4.db.
+//! The 2.x RocksDB store (`bbarit.db`) cannot be opened by 4.x; its 1.1.72 backup is
+//! imported once on the first start (db_import.rs) and the old directory is left untouched.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use surrealdb::engine::local::{Db, RocksDb};
+use surrealdb::engine::local::{Db, SurrealKv};
 use surrealdb::Surreal;
 use tokio::sync::OnceCell;
 
@@ -21,36 +22,17 @@ const APP_DATA_DIR: &str = "octo-dev";
 const APP_DATA_DIR: &str = "octo";
 
 // Orchestra 기능 제거(2026-07) 후에도 이 저장소는 KV/스킬/학습/스크럼 상태의 원본이다.
-// 디렉토리명만 bbarit.db로 바꾸고, 저장소 내부 namespace/db 이름("octo"/"orchestra")은
-// 데이터 호환을 위해 그대로 둔다 — 바꾸면 기존 레코드가 전부 고아가 된다.
-const DB_FILE_NAME: &str = "bbarit.db";
+// 저장소 내부 namespace/db 이름("octo"/"orchestra")은 데이터 호환을 위해 그대로 둔다.
+// SurrealDB 4.x(SurrealKV) 저장소는 새 디렉토리 bbarit.v4.db 를 쓴다. 2.x RocksDB 저장소
+// bbarit.db 와 그 백업 bbarit.db.export/ 는 읽기만 하고(db_import.rs) 절대 바꾸지 않는다.
+// 예전 orchestra.db → bbarit.db 이름 이관은 RocksDB 디렉토리를 옮기는 일이라 제거했다.
+const DB_FILE_NAME: &str = "bbarit.v4.db";
+const OLD_DB_FILE_NAME: &str = "bbarit.db";
 const LEGACY_DB_FILE_NAME: &str = "orchestra.db";
 
-/// 같은 디렉토리의 구버전 orchestra.db를 bbarit.db로 자동 이관 (동일 볼륨 rename = 원자적).
-/// 새 경로가 이미 있으면 절대 건드리지 않는다.
-fn migrate_legacy_db(db_path: &Path) {
-    if db_path.exists() {
-        return;
-    }
-    let Some(parent) = db_path.parent() else {
-        return;
-    };
-    let legacy = parent.join(LEGACY_DB_FILE_NAME);
-    if !legacy.exists() {
-        return;
-    }
-    match std::fs::rename(&legacy, db_path) {
-        Ok(()) => safe_eprintln!(
-            "[db] migrated legacy store {} -> {}",
-            legacy.display(),
-            db_path.display()
-        ),
-        Err(e) => safe_eprintln!(
-            "[db] legacy store migration failed ({} -> {}): {e}",
-            legacy.display(),
-            db_path.display()
-        ),
-    }
+/// The 2.x store next to a 4.x store path (`.../bbarit.v4.db` -> `.../bbarit.db`).
+fn old_store_path(db_path: &Path) -> PathBuf {
+    db_path.with_file_name(OLD_DB_FILE_NAME)
 }
 
 fn candidate_db_paths() -> Vec<PathBuf> {
@@ -327,52 +309,45 @@ async fn prune_by_importance(db: &Surreal<Db>, db_path: &Path) {
     }
 }
 
+fn is_lock_error(msg: &str) -> bool {
+    msg.contains("already locked")
+        || msg.contains("LOCK")
+        || msg.contains("Resource temporarily unavailable")
+}
+
+fn is_corruption_error(msg: &str) -> bool {
+    msg.to_ascii_lowercase().contains("corrupt")
+}
+
 async fn open_db_at_path(db_path: &Path) -> Result<Surreal<Db>, String> {
-    migrate_legacy_db(db_path);
     prepare_db_path(db_path)?;
 
-    match Surreal::new::<RocksDb>(db_path).await {
+    match Surreal::new::<SurrealKv>(db_path).await {
         Ok(db) => Ok(db),
         Err(e) => {
             let err_msg = format!("{e}");
-            if err_msg.contains("LOCK")
-                || err_msg.contains("Resource temporarily unavailable")
-                || err_msg.contains("lock hold by current process")
-            {
-                // D10(2026-07-05): LOCK 에러의 대부분은 "이전 인스턴스가 아직 죽는 중"인
-                // 재시작 겹침이다(dev 워처 재시작 실측). 이때 LOCK을 즉시 지우면
-                // ①살아있는 프로세스와 이중 쓰기(진짜 손상 위험) ②재열기도 어차피
-                // 파일 핸들 점유로 실패한다. 그래서 먼저 기다리며 재시도하고,
-                // 지속 실패(=죽은 프로세스가 남긴 stale LOCK)일 때만 삭제한다.
+            if is_lock_error(&err_msg) {
+                // D10(2026-07-05): 잠금 에러의 대부분은 "이전 인스턴스가 아직 죽는 중"인
+                // 재시작 겹침이다(dev 워처 재시작 실측). 기다리며 재시도한다.
+                // SurrealKV 의 LOCK 은 flock 이라 프로세스가 죽으면 OS 가 풀어 준다. 그래서
+                // 계속 잠겨 있으면 살아 있는 보유자가 있다는 뜻이고, LOCK 파일을 지우면
+                // 이중 쓰기가 되므로 지우지 않고 실패를 돌려준다(부팅 루프가 다시 시도).
                 for attempt in 1..=10u32 {
                     tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-                    match Surreal::new::<RocksDb>(db_path).await {
+                    match Surreal::new::<SurrealKv>(db_path).await {
                         Ok(db) => {
                             safe_eprintln!("[db] DB lock released, opened on retry #{attempt}");
                             return Ok(db);
                         }
                         Err(e2) => {
-                            let m = format!("{e2}");
-                            if !(m.contains("LOCK")
-                                || m.contains("Resource temporarily unavailable")
-                                || m.contains("lock hold by current process"))
-                            {
+                            if !is_lock_error(&format!("{e2}")) {
                                 return Err(format!("SurrealDB init failed during lock retry: {e2}"));
                             }
                         }
                     }
                 }
-                // 10초간 계속 잠김 = 보유자가 없는 stale LOCK으로 판단 (기존 탈출구 유지).
-                let lock_path = db_path.join("LOCK");
-                safe_eprintln!(
-                    "[db] DB still locked after retries, removing stale LOCK file: {}",
-                    lock_path.display()
-                );
-                let _ = std::fs::remove_file(&lock_path);
-                Surreal::new::<RocksDb>(db_path)
-                    .await
-                    .map_err(|e2| format!("SurrealDB init failed after LOCK removal: {e2}"))
-            } else if err_msg.contains("Corruption") || err_msg.contains("corrupted") {
+                Err(format!("SurrealDB store is held by another process: {err_msg}"))
+            } else if is_corruption_error(&err_msg) {
                 // Store is corrupt and unrecoverable in place — move it aside and start
                 // fresh. NOTE: this is a silent full reset from the user's point of view
                 // (localStorage was emptied by the KV migration long ago, so nothing
@@ -392,7 +367,7 @@ async fn open_db_at_path(db_path: &Path) -> Result<Surreal<Db>, String> {
                 })?;
                 prune_corrupt_backups(db_path, 3);
                 prepare_db_path(db_path)?;
-                Surreal::new::<RocksDb>(db_path)
+                Surreal::new::<SurrealKv>(db_path)
                     .await
                     .map_err(|e2| format!("SurrealDB init failed after corrupt reset: {e2}"))
             } else {
@@ -450,6 +425,14 @@ pub async fn init_db() -> Result<Arc<Surreal<Db>>, String> {
     // Define schema
     setup_schema(&db).await?;
 
+    // One-time import of the 1.1.72 backup of the 2.x store (db_import.rs). It runs before
+    // DB.set below, so no DB user (get_db / wait_db / lazy init_db) can read or write the
+    // store until the import has finished: nothing can save defaults first. A failed import
+    // leaves no marker and is retried on the next start; the app still opens.
+    if let Some(path) = opened_at.as_ref() {
+        import_old_store(&db, &old_store_path(path)).await;
+    }
+
     let arc = Arc::new(db);
     let _ = DB.set(arc.clone());
 
@@ -459,56 +442,42 @@ pub async fn init_db() -> Result<Arc<Surreal<Db>>, String> {
         let housekeeping_path = path.clone();
         std::thread::spawn(move || auto_prune_db_artifacts(&housekeeping_path));
         // D12: 데이터 수준 중요도 프루닝 — 캡 초과 시 Tier2→Tier1 순서로.
-        // Startup backup for the SurrealDB 4.x move (db_export.rs): off the boot path, a few
-        // seconds after open so the frontend's first KV reads go first. Failure only logs.
-        // Runs before the importance prune so the backup sees the store as the user left it.
-        // Runs on every start (no age skip; ~2 s for 18 MB); file and serde work inside runs
-        // on the blocking pool. The quit / update paths add a final export (see db_export.rs).
-        crate::db_export::remember_store_path(&path);
-        let export_db = arc.clone();
-        let export_path = path.clone();
         let prune_db = arc.clone();
         tokio::spawn(async move {
-            // The previous run's final dump stops being final now that this run can write.
-            match crate::db_export::clear_stale_final_marker(&export_path, &crate::db_export::STATE).await {
-                Ok(true) => safe_eprintln!("[db-export] previous final mark cleared (store open again)"),
-                Ok(false) => {}
-                Err(e) => safe_eprintln!("[db-export] {e}"),
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            if crate::db_export::final_export_started() {
-                return; // Quitting already: the final export covers it; no prune after it.
-            }
-            match crate::db_export::write_export(
-                &export_db,
-                &export_path,
-                crate::db_export::ExportKind::Start,
-                &crate::db_export::STATE,
-            )
-            .await
-            {
-                Ok(None) => {
-                    safe_eprintln!("[db-export] start export skipped: the final export began");
-                    return;
-                }
-                Ok(Some(s)) => safe_eprintln!(
-                    "[db-export] wrote {} rows from {} tables to {} (v3 surql: {})",
-                    s.rows,
-                    s.tables,
-                    s.dir.display(),
-                    s.surql_ok
-                ),
-                Err(e) => safe_eprintln!("[db-export] skipped: {e}"),
-            }
-            // A final export taken meanwhile (quit during startup) must stay the last word:
-            // no prune deletes after it.
-            if crate::db_export::final_export_started() {
-                return;
-            }
             prune_by_importance(&prune_db, &path).await;
         });
     }
     Ok(arc)
+}
+
+async fn import_old_store(db: &Surreal<Db>, old_store: &Path) {
+    use crate::db_import::{export_dir_for, import_once, ImportOutcome};
+    let started = std::time::Instant::now();
+    match import_once(db, old_store).await {
+        Ok(ImportOutcome::AlreadyDone) => {}
+        Ok(ImportOutcome::Imported {
+            source,
+            rows,
+            tables,
+        }) => safe_eprintln!(
+            "[db-import] moved {rows} rows from {tables} tables out of {} in {} ms; {} left untouched",
+            source.display(),
+            started.elapsed().as_millis(),
+            old_store.display()
+        ),
+        Ok(ImportOutcome::NoBackup {
+            old_store_exists: true,
+        }) => safe_eprintln!(
+            "[db-import] no backup at {}: starting with an empty store. The old store {} was \
+             not migrated and is left untouched.",
+            export_dir_for(old_store).display(),
+            old_store.display()
+        ),
+        Ok(ImportOutcome::NoBackup {
+            old_store_exists: false,
+        }) => safe_eprintln!("[db-import] new store, nothing to import"),
+        Err(e) => safe_eprintln!("[db-import] import failed, will retry on next start: {e}"),
+    }
 }
 
 /// Get a reference to the global DB instance.
@@ -623,6 +592,21 @@ async fn setup_schema(db: &Surreal<Db>) -> Result<(), String> {
         DEFINE FIELD IF NOT EXISTS state_json ON scrum_state TYPE string;
         DEFINE FIELD IF NOT EXISTS updated_at ON scrum_state TYPE string;
         DEFINE INDEX IF NOT EXISTS idx_scrum_state_project ON scrum_state FIELDS project_id UNIQUE;
+
+        -- SurrealDB 4.x refuses SELECT on a table that was never defined (2.x returned no
+        -- rows). The tables the other modules define lazily (main.rs kv_ensure_schema,
+        -- skills_db.rs / learning_db.rs ensure_schema) are declared here too, the same
+        -- SCHEMALESS way, so a read that runs before their first write finds an empty table.
+        -- Their fields and indexes stay in those modules.
+        DEFINE TABLE IF NOT EXISTS `kv_store` SCHEMALESS;
+        DEFINE TABLE IF NOT EXISTS skills_my SCHEMALESS;
+        DEFINE TABLE IF NOT EXISTS skills_gallery SCHEMALESS;
+        DEFINE TABLE IF NOT EXISTS skills_meta SCHEMALESS;
+        DEFINE TABLE IF NOT EXISTS skills_pack SCHEMALESS;
+        DEFINE TABLE IF NOT EXISTS learning_session SCHEMALESS;
+        DEFINE TABLE IF NOT EXISTS learning_skill SCHEMALESS;
+        DEFINE TABLE IF NOT EXISTS learning_memory SCHEMALESS;
+        DEFINE TABLE IF NOT EXISTS learning_trajectory SCHEMALESS;
         "#,
     )
     .await
@@ -690,4 +674,188 @@ pub fn now_iso8601() -> String {
         minutes,
         seconds
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_store(tag: &str) -> PathBuf {
+        std::env::temp_dir()
+            .join(format!(
+                "bbarit-db-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ))
+            .join(DB_FILE_NAME)
+    }
+
+    async fn run(db: &Surreal<Db>, sql: &str, vars: serde_json::Value) {
+        db.query(sql)
+            .bind(vars)
+            .await
+            .and_then(|r| r.check())
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+
+    async fn rows(db: &Surreal<Db>, sql: &str, vars: serde_json::Value) -> Vec<serde_json::Value> {
+        let mut res = db.query(sql).bind(vars).await.unwrap();
+        res.take(0).unwrap_or_else(|e| panic!("{sql}: {e}"))
+    }
+
+    #[test]
+    fn old_store_sits_next_to_the_new_one() {
+        assert_eq!(
+            old_store_path(Path::new("/x/octo/bbarit.v4.db")),
+            PathBuf::from("/x/octo/bbarit.db")
+        );
+        assert!(is_lock_error(
+            "Database at /x is already locked by another process"
+        ));
+        assert!(is_corruption_error("Manifest corruption detected: x"));
+    }
+
+    /// The app's own statements (main.rs KV, skills_db.rs, learning_db.rs, prune) on a fresh
+    /// 4.x store: every one must succeed (`check`), since the app only maps transport errors.
+    #[tokio::test]
+    async fn app_statements_work_on_a_fresh_4x_store() {
+        let path = temp_store("smoke");
+        prepare_db_path(&path).unwrap();
+        let db = Surreal::new::<SurrealKv>(&path).await.unwrap();
+        db.use_ns("octo").use_db("orchestra").await.unwrap();
+        setup_schema(&db).await.unwrap();
+        let none = serde_json::json!({});
+
+        // Reads before any module defined its fields: empty, not "table does not exist".
+        for table in ["kv_store", "skills_my", "skills_gallery", "learning_session"] {
+            assert!(rows(&db, &format!("SELECT * FROM `{table}`"), none.clone())
+                .await
+                .is_empty());
+        }
+
+        // main.rs kv_ensure_schema + kv_set + kv_get + migrate check.
+        run(
+            &db,
+            r#"
+            DEFINE TABLE IF NOT EXISTS `kv_store` SCHEMALESS;
+            DEFINE FIELD IF NOT EXISTS `key` ON `kv_store` TYPE string;
+            DEFINE FIELD IF NOT EXISTS `value` ON `kv_store` TYPE string;
+            DEFINE FIELD IF NOT EXISTS updated_at ON `kv_store` TYPE string;
+            DEFINE INDEX IF NOT EXISTS idx_kv_key ON `kv_store` FIELDS `key` UNIQUE;
+            "#,
+            none.clone(),
+        )
+        .await;
+        let kv = serde_json::json!({ "key": "theme", "value": "dark" });
+        run(&db, "DELETE `kv_store` WHERE `key` = $key", kv.clone()).await;
+        // 4.x no longer turns a datetime into a `TYPE string` field (2.x did): main.rs casts.
+        let refused = db
+            .query("CREATE `kv_store` CONTENT { `key`: 'x', `value`: 'y', updated_at: time::now() }")
+            .await
+            .and_then(|r| r.check());
+        assert!(refused.is_err());
+        run(
+            &db,
+            "CREATE `kv_store` CONTENT { `key`: $key, `value`: $value, updated_at: <string> time::now() }",
+            kv.clone(),
+        )
+        .await;
+        let got = rows(
+            &db,
+            "SELECT `value` FROM `kv_store` WHERE `key` = $key LIMIT 1",
+            kv.clone(),
+        )
+        .await;
+        assert_eq!(got[0]["value"], "dark");
+        let c = rows(
+            &db,
+            "SELECT count() AS c FROM `kv_store` WHERE `key` = $key GROUP ALL",
+            kv.clone(),
+        )
+        .await;
+        assert_eq!(c[0]["c"], 1);
+
+        // skills_db.rs
+        run(
+            &db,
+            r#"
+            DEFINE TABLE IF NOT EXISTS skills_my SCHEMALESS;
+            DEFINE FIELD IF NOT EXISTS skill_id ON skills_my TYPE string;
+            DEFINE FIELD IF NOT EXISTS payload ON skills_my TYPE object;
+            DEFINE INDEX IF NOT EXISTS idx_skills_my_skill_id ON skills_my FIELDS skill_id UNIQUE;
+            "#,
+            none.clone(),
+        )
+        .await;
+        let skill = serde_json::json!({
+            "skill_id": "s1",
+            "payload": { "id": "s1", "sourcePack": "starter", "tags": ["a"] }
+        });
+        run(
+            &db,
+            "CREATE skills_my CONTENT { skill_id: $skill_id, payload: $payload, updated_at: time::now() }",
+            skill.clone(),
+        )
+        .await;
+        let mine = rows(&db, "SELECT payload FROM skills_my", none.clone()).await;
+        assert_eq!(mine[0]["payload"]["tags"], serde_json::json!(["a"]));
+        let c = rows(
+            &db,
+            "SELECT count() AS c FROM skills_gallery WHERE payload.sourcePack = $pack_name GROUP ALL",
+            serde_json::json!({ "pack_name": "starter" }),
+        )
+        .await;
+        assert!(c.is_empty() || c[0]["c"] == 0);
+
+        // learning_db.rs: ORDER BY a field outside the projection, LIMIT from a variable.
+        run(
+            &db,
+            r#"
+            DEFINE TABLE IF NOT EXISTS learning_session SCHEMALESS;
+            DEFINE FIELD IF NOT EXISTS session_id ON learning_session TYPE string;
+            DEFINE FIELD IF NOT EXISTS created_at ON learning_session TYPE number;
+            "#,
+            none.clone(),
+        )
+        .await;
+        for (i, wd) in [(1, "/w"), (2, "/w"), (3, "/other")] {
+            run(
+                &db,
+                "CREATE learning_session CONTENT { session_id: $id, payload: { n: $n }, work_dir: $wd, created_at: $n }",
+                serde_json::json!({ "id": format!("s{i}"), "n": i, "wd": wd }),
+            )
+            .await;
+        }
+        let recent = rows(
+            &db,
+            "SELECT payload FROM learning_session WHERE work_dir = $work_dir ORDER BY created_at DESC LIMIT $limit",
+            serde_json::json!({ "work_dir": "/w", "limit": 5 }),
+        )
+        .await;
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0]["payload"]["n"], 2);
+
+        // prune_by_importance statements on present and empty tables.
+        prune_statements_run(&db).await;
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    async fn prune_statements_run(db: &Surreal<Db>) {
+        for table in ["skills_gallery", "skills_pack", "convoy", "squid", "mail", "hook", "tracked_task"] {
+            run(db, &format!("DELETE `{table}`;"), serde_json::json!({})).await;
+        }
+        for table in ["learning_trajectory", "learning_session", "scrum_history"] {
+            run(
+                db,
+                &format!("DELETE `{table}` WHERE created_at < 0;"),
+                serde_json::json!({}),
+            )
+            .await;
+        }
+    }
 }

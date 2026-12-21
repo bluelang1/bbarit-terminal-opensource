@@ -1,0 +1,15 @@
+# cargo audit exceptions for src-tauri. Only advisories for crates that are in Cargo.lock but
+# not compiled into any native build belong here, each with the reason.
+
+[advisories]
+ignore = [
+    # rsa 0.9 (Marvin timing), curve25519-dalek 4.1 (AVX-512 backend), crypto-bigint 0.5
+    # (timing): all reach the lockfile only through jsonwebtoken's `rust_crypto` feature,
+    # which surrealdb-core / surrealdb-expr 4.1 enable for `target_family = "wasm"` only.
+    # Native builds use `aws_lc_rs` instead; `cargo tree -i <crate> --target
+    # {aarch64-apple-darwin,x86_64-pc-windows-msvc,x86_64-unknown-linux-gnu}` prints nothing.
+    # Re-check when surrealdb is upgraded.
+    "RUSTSEC-2023-0071",
+    "RUSTSEC-2026-0620",
+    "RUSTSEC-2026-0387",
+]

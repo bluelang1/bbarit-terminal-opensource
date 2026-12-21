@@ -9,6 +9,10 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 
 ## [Unreleased]
 
+### Security
+
+- The database engine that stores settings, projects and skills is upgraded to a version with the security fixes (RUSTSEC-2026-0453, RUSTSEC-2026-0454). The new version cannot read the old store directly, so on the first start after the update the data is moved once from the backup that 1.1.72 and 1.1.73 made (`~/.config/octo/bbarit.db.export/`; 1.1.73 writes a last one when it quits and when it restarts for an update) into the new store (`~/.config/octo/bbarit.v4.db`). The old store (`bbarit.db`) and the backup folder are kept as they are, never deleted or changed. Without a backup (1.1.72 and 1.1.73 were never started) the app starts empty and the old data is not moved.
+
 ## [1.1.73] - 2026-12-21
 
 ### Changed

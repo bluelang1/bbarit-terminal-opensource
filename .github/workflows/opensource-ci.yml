@@ -119,8 +119,8 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked pty_backend
       - name: Test PTY holder (in-thread holder, unix socket, SO_PEERCRED)
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked pty_holder
-      - name: Test the SurrealDB startup export (RocksDB store in a temp dir)
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked db_export
+      - name: Test the SurrealDB 2.x backup import (SurrealKV store in a temp dir)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked db_import
 
   board-store:
     name: Board store (SQLite and PostgreSQL)
