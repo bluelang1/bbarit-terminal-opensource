@@ -462,21 +462,35 @@ pub async fn init_db() -> Result<Arc<Surreal<Db>>, String> {
         // Startup backup for the SurrealDB 4.x move (db_export.rs): off the boot path, a few
         // seconds after open so the frontend's first KV reads go first. Failure only logs.
         // Runs before the importance prune so the backup sees the store as the user left it.
-        // Skipped while the last dump is under 6 h old; file and serde work inside runs on
-        // the blocking pool (see db_export.rs).
+        // Runs on every start (no age skip; ~2 s for 18 MB); file and serde work inside runs
+        // on the blocking pool. The quit / update paths add a final export (see db_export.rs).
+        crate::db_export::remember_store_path(&path);
         let export_db = arc.clone();
         let export_path = path.clone();
         let prune_db = arc.clone();
         tokio::spawn(async move {
+            // The previous run's final dump stops being final now that this run can write.
+            match crate::db_export::clear_stale_final_marker(&export_path, &crate::db_export::STATE).await {
+                Ok(true) => safe_eprintln!("[db-export] previous final mark cleared (store open again)"),
+                Ok(false) => {}
+                Err(e) => safe_eprintln!("[db-export] {e}"),
+            }
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            if crate::db_export::final_export_started() {
+                return; // Quitting already: the final export covers it; no prune after it.
+            }
             match crate::db_export::write_export(
                 &export_db,
                 &export_path,
-                crate::db_export::EXPORT_MIN_INTERVAL,
+                crate::db_export::ExportKind::Start,
+                &crate::db_export::STATE,
             )
             .await
             {
-                Ok(None) => safe_eprintln!("[db-export] skipped: last dump is under 6 h old"),
+                Ok(None) => {
+                    safe_eprintln!("[db-export] start export skipped: the final export began");
+                    return;
+                }
                 Ok(Some(s)) => safe_eprintln!(
                     "[db-export] wrote {} rows from {} tables to {} (v3 surql: {})",
                     s.rows,
@@ -485,6 +499,11 @@ pub async fn init_db() -> Result<Arc<Surreal<Db>>, String> {
                     s.surql_ok
                 ),
                 Err(e) => safe_eprintln!("[db-export] skipped: {e}"),
+            }
+            // A final export taken meanwhile (quit during startup) must stay the last word:
+            // no prune deletes after it.
+            if crate::db_export::final_export_started() {
+                return;
             }
             prune_by_importance(&prune_db, &path).await;
         });
