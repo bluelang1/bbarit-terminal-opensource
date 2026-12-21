@@ -52,6 +52,7 @@ import { withBbaritAgentLanguageFlags } from './terminal/bbaritAgentLanguage';
 import { buildBbaritPersonaProfile, findBbaritPersonaProfile, type BbaritPersonaEntry, type BbaritPersonaProfile } from './terminal/bbaritAgentPersonaProfile';
 import { GATEWAY_UI_COMMAND_DOCS } from './gatewayUiCommands';
 import { useTranslation, type Locale } from './i18n';
+import { dbImportNotice, type DbImportStatus } from './dbImportNotice';
 import './App.css';
 
 // Agents selectable for either broker role (developer/reviewer) — swappable any time.
@@ -5756,6 +5757,12 @@ Office project scaffold created by BBARIT Terminal.
     });
     if (!ptyNoticeShownRef.current) {
       ptyNoticeShownRef.current = true;
+      // Moving the 2.x data into the 4.x store (src-tauri db.rs): say once per launch when the
+      // import may be stale, did not happen yet, failed, or the store was reset.
+      void invoke<DbImportStatus | null>('db_import_status').then((status) => {
+        const notice = dbImportNotice(status, tLatestRef.current);
+        if (notice) pushToast(notice.id, notice.title, notice.desc, 60_000);
+      }).catch(() => {});
       void loadPtyRecovery(invoke).then(async (rec) => {
         const ko = locale === 'ko';
         if (rec.fallbackReason) {

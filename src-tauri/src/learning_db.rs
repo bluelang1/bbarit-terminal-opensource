@@ -594,8 +594,14 @@ fn score_memory(
 
 pub async fn ensure_schema() -> Result<(), String> {
     let db = ensure_db_ready().await?;
-    db.query(
-        r#"
+    db.query(SCHEMA_SQL)
+        .await
+        .map_err(|e| format!("Learning DB schema setup failed: {e}"))?;
+    Ok(())
+}
+
+/// learning_* schema; also run by db.rs tests over imported data.
+pub(crate) const SCHEMA_SQL: &str = r#"
         DEFINE TABLE IF NOT EXISTS learning_session SCHEMALESS;
         DEFINE FIELD IF NOT EXISTS session_id ON learning_session TYPE string;
         DEFINE FIELD IF NOT EXISTS thread_id ON learning_session TYPE string;
@@ -649,12 +655,7 @@ pub async fn ensure_schema() -> Result<(), String> {
         DEFINE FIELD IF NOT EXISTS created_at ON learning_trajectory TYPE number;
         DEFINE INDEX IF NOT EXISTS idx_learning_trajectory_id ON learning_trajectory FIELDS trajectory_id UNIQUE;
         DEFINE INDEX IF NOT EXISTS idx_learning_trajectory_work_dir ON learning_trajectory FIELDS work_dir;
-        "#,
-    )
-    .await
-    .map_err(|e| format!("Learning DB schema setup failed: {e}"))?;
-    Ok(())
-}
+        "#;
 
 pub async fn upsert_session(entry: LearningSessionPayload) -> Result<(), String> {
     let db = ensure_db_ready().await?;

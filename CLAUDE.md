@@ -221,7 +221,10 @@ Build/test gotchas:
   RocksDB `bbarit.db`). init_db imports the 1.1.72 backup `bbarit.db.export/bbarit-dump.json`
   (else `.prev.json`) once, in one transaction with the marker `bbarit_meta:db_import`, before
   DB.set, so no caller sees the store mid-import (src-tauri/src/db_import.rs). Never write
-  `bbarit.db` or its `.export/`; a failed import leaves no marker and retries next start.
+  `bbarit.db` or its `.export/`; a failed import leaves no marker and retries next start, and
+  so does an old store without an export (merged later via INSERT IGNORE). The UI notice comes
+  from `db_import_status` (src/dbImportNotice.ts). 4.x refuses `null` in `option<string>`
+  fields (2.x took it): leave the key out instead of sending None as null.
 - Last command (src/terminal/lastCommand.ts): shells commit on Enter only if the line was
   echoed on the cursor row (password prompts are not); agent tabs commit when OSC 7501
   reports work starting, since Enter is a newline there. Only human input and clicked

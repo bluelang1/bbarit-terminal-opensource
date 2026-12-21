@@ -405,8 +405,14 @@ async fn ensure_db_ready() -> Result<std::sync::Arc<Surreal<Db>>, String> {
 }
 
 async fn ensure_schema(db: &Surreal<Db>) -> Result<(), String> {
-    db.query(
-        r#"
+    db.query(SCHEMA_SQL)
+        .await
+        .map_err(|e| format!("Skills DB schema setup failed: {e}"))?;
+    Ok(())
+}
+
+/// skills_* schema; also run by db.rs tests over imported data.
+pub(crate) const SCHEMA_SQL: &str = r#"
         DEFINE TABLE IF NOT EXISTS skills_my SCHEMALESS;
         DEFINE FIELD IF NOT EXISTS skill_id ON skills_my TYPE string;
         DEFINE FIELD IF NOT EXISTS payload ON skills_my TYPE object;
@@ -430,12 +436,7 @@ async fn ensure_schema(db: &Surreal<Db>) -> Result<(), String> {
         DEFINE FIELD IF NOT EXISTS installedSkillCount ON skills_pack TYPE int;
         DEFINE FIELD IF NOT EXISTS installedAt ON skills_pack TYPE string;
         DEFINE INDEX IF NOT EXISTS idx_skills_pack_name ON skills_pack FIELDS packName UNIQUE;
-        "#,
-    )
-    .await
-    .map_err(|e| format!("Skills DB schema setup failed: {e}"))?;
-    Ok(())
-}
+        "#;
 
 fn sanitize_skills(skills: Vec<SkillPayload>, force_builtin: bool) -> Vec<SkillPayload> {
     let mut out = Vec::new();

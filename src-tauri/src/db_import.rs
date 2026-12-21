@@ -15,8 +15,13 @@
 //!   the rows: either all tables and the marker land, or nothing does and the next start
 //!   tries again. The decision is "marker absent", never "store empty".
 //! - The old store directory and the export directory are only read, never changed.
-//! - No export: the marker is written with `source: "none"` and one log line explains it,
-//!   so the app starts empty and the old data stays where it was.
+//! - No export but an old store: no marker. The app starts without the old data, the UI
+//!   says so (db::import_status), and every start tries again; an export written later is
+//!   merged in with `INSERT IGNORE`. No old store at all: the marker says `source: "none"`.
+//! - Staleness: a 1.1.73+ export carries `final: true` when it was written on quit or before
+//!   the update restart. Any other export (start-time `final: false`, or 1.1.72 without the
+//!   key) is still imported, as the best data there is, but the UI is told once that it may
+//!   miss later changes, with the old store's newest data-file time next to `exportedAt`.
 //!
 //! The JSON source (not the `bbarit-v3.surql` copy) is used: it is the app-level dump the
 //! phase 1 release checked, and every field the schemas type (`string`, `bool`, `number`,
@@ -48,15 +53,89 @@ pub fn export_dir_for(old_db_path: &Path) -> PathBuf {
 pub enum ImportOutcome {
     /// The marker was already there; nothing was read.
     AlreadyDone,
-    /// Rows were loaded from `source` (`rows` across `tables` tables).
-    Imported {
-        source: PathBuf,
-        rows: usize,
-        tables: usize,
-    },
-    /// No readable export; the store starts empty. `old_store_exists` says whether a 2.x
-    /// store sits next to it (its data was not moved).
-    NoBackup { old_store_exists: bool },
+    /// Rows were loaded from an export (the marker is now written).
+    Imported(ImportReport),
+    /// No 2.x store and no export: a fresh install. The marker is written.
+    FreshInstall,
+    /// A 2.x store exists but no export does: nothing was moved and no marker was written,
+    /// so every start tries again (an export written later is merged in then).
+    NotMovedYet,
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub struct ImportReport {
+    pub source: PathBuf,
+    /// Rows in the export.
+    pub rows: usize,
+    /// Rows actually inserted; the rest already existed (same id or same unique key).
+    pub inserted: usize,
+    pub tables: usize,
+    /// The export's `final` flag: `Some(true)` = written on quit / before the update restart
+    /// (1.1.73+), `Some(false)` = written at start, `None` = no flag (1.1.72).
+    pub final_export: Option<bool>,
+    pub exported_at: String,
+    /// Newest modification time of the 2.x store's data files (LOG/LOCK files ignored).
+    pub old_store_modified_at: Option<String>,
+    /// The 2.x store changed after the export was written (`None` = unknown).
+    pub old_store_newer: Option<bool>,
+}
+
+impl ImportReport {
+    /// Final exports are current; anything else may miss the last changes.
+    pub fn may_be_stale(&self) -> bool {
+        self.final_export != Some(true)
+    }
+}
+
+/// The store's RocksDB diagnostics and lock files change without any data change.
+fn is_data_file(name: &str) -> bool {
+    !(name == "LOCK" || name == "LOG" || name.starts_with("LOG.old"))
+}
+
+/// Newest modification time of the data files under the 2.x store directory.
+pub fn newest_data_mtime(old_store: &Path) -> Option<std::time::SystemTime> {
+    let mut newest: Option<std::time::SystemTime> = None;
+    let mut stack = vec![old_store.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !is_data_file(&e.file_name().to_string_lossy()) {
+                continue;
+            }
+            if let Ok(m) = meta.modified() {
+                newest = Some(newest.map_or(m, |n| n.max(m)));
+            }
+        }
+    }
+    newest
+}
+
+/// Seconds of slack: `exportedAt` has whole seconds and the store flushes after a dump.
+const NEWER_SLACK_SECS: i64 = 5;
+
+fn staleness(
+    old_store: &Path,
+    exported_at: &str,
+) -> (Option<String>, Option<bool>) {
+    let Some(mtime) = newest_data_mtime(old_store) else {
+        return (None, None);
+    };
+    let modified: chrono::DateTime<chrono::Utc> = mtime.into();
+    let newer = chrono::DateTime::parse_from_rfc3339(exported_at)
+        .ok()
+        .map(|t| modified.timestamp() > t.timestamp() + NEWER_SLACK_SECS);
+    (
+        Some(modified.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        newer,
+    )
 }
 
 /// Table names come from a local file; only plain identifiers are accepted.
@@ -113,6 +192,7 @@ fn record_key(table: &str, id: &str) -> Option<serde_json::Value> {
 struct ImportPlan {
     source: PathBuf,
     exported_at: String,
+    final_export: Option<bool>,
     tables: Vec<(String, Vec<serde_json::Value>)>,
     rows: usize,
     new_ids: usize,
@@ -137,6 +217,7 @@ fn plan_from_dump(source: PathBuf, dump: serde_json::Value) -> Result<ImportPlan
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let final_export = dump.get("final").and_then(|v| v.as_bool());
     let serde_json::Value::Object(tables_in) = dump["tables"].clone() else {
         return Err("no tables object".to_string());
     };
@@ -176,6 +257,7 @@ fn plan_from_dump(source: PathBuf, dump: serde_json::Value) -> Result<ImportPlan
     Ok(ImportPlan {
         source,
         exported_at,
+        final_export,
         tables,
         rows,
         new_ids,
@@ -230,6 +312,11 @@ async fn write_marker(db: &Surreal<Db>, marker: serde_json::Value) -> Result<(),
 
 /// Import the phase 1 export once. `old_db_path` is the 2.x store (`.../bbarit.db`); only
 /// `<old_db_path>.export/` is read. Errors leave no marker, so the next start retries.
+///
+/// The marker is written only when the rows landed or when there is nothing to move at all
+/// (no 2.x store). An old store without an export leaves no marker, so an export that shows
+/// up later is still merged in: `INSERT IGNORE` keeps rows the new store already holds
+/// (same record id or same unique-index value) and adds the rest.
 pub async fn import_once(db: &Surreal<Db>, old_db_path: &Path) -> Result<ImportOutcome, String> {
     if marker_exists(db).await? {
         return Ok(ImportOutcome::AlreadyDone);
@@ -240,6 +327,9 @@ pub async fn import_once(db: &Surreal<Db>, old_db_path: &Path) -> Result<ImportO
         .map_err(|e| format!("import task failed: {e}"))??;
 
     let Some(plan) = plan else {
+        if old_db_path.exists() {
+            return Ok(ImportOutcome::NotMovedYet);
+        }
         write_marker(
             db,
             serde_json::json!({
@@ -249,15 +339,21 @@ pub async fn import_once(db: &Surreal<Db>, old_db_path: &Path) -> Result<ImportO
             }),
         )
         .await?;
-        return Ok(ImportOutcome::NoBackup {
-            old_store_exists: old_db_path.exists(),
-        });
+        return Ok(ImportOutcome::FreshInstall);
     };
 
-    // One transaction: every table plus the marker, or nothing.
+    let old_store = old_db_path.to_path_buf();
+    let exported_at = plan.exported_at.clone();
+    let (old_store_modified_at, old_store_newer) =
+        tokio::task::spawn_blocking(move || staleness(&old_store, &exported_at))
+            .await
+            .map_err(|e| format!("import task failed: {e}"))?;
+
+    // One transaction: every table plus the marker, or nothing. `RETURN id` lists only the
+    // rows INSERT IGNORE actually wrote, so the count below excludes skipped ones.
     let mut sql = String::from("BEGIN TRANSACTION;\n");
     for (i, (name, _)) in plan.tables.iter().enumerate() {
-        sql.push_str(&format!("INSERT IGNORE INTO `{name}` $t{i};\n"));
+        sql.push_str(&format!("INSERT IGNORE INTO `{name}` $t{i} RETURN id;\n"));
     }
     sql.push_str(&format!(
         "UPSERT {MARKER_TABLE}:{MARKER_ID} CONTENT $marker;\nCOMMIT TRANSACTION;\n"
@@ -265,6 +361,7 @@ pub async fn import_once(db: &Surreal<Db>, old_db_path: &Path) -> Result<ImportO
     let marker = serde_json::json!({
         "source": plan.source.display().to_string(),
         "exportedAt": plan.exported_at,
+        "final": plan.final_export,
         "importedAt": crate::db::now_iso8601(),
         "rows": plan.rows,
         "newIds": plan.new_ids,
@@ -274,16 +371,29 @@ pub async fn import_once(db: &Surreal<Db>, old_db_path: &Path) -> Result<ImportO
     for (i, (_, rows)) in plan.tables.into_iter().enumerate() {
         query = query.bind((format!("t{i}"), serde_json::Value::Array(rows)));
     }
-    query
+    let mut response = query
         .await
         .and_then(|r| r.check())
         .map_err(|e| format!("import into the new store failed: {e}"))?;
+    let mut inserted = 0usize;
+    // Statement 0 is BEGIN; the INSERTs are 1..=table_count.
+    for i in 1..=table_count {
+        let ids: Vec<serde_json::Value> = response
+            .take(i)
+            .map_err(|e| format!("import result {i}: {e}"))?;
+        inserted += ids.iter().filter(|v| !v.is_null()).count();
+    }
 
-    Ok(ImportOutcome::Imported {
+    Ok(ImportOutcome::Imported(ImportReport {
         source: plan.source,
         rows: plan.rows,
+        inserted,
         tables: table_count,
-    })
+        final_export: plan.final_export,
+        exported_at: plan.exported_at,
+        old_store_modified_at,
+        old_store_newer,
+    }))
 }
 
 #[cfg(test)]
@@ -493,15 +603,11 @@ mod tests {
 
         let db = open(&dir.join("bbarit.v4.db")).await;
         app_schema(&db).await;
-        let outcome = import_once(&db, &old_store).await.unwrap();
-        assert_eq!(
-            outcome,
-            ImportOutcome::Imported {
-                source: export_dir_for(&old_store).join(JSON_FILE),
-                rows: 2 + 2 + 1 + 1 + 40 + 1,
-                tables: 6,
-            }
-        );
+        let r = imported(import_once(&db, &old_store).await.unwrap());
+        assert_eq!(r.source, export_dir_for(&old_store).join(JSON_FILE));
+        assert_eq!(r.rows, 2 + 2 + 1 + 1 + 40 + 1);
+        assert_eq!(r.inserted, r.rows);
+        assert_eq!(r.tables, 6);
         assert_eq!(count(&db, "kv_store").await, 2);
         assert_eq!(count(&db, "skills_my").await, 2);
         assert_eq!(count(&db, "skills_meta").await, 1);
@@ -562,45 +668,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_export_starts_empty_and_marks_done() {
-        let dir = temp_dir("none");
-        let old_store = dir.join("bbarit.db");
-        std::fs::create_dir_all(&old_store).unwrap();
-        std::fs::write(old_store.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
-        let before = snapshot(&old_store);
-
-        let db = open(&dir.join("bbarit.v4.db")).await;
-        app_schema(&db).await;
-        assert_eq!(
-            import_once(&db, &old_store).await.unwrap(),
-            ImportOutcome::NoBackup {
-                old_store_exists: true
-            }
-        );
-        assert_eq!(count(&db, "kv_store").await, 0);
-        let marker = select(&db, "SELECT source FROM bbarit_meta:db_import").await;
-        assert_eq!(marker[0]["source"], "none");
-        // An export that shows up later (a 1.1.72 run in between) is not merged in.
-        write_export(&old_store, JSON_FILE, &fixture_dump());
-        assert_eq!(
-            import_once(&db, &old_store).await.unwrap(),
-            ImportOutcome::AlreadyDone
-        );
-        assert_eq!(count(&db, "kv_store").await, 0);
-        assert_eq!(snapshot(&old_store), before);
-        drop(db);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn fresh_install_reports_no_old_store() {
+    async fn fresh_install_marks_done_with_source_none() {
         let dir = temp_dir("fresh");
         let db = open(&dir.join("bbarit.v4.db")).await;
         assert_eq!(
             import_once(&db, &dir.join("bbarit.db")).await.unwrap(),
-            ImportOutcome::NoBackup {
-                old_store_exists: false
-            }
+            ImportOutcome::FreshInstall
+        );
+        let marker = select(&db, "SELECT source FROM bbarit_meta:db_import").await;
+        assert_eq!(marker[0]["source"], "none");
+        assert_eq!(
+            import_once(&db, &dir.join("bbarit.db")).await.unwrap(),
+            ImportOutcome::AlreadyDone
         );
         assert!(!dir.join("bbarit.db").exists());
         assert!(!export_dir_for(&dir.join("bbarit.db")).exists());
@@ -617,12 +696,8 @@ mod tests {
 
         let db = open(&dir.join("bbarit.v4.db")).await;
         app_schema(&db).await;
-        match import_once(&db, &old_store).await.unwrap() {
-            ImportOutcome::Imported { source, .. } => {
-                assert_eq!(source, export_dir_for(&old_store).join(PREV_JSON_FILE))
-            }
-            other => panic!("expected an import, got {other:?}"),
-        }
+        let r = imported(import_once(&db, &old_store).await.unwrap());
+        assert_eq!(r.source, export_dir_for(&old_store).join(PREV_JSON_FILE));
         assert_eq!(count(&db, "kv_store").await, 2);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
@@ -641,6 +716,139 @@ mod tests {
         assert!(import_once(&db, &old_store).await.is_err());
         assert!(!marker_exists(&db).await.unwrap());
         assert_eq!(count(&db, "kv_store").await, 0);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn imported(outcome: ImportOutcome) -> ImportReport {
+        match outcome {
+            ImportOutcome::Imported(r) => r,
+            other => panic!("expected an import, got {other:?}"),
+        }
+    }
+
+    fn set_mtime(path: &Path, t: std::time::SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+
+    /// A final export (1.1.73 quit / update restart) is current; the store is not compared.
+    #[tokio::test]
+    async fn a_final_export_is_not_stale() {
+        let dir = temp_dir("final");
+        let old_store = dir.join("bbarit.db");
+        std::fs::create_dir_all(&old_store).unwrap();
+        std::fs::write(old_store.join("000001.sst"), b"x").unwrap();
+        let mut dump = fixture_dump();
+        dump["final"] = serde_json::json!(true);
+        dump["exportedAt"] = serde_json::json!(crate::db::now_iso8601());
+        write_export(&old_store, JSON_FILE, &dump);
+
+        let db = open(&dir.join("bbarit.v4.db")).await;
+        app_schema(&db).await;
+        let r = imported(import_once(&db, &old_store).await.unwrap());
+        assert_eq!(r.final_export, Some(true));
+        assert!(!r.may_be_stale());
+        assert_eq!(r.old_store_newer, Some(false));
+        let marker = select(&db, "SELECT * FROM ONLY bbarit_meta:db_import").await;
+        assert_eq!(marker[0]["final"], true);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Start-time (`final: false`) and 1.1.72 (no key) exports are imported anyway, but marked
+    /// as possibly stale; a data file newer than `exportedAt` is reported, LOG/LOCK are not.
+    #[tokio::test]
+    async fn a_start_time_or_unflagged_export_is_imported_and_flagged_stale() {
+        let exported = std::time::SystemTime::UNIX_EPOCH
+            + std::time::Duration::from_secs(1_796_083_200); // 2026-12-01T00:00:00Z
+        for (flag, data_later) in [(Some(false), true), (None, false)] {
+            let dir = temp_dir("stale");
+            let old_store = dir.join("bbarit.db");
+            std::fs::create_dir_all(&old_store).unwrap();
+            let sst = old_store.join("000009.sst");
+            std::fs::write(&sst, b"x").unwrap();
+            set_mtime(&sst, exported - std::time::Duration::from_secs(60));
+            // Diagnostics written after the export must not count as a data change.
+            for f in ["LOG", "LOCK", "LOG.old.1"] {
+                std::fs::write(old_store.join(f), b"x").unwrap();
+            }
+            if data_later {
+                let wal = old_store.join("000010.log");
+                std::fs::write(&wal, b"x").unwrap();
+                set_mtime(&wal, exported + std::time::Duration::from_secs(3600));
+            }
+            let mut dump = fixture_dump();
+            if let Some(f) = flag {
+                dump["final"] = serde_json::json!(f);
+            }
+            write_export(&old_store, JSON_FILE, &dump);
+
+            let db = open(&dir.join("bbarit.v4.db")).await;
+            app_schema(&db).await;
+            let r = imported(import_once(&db, &old_store).await.unwrap());
+            assert_eq!(r.final_export, flag);
+            assert!(r.may_be_stale());
+            assert_eq!(r.exported_at, "2026-12-01T00:00:00Z");
+            assert_eq!(r.old_store_newer, Some(data_later), "flag {flag:?}");
+            let expected_mtime = if data_later {
+                "2026-12-01T01:00:00Z"
+            } else {
+                "2026-11-30T23:59:00Z"
+            };
+            assert_eq!(r.old_store_modified_at.as_deref(), Some(expected_mtime));
+            assert_eq!(count(&db, "kv_store").await, 2);
+            drop(db);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Old store, no export: nothing moved, no marker, every start retries. When an export
+    /// appears later it is merged: rows the new store already has (same id or same unique
+    /// key) stay as they are and are not counted as inserted.
+    #[tokio::test]
+    async fn no_export_retries_and_merges_a_later_export() {
+        let dir = temp_dir("retry");
+        let old_store = dir.join("bbarit.db");
+        std::fs::create_dir_all(&old_store).unwrap();
+        std::fs::write(old_store.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
+
+        let db = open(&dir.join("bbarit.v4.db")).await;
+        app_schema(&db).await;
+        for _ in 0..2 {
+            assert_eq!(
+                import_once(&db, &old_store).await.unwrap(),
+                ImportOutcome::NotMovedYet
+            );
+            assert!(!marker_exists(&db).await.unwrap());
+        }
+        // The user works meanwhile: one row shares an id, one shares only the unique key.
+        db.query(
+            "CREATE kv_store:fixed_key CONTENT { `key`: 'theme', `value`: 'light', updated_at: 'y' };
+             CREATE kv_store:newrow CONTENT { `key`: 'octo-terminal-projects', `value`: '[]', updated_at: 'y' };",
+        )
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+        write_export(&old_store, JSON_FILE, &fixture_dump());
+        let r = imported(import_once(&db, &old_store).await.unwrap());
+        assert_eq!(r.rows, 47);
+        assert_eq!(r.inserted, 45, "both kv_store rows were skipped");
+        assert_eq!(count(&db, "kv_store").await, 2);
+        let theme = select(&db, "SELECT `value` FROM kv_store:fixed_key").await;
+        assert_eq!(theme[0]["value"], "light");
+        assert_eq!(count(&db, "skills_gallery").await, 40);
+        assert!(marker_exists(&db).await.unwrap());
+        assert_eq!(
+            import_once(&db, &old_store).await.unwrap(),
+            ImportOutcome::AlreadyDone
+        );
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

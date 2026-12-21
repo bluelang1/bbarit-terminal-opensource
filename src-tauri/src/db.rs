@@ -25,10 +25,10 @@ const APP_DATA_DIR: &str = "octo";
 // 저장소 내부 namespace/db 이름("octo"/"orchestra")은 데이터 호환을 위해 그대로 둔다.
 // SurrealDB 4.x(SurrealKV) 저장소는 새 디렉토리 bbarit.v4.db 를 쓴다. 2.x RocksDB 저장소
 // bbarit.db 와 그 백업 bbarit.db.export/ 는 읽기만 하고(db_import.rs) 절대 바꾸지 않는다.
-// 예전 orchestra.db → bbarit.db 이름 이관은 RocksDB 디렉토리를 옮기는 일이라 제거했다.
+// 예전 orchestra.db → bbarit.db 이름 이관은 RocksDB 디렉토리를 옮기는 일이라 제거했고,
+// orchestra.db 를 지우던 하우스키핑도 같이 없앴다(옛 저장소는 어느 것도 지우지 않는다).
 const DB_FILE_NAME: &str = "bbarit.v4.db";
 const OLD_DB_FILE_NAME: &str = "bbarit.db";
-const LEGACY_DB_FILE_NAME: &str = "orchestra.db";
 
 /// The 2.x store next to a 4.x store path (`.../bbarit.v4.db` -> `.../bbarit.db`).
 fn old_store_path(db_path: &Path) -> PathBuf {
@@ -173,10 +173,9 @@ fn dir_size_bytes(path: &Path) -> u64 {
 // init 성공 직후 별도 스레드에서 호출된다(부팅 크리티컬 패스 밖). 규칙:
 // 1) corrupt 백업 총량 2GB 초과 시 오래된 것부터 삭제. 단 **최신 1개는 절대
 //    보존** — 백업이 리셋 전 데이터의 유일한 원본이던 사고 전례(de0cc51) 때문.
-// 2) legacy(orchestra.db)는 같은 폴더의 현 DB가 방금 정상 오픈됐고, 30일 이상
-//    미변경 + 100MB 초과일 때만 삭제. (구버전 설치본이 아직 live로 쓰는
-//    orchestra.db는 mtime이 최신이라 절대 걸리지 않는다.)
-// 3) RocksDB 진단 로그(LOG.old.*)는 최신 2개만 유지.
+// 2) (제거) 예전에는 오래되고 큰 orchestra.db 를 지웠다. 4.x 는 2.x 저장소를 열지
+//    못해 옛 저장소가 사용자 데이터의 유일한 원본일 수 있으므로 더 이상 지우지 않는다.
+// 3) 진단 로그(LOG.old.*)는 최신 2개만 유지.
 fn auto_prune_db_artifacts(db_path: &Path) {
     // 1) corrupt 백업 총량 캡
     const BACKUP_TOTAL_CAP: u64 = 2 * 1024 * 1024 * 1024;
@@ -211,32 +210,7 @@ fn auto_prune_db_artifacts(db_path: &Path) {
         }
     }
 
-    // 2) 오래되고 큰 legacy DB 삭제 (현 DB가 정상 오픈된 폴더에 한정)
-    const LEGACY_SIZE_MIN: u64 = 100 * 1024 * 1024;
-    const LEGACY_AGE_MIN: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
-    if let Some(parent) = db_path.parent() {
-        let legacy = parent.join(LEGACY_DB_FILE_NAME);
-        if legacy.exists() && legacy != db_path {
-            let old_enough = std::fs::metadata(&legacy)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.elapsed().ok())
-                .map(|age| age > LEGACY_AGE_MIN)
-                .unwrap_or(false);
-            let size = dir_size_bytes(&legacy);
-            if old_enough && size > LEGACY_SIZE_MIN {
-                safe_eprintln!(
-                    "[db] deleting stale legacy DB ({:.0}MB, 30d+ untouched): {}",
-                    size as f64 / 1e6,
-                    legacy.display()
-                );
-                let _ = std::fs::remove_dir_all(&legacy);
-                let _ = std::fs::remove_file(&legacy);
-            }
-        }
-    }
-
-    // 3) RocksDB LOG.old.* 최신 2개만 유지
+    // 3) LOG.old.* 최신 2개만 유지 (현 저장소 디렉토리 안에서만)
     if let Ok(entries) = std::fs::read_dir(db_path) {
         let mut old_logs: Vec<PathBuf> = entries
             .flatten()
@@ -319,11 +293,22 @@ fn is_corruption_error(msg: &str) -> bool {
     msg.to_ascii_lowercase().contains("corrupt")
 }
 
-async fn open_db_at_path(db_path: &Path) -> Result<Surreal<Db>, String> {
+/// An opened store; `corrupt_backup` is set when a corrupt store was moved there and a fresh
+/// one created in its place (its import marker went with it, so the backup is imported again).
+struct OpenedStore {
+    db: Surreal<Db>,
+    corrupt_backup: Option<PathBuf>,
+}
+
+async fn open_db_at_path(db_path: &Path) -> Result<OpenedStore, String> {
     prepare_db_path(db_path)?;
+    let plain = |db| OpenedStore {
+        db,
+        corrupt_backup: None,
+    };
 
     match Surreal::new::<SurrealKv>(db_path).await {
-        Ok(db) => Ok(db),
+        Ok(db) => Ok(plain(db)),
         Err(e) => {
             let err_msg = format!("{e}");
             if is_lock_error(&err_msg) {
@@ -337,7 +322,7 @@ async fn open_db_at_path(db_path: &Path) -> Result<Surreal<Db>, String> {
                     match Surreal::new::<SurrealKv>(db_path).await {
                         Ok(db) => {
                             safe_eprintln!("[db] DB lock released, opened on retry #{attempt}");
-                            return Ok(db);
+                            return Ok(plain(db));
                         }
                         Err(e2) => {
                             if !is_lock_error(&format!("{e2}")) {
@@ -349,9 +334,10 @@ async fn open_db_at_path(db_path: &Path) -> Result<Surreal<Db>, String> {
                 Err(format!("SurrealDB store is held by another process: {err_msg}"))
             } else if is_corruption_error(&err_msg) {
                 // Store is corrupt and unrecoverable in place — move it aside and start
-                // fresh. NOTE: this is a silent full reset from the user's point of view
-                // (localStorage was emptied by the KV migration long ago, so nothing
-                // re-migrates); the timestamped backup is the only surviving copy.
+                // fresh. The fresh store has no import marker, so the 1.1.72+ backup of the
+                // 2.x store is imported again; the reset is reported to the UI
+                // (import_status `corruptBackup`), never silent. The timestamped backup is
+                // the only copy of what was written to the 4.x store since that backup.
                 let backup = corrupt_backup_path(db_path);
                 safe_eprintln!(
                     "[db] DB corrupt, moving aside to {} and recreating: {}",
@@ -369,6 +355,10 @@ async fn open_db_at_path(db_path: &Path) -> Result<Surreal<Db>, String> {
                 prepare_db_path(db_path)?;
                 Surreal::new::<SurrealKv>(db_path)
                     .await
+                    .map(|db| OpenedStore {
+                        db,
+                        corrupt_backup: Some(backup),
+                    })
                     .map_err(|e2| format!("SurrealDB init failed after corrupt reset: {e2}"))
             } else {
                 Err(format!("SurrealDB init failed: {e}"))
@@ -396,13 +386,13 @@ pub async fn init_db() -> Result<Arc<Surreal<Db>>, String> {
     let candidates = candidate_db_paths();
     let mut last_err: Option<String> = None;
     let mut opened_at: Option<PathBuf> = None;
-    let mut db_opt: Option<Surreal<Db>> = None;
+    let mut db_opt: Option<OpenedStore> = None;
 
     for db_path in &candidates {
         match open_db_at_path(db_path).await {
-            Ok(db) => {
+            Ok(opened) => {
                 opened_at = Some(db_path.clone());
-                db_opt = Some(db);
+                db_opt = Some(opened);
                 break;
             }
             Err(e) => {
@@ -412,33 +402,22 @@ pub async fn init_db() -> Result<Arc<Surreal<Db>>, String> {
         }
     }
 
-    let db = db_opt.ok_or_else(|| {
-        last_err
-            .unwrap_or_else(|| "SurrealDB init failed: no candidate DB path succeeded".to_string())
-    })?;
+    let (Some(OpenedStore { db, corrupt_backup }), Some(path)) = (db_opt, opened_at.as_ref())
+    else {
+        return Err(last_err.unwrap_or_else(|| {
+            "SurrealDB init failed: no candidate DB path succeeded".to_string()
+        }));
+    };
 
-    db.use_ns("octo")
-        .use_db("orchestra")
-        .await
-        .map_err(|e| format!("SurrealDB namespace setup failed: {e}"))?;
-
-    // Define schema
-    setup_schema(&db).await?;
-
-    // One-time import of the 1.1.72 backup of the 2.x store (db_import.rs). It runs before
-    // DB.set below, so no DB user (get_db / wait_db / lazy init_db) can read or write the
-    // store until the import has finished: nothing can save defaults first. A failed import
-    // leaves no marker and is retried on the next start; the app still opens.
-    if let Some(path) = opened_at.as_ref() {
-        import_old_store(&db, &old_store_path(path)).await;
-    }
+    let status = finish_init(&db, path, corrupt_backup).await?;
+    let _ = IMPORT_STATUS.set(status);
 
     let arc = Arc::new(db);
     let _ = DB.set(arc.clone());
 
     if let Some(path) = opened_at {
         safe_eprintln!("[db] SurrealDB initialized at {}", path.display());
-        // D11: 파일 수준 하우스키핑(백업 총량 캡·legacy 청소·로그 정리) — 별도 스레드.
+        // D11: 파일 수준 하우스키핑(백업 총량 캡·로그 정리) — 별도 스레드.
         let housekeeping_path = path.clone();
         std::thread::spawn(move || auto_prune_db_artifacts(&housekeeping_path));
         // D12: 데이터 수준 중요도 프루닝 — 캡 초과 시 Tier2→Tier1 순서로.
@@ -450,32 +429,145 @@ pub async fn init_db() -> Result<Arc<Surreal<Db>>, String> {
     Ok(arc)
 }
 
-async fn import_old_store(db: &Surreal<Db>, old_store: &Path) {
-    use crate::db_import::{export_dir_for, import_once, ImportOutcome};
+/// What this start's import did, for the one-time notice in the UI (`db_import_status`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbImportStatus {
+    /// "none" (already done / fresh install), "imported", "notMoved" (old store, no backup;
+    /// retried every start) or "failed" (retried on the next start).
+    pub kind: &'static str,
+    pub old_store: String,
+    pub source: Option<String>,
+    pub rows: usize,
+    pub inserted: usize,
+    /// The export's `final` flag (None: 1.1.72 export without the key).
+    pub final_export: Option<bool>,
+    pub exported_at: Option<String>,
+    pub old_store_modified_at: Option<String>,
+    pub old_store_newer: Option<bool>,
+    /// Set when a corrupt 4.x store was moved here and replaced this start.
+    pub corrupt_backup: Option<String>,
+    pub error: Option<String>,
+    /// The UI shows a notice: a possibly stale import, data not moved, a failure, or a reset.
+    pub needs_notice: bool,
+}
+
+static IMPORT_STATUS: std::sync::OnceLock<DbImportStatus> = std::sync::OnceLock::new();
+
+/// This start's import status; `None` until init_db finished.
+pub fn import_status() -> Option<DbImportStatus> {
+    IMPORT_STATUS.get().cloned()
+}
+
+fn import_status_from(
+    outcome: &Result<crate::db_import::ImportOutcome, String>,
+    old_store: &Path,
+    corrupt_backup: Option<&Path>,
+) -> DbImportStatus {
+    use crate::db_import::ImportOutcome;
+    let mut s = DbImportStatus {
+        kind: "none",
+        old_store: old_store.display().to_string(),
+        source: None,
+        rows: 0,
+        inserted: 0,
+        final_export: None,
+        exported_at: None,
+        old_store_modified_at: None,
+        old_store_newer: None,
+        corrupt_backup: corrupt_backup.map(|p| p.display().to_string()),
+        error: None,
+        needs_notice: false,
+    };
+    match outcome {
+        Ok(ImportOutcome::AlreadyDone) | Ok(ImportOutcome::FreshInstall) => {}
+        Ok(ImportOutcome::Imported(r)) => {
+            s.kind = "imported";
+            s.source = Some(r.source.display().to_string());
+            s.rows = r.rows;
+            s.inserted = r.inserted;
+            s.final_export = r.final_export;
+            s.exported_at = Some(r.exported_at.clone());
+            s.old_store_modified_at = r.old_store_modified_at.clone();
+            s.old_store_newer = r.old_store_newer;
+            s.needs_notice = r.may_be_stale();
+        }
+        Ok(ImportOutcome::NotMovedYet) => {
+            s.kind = "notMoved";
+            s.needs_notice = true;
+        }
+        Err(e) => {
+            s.kind = "failed";
+            s.error = Some(e.clone());
+            s.needs_notice = true;
+        }
+    }
+    if s.corrupt_backup.is_some() {
+        s.needs_notice = true;
+    }
+    s
+}
+
+/// Everything init_db does on an opened store before publishing it: namespace, schema, and
+/// the one-time import of the 2.x backup (db_import.rs). It runs before DB.set, so no DB
+/// user (get_db / wait_db / lazy init_db) can read or write the store until the import has
+/// finished: nothing can save defaults first. A failed import leaves no marker and is
+/// retried on the next start; the app still opens.
+async fn finish_init(
+    db: &Surreal<Db>,
+    db_path: &Path,
+    corrupt_backup: Option<PathBuf>,
+) -> Result<DbImportStatus, String> {
+    db.use_ns("octo")
+        .use_db("orchestra")
+        .await
+        .map_err(|e| format!("SurrealDB namespace setup failed: {e}"))?;
+    setup_schema(db).await?;
+    let old_store = old_store_path(db_path);
     let started = std::time::Instant::now();
-    match import_once(db, old_store).await {
+    let outcome = crate::db_import::import_once(db, &old_store).await;
+    log_import(&outcome, &old_store, started.elapsed().as_millis());
+    let status = import_status_from(&outcome, &old_store, corrupt_backup.as_deref());
+    if let Some(backup) = &status.corrupt_backup {
+        safe_eprintln!(
+            "[db-import] the 4.x store was reset (corrupt copy kept at {backup}); import status: {}",
+            status.kind
+        );
+    }
+    Ok(status)
+}
+
+fn log_import(
+    outcome: &Result<crate::db_import::ImportOutcome, String>,
+    old_store: &Path,
+    ms: u128,
+) {
+    use crate::db_import::{export_dir_for, ImportOutcome};
+    match outcome {
         Ok(ImportOutcome::AlreadyDone) => {}
-        Ok(ImportOutcome::Imported {
-            source,
-            rows,
-            tables,
-        }) => safe_eprintln!(
-            "[db-import] moved {rows} rows from {tables} tables out of {} in {} ms; {} left untouched",
-            source.display(),
-            started.elapsed().as_millis(),
+        Ok(ImportOutcome::Imported(r)) => safe_eprintln!(
+            "[db-import] moved {} rows ({} already present, skipped) from {} tables out of {} \
+             in {ms} ms; export final={:?} exportedAt={} old store modified={:?} newer={:?}; \
+             {} left untouched",
+            r.inserted,
+            r.rows.saturating_sub(r.inserted),
+            r.tables,
+            r.source.display(),
+            r.final_export,
+            r.exported_at,
+            r.old_store_modified_at,
+            r.old_store_newer,
             old_store.display()
         ),
-        Ok(ImportOutcome::NoBackup {
-            old_store_exists: true,
-        }) => safe_eprintln!(
-            "[db-import] no backup at {}: starting with an empty store. The old store {} was \
-             not migrated and is left untouched.",
+        Ok(ImportOutcome::NotMovedYet) => safe_eprintln!(
+            "[db-import] no backup at {}: the old store {} was not moved (left untouched); \
+             trying again on the next start",
             export_dir_for(old_store).display(),
             old_store.display()
         ),
-        Ok(ImportOutcome::NoBackup {
-            old_store_exists: false,
-        }) => safe_eprintln!("[db-import] new store, nothing to import"),
+        Ok(ImportOutcome::FreshInstall) => {
+            safe_eprintln!("[db-import] new store, nothing to import")
+        }
         Err(e) => safe_eprintln!("[db-import] import failed, will retry on next start: {e}"),
     }
 }
@@ -857,5 +949,292 @@ mod tests {
             )
             .await;
         }
+    }
+
+    /// A 1.1.72-shaped export (ids as 2.7 record-id text, NONE as null). Placeholders only.
+    fn write_export(old_store: &Path, final_flag: Option<bool>) {
+        let mut dump = serde_json::json!({
+            "format": 1,
+            "surrealdb": "2.7",
+            "exportedAt": "2026-12-01T00:00:00Z",
+            "tables": {
+                "kv_store": [
+                    { "id": "kv_store:a1", "key": "octo-terminal-projects",
+                      "value": "[{\"id\":\"p1\"}]", "updated_at": "2026-12-01T00:00:00Z" },
+                    { "id": "kv_store:a2", "key": "theme", "value": "dark", "updated_at": "x" }
+                ],
+                "skills_my": [
+                    { "id": "skills_my:`s-1`", "skill_id": "s-1", "payload": { "name": "S" } }
+                ],
+                "skills_pack": [
+                    { "id": "skills_pack:p", "packName": "starter", "packVersion": "1",
+                      "sourceUrl": null, "checksumSha256": null, "installedSkillCount": 1,
+                      "installedAt": "x" }
+                ],
+                "learning_memory": [
+                    { "id": "learning_memory:m1", "memory_id": "m1", "work_dir": "/w",
+                      "content": "c", "source": "user", "pinned": true,
+                      "created_at": 1, "updated_at": 2 }
+                ],
+                "learning_skill": [
+                    { "id": "learning_skill:k1", "skill_id": "k1", "work_dir": "/w", "name": "n",
+                      "description": "d", "command": "c", "cli_type": "claude",
+                      "category": "x", "source_thread": null, "created_at": 1, "updated_at": 1 }
+                ],
+                "scrum_history": [
+                    { "id": "scrum_history:h1", "project_id": "p1", "project_name": "P",
+                      "sprint_goal": "g", "mode": "m", "created_at": "2026-11-30T00:00:00Z",
+                      "plan_json": null, "run_log": "log" }
+                ],
+                "scrum_state": [
+                    { "id": "scrum_state:x1", "project_id": "p1", "state_json": "{}",
+                      "updated_at": "2026-11-30T00:00:00Z" }
+                ],
+                "session": [
+                    { "id": "session:s1", "convoy_id": null, "phase": "idle",
+                      "squid_setups": "[]", "started_at": "x" }
+                ]
+            }
+        });
+        if let Some(f) = final_flag {
+            dump["final"] = serde_json::json!(f);
+        }
+        let dir = crate::db_import::export_dir_for(old_store);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(crate::db_import::JSON_FILE),
+            serde_json::to_vec(&dump).unwrap(),
+        )
+        .unwrap();
+    }
+
+    async fn checked(db: &Surreal<Db>, sql: &str) {
+        db.query(sql)
+            .await
+            .and_then(|r| r.check())
+            .unwrap_or_else(|e| panic!("schema over imported data failed: {e}"));
+    }
+
+    /// The real start order: open, setup_schema, import (finish_init), then the modules'
+    /// own schemas (main.rs KV, skills_db, learning_db) over the imported rows, then the
+    /// app's statements, then a second start that runs setup_schema over imported data.
+    #[tokio::test]
+    async fn init_path_imports_then_app_schemas_hold_over_imported_rows() {
+        let path = temp_store("init");
+        let old_store = old_store_path(&path);
+        std::fs::create_dir_all(&old_store).unwrap();
+        std::fs::write(old_store.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
+        write_export(&old_store, None);
+
+        let opened = open_db_at_path(&path).await.unwrap();
+        assert!(opened.corrupt_backup.is_none());
+        let db = opened.db;
+        let status = finish_init(&db, &path, None).await.unwrap();
+        assert_eq!(status.kind, "imported");
+        assert_eq!((status.rows, status.inserted), (9, 9));
+        assert_eq!(status.final_export, None);
+        assert!(status.needs_notice, "an unflagged 1.1.72 export may be stale");
+
+        checked(&db, crate::KV_SCHEMA_SQL).await;
+        checked(&db, crate::skills_db::SCHEMA_SQL).await;
+        checked(&db, crate::learning_db::SCHEMA_SQL).await;
+        let none = serde_json::json!({});
+
+        // Unique indexes were built over the imported rows.
+        let dup = db
+            .query("CREATE `kv_store` CONTENT { `key`: 'theme', `value`: 'x', updated_at: 'y' }")
+            .await
+            .and_then(|r| r.check());
+        assert!(dup.is_err(), "idx_kv_key must cover imported rows");
+        let dup = db
+            .query("CREATE skills_my CONTENT { skill_id: 's-1', payload: {} }")
+            .await
+            .and_then(|r| r.check());
+        assert!(dup.is_err(), "idx_skills_my_skill_id must cover imported rows");
+
+        // App reads and writes on imported data.
+        let got = rows(
+            &db,
+            "SELECT `value` FROM `kv_store` WHERE `key` = $key LIMIT 1",
+            serde_json::json!({ "key": "octo-terminal-projects" }),
+        )
+        .await;
+        assert_eq!(got[0]["value"], r#"[{"id":"p1"}]"#);
+        let hist = rows(
+            &db,
+            "SELECT * FROM scrum_history WHERE project_id = $pid ORDER BY created_at DESC LIMIT 20",
+            serde_json::json!({ "pid": "p1" }),
+        )
+        .await;
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0]["run_log"], "log");
+        let _: Option<serde_json::Value> = db
+            .create("scrum_history")
+            .content(crate::scrum_history_content(
+                "p1".into(),
+                "P".into(),
+                "g2".into(),
+                "m".into(),
+                now_iso8601(),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        let state = rows(
+            &db,
+            "SELECT state_json FROM scrum_state WHERE project_id = $pid LIMIT 1",
+            serde_json::json!({ "pid": "p1" }),
+        )
+        .await;
+        assert_eq!(state[0]["state_json"], "{}");
+        let mem = rows(&db, "SELECT * FROM learning_memory WHERE work_dir = '/w'", none.clone()).await;
+        assert_eq!(mem[0]["pinned"], true);
+        prune_statements_run(&db).await;
+        drop(db);
+
+        // Second start on the same store: setup_schema over imported data, no second import.
+        let db = open_db_at_path(&path).await.unwrap().db;
+        let status = finish_init(&db, &path, None).await.unwrap();
+        assert_eq!(status.kind, "none");
+        assert!(!status.needs_notice);
+        let c = rows(&db, "SELECT count() AS c FROM scrum_history GROUP ALL", none).await;
+        assert_eq!(c[0]["c"], 2);
+        drop(db);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A corrupt 4.x store is moved aside and recreated; its import marker went with it, so
+    /// the backup is imported again. That must reach the UI, even for a final export.
+    #[tokio::test]
+    async fn corrupt_store_reset_reimports_and_is_reported() {
+        let path = temp_store("corrupt");
+        let old_store = old_store_path(&path);
+        std::fs::create_dir_all(&old_store).unwrap();
+        write_export(&old_store, Some(true));
+
+        let db = open_db_at_path(&path).await.unwrap().db;
+        let status = finish_init(&db, &path, None).await.unwrap();
+        assert_eq!(status.kind, "imported");
+        assert!(!status.needs_notice, "a final export imports silently");
+        run(&db, "UPDATE kv_store:a2 SET `value` = 'light'", serde_json::json!({})).await;
+        drop(db);
+
+        // Damage every manifest file (what a crash mid-write can leave behind).
+        let mut stack = vec![path.clone()];
+        let mut damaged = 0;
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().map(|x| x == "manifest").unwrap_or(false) {
+                    std::fs::write(&p, b"garbage garbage garbage garbage").unwrap();
+                    damaged += 1;
+                }
+            }
+        }
+        assert!(damaged > 0, "SurrealKV layout changed: no manifest file found");
+
+        let opened = open_db_at_path(&path).await.unwrap();
+        let backup = opened.corrupt_backup.clone().expect("corrupt reset");
+        assert!(backup.exists(), "the damaged store is kept");
+        let status = finish_init(&opened.db, &path, opened.corrupt_backup.clone())
+            .await
+            .unwrap();
+        assert_eq!(status.kind, "imported");
+        assert_eq!(status.corrupt_backup, Some(backup.display().to_string()));
+        assert!(status.needs_notice, "a reset + re-import is never silent");
+        // The re-import brings back the backup's value, not the later change.
+        let theme = rows(&opened.db, "SELECT `value` FROM kv_store:a2", serde_json::json!({})).await;
+        assert_eq!(theme[0]["value"], "dark");
+        drop(opened);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// SurrealDB 4.x refuses `null` for `option<string>` (2.x accepted it): the importer drops
+    /// null fields and scrum_history_content leaves None out. `session` has no app writer.
+    #[tokio::test]
+    async fn option_string_fields_refuse_null_on_4x() {
+        let path = temp_store("null");
+        prepare_db_path(&path).unwrap();
+        let db = Surreal::new::<SurrealKv>(&path).await.unwrap();
+        db.use_ns("octo").use_db("orchestra").await.unwrap();
+        setup_schema(&db).await.unwrap();
+
+        let with_null: Result<Option<serde_json::Value>, _> = db
+            .create("scrum_history")
+            .content(serde_json::json!({
+                "project_id": "p", "project_name": "P", "sprint_goal": "g", "mode": "m",
+                "created_at": "x", "plan_json": null, "run_log": null
+            }))
+            .await;
+        assert!(with_null.is_err(), "4.x accepted null; the None-omission can go");
+        let refused = db
+            .query("CREATE session CONTENT { convoy_id: NULL, phase: 'p', squid_setups: '[]', started_at: 'x' }")
+            .await
+            .and_then(|r| r.check());
+        assert!(refused.is_err());
+
+        for (plan, log) in [(None, None), (Some("{}".to_string()), Some("l".to_string()))] {
+            let _: Option<serde_json::Value> = db
+                .create("scrum_history")
+                .content(crate::scrum_history_content(
+                    "p".into(),
+                    "P".into(),
+                    "g".into(),
+                    "m".into(),
+                    now_iso8601(),
+                    plan,
+                    log,
+                ))
+                .await
+                .unwrap();
+        }
+        run(
+            &db,
+            "CREATE session CONTENT { phase: 'p', squid_setups: '[]', started_at: 'x' }",
+            serde_json::json!({}),
+        )
+        .await;
+        let hist = rows(&db, "SELECT plan_json FROM scrum_history ORDER BY plan_json", serde_json::json!({})).await;
+        assert_eq!(hist.len(), 2);
+        drop(db);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn import_status_needs_a_notice_only_when_the_user_should_know() {
+        use crate::db_import::{ImportOutcome, ImportReport};
+        let old = Path::new("/x/bbarit.db");
+        let report = |final_export| ImportReport {
+            source: PathBuf::from("/x/bbarit.db.export/bbarit-dump.json"),
+            rows: 3,
+            inserted: 2,
+            tables: 1,
+            final_export,
+            exported_at: "2026-12-01T00:00:00Z".into(),
+            old_store_modified_at: None,
+            old_store_newer: None,
+        };
+        let s = |o: Result<ImportOutcome, String>, reset: Option<&Path>| {
+            import_status_from(&o, old, reset)
+        };
+        assert!(!s(Ok(ImportOutcome::AlreadyDone), None).needs_notice);
+        assert!(!s(Ok(ImportOutcome::FreshInstall), None).needs_notice);
+        assert!(!s(Ok(ImportOutcome::Imported(report(Some(true)))), None).needs_notice);
+        let stale = s(Ok(ImportOutcome::Imported(report(Some(false)))), None);
+        assert!(stale.needs_notice);
+        assert_eq!((stale.rows, stale.inserted), (3, 2));
+        assert!(s(Ok(ImportOutcome::Imported(report(None))), None).needs_notice);
+        let not_moved = s(Ok(ImportOutcome::NotMovedYet), None);
+        assert_eq!((not_moved.kind, not_moved.needs_notice), ("notMoved", true));
+        let failed = s(Err("boom".into()), None);
+        assert_eq!((failed.kind, failed.error.as_deref()), ("failed", Some("boom")));
+        let reset = s(Ok(ImportOutcome::FreshInstall), Some(Path::new("/x/b.corrupt-1.bak")));
+        assert!(reset.needs_notice);
+        let json = serde_json::to_value(&stale).unwrap();
+        assert_eq!(json["finalExport"], false);
+        assert_eq!(json["needsNotice"], true);
     }
 }

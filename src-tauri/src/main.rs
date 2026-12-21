@@ -9815,18 +9815,45 @@ async fn db_scrum_save_history(
     let created_at = db::now_iso8601();
     let result: Option<serde_json::Value> = db
         .create("scrum_history")
-        .content(serde_json::json!({
-            "project_id": project_id,
-            "project_name": project_name,
-            "sprint_goal": sprint_goal,
-            "mode": mode,
-            "created_at": created_at,
-            "plan_json": plan_json,
-            "run_log": run_log,
-        }))
+        .content(scrum_history_content(
+            project_id,
+            project_name,
+            sprint_goal,
+            mode,
+            created_at,
+            plan_json,
+            run_log,
+        ))
         .await
         .map_err(|e| format!("DB insert failed: {e}"))?;
     Ok(serde_json::to_string(&result).unwrap_or_default())
+}
+
+/// scrum_history row. SurrealDB 4.x refuses `null` in an `option<string>` field (2.x took
+/// it), so absent `plan_json` / `run_log` are left out (NONE) instead of sent as null.
+fn scrum_history_content(
+    project_id: String,
+    project_name: String,
+    sprint_goal: String,
+    mode: String,
+    created_at: String,
+    plan_json: Option<String>,
+    run_log: Option<String>,
+) -> serde_json::Value {
+    let mut row = serde_json::json!({
+        "project_id": project_id,
+        "project_name": project_name,
+        "sprint_goal": sprint_goal,
+        "mode": mode,
+        "created_at": created_at,
+    });
+    if let Some(v) = plan_json {
+        row["plan_json"] = serde_json::Value::String(v);
+    }
+    if let Some(v) = run_log {
+        row["run_log"] = serde_json::Value::String(v);
+    }
+    row
 }
 
 #[tauri::command]
@@ -10102,18 +10129,27 @@ async fn kv_ensure_schema(
     let db = db::wait_db(15_000)
         .await
         .map_err(|_| "SurrealDB not ready".to_string())?;
-    db.query(
-        r#"
+    db.query(KV_SCHEMA_SQL)
+        .await
+        .map_err(|e| format!("KV schema setup failed: {e}"))?;
+    Ok(db)
+}
+
+/// kv_store schema; also run by db.rs tests over imported data.
+const KV_SCHEMA_SQL: &str = r#"
         DEFINE TABLE IF NOT EXISTS `kv_store` SCHEMALESS;
         DEFINE FIELD IF NOT EXISTS `key` ON `kv_store` TYPE string;
         DEFINE FIELD IF NOT EXISTS `value` ON `kv_store` TYPE string;
         DEFINE FIELD IF NOT EXISTS updated_at ON `kv_store` TYPE string;
         DEFINE INDEX IF NOT EXISTS idx_kv_key ON `kv_store` FIELDS `key` UNIQUE;
-        "#,
-    )
-    .await
-    .map_err(|e| format!("KV schema setup failed: {e}"))?;
-    Ok(db)
+        "#;
+
+/// What this start's move of the 2.x data did (db.rs DbImportStatus); the frontend shows a
+/// notice once when `needsNotice`. Waits for init like the KV reads do.
+#[tauri::command(async)]
+async fn db_import_status() -> Result<Option<db::DbImportStatus>, String> {
+    let _ = db::wait_db(20_000).await;
+    Ok(db::import_status())
 }
 
 #[tauri::command]
@@ -11128,6 +11164,7 @@ fn main() {
             db_learning_search_trajectories,
             // KV Store (DB-backed localStorage replacement)
             kv_ping,
+            db_import_status,
             kv_get,
             kv_set,
             kv_delete,
