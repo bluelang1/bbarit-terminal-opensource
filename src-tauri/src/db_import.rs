@@ -83,7 +83,7 @@ pub struct ImportReport {
     /// The JSON `final` key, information only (`None` = 1.1.72 export without it).
     pub final_flag: Option<bool>,
     pub exported_at: String,
-    /// Newest modification time of the 2.x store's data files (LOG/LOCK files ignored).
+    /// Newest modification time of the 2.x store's data files (see `is_data_file`).
     pub old_store_modified_at: Option<String>,
     /// The 2.x store changed after the export was written (`None` = unknown).
     pub old_store_newer: Option<bool>,
@@ -140,9 +140,17 @@ fn refused_newer_than(export_dir: &Path, source: &Path, exported_at: &str) -> Op
     })
 }
 
-/// The store's RocksDB diagnostics and lock files change without any data change.
-fn is_data_file(name: &str) -> bool {
-    !(name == "LOCK" || name == "LOG" || name.starts_with("LOG.old"))
+/// Only files that hold rows count; everything else in a RocksDB directory changes when 2.x
+/// merely opens or closes the store:
+/// - data: `*.sst` (flushed/compacted rows), `*.blob` (blob files, if enabled) and non-empty
+///   `*.log` write-ahead logs. A write after the export may exist only in the WAL until the
+///   next flush, so the WAL must count; an empty WAL is the fresh one RocksDB creates on every
+///   open and holds nothing.
+/// - not data: `CURRENT` and `MANIFEST-*` (rewritten on open and after every flush, which
+///   also writes an `.sst`), `OPTIONS-*` (written on every open), `IDENTITY`, `LOCK`,
+///   `LOG` / `LOG.old.*` (diagnostics).
+fn is_data_file(name: &str, len: u64) -> bool {
+    name.ends_with(".sst") || name.ends_with(".blob") || (name.ends_with(".log") && len > 0)
 }
 
 /// Newest modification time of the data files under the 2.x store directory.
@@ -160,7 +168,7 @@ pub fn newest_data_mtime(old_store: &Path) -> Option<std::time::SystemTime> {
                 stack.push(path);
                 continue;
             }
-            if !is_data_file(&e.file_name().to_string_lossy()) {
+            if !is_data_file(&e.file_name().to_string_lossy(), meta.len()) {
                 continue;
             }
             if let Ok(m) = meta.modified() {
@@ -206,21 +214,48 @@ fn record_key(table: &str, id: &str) -> Option<serde_json::Value> {
     if rest.is_empty() {
         return None;
     }
+    // surrealdb-core 2.7 sql/escape.rs EscapeWriter writes \0 \r \t \n \u{8} \f \\ and
+    // backslash + the closing quote; anything else is kept as written.
     let unescape = |inner: &str, close: char| -> String {
         let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
+        let mut chars = inner.chars().peekable();
         while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next() {
-                    Some(n) if n == close || n == '\\' => out.push(n),
-                    Some(n) => {
-                        out.push('\\');
-                        out.push(n);
-                    }
-                    None => out.push('\\'),
-                }
-            } else {
+            if c != '\\' {
                 out.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some(n) if n == close || n == '\\' => out.push(n),
+                Some('0') => out.push('\0'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('f') => out.push('\x0C'),
+                Some('u') if chars.peek() == Some(&'{') => {
+                    let mut hex = String::new();
+                    let mut rest = chars.clone();
+                    rest.next();
+                    let mut closed = false;
+                    for h in rest.by_ref() {
+                        if h == '}' {
+                            closed = true;
+                            break;
+                        }
+                        hex.push(h);
+                    }
+                    match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                        Some(decoded) if closed && !hex.is_empty() && hex.len() <= 6 => {
+                            out.push(decoded);
+                            chars = rest;
+                        }
+                        _ => out.push_str("\\u"),
+                    }
+                }
+                Some(n) => {
+                    out.push('\\');
+                    out.push(n);
+                }
+                None => out.push('\\'),
             }
         }
         out
@@ -264,14 +299,15 @@ fn read_dump(path: &Path) -> Result<serde_json::Value, String> {
     Ok(dump)
 }
 
-fn plan_from_dump(source: PathBuf, dump: serde_json::Value) -> Result<ImportPlan, String> {
+fn plan_from_dump(source: PathBuf, mut dump: serde_json::Value) -> Result<ImportPlan, String> {
     let exported_at = dump
         .get("exportedAt")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
     let final_flag = dump.get("final").and_then(|v| v.as_bool());
-    let serde_json::Value::Object(tables_in) = dump["tables"].clone() else {
+    // Moved out, not cloned: the dump can be tens of MB.
+    let serde_json::Value::Object(tables_in) = dump["tables"].take() else {
         return Err("no tables object".to_string());
     };
     let mut tables = Vec::new();
@@ -651,6 +687,13 @@ mod tests {
         assert_eq!(record_key("skills_my", "skills_my:`my-skill-1`"), s("my-skill-1"));
         assert_eq!(record_key("skills_my", "skills_my:⟨a b⟩"), s("a b"));
         assert_eq!(record_key("t", r"t:`a\`b`"), s("a`b"));
+        // Every escape 2.7's EscapeWriter writes is decoded; unknown ones stay as written.
+        assert_eq!(
+            record_key("t", r"t:⟨a\n\t\r\0\f\u{8}\\\⟩z⟩"),
+            s("a\n\t\r\0\x0C\x08\\⟩z")
+        );
+        assert_eq!(record_key("t", r"t:`x\u{1F600}y`"), s("x\u{1F600}y"));
+        assert_eq!(record_key("t", r"t:`a\qb\u{zz}\u`"), s(r"a\qb\u{zz}\u"));
         assert_eq!(record_key("t", "t:42"), Some(serde_json::Value::from(42)));
         assert_eq!(record_key("t", "other:42"), None);
         assert_eq!(record_key("t", "t:[1, 2]"), None);
@@ -806,7 +849,11 @@ mod tests {
     /// (written as raw bytes, no newline). The JSON `final: true` alone never counts.
     #[tokio::test]
     async fn final_needs_a_sidecar_naming_the_dumps_exported_at() {
-        let now = crate::db::now_iso8601();
+        // Fixed times (no wall clock): the data file is set one minute before exportedAt, so
+        // `old_store_newer` cannot flip under a slow test run.
+        let now = "2026-12-01T00:00:00Z".to_string();
+        let exported = std::time::SystemTime::UNIX_EPOCH
+            + std::time::Duration::from_secs(1_796_083_200); // 2026-12-01T00:00:00Z
         let cases: [(&str, Option<String>, bool); 5] = [
             ("match", Some(now.clone()), true),
             ("match-newline", Some(format!("{now}\n")), true),
@@ -818,7 +865,9 @@ mod tests {
             let dir = temp_dir("final");
             let old_store = dir.join("bbarit.db");
             std::fs::create_dir_all(&old_store).unwrap();
-            std::fs::write(old_store.join("000001.sst"), b"x").unwrap();
+            let sst = old_store.join("000001.sst");
+            std::fs::write(&sst, b"x").unwrap();
+            set_mtime(&sst, exported - std::time::Duration::from_secs(60));
             let mut dump = fixture_dump();
             dump["final"] = serde_json::json!(true);
             dump["exportedAt"] = serde_json::json!(now);
@@ -904,10 +953,20 @@ mod tests {
             let sst = old_store.join("000009.sst");
             std::fs::write(&sst, b"x").unwrap();
             set_mtime(&sst, exported - std::time::Duration::from_secs(60));
-            // Diagnostics written after the export must not count as a data change.
-            for f in ["LOG", "LOCK", "LOG.old.1"] {
+            // Files 2.x rewrites on a mere open/close, written after the export, must not
+            // count as a data change; neither does the empty WAL a fresh open creates.
+            for f in [
+                "LOG",
+                "LOCK",
+                "LOG.old.1",
+                "CURRENT",
+                "MANIFEST-000012",
+                "OPTIONS-000014",
+                "IDENTITY",
+            ] {
                 std::fs::write(old_store.join(f), b"x").unwrap();
             }
+            std::fs::write(old_store.join("000013.log"), b"").unwrap();
             if data_later {
                 let wal = old_store.join("000010.log");
                 std::fs::write(&wal, b"x").unwrap();
