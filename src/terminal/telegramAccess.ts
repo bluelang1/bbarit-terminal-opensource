@@ -118,6 +118,15 @@ export function telegramCommandUpdates<T extends Pick<TelegramIncoming, 'chat_id
   ));
 }
 
+/**
+ * Must the messages waiting at Telegram be thrown away before the next poll? Telegram keeps unread
+ * messages for up to a day, so whatever was sent while remote control was off would otherwise run
+ * the moment it is turned on. Stays true, once set, until the caller has thrown them away.
+ */
+export function telegramBacklogStale(stale: boolean, agent: { telegramEnabled: boolean; telegramRemoteControl: boolean }): boolean {
+  return stale || !(agent.telegramEnabled && agent.telegramRemoteControl);
+}
+
 /** The chat a terminal mirrors to, or '' (nothing is sent) when that chat is not allowed. */
 export function telegramMirrorTarget(rules: Rules, chatId: string | null | undefined): string {
   return isAllowedSender(rules.telegramAllowedChats, rules.telegramAllowGroups, chatId, null, null).mirror ? idText(chatId) : '';

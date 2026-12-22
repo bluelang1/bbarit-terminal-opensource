@@ -2736,7 +2736,7 @@ export const it: Record<TranslationKey, string> = {
   'settings.editor.emmet.desc': "Espansione di abbreviazioni HTML/CSS/JSX/TSX. (La disabilitazione potrebbe richiedere il riavvio dell'app.)",
   'settings.agent.telegram.noChatSelected': "Nessuna chat selezionata. Puoi inserire manualmente un Chat ID.",
   'settings.agent.telegram.storedLocally': "Salvato localmente (KV store).",
-  'settings.agent.telegram.noConnectedChats': "Nessuna chat collegata. Clicca \\\"Rileva nuove chat\\\" per aggiungerne una.",
+  'settings.agent.telegram.noConnectedChats': "Nessuna chat collegata. Clicca \"Rileva nuove chat\" per aggiungerne una.",
   'settings.agent.discord.storedLocally': "Salvato localmente in questa app (KV store). Usato per il mirroring Discord e il controllo remoto.",
   'settings.agent.slack.tokenDesc': "Slack Bot User OAuth Token (xoxb-...). Richiede i permessi chat:write, channels:history.",
   'settings.agent.ollama.modelDesc': "Seleziona il modello Ollama da utilizzare. L'elenco dei modelli viene recuperato dal server Ollama locale.",
@@ -3307,7 +3307,7 @@ export const it: Record<TranslationKey, string> = {
   'app.telegram.conflict409': "Conflitto Telegram getUpdates (HTTP 409).\nUn'altra app/server/processo sta usando getUpdates con lo stesso token del bot.\nSoluzione: mantieni un solo consumatore per questo token (chiudi altre istanze Octo, server bot o script di polling).\nSe questo token è usato anche da altri servizi, crea un token bot dedicato per Octo.",
   'app.telegram.chatIdEmpty': "`chat_id` è vuoto. Usa prima Rileva o incollalo sopra.",
   'app.telegram.chatIdInvalid': "`chat_id` must be a number (groups start with -). A name such as @name does not work. Use Detect to find the number.",
-  'app.telegram.chatNeedsReview': "This chat was linked before. It stays off (nothing is sent, no commands) until you confirm it in Settings.",
+  'app.telegram.chatNeedsReview': "This chat was linked before. It stays off (nothing is sent, no commands) until you press \"Yes, this is my chat\" under Settings → Remote → Telegram → Allowed chats.",
   // i18n batch: orchestra
   'orch.feedSystem': "Sistema",
   'orch.feedOwner': "Proprietario",

@@ -3307,7 +3307,7 @@ export const zh: Record<TranslationKey, string> = {
   'app.telegram.conflict409': "Telegram getUpdates 冲突（HTTP 409）。\n另一个应用/服务器/进程也在用同一个机器人令牌调用 getUpdates。\n解决：仅保留一个使用者（关闭其他 Octo 实例、机器人服务器或轮询脚本）。\n如果其他服务也使用此令牌，请为 Octo 创建专用的机器人令牌。",
   'app.telegram.chatIdEmpty': "`chat_id` 为空。请先使用检测，或在上方粘贴。",
   'app.telegram.chatIdInvalid': "`chat_id` must be a number (groups start with -). A name such as @name does not work. Use Detect to find the number.",
-  'app.telegram.chatNeedsReview': "This chat was linked before. It stays off (nothing is sent, no commands) until you confirm it in Settings.",
+  'app.telegram.chatNeedsReview': "This chat was linked before. It stays off (nothing is sent, no commands) until you press \"Yes, this is my chat\" under Settings → Remote → Telegram → Allowed chats.",
   // i18n batch: orchestra
   'orch.feedSystem': "系统",
   'orch.feedOwner': "所有者",

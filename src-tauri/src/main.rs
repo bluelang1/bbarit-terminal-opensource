@@ -2367,7 +2367,7 @@ async fn telegram_send_message(
     reply_markup_json: Option<String>,
 ) -> Result<(), String> {
     let token = get_telegram_bot_token().ok_or_else(|| {
-        "Telegram bot token is not set. Open Settings → Agent → Telegram → Bot Token.".to_string()
+        "Telegram bot token is not set. Open Settings → Remote → Telegram → Bot Token.".to_string()
     })?;
     let chat_id = get_telegram_chat_id().ok_or_else(|| {
         "Telegram chat id is not set. Link a chat in the terminal (Telegram Link).".to_string()
@@ -2385,7 +2385,7 @@ async fn telegram_send_message_with_token(
 ) -> Result<(), String> {
     let token = if bot_token.trim().is_empty() {
         get_telegram_bot_token().ok_or_else(|| {
-            "Telegram bot token is empty. Open Settings → Agent → Telegram → Bot Token.".to_string()
+            "Telegram bot token is empty. Open Settings → Remote → Telegram → Bot Token.".to_string()
         })?
     } else {
         bot_token.trim().to_string()
@@ -2488,13 +2488,13 @@ struct TelegramGetUpdatesOutput {
 async fn telegram_get_updates(offset: Option<i64>) -> Result<TelegramGetUpdatesOutput, String> {
     let _guard = telegram_getupdates_lock().lock().await;
     let token = get_telegram_bot_token().ok_or_else(|| {
-        "Telegram bot token is not set. Open Settings → Agent → Telegram → Bot Token.".to_string()
+        "Telegram bot token is not set. Open Settings → Remote → Telegram → Bot Token.".to_string()
     })?;
 
     let chat_id_filter = get_telegram_chat_id().and_then(|s| s.parse::<i64>().ok());
     let offset_val = offset.unwrap_or(0).max(0);
 
-    let parsed = fetch_telegram_updates(&token, offset_val).await?;
+    let parsed = fetch_telegram_updates(&token, offset_val, TELEGRAM_LONG_POLL_SECS).await?;
     parse_telegram_updates(parsed, offset_val, chat_id_filter)
 }
 
@@ -2504,28 +2504,46 @@ async fn telegram_get_updates_any(
     offset: Option<i64>,
 ) -> Result<TelegramGetUpdatesOutput, String> {
     let _guard = telegram_getupdates_lock().lock().await;
-    let token = if bot_token.trim().is_empty() {
-        get_telegram_bot_token().ok_or_else(|| {
-            "Telegram bot token is not set. Open Settings → Agent → Telegram → Bot Token."
-                .to_string()
-        })?
-    } else {
-        bot_token.trim().to_string()
-    };
+    let token = telegram_token_or_env(&bot_token)?;
 
     let offset_val = offset.unwrap_or(0).max(0);
 
-    let parsed = fetch_telegram_updates(&token, offset_val).await?;
+    let parsed = fetch_telegram_updates(&token, offset_val, TELEGRAM_LONG_POLL_SECS).await?;
     parse_telegram_updates(parsed, offset_val, None)
 }
 
-/// Shared helper: fetch updates from Telegram API with long-polling.
+/// Drop everything the bot has waiting and return the offset to poll from next. Telegram keeps
+/// unread messages for up to a day; without this, commands sent while remote control was off
+/// would run when it is turned on.
+#[tauri::command]
+async fn telegram_skip_pending_updates(bot_token: String) -> Result<i64, String> {
+    let _guard = telegram_getupdates_lock().lock().await;
+    let token = telegram_token_or_env(&bot_token)?;
+
+    // Offset -1 asks for the newest update only and makes Telegram forget all older ones. No long
+    // poll: a message that arrives from now on must not be dropped.
+    let parsed = fetch_telegram_updates(&token, -1, 0).await?;
+    Ok(parse_telegram_updates(parsed, 0, None)?.next_offset)
+}
+
+fn telegram_token_or_env(bot_token: &str) -> Result<String, String> {
+    let token = bot_token.trim();
+    if !token.is_empty() {
+        return Ok(token.to_string());
+    }
+    get_telegram_bot_token().ok_or_else(|| {
+        "Telegram bot token is not set. Open Settings → Remote → Telegram → Bot Token.".to_string()
+    })
+}
+
+/// Shared helper: fetch updates from Telegram API, waiting up to `wait_secs` for a new one.
 async fn fetch_telegram_updates(
     token: &str,
     offset_val: i64,
+    wait_secs: u64,
 ) -> Result<TelegramUpdateResponse, String> {
     let client = shared_http_client();
-    let timeout_str = TELEGRAM_LONG_POLL_SECS.to_string();
+    let timeout_str = wait_secs.to_string();
 
     let build_get_updates_url = || -> Result<reqwest::Url, String> {
         let mut url = reqwest::Url::parse(&format!(
@@ -2547,7 +2565,7 @@ async fn fetch_telegram_updates(
         let url = build_get_updates_url()?;
         client
             .get(url)
-            .timeout(Duration::from_secs(TELEGRAM_LONG_POLL_SECS + 10))
+            .timeout(Duration::from_secs(wait_secs + 10))
             .send()
             .await
             .map_err(|e| e.to_string())?
@@ -2566,7 +2584,7 @@ async fn fetch_telegram_updates(
                 let url = build_get_updates_url()?;
                 client
                     .get(url)
-                    .timeout(Duration::from_secs(TELEGRAM_LONG_POLL_SECS + 10))
+                    .timeout(Duration::from_secs(wait_secs + 10))
                     .send()
                     .await
                     .map_err(|e| e.to_string())?
@@ -11119,6 +11137,7 @@ fn main() {
             telegram_send_message_with_token,
             telegram_get_updates,
             telegram_get_updates_any,
+            telegram_skip_pending_updates,
             telegram_verify_bot_token_any,
             discord_send_message,
             slack_send_message,

@@ -2736,7 +2736,7 @@ export const fr: Record<TranslationKey, string> = {
   'settings.editor.emmet.desc': "Expansion d'abréviations HTML/CSS/JSX/TSX. (La désactivation peut nécessiter un redémarrage de l'app.)",
   'settings.agent.telegram.noChatSelected': "Aucune conversation sélectionnée. Vous pouvez saisir manuellement un Chat ID.",
   'settings.agent.telegram.storedLocally': "Stocké localement (KV store).",
-  'settings.agent.telegram.noConnectedChats': "Aucune conversation connectée. Cliquez sur \\\"Détecter de nouvelles conversations\\\" pour en ajouter une.",
+  'settings.agent.telegram.noConnectedChats': "Aucune conversation connectée. Cliquez sur \"Détecter de nouvelles conversations\" pour en ajouter une.",
   'settings.agent.discord.storedLocally': "Stocké localement dans cette application (KV store). Utilisé pour le mirroring Discord et le contrôle à distance.",
   'settings.agent.slack.tokenDesc': "Token OAuth utilisateur bot Slack (xoxb-...). Nécessite les permissions chat:write, channels:history.",
   'settings.agent.ollama.modelDesc': "Sélectionnez le modèle Ollama à utiliser. La liste des modèles est récupérée depuis le serveur Ollama local.",
@@ -3307,7 +3307,7 @@ export const fr: Record<TranslationKey, string> = {
   'app.telegram.conflict409': "Conflit Telegram getUpdates (HTTP 409).\nUne autre application/serveur/processus consomme aussi getUpdates avec le même jeton de bot.\nSolution : gardez un seul consommateur pour ce jeton (fermez les autres instances Octo, serveurs de bot ou scripts de polling).\nSi ce jeton est aussi utilisé par d'autres services, créez un jeton de bot dédié à Octo.",
   'app.telegram.chatIdEmpty': "`chat_id` est vide. Utilisez d'abord Détecter, ou collez-le ci-dessus.",
   'app.telegram.chatIdInvalid': "`chat_id` must be a number (groups start with -). A name such as @name does not work. Use Detect to find the number.",
-  'app.telegram.chatNeedsReview': "This chat was linked before. It stays off (nothing is sent, no commands) until you confirm it in Settings.",
+  'app.telegram.chatNeedsReview': "This chat was linked before. It stays off (nothing is sent, no commands) until you press \"Yes, this is my chat\" under Settings → Remote → Telegram → Allowed chats.",
   // i18n batch: orchestra
   'orch.feedSystem': "Système",
   'orch.feedOwner': "Propriétaire",

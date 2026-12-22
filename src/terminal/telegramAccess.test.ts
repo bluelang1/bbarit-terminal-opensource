@@ -10,6 +10,7 @@ import {
   migrateTelegramAccess,
   normalizeTelegramAllowedChats,
   saveTelegramLinkChat,
+  telegramBacklogStale,
   telegramChatNeedsReview,
   telegramCommandUpdates,
   telegramMigrationDue,
@@ -248,6 +249,21 @@ describe('telegramMigrationDue', () => {
   });
 });
 
+describe('telegramBacklogStale', () => {
+  const at = (telegramEnabled: boolean, telegramRemoteControl: boolean) => ({ telegramEnabled, telegramRemoteControl });
+
+  it('either switch off marks what is waiting, and turning it on does not clear the mark', () => {
+    for (const off of [at(false, false), at(true, false), at(false, true)]) {
+      expect(telegramBacklogStale(false, off)).toBe(true);
+      expect(telegramBacklogStale(telegramBacklogStale(false, off), at(true, true))).toBe(true);
+    }
+  });
+
+  it('staying on marks nothing', () => {
+    expect(telegramBacklogStale(false, at(true, true))).toBe(false);
+  });
+});
+
 describe('keepTelegramAccess (Settings saves its own copy of agent settings on close)', () => {
   it('takes the access values from the current config, everything else from the panel', () => {
     const current = { claudeModel: 'old', telegramAllowedChats: [priv()], telegramAllowGroups: false, telegramRemoteControl: false, telegramAccessMigrated: true, telegramReviewMigratedChats: true, telegramRemoteTurnedOff: true };
@@ -295,6 +311,31 @@ describe('App.tsx wiring', () => {
     expect(app).toContain('projectsLoadDegraded = kvKeyDegraded(STORAGE_KEY);');
     expect(app).toMatch(/invoke<DbImportStatus \| null>\('db_import_status'\)\.then\(\(status\) => \{\n\s*setDbImportStatus\(status \?\? null\);/);
     expect(app).toMatch(/\/\/ Telegram remote control \(polling\)\n\s*useEffect\(\(\) => \{\n(\s*\/\/[^\n]*\n)*\s*if \(isHarnessWindowRef\.current\) return;/);
+  });
+
+  it('after being off, the poller throws the waiting messages away before it reads any', () => {
+    const poller = app.slice(app.indexOf('// Telegram remote control (polling)'), app.indexOf('// Discord remote control (polling)'));
+    const mark = poller.indexOf('telegramSkipBacklogRef.current = telegramBacklogStale(telegramSkipBacklogRef.current, agentSettings);');
+    expect(mark).toBeGreaterThan(0);
+    // Marked while it is off, so before the early returns.
+    expect(mark).toBeLessThan(poller.indexOf('if (!agentSettings.telegramEnabled) return;'));
+    // The mark goes only after the skip succeeded, and the read comes after both.
+    const steps = ["if (telegramSkipBacklogRef.current) {", "'telegram_skip_pending_updates'", 'if (cancelled) return;', 'telegramSkipBacklogRef.current = false;', "'telegram_get_updates_any'"];
+    let at = poller.indexOf('try {');
+    for (const step of steps) {
+      const next = poller.indexOf(step, at);
+      expect(next, step).toBeGreaterThan(at);
+      at = next;
+    }
+    expect(app.match(/telegramSkipBacklogRef\.current = false;/g)).toHaveLength(1);
+    // A replaced bot token: the new bot's old messages must not run either.
+    expect(app).toMatch(/if \(next !== telegramBotToken\) \{\n\s*telegramOffsetRef\.current = 0;\n\s*telegramSkipBacklogRef\.current = true;/);
+  });
+
+  it('the connect-chat window never shows a raw request error (its URL holds the bot token)', () => {
+    const link = app.slice(app.indexOf('const detectTelegramChatsForLink = useCallback'), app.indexOf('const saveTelegramLink = useCallback'));
+    expect(link.match(/telegramErrorText\(err, telegramBotToken\)/g)).toHaveLength(2);
+    expect(link).not.toContain('String(err)');
   });
 
   it('Save in the connect-chat window refuses bad ids and tells when the chat stays off', () => {
