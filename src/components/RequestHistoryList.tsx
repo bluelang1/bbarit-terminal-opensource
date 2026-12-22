@@ -1,5 +1,7 @@
-// History tab of the prompt panel: what was sent to the agent in the terminal in view, newest
-// first (terminal/requestHistory.ts). Clicking a row sends that text again.
+// History tab of the prompt panel: prompts that went to the agent in the terminal in view, newest
+// first (terminal/requestHistory.ts). Clicking a row sends that text again, except a row that
+// holds only the beginning of a very long text: sending half a prompt would be worse than none.
+import { useTranslation } from '../i18n';
 import type { SharedRequest } from '../terminal/requestHistory';
 
 interface RequestHistoryListProps {
@@ -19,28 +21,34 @@ function clock(at: number): string {
 }
 
 export function RequestHistoryList({ items, onSend, meLabel, locale }: RequestHistoryListProps) {
+  const { t } = useTranslation();
   return (
     <>
       {items.map(item => (
         <div
           key={item.id}
           data-request-id={item.id}
+          aria-disabled={item.truncated || undefined}
+          title={item.truncated ? t('promptLib.history.truncatedHint') : undefined}
           style={{
             padding: '5px 6px', borderRadius: 'var(--brutal-radius)',
             background: 'rgba(255,255,255,0.03)',
-            cursor: 'pointer', transition: 'background 0.04s',
+            cursor: item.truncated ? 'not-allowed' : 'pointer', transition: 'background 0.04s',
             borderBottom: '1px solid rgba(255,255,255,0.07)',
           }}
-          onMouseEnter={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.1)'; }}
+          onMouseEnter={e => { if (!item.truncated) e.currentTarget.style.background = 'rgba(255,255,255,0.1)'; }}
           onMouseLeave={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.03)'; }}
-          onClick={() => onSend(item.text)}
+          onClick={item.truncated ? undefined : () => onSend(item.text)}
         >
           <div style={{ display: 'flex', gap: 6, fontSize: 9, color: 'rgba(255,255,255,0.45)', marginBottom: 2 }}>
-            {/* The row shows only the time of day; the tooltip has the date. */}
-            <span title={new Date(item.at).toLocaleString(locale)}>{clock(item.at)}</span>
+            {/* The row shows only the time of day; the tooltip has the date (a cut row has its own). */}
+            <span title={item.truncated ? undefined : new Date(item.at).toLocaleString(locale)}>{clock(item.at)}</span>
             <span style={{ minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {item.author.name || meLabel}
             </span>
+            {item.truncated && (
+              <span style={{ color: '#f59e0b', whiteSpace: 'nowrap' }}>{t('promptLib.history.truncated')}</span>
+            )}
           </div>
           <div style={{
             fontSize: 11, lineHeight: '1.4', whiteSpace: 'pre-wrap', wordBreak: 'break-word',

@@ -67,7 +67,8 @@ import { enqueueSlackCommandFromKeystrokes } from './terminal/slackMirror';
 import { mirrorScreenText, redactSecrets } from './terminal/remoteMirror';
 import { type GridSize } from './terminal/ptySize';
 import { createResizeSequencer, waitForQuietWrites, browserTimers, type ResizeJob, type ResizeSequencer } from './terminal/resizeSequencer';
-import { clearPendingCommand, dropLastCommand, noteAgentStatus, setLastCommandHost, setLastCommandMode } from './terminal/lastCommand';
+import { clearPendingCommand, dropLastCommand, noteAgentStatus, noteAgentUnknown, noteShellPrompt, setLastCommandHost, setLastCommandMode } from './terminal/lastCommand';
+import { parseOsc133 } from './terminal/shellIntegration';
 import { dropRequestHistory } from './terminal/requestHistory';
 import { applyLaunchDecision, claudeLaunchDecision, noteModelLimitStatus, registerModelLimitTab, setModelLimitHost } from './terminal/modelLimitRuntime';
 import type { LaunchDecision } from './terminal/modelLimitFallback';
@@ -432,7 +433,8 @@ const terminalStates = new Map<string, TerminalState>();
 const programStatusHandlers = new Map<string, (change: ProgramStatusChange) => void>();
 
 /** 상태 이벤트만 보낸다(알림 없음). 마운트별 처리기가 없을 때와 PTY 종료 시 쓴다. */
-const dispatchAgentStatus = (terminalId: string, store: ProgramStatusStore, extra?: Partial<AgentStatusEventDetail>) => {
+// `report`: 프로그램이 방금 보낸 보고다. 해제·정체·종료로 앱이 상태를 비우는 경우는 false (요청 기록 판단용).
+const dispatchAgentStatus = (terminalId: string, store: ProgramStatusStore, extra?: Partial<AgentStatusEventDetail>, report = false) => {
   const rec = rollupRecord(store);
   const detail: AgentStatusEventDetail = {
     terminalId,
@@ -449,7 +451,7 @@ const dispatchAgentStatus = (terminalId: string, store: ProgramStatusStore, extr
     ...extra,
   };
   // Last-command tracking in agent tabs commits on the working transition (terminal/lastCommand.ts).
-  if (!detail.replaying) noteAgentStatus(terminalId, detail.state, { cleared: detail.cleared });
+  if (!detail.replaying) noteAgentStatus(terminalId, detail.state, { cleared: detail.cleared, live: report });
   recordAgentStatusLog(detail);
   window.dispatchEvent(new CustomEvent(AGENT_STATUS_EVENT, { detail }));
 };
@@ -464,7 +466,7 @@ const handleProgramStatusOsc = (terminalId: string, data: string): boolean => {
     onChange: (change) => {
       const handler = programStatusHandlers.get(terminalId);
       if (handler) handler(change);
-      else dispatchAgentStatus(terminalId, change.store);
+      else dispatchAgentStatus(terminalId, change.store, undefined, true);
     },
     onReset: () => dispatchAgentStatus(terminalId, createProgramStatusStore(), { reset: true }),
   });
@@ -481,6 +483,7 @@ const handleProgramStatusOsc = (terminalId: string, data: string): boolean => {
 const handleShellIntegrationOsc = (terminalId: string, data: string): boolean => {
   const st = terminalStates.get(terminalId);
   if (!st) return true;
+  if (!st.replayingOutput && parseOsc133(data)?.mark === 'A') noteShellPrompt(terminalId);
   return handleShellIntegrationOscCore(st, data, {
     onChange: (change) => dispatchAgentStatus(terminalId, change.store),
   });
@@ -508,6 +511,7 @@ const notifyPtyExited = (terminalId: string) => {
   if (!state || state._ptyExitDispatched) return;
   state._ptyExitDispatched = true;
   dropProgramStatusOnExit(terminalId);
+  noteAgentUnknown(terminalId);
   window.dispatchEvent(new CustomEvent(PTY_EXITED_EVENT, { detail: { terminalId } }));
 };
 
@@ -1709,7 +1713,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     const handler = (change: ProgramStatusChange) => {
       const looking = isUserLooking(isActiveRef.current);
       const alert = decideAgentAlert(change.prev, change.next, looking, change.firstReport);
-      dispatchAgentStatus(terminalId, change.store, { cliType, alert, looking });
+      dispatchAgentStatus(terminalId, change.store, { cliType, alert, looking }, true);
       if (!alert) return;
       if (playSoundWhenDone) playBeep();
       if (alert === 'done') {
@@ -4019,6 +4023,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         const replayOutput = async (text: string) => {
           const replayState = terminalStates.get(terminalId);
           if (replayState) replayState.replayingOutput = true;
+          noteAgentUnknown(terminalId);
           try {
             await processTerminalOutput(terminalId, text);
             await waitForXtermParsed(terminalStates.get(terminalId)?.term);

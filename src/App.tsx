@@ -7479,7 +7479,9 @@ Office project scaffold created by BBARIT Terminal.
   // Only the main window feeds the pet: /harness loads this same App with its own snapshot.
   const isPetFeedWindow = useMemo(() => !window.location.pathname.startsWith('/harness'), []);
   // Request history (prompt panel's History tab): the main window alone writes it.
-  useEffect(() => (isPetFeedWindow ? startRequestHistoryRecorder() : undefined), [isPetFeedWindow]);
+  useEffect(() => (isPetFeedWindow
+    ? startRequestHistoryRecorder((id) => projectsRef.current.some((p) => p.terminals.some((tm) => tm.id === id)))
+    : undefined), [isPetFeedWindow]);
   useEffect(() => {
     if (!isTauri() || !isPetFeedWindow) return;
     const rows: PetFeedRow[] = [];

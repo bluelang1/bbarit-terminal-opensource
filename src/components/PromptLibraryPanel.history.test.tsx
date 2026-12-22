@@ -6,6 +6,7 @@ vi.mock('../hooks/useKV', () => ({
   kvGet: vi.fn(async (k: string) => store.get(k) ?? null),
   kvSet: vi.fn(async (k: string, v: string) => { store.set(k, v); }),
   kvDelete: vi.fn(async (k: string) => { store.delete(k); }),
+  kvKeyDegraded: () => false,
 }));
 vi.mock('../i18n', () => ({
   useTranslation: () => ({ t: (k: string, f?: string) => f ?? k, locale: 'en' }),
@@ -47,8 +48,8 @@ describe('PromptLibraryPanel History tab', () => {
   });
 
   it('lists the newest first with time and author, and re-sends a clicked row through onSend only', async () => {
-    recordHostPrompt(T, 'older', new Date(2026, 0, 2, 9, 5).getTime());
-    recordHostPrompt(T, 'line 1\nline 2', new Date(2026, 0, 2, 14, 7).getTime());
+    recordHostPrompt(T, 'older', { at: new Date(2026, 0, 2, 9, 5).getTime() });
+    recordHostPrompt(T, 'line 1\nline 2', { at: new Date(2026, 0, 2, 14, 7).getTime() });
     const { onSend } = renderPanel(T);
     await act(async () => {});
     fireEvent.click(tab('history')!);
@@ -63,6 +64,19 @@ describe('PromptLibraryPanel History tab', () => {
     expect(onSend.mock.calls).toEqual([['line 1\nline 2']]);
     // Re-sending does not touch the prompt library or the history by itself.
     expect(kvSet).not.toHaveBeenCalled();
+  });
+
+  it('marks a cut row, explains it and does not send it', async () => {
+    recordHostPrompt(T, 'the beginning', { truncated: true });
+    const { onSend } = renderPanel(T);
+    await act(async () => {});
+    fireEvent.click(tab('history')!);
+    const [row] = rows();
+    expect(row.textContent).toContain('promptLib.history.truncated');
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(row.getAttribute('title')).toBe('promptLib.history.truncatedHint');
+    fireEvent.click(row);
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it('follows the terminal in view, loads its saved history once and keeps the picked tab', async () => {
