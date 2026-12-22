@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CONFIG, type OctoConfig } from '../../config/schema';
 import { en } from '../../i18n/en';
 import type { TelegramAllowedChat } from '../../terminal/telegramAccess';
+import { addChat } from './telegramSettingsModel';
 
 const TOKEN = 'tok-of-t1';
+const TOKEN_2 = 'tok-of-t2';
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   kv: {} as Record<string, string>,
@@ -20,6 +22,7 @@ import { ConfigProvider, useConfig } from '../../config/ConfigContext';
 import { SettingsPanel } from '../SettingsPanel';
 
 const priv = (over: Partial<TelegramAllowedChat> = {}): TelegramAllowedChat => ({ chatId: '11', label: 'me', commands: true, ...over });
+const message = (chatId: number, name: string) => ({ update_id: 1, chat_id: chatId, text: 'hi', chat_type: 'private', chat_title: name, from_id: chatId, from_name: name });
 const calls = (cmd: string) => h.invoke.mock.calls.filter((c) => c[0] === cmd);
 const settle = async () => {
   await act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); });
@@ -30,7 +33,7 @@ const Probe = () => {
   current = useConfig().config;
   return null;
 };
-const handlers = { onSwitches: vi.fn(), onDetecting: vi.fn(), onSeen: vi.fn(), onToken: vi.fn(), onAgent: vi.fn(), onProject: vi.fn(), onClose: vi.fn() };
+const handlers = { onSwitches: vi.fn(), onDetecting: vi.fn(), onToken: vi.fn(), onAgent: vi.fn(), onProject: vi.fn(), onClose: vi.fn() };
 
 async function open(agent: Partial<OctoConfig['agent']> = {}, tab: 'channels' | 'terminal' = 'channels', token = TOKEN) {
   h.kv = token ? { 'octo-telegram-bot-token': token } : {};
@@ -52,7 +55,6 @@ async function open(agent: Partial<OctoConfig['agent']> = {}, tab: 'channels' | 
         onTelegramBotTokenChange={handlers.onToken}
         onTelegramSwitchesChange={handlers.onSwitches}
         onTelegramDetecting={handlers.onDetecting}
-        onTelegramUpdatesSeen={handlers.onSeen}
       />
     </ConfigProvider>,
   );
@@ -64,8 +66,23 @@ const press = async (name: string) => {
   fireEvent.click(tg().getByRole('button', { name }));
   await settle();
 };
+const enterToken = async (token: string) => {
+  fireEvent.change(box(en['settings.agent.telegram.botToken']), { target: { value: token } });
+  await press(en['settings.agent.telegram.verifySave']);
+};
+/** Detect waits (the real one up to 25 s) until the returned function is called. */
+const slowDetect = () => {
+  let answer!: (v: unknown) => void;
+  h.answers.telegram_get_updates_any = () => new Promise((resolve) => { answer = resolve; });
+  return async (v: unknown) => {
+    answer(v);
+    await settle();
+  };
+};
 
 beforeEach(() => {
+  // A failed database write falls back to localStorage, which would leak into the next test.
+  localStorage.clear();
   h.answers = {};
   h.invoke.mockReset();
   h.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
@@ -80,7 +97,10 @@ beforeEach(() => {
   });
   for (const f of Object.values(handlers)) f.mockReset();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('opening Settings', () => {
   it('asks Telegram nothing until the Remote tab is shown, then once per opening', async () => {
@@ -146,25 +166,6 @@ describe('dashboard', () => {
     expect(tg().queryByText(en['settings.agent.telegram.reviewNotice'])).toBeNull();
   });
 
-  it('clearing the token turns off enabled and remote control and returns to the wizard', async () => {
-    await open({ telegramEnabled: true, telegramRemoteControl: true, telegramAllowedChats: [priv()] });
-    await press(en['settings.agent.telegram.clear']);
-    expect(current.agent).toMatchObject({ telegramEnabled: false, telegramRemoteControl: false, telegramAllowedChats: [priv()] });
-    expect(h.kv['octo-telegram-bot-token']).toBeUndefined();
-    expect(handlers.onToken).toHaveBeenLastCalledWith('');
-    expect(screen.getByTestId('telegram-wizard')).toBeTruthy();
-  });
-
-  it('a delete that fails still turns both off and says the token is still there', async () => {
-    await open({ telegramEnabled: true, telegramRemoteControl: true, telegramAllowedChats: [priv()] });
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    h.answers.kv_delete = () => { throw new Error('locked'); };
-    await press(en['settings.agent.telegram.clear']);
-    expect(current.agent).toMatchObject({ telegramEnabled: false, telegramRemoteControl: false });
-    expect(tg().getByText(en['settings.agent.telegram.tokenNotDeleted'])).toBeTruthy();
-    vi.restoreAllMocks();
-  });
-
   it('a group without senders offers the sender of a detected message', async () => {
     const update = { update_id: 7, chat_id: -22, text: '/start', chat_type: 'supergroup', chat_title: 'Team', from_id: 33, from_name: 'Ann' };
     h.answers.telegram_get_updates_any = () => ({ updates: [update], next_offset: 8 });
@@ -172,9 +173,25 @@ describe('dashboard', () => {
     expect(tg().getByText(en['settings.agent.telegram.needsSenders'])).toBeTruthy();
     await press(en['settings.agent.telegram.detectNew']);
     expect(handlers.onDetecting.mock.calls).toEqual([[true], [false]]);
-    expect(handlers.onSeen).toHaveBeenCalledWith(8);
     await press('Use the sender of the detected message: Ann (33)');
     expect(current.agent.telegramAllowedChats[0].allowedUserIds).toEqual(['33']);
+  });
+
+  it('a chat added while remote control is on may not command until that is switched on', async () => {
+    h.answers.telegram_get_updates_any = () => ({ updates: [message(12, 'me')], next_offset: 2 });
+    await open({ telegramEnabled: true, telegramRemoteControl: true, telegramAllowedChats: [priv()] });
+    await press(en['settings.agent.telegram.detectNew']);
+    await press(en['app.telegram.use']);
+    expect(current.agent.telegramAllowedChats).toEqual([priv(), priv({ chatId: '12', commands: false })]);
+    expect(current.agent.telegramRemoteControl).toBe(true);
+    const added = within(screen.getByTestId('telegram-chat-12'));
+    expect(added.getByText(en['settings.agent.telegram.commandsOff'])).toBeTruthy();
+    fireEvent.click(added.getByLabelText(en['settings.agent.telegram.allowCommands']));
+    expect(current.agent.telegramAllowedChats[1].commands).toBe(true);
+    // The decision itself: only remote control being on changes the default.
+    for (const on of [true, false]) {
+      expect(addChat({ ...DEFAULT_CONFIG.agent, telegramRemoteControl: on }, { chatId: '11', title: 'me' }).telegramAllowedChats).toEqual([priv({ commands: !on })]);
+    }
   });
 
   it('HTTP 409 shows the conflict notice; other errors never show the token', async () => {
@@ -198,6 +215,99 @@ describe('dashboard', () => {
   });
 });
 
+describe('bot token', () => {
+  const on = { telegramEnabled: true, telegramRemoteControl: true, telegramAllowedChats: [priv()] };
+
+  it('clearing it turns off enabled and remote control and returns to the wizard', async () => {
+    await open(on);
+    await press(en['settings.agent.telegram.clear']);
+    expect(current.agent).toMatchObject({ telegramEnabled: false, telegramRemoteControl: false, telegramAllowedChats: [priv()] });
+    expect(h.kv['octo-telegram-bot-token']).toBeUndefined();
+    expect(handlers.onToken).toHaveBeenLastCalledWith('');
+    expect(screen.getByTestId('telegram-wizard')).toBeTruthy();
+  });
+
+  it('a delete that fails still turns both off and says the token is still there', async () => {
+    await open(on);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    h.answers.kv_delete = () => { throw new Error('locked'); };
+    await press(en['settings.agent.telegram.clear']);
+    expect(current.agent).toMatchObject({ telegramEnabled: false, telegramRemoteControl: false });
+    expect(tg().getByText(en['settings.agent.telegram.tokenNotDeleted'])).toBeTruthy();
+  });
+
+  it.each([
+    ['the write fails', false],
+    ['the whole database is unreachable', true],
+  ])('a replacement that was not stored is reported and not used: %s', async (_name, readsFailToo) => {
+    await open(on);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const locked = () => { throw new Error('locked'); };
+    h.answers.kv_set = locked;
+    if (readsFailToo) h.answers.kv_get = locked;
+    await press(en['settings.agent.telegram.replace']);
+    await enterToken(TOKEN_2);
+    expect(tg().getByText(en['settings.agent.telegram.tokenNotSaved'])).toBeTruthy();
+    expect(handlers.onToken).not.toHaveBeenCalled();
+    expect(h.kv['octo-telegram-bot-token']).toBe(TOKEN);
+  });
+
+  it('a first token that was not stored is reported, and no copy turns up later', async () => {
+    await open({}, 'channels', '');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    h.answers.kv_set = () => { throw new Error('locked'); };
+    await press(en['settings.common.next']);
+    await enterToken(TOKEN);
+    expect(tg().getByText(en['settings.agent.telegram.tokenNotSaved'])).toBeTruthy();
+    expect(handlers.onToken).not.toHaveBeenCalled();
+    expect(localStorage.getItem('octo-telegram-bot-token')).toBeNull();
+  });
+
+  it('the first token does not start remote control left on in the config; a replacement keeps it', async () => {
+    await open(on, 'channels', '');
+    await press(en['settings.common.next']);
+    await enterToken(TOKEN);
+    expect(handlers.onToken).toHaveBeenLastCalledWith(TOKEN);
+    expect(current.agent).toMatchObject({ telegramEnabled: true, telegramRemoteControl: false });
+    cleanup();
+
+    await open(on);
+    await press(en['settings.agent.telegram.replace']);
+    await enterToken(TOKEN_2);
+    expect(handlers.onToken).toHaveBeenLastCalledWith(TOKEN_2);
+    expect(current.agent.telegramRemoteControl).toBe(true);
+  });
+
+  it('replaced during Detect: the late answer for the old bot is ignored', async () => {
+    const answer = slowDetect();
+    await open(on);
+    await press(en['settings.agent.telegram.detectNew']);
+    await press(en['settings.agent.telegram.replace']);
+    await enterToken(TOKEN_2);
+    await answer({ updates: [message(77, 'other bot chat')], next_offset: 900 });
+    expect(screen.getByTestId('telegram-settings').textContent).not.toContain('other bot chat');
+    expect(handlers.onDetecting).toHaveBeenLastCalledWith(false);
+
+    h.answers.telegram_get_updates_any = () => ({ updates: [], next_offset: 0 });
+    await press(en['settings.agent.telegram.detectNew']);
+    expect(calls('telegram_get_updates_any').at(-1)?.[1]).toEqual({ botToken: TOKEN_2, offset: 0 });
+  });
+});
+
+it('closing Settings during Detect: remote control stays on in the config and the pause ends', async () => {
+  const answer = slowDetect();
+  await open({ telegramEnabled: true, telegramRemoteControl: true, telegramAllowedChats: [priv()] });
+  await press(en['settings.agent.telegram.detectNew']);
+  expect(handlers.onDetecting.mock.calls).toEqual([[true]]);
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  await settle();
+  expect(handlers.onAgent.mock.calls[0][0].telegramRemoteControl).toBe(true);
+  expect(current.agent.telegramRemoteControl).toBe(true);
+  cleanup();
+  await answer({ updates: [], next_offset: 0 });
+  expect(handlers.onDetecting.mock.calls).toEqual([[true], [false]]);
+});
+
 it('closing Settings does not undo what was changed here', async () => {
   await open({ telegramAllowedChats: [priv({ needsReview: true, commands: false })] });
   await press(en['settings.agent.telegram.confirmChat']);
@@ -216,11 +326,10 @@ it('closing Settings does not undo what was changed here', async () => {
 });
 
 it('wizard: token, chat, test, dashboard; nothing is switched on by it', async () => {
-  h.answers.telegram_get_updates_any = () => ({ updates: [{ update_id: 1, chat_id: 11, text: 'hi', chat_type: 'private', chat_title: 'me', from_id: 11, from_name: 'me' }], next_offset: 2 });
+  h.answers.telegram_get_updates_any = () => ({ updates: [message(11, 'me')], next_offset: 2 });
   await open({}, 'channels', '');
   await press(en['settings.common.next']);
-  fireEvent.change(box(en['settings.agent.telegram.botToken']), { target: { value: ` ${TOKEN} ` } });
-  await press(en['settings.agent.telegram.verifySave']);
+  await enterToken(` ${TOKEN} `);
   expect(h.kv['octo-telegram-bot-token']).toBe(TOKEN);
   expect(handlers.onToken).toHaveBeenLastCalledWith(TOKEN);
   await press(en['settings.agent.telegram.detect']);

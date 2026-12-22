@@ -119,12 +119,29 @@ export function telegramCommandUpdates<T extends Pick<TelegramIncoming, 'chat_id
 }
 
 /**
- * Must the messages waiting at Telegram be thrown away before the next poll? Telegram keeps unread
- * messages for up to a day, so whatever was sent while remote control was off would otherwise run
- * the moment it is turned on. Stays true, once set, until the caller has thrown them away.
+ * Where remote control reads on: the next update id of one bot. null = the messages waiting at
+ * Telegram must be thrown away before anything is read. Telegram keeps unread messages for up to a
+ * day, so commands sent while the app was closed or remote control was off would otherwise run
+ * hours later. Each bot numbers its own updates, so a cursor is worthless for another token.
  */
-export function telegramBacklogStale(stale: boolean, agent: { telegramEnabled: boolean; telegramRemoteControl: boolean }): boolean {
-  return stale || !(agent.telegramEnabled && agent.telegramRemoteControl);
+export interface TelegramCursor {
+  token: string;
+  offset: number;
+}
+
+/** The cursor that may still be used with these settings: none once remote control was off or the token changed. */
+export function liveTelegramCursor(
+  cursor: TelegramCursor | null,
+  agent: { telegramEnabled: boolean; telegramRemoteControl: boolean },
+  token: string,
+): TelegramCursor | null {
+  return agent.telegramEnabled && agent.telegramRemoteControl && cursor?.token === token ? cursor : null;
+}
+
+/** Move on after a read made with `token`. A late answer for another bot changes nothing. */
+export function advanceTelegramCursor(cursor: TelegramCursor | null, token: string, nextOffset: number | null | undefined): TelegramCursor | null {
+  if (cursor?.token !== token || typeof nextOffset !== 'number' || nextOffset <= cursor.offset) return cursor;
+  return { token, offset: nextOffset };
 }
 
 /** The chat a terminal mirrors to, or '' (nothing is sent) when that chat is not allowed. */

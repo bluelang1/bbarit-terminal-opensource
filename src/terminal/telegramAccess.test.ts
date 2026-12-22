@@ -10,7 +10,8 @@ import {
   migrateTelegramAccess,
   normalizeTelegramAllowedChats,
   saveTelegramLinkChat,
-  telegramBacklogStale,
+  advanceTelegramCursor,
+  liveTelegramCursor,
   telegramChatNeedsReview,
   telegramCommandUpdates,
   telegramMigrationDue,
@@ -249,18 +250,33 @@ describe('telegramMigrationDue', () => {
   });
 });
 
-describe('telegramBacklogStale', () => {
+describe('the remote control cursor (null = throw the waiting messages away first)', () => {
   const at = (telegramEnabled: boolean, telegramRemoteControl: boolean) => ({ telegramEnabled, telegramRemoteControl });
+  const cursor = { token: 'tok-of-t1', offset: 900 };
 
-  it('either switch off marks what is waiting, and turning it on does not clear the mark', () => {
+  it('is kept while remote control stays on for the same bot', () => {
+    expect(liveTelegramCursor(cursor, at(true, true), 'tok-of-t1')).toBe(cursor);
+  });
+
+  it('is lost when either switch goes off, and turning it on does not bring it back', () => {
     for (const off of [at(false, false), at(true, false), at(false, true)]) {
-      expect(telegramBacklogStale(false, off)).toBe(true);
-      expect(telegramBacklogStale(telegramBacklogStale(false, off), at(true, true))).toBe(true);
+      const lost = liveTelegramCursor(cursor, off, 'tok-of-t1');
+      expect(lost).toBeNull();
+      expect(liveTelegramCursor(lost, at(true, true), 'tok-of-t1')).toBeNull();
     }
   });
 
-  it('staying on marks nothing', () => {
-    expect(telegramBacklogStale(false, at(true, true))).toBe(false);
+  it('is lost with another token, also when the first one loads after the app started', () => {
+    expect(liveTelegramCursor(cursor, at(true, true), 'tok-of-t2')).toBeNull();
+    expect(liveTelegramCursor({ token: '', offset: 5 }, at(true, true), 'tok-of-t1')).toBeNull();
+  });
+
+  it('moves only forward, and a late answer for another bot never moves it', () => {
+    expect(advanceTelegramCursor(cursor, 'tok-of-t1', 901)).toEqual({ token: 'tok-of-t1', offset: 901 });
+    for (const next of [900, 5, null, undefined]) expect(advanceTelegramCursor(cursor, 'tok-of-t1', next)).toBe(cursor);
+    const newBot = { token: 'tok-of-t2', offset: 3 };
+    expect(advanceTelegramCursor(newBot, 'tok-of-t1', 900)).toBe(newBot);
+    expect(advanceTelegramCursor(null, 'tok-of-t1', 900)).toBeNull();
   });
 });
 
@@ -315,21 +331,35 @@ describe('App.tsx wiring', () => {
 
   it('after being off, the poller throws the waiting messages away before it reads any', () => {
     const poller = app.slice(app.indexOf('// Telegram remote control (polling)'), app.indexOf('// Discord remote control (polling)'));
-    const mark = poller.indexOf('telegramSkipBacklogRef.current = telegramBacklogStale(telegramSkipBacklogRef.current, agentSettings);');
-    expect(mark).toBeGreaterThan(0);
-    // Marked while it is off, so before the early returns.
-    expect(mark).toBeLessThan(poller.indexOf('if (!agentSettings.telegramEnabled) return;'));
-    // The mark goes only after the skip succeeded, and the read comes after both.
-    const steps = ["if (telegramSkipBacklogRef.current) {", "'telegram_skip_pending_updates'", 'if (cancelled) return;', 'telegramSkipBacklogRef.current = false;', "'telegram_get_updates_any'"];
+    const check = poller.indexOf('telegramCursorRef.current = liveTelegramCursor(telegramCursorRef.current, agentSettings, telegramBotToken);');
+    expect(check).toBeGreaterThan(0);
+    // The cursor is dropped while it is off, so before the early returns.
+    expect(check).toBeLessThan(poller.indexOf('if (!agentSettings.telegramEnabled) return;'));
+    // No cursor at app start: what was sent while the app was closed is thrown away too.
+    expect(app).toContain('const telegramCursorRef = useRef<TelegramCursor | null>(null);');
+    // A cursor exists only after the skip succeeded, and the read uses it.
+    const steps = ['if (!cursor) {', "'telegram_skip_pending_updates'", 'if (cancelled) return;', 'telegramCursorRef.current = cursor;', "'telegram_get_updates_any'", 'offset: cursor.offset,', 'if (cancelled || telegramCursorRef.current !== cursor) return;', 'telegramCommandUpdates('];
     let at = poller.indexOf('try {');
     for (const step of steps) {
       const next = poller.indexOf(step, at);
       expect(next, step).toBeGreaterThan(at);
       at = next;
     }
-    expect(app.match(/telegramSkipBacklogRef\.current = false;/g)).toHaveLength(1);
     // A replaced bot token: the new bot's old messages must not run either.
-    expect(app).toMatch(/if \(next !== telegramBotToken\) \{\n\s*telegramOffsetRef\.current = 0;\n\s*telegramSkipBacklogRef\.current = true;/);
+    expect(app).toMatch(/if \(next !== telegramBotTokenRef\.current\) telegramCursorRef\.current = null;\n\s*telegramBotTokenRef\.current = next;/);
+  });
+
+  it('Detect in Settings pauses remote control and always gives the choice in the config back', () => {
+    expect(app).toMatch(/onTelegramDetecting=\{\(active\) => \{\n\s*if \(active\) telegramCursorRef\.current = null;\n\s*setAgentSettingsState\(\(prev\) => \(\{ \.\.\.prev, telegramRemoteControl: !active && getConfigSnapshot\(\)\.agent\.telegramRemoteControl \}\)\);/);
+  });
+
+  it('Detect in the connect-chat window ignores an answer for a token replaced meanwhile', () => {
+    const detect = app.slice(app.indexOf('const detectTelegramChatsForLink = useCallback'), app.indexOf('const sendTelegramLinkTestMessage = useCallback'));
+    const guard = 'if (telegramBotTokenRef.current !== telegramBotToken) return;';
+    // After each of the two reads and in the error path.
+    expect(detect.split(guard)).toHaveLength(4);
+    expect(detect.indexOf(guard)).toBeLessThan(detect.indexOf('advanceTelegramCursor('));
+    expect(detect).not.toMatch(/telegramCursorRef\.current = (?!advanceTelegramCursor\()/);
   });
 
   it('the connect-chat window never shows a raw request error (its URL holds the bot token)', () => {

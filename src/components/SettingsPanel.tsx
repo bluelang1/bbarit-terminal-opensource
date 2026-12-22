@@ -154,7 +154,6 @@ interface SettingsPanelProps {
   onTelegramBotTokenChange?: (token: string) => void;
   onTelegramSwitchesChange?: TelegramSettingsProps['onSwitchesChange'];
   onTelegramDetecting?: TelegramSettingsProps['onDetecting'];
-  onTelegramUpdatesSeen?: TelegramSettingsProps['onUpdatesSeen'];
   onDiscordBotTokenChange?: (token: string) => void;
   onSlackBotTokenChange?: (token: string) => void;
   onOpenFile?: (path: string) => void;
@@ -310,7 +309,6 @@ export function SettingsPanel({
   onTelegramBotTokenChange,
   onTelegramSwitchesChange,
   onTelegramDetecting,
-  onTelegramUpdatesSeen,
   onDiscordBotTokenChange,
   onSlackBotTokenChange,
   projects,
@@ -3714,7 +3712,6 @@ export function SettingsPanel({
             onSwitchesChange={onTelegramSwitchesChange}
             onShowButtonChange={(show) => updateTerminalSetting('showTelegramControls', show)}
             onDetecting={onTelegramDetecting}
-            onUpdatesSeen={onTelegramUpdatesSeen}
             onOpenUrl={(url) => { void openExternalUrl(url); }}
           />
           {activeTab === 'channels' && (() => {

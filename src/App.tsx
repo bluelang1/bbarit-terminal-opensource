@@ -211,7 +211,7 @@ import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, 
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
 import { isProtectedConfigPath, keepProtectedConfig, protectedConfigRefusal, readBoardModeSetting, redactProtectedConfig } from './terminal/agentBoardStorage';
 import { telegramErrorText } from './components/settings/telegramSettingsModel';
-import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegramBacklogStale, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
+import { advanceTelegramCursor, isTelegramChatId, liveTelegramCursor, migrateTelegramAccess, saveTelegramLinkChat, type TelegramCursor, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
@@ -2900,10 +2900,9 @@ function App() {
   }, []);
   const promptLibraryPendingCommandsRef = useRef<Record<string, string>>({});
   const promptLibraryFlushingRef = useRef<Set<string>>(new Set());
-  const telegramOffsetRef = useRef<number>(0);
+  /** null (also at every app start): the waiting messages are thrown away before the first read. */
+  const telegramCursorRef = useRef<TelegramCursor | null>(null);
   const telegramPollInFlightRef = useRef<boolean>(false);
-  /** Messages are waiting that must not run (telegramBacklogStale). */
-  const telegramSkipBacklogRef = useRef<boolean>(false);
   const discordLastMessageIdsRef = useRef<Record<string, string>>({});
   const discordPollInFlightRef = useRef<boolean>(false);
   const slackLastTsRef = useRef<Record<string, string>>({});
@@ -3864,6 +3863,9 @@ function App() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [mixJumpActive, terminalSplitMode, projects, isTerminalFiltered]);
   const [telegramBotToken, setTelegramBotToken] = useState('');
+  /** The token now, for requests that were sent with an earlier one and answer late. */
+  const telegramBotTokenRef = useRef('');
+  telegramBotTokenRef.current = telegramBotToken;
   const [discordBotToken, setDiscordBotToken] = useState('');
   const [slackBotToken, setSlackBotToken] = useState('');
   const ollamaModelRef = useRef('');
@@ -9754,6 +9756,7 @@ Office project scaffold created by BBARIT Terminal.
         botToken: telegramBotToken,
         offset: 0,
       });
+      if (telegramBotTokenRef.current !== telegramBotToken) return;
 
       const latestByChat = new Map<number, TelegramIncoming>();
       for (const u of (res1?.updates || [])) {
@@ -9766,9 +9769,7 @@ Office project scaffold created by BBARIT Terminal.
 
       // Sync offset so remote-control polling resumes from the right place.
       const offset1 = typeof res1?.next_offset === 'number' ? res1.next_offset : 0;
-      if (offset1 > telegramOffsetRef.current) {
-        telegramOffsetRef.current = offset1;
-      }
+      telegramCursorRef.current = advanceTelegramCursor(telegramCursorRef.current, telegramBotToken, offset1);
 
       if (latestByChat.size > 0) {
         // There were pending updates -- show them immediately.
@@ -9784,14 +9785,11 @@ Office project scaffold created by BBARIT Terminal.
           botToken: telegramBotToken,
           offset: offset1,
         });
+        setTelegramLinkError(null);
+        if (telegramBotTokenRef.current !== telegramBotToken) return;
 
         // Sync offset after phase 2.
-        const offset2 = typeof res2?.next_offset === 'number' ? res2.next_offset : offset1;
-        if (offset2 > telegramOffsetRef.current) {
-          telegramOffsetRef.current = offset2;
-        }
-
-        setTelegramLinkError(null);
+        telegramCursorRef.current = advanceTelegramCursor(telegramCursorRef.current, telegramBotToken, res2?.next_offset);
 
         for (const u of (res2?.updates || [])) {
           if (!u || typeof u.chat_id !== 'number') continue;
@@ -9816,6 +9814,7 @@ Office project scaffold created by BBARIT Terminal.
         }
       }
     } catch (err) {
+      if (telegramBotTokenRef.current !== telegramBotToken) return;
       const msg = telegramErrorText(err, telegramBotToken);
       if (/409/.test(msg) && /getupdates/i.test(msg)) {
         setTelegramLinkError(
@@ -10979,7 +10978,7 @@ Office project scaffold created by BBARIT Terminal.
   useEffect(() => {
     // The Broker Harness window mounts this App too, with its own older copy of the config.
     if (isHarnessWindowRef.current) return;
-    telegramSkipBacklogRef.current = telegramBacklogStale(telegramSkipBacklogRef.current, agentSettings);
+    telegramCursorRef.current = liveTelegramCursor(telegramCursorRef.current, agentSettings, telegramBotToken);
     if (!agentSettings.telegramEnabled) return;
     if (!agentSettings.telegramRemoteControl) return;
     // getUpdates is global per-bot. While the Telegram Link modal is open, pause remote control polling
@@ -10996,22 +10995,22 @@ Office project scaffold created by BBARIT Terminal.
       telegramPollInFlightRef.current = true;
 
       try {
-        if (telegramSkipBacklogRef.current) {
-          // A failure leaves the mark set: the next tick tries again and nothing is read before that.
-          const nextOffset = await invoke<number>('telegram_skip_pending_updates', { botToken: telegramBotToken });
+        let cursor = telegramCursorRef.current;
+        if (!cursor) {
+          // A failure leaves no cursor: the next tick tries again and nothing is read before that.
+          const offset = await invoke<number>('telegram_skip_pending_updates', { botToken: telegramBotToken });
           if (cancelled) return;
-          telegramOffsetRef.current = Math.max(telegramOffsetRef.current, nextOffset);
-          telegramSkipBacklogRef.current = false;
+          cursor = { token: telegramBotToken, offset };
+          telegramCursorRef.current = cursor;
         }
         const res = await invoke<TelegramGetUpdatesOutput>('telegram_get_updates_any', {
           botToken: telegramBotToken,
-          offset: telegramOffsetRef.current,
+          offset: cursor.offset,
         });
-        if (cancelled) return;
+        // Another cursor: the token changed or Detect started before this effect was cleaned up.
+        if (cancelled || telegramCursorRef.current !== cursor) return;
 
-        telegramOffsetRef.current = typeof res?.next_offset === 'number'
-          ? res.next_offset
-          : telegramOffsetRef.current;
+        telegramCursorRef.current = advanceTelegramCursor(cursor, telegramBotToken, res?.next_offset);
 
         const boundByChat = new Map<string, { project: Project; terminal: TerminalInstance }>();
         for (const proj of projects) {
@@ -25572,19 +25571,17 @@ Office project scaffold created by BBARIT Terminal.
         onAgentSettingsChange={setAgentSettingsState}
         onTelegramBotTokenChange={(tok) => {
           const next = (tok || '').trim();
-          // Another bot numbers its messages differently (the old number could hide all of them), and
-          // what was sent to it before now must not run.
-          if (next !== telegramBotToken) {
-            telegramOffsetRef.current = 0;
-            telegramSkipBacklogRef.current = true;
-          }
+          if (next !== telegramBotTokenRef.current) telegramCursorRef.current = null;
+          telegramBotTokenRef.current = next;
           setTelegramBotToken(next);
         }}
         onTelegramSwitchesChange={(switches) => setAgentSettingsState((prev) => ({ ...prev, ...switches }))}
-        // Like the connect-chat window: remote control pauses during Detect (in this copy only, the
-        // config keeps the user's choice) and does not run the messages Detect has read.
-        onTelegramDetecting={(active) => setAgentSettingsState((prev) => ({ ...prev, telegramRemoteControl: !active && getConfigSnapshot().agent.telegramRemoteControl }))}
-        onTelegramUpdatesSeen={(nextOffset) => { if (nextOffset > telegramOffsetRef.current) telegramOffsetRef.current = nextOffset; }}
+        // Remote control pauses during Detect (in this copy only, the config keeps the user's choice)
+        // and afterwards throws away what is waiting, the messages Detect has read included.
+        onTelegramDetecting={(active) => {
+          if (active) telegramCursorRef.current = null;
+          setAgentSettingsState((prev) => ({ ...prev, telegramRemoteControl: !active && getConfigSnapshot().agent.telegramRemoteControl }));
+        }}
         onDiscordBotTokenChange={(tok) => setDiscordBotToken((tok || '').trim())}
         onSlackBotTokenChange={(tok) => setSlackBotToken((tok || '').trim())}
         onOpenFile={(p) => {

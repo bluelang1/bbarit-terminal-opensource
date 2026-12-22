@@ -2522,8 +2522,12 @@ async fn telegram_skip_pending_updates(bot_token: String) -> Result<i64, String>
 
     // Offset -1 asks for the newest update only and makes Telegram forget all older ones. No long
     // poll: a message that arrives from now on must not be dropped.
-    let parsed = fetch_telegram_updates(&token, -1, 0).await?;
-    Ok(parse_telegram_updates(parsed, 0, None)?.next_offset)
+    telegram_offset_after_skip(fetch_telegram_updates(&token, -1, 0).await?)
+}
+
+/// Where to poll from after the answer to offset -1: past its only update, 0 when none waited.
+fn telegram_offset_after_skip(newest: TelegramUpdateResponse) -> Result<i64, String> {
+    Ok(parse_telegram_updates(newest, 0, None)?.next_offset)
 }
 
 fn telegram_token_or_env(bot_token: &str) -> Result<String, String> {
@@ -2716,8 +2720,26 @@ fn telegram_full_name(first: &Option<String>, last: &Option<String>) -> Option<S
 
 #[cfg(test)]
 mod telegram_updates_tests {
-    use super::{parse_telegram_updates, TelegramUpdateResponse};
+    use super::{parse_telegram_updates, telegram_offset_after_skip, TelegramUpdateResponse};
     use serde_json::{json, Value};
+
+    #[test]
+    fn skipping_the_backlog_polls_on_after_the_newest_update() {
+        let skip = |body: Value| telegram_offset_after_skip(serde_json::from_value(body).unwrap());
+        assert_eq!(skip(json!({ "ok": true, "result": [] })), Ok(0));
+        let message = json!({ "text": "ls", "chat": { "id": 11, "type": "private" }, "from": { "id": 11 } });
+        assert_eq!(
+            skip(json!({ "ok": true, "result": [{ "update_id": 41, "message": message }] })),
+            Ok(42)
+        );
+        // Not a text message: it still has to be passed.
+        assert_eq!(skip(json!({ "ok": true, "result": [{ "update_id": 41 }] })), Ok(42));
+        // A refusal is an error, not "nothing waiting": the caller must not start reading.
+        assert_eq!(
+            skip(json!({ "ok": false, "description": "Unauthorized" })),
+            Err("Unauthorized".to_string())
+        );
+    }
 
     fn parse(result: Value) -> Value {
         let body: TelegramUpdateResponse =

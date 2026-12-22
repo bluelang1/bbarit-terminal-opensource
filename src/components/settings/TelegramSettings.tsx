@@ -57,6 +57,18 @@ interface Stats {
 }
 const NO_STATS: Stats = { sent: 0, received: 0, lastMessageAt: null };
 
+/**
+ * kvSet and kvDelete do not report a failed database write, so read the key back ('' = deleted).
+ * Asks the database itself: kvGet would answer with the localStorage copy a failed kvSet leaves.
+ */
+async function tokenIsStored(token: string): Promise<boolean> {
+  try {
+    return ((await invoke<string | null>('kv_get', { key: TOKEN_KEY })) || '').trim() === token;
+  } catch {
+    return false;
+  }
+}
+
 export interface TelegramSettingsProps {
   /** Is the Remote tab the one on screen? */
   visible: boolean;
@@ -67,10 +79,11 @@ export interface TelegramSettingsProps {
   onSwitchesChange?: (switches: TelegramSwitches) => void;
   /** Settings keeps its own copy of the terminal settings and saves it on close. */
   onShowButtonChange?: (show: boolean) => void;
-  /** Detection reads the bot's messages: remote control has to leave them alone meanwhile. */
+  /**
+   * Detection reads the bot's messages: remote control has to leave them alone meanwhile and must
+   * not run them afterwards. The end is reported even when Settings was closed in between.
+   */
   onDetecting?: (active: boolean) => void;
-  /** Messages below this id were read here and must not run as commands later. */
-  onUpdatesSeen?: (nextOffset: number) => void;
   onOpenUrl: (url: string) => void;
 }
 
@@ -202,6 +215,9 @@ function ChatRow({ t, agent, chat, detected, testing, change, onTest, onRemove }
         <button type="button" className="tg-btn tg-btn-sm tg-btn-danger" onClick={onRemove}>{t('settings.agent.telegram.unlink')}</button>
       </div>
       {chat.needsReview && <span className="setting-description" style={{ color: WARN }}>{t('settings.agent.telegram.needsReview')}</span>}
+      {agent.telegramRemoteControl && !chat.commands && !chat.needsReview && (
+        <span className="setting-description">{t('settings.agent.telegram.commandsOff')}</span>
+      )}
       {group && !chat.needsReview && (
         <div style={{ marginTop: 6 }}>
           {!agent.telegramAllowGroups && <div className="setting-description" style={{ color: WARN }}>{t('settings.agent.telegram.groupOff')}</div>}
@@ -236,7 +252,6 @@ export function TelegramSettings({
   onSwitchesChange,
   onShowButtonChange,
   onDetecting,
-  onUpdatesSeen,
   onOpenUrl,
 }: TelegramSettingsProps) {
   const { config, updateConfig } = useConfig();
@@ -267,6 +282,19 @@ export function TelegramSettings({
   const askRef = useRef<HTMLButtonElement>(null);
   const loadedRef = useRef(false);
   const nextOffsetRef = useRef(0);
+  /** The token now: a Detect sent with an earlier one can answer up to 25 s later. */
+  const tokenRef = useRef('');
+
+  const applyToken = (tok: string) => {
+    if (tok !== tokenRef.current) {
+      // Another bot numbers its messages differently and knows other chats.
+      nextOffsetRef.current = 0;
+      setDetected([]);
+      setDetectMessage(null);
+    }
+    tokenRef.current = tok;
+    setToken(tok);
+  };
 
   const change: Change = (fn) => updateConfig((prev) => ({ ...prev, agent: { ...prev.agent, ...fn(prev.agent) } }));
 
@@ -300,7 +328,7 @@ export function TelegramSettings({
       const saved = await kvGetJSON<Partial<Stats> | null>(STATS_KEY, null);
       setStats({ ...NO_STATS, ...saved });
       const tok = ((await kvGet(TOKEN_KEY)) || '').trim();
-      setToken(tok);
+      applyToken(tok);
       setWizardStep(tok ? null : 1);
       if (tok) await ping(tok);
     })();
@@ -327,13 +355,17 @@ export function TelegramSettings({
     setTokenError(null);
     try {
       const me = await invoke<{ username?: string | null; first_name: string }>('telegram_verify_bot_token_any', { botToken: tok });
+      // Remote control left on in the config (reset database, config shared with another build) must
+      // not start with the first token: it is turned on only through the confirmation below.
+      if (!token) change((a) => setRemoteControl(a, false));
       await kvSet(TOKEN_KEY, tok);
-      if (tok !== token) {
-        // Another bot numbers its messages differently.
-        nextOffsetRef.current = 0;
-        setDetected([]);
+      if (!(await tokenIsStored(tok))) {
+        // The copy kvSet fell back to would turn up as the saved token at a later start.
+        localStorage.removeItem(TOKEN_KEY);
+        setTokenError(t('settings.agent.telegram.tokenNotSaved'));
+        return;
       }
-      setToken(tok);
+      applyToken(tok);
       setBot(me.username ? `@${me.username}` : me.first_name);
       setConnection('connected');
       setError(null);
@@ -357,18 +389,17 @@ export function TelegramSettings({
     setAskRemote(false);
     setTokenError(null);
     await kvDelete(TOKEN_KEY);
-    if (((await kvGet(TOKEN_KEY)) || '').trim()) {
+    localStorage.removeItem(TOKEN_KEY); // kvDelete keeps this copy when the database refuses
+    if (!(await tokenIsStored(''))) {
       setTokenError(t('settings.agent.telegram.tokenNotDeleted'));
       return;
     }
-    nextOffsetRef.current = 0;
-    setDetected([]);
+    applyToken('');
     setBot('');
     setError(null);
     setConflict(false);
     setReplacing(false);
     setTokenInput('');
-    setToken('');
     setWizardStep(1);
   };
 
@@ -381,13 +412,14 @@ export function TelegramSettings({
     onDetecting?.(true);
     try {
       const res = await invoke<{ updates: TelegramIncoming[]; next_offset: number }>('telegram_get_updates_any', { botToken: token, offset: nextOffsetRef.current });
+      if (tokenRef.current !== token) return;
       nextOffsetRef.current = res.next_offset;
-      onUpdatesSeen?.(res.next_offset);
       const chats = mergeDetectedChats(detected, res.updates);
       setDetected(chats);
       setDetectMessage(chats.length > 0 ? fillText(t('settings.agent.telegram.chatsDetected'), { count: chats.length }) : t('settings.agent.telegram.noChatsDetected'));
       if (res.updates.length > 0) addStats(0, res.updates.length);
     } catch (e) {
+      if (tokenRef.current !== token) return;
       const text = telegramErrorText(e, token);
       setConflict(isTelegramConflict(text));
       setDetectMessage(isTelegramConflict(text) ? null : text);
