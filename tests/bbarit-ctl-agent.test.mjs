@@ -203,6 +203,15 @@ test('agent send: a tab that never starts gets notStarted and a warning; ok stay
   assert.equal(withReason.result.warning, `Claude submit key is not Enter (x). ${AGENT_NOT_STARTED_WARNING}`);
 });
 
+test('agent send: text sent to a tab whose Claude already exited to the shell is flagged, not passed as started', async () => {
+  // `state=clear` leaves the tab reported and idle with agentRunning false; the app still watches the submit.
+  const shell = { ...idleRow, agentRunning: false };
+  const row = (t) => (t < 8000 ? { ...shell, submitWatching: true } : { ...shell, submitNotStarted: true });
+  const { result, elapsed } = await confirmSend(sendReply, row);
+  assert.deepEqual(result, { ok: true, terminalId: 't7', notStarted: true, warning: AGENT_NOT_STARTED_WARNING });
+  assert.equal(elapsed, 8000);
+});
+
 test('agent send: no status call and no delay unless the app watches the submit', async () => {
   for (const reply of [{ ok: true, terminalId: 't7' }, { ok: true, terminalId: 't7', warning: 'w' }, { ok: false, error: 'user is typing', watching: true }]) {
     const { result, calls, elapsed } = await confirmSend(reply, () => ({ ...idleRow, submitNotStarted: true }));

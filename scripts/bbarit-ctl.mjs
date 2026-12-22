@@ -622,13 +622,19 @@ export async function confirmSendStarted({
     } catch {
       return reply;
     }
-    // Closed, exited, popped out, ended or stopped meanwhile: the watch is gone without a start.
-    if (!row || row.closed || row.exited || row.stopped || !row.reported || !row.agentRunning) return reply;
+    if (!row) return reply;
+    // The app's watch is read first: while it holds, the tab's other fields decide nothing
+    // (text sent to a tab whose Claude already exited to the shell is flagged like any other).
     if (row.submitWatching) continue;
     const { watching: _watching, ...rest } = reply;
-    if (!row.submitNotStarted) return rest;
-    const warning = [reply.warning, AGENT_NOT_STARTED_WARNING].filter(Boolean).join('. ');
-    return { ...rest, notStarted: true, warning };
+    if (row.submitNotStarted) {
+      const warning = [reply.warning, AGENT_NOT_STARTED_WARNING].filter(Boolean).join('. ');
+      return { ...rest, notStarted: true, warning };
+    }
+    // The watch is gone. Closed, exited, popped out, ended or stopped meanwhile: gone without a
+    // start, so no verdict. Otherwise a turn started.
+    if (row.closed || row.exited || row.stopped || !row.reported || !row.agentRunning) return reply;
+    return rest;
   }
   return reply;
 }
