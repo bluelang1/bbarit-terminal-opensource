@@ -384,10 +384,13 @@ command except agent log fails at once (exit code 1, code agents_disabled) with
       for this child, stay with the tab when it is resumed, and its model is never switched
       by the usage-limit fallback. Other CLIs (codex, gemini, …) refuse them for now
       (exit code 1, no tab). status/list show model/effort columns once a child has them.
-  agent send <terminalId> <text…> [--force]
+  agent send <terminalId> <text…> [--force] [--no-wait-start]
       Type <text> + Enter into an agent tab, wrapped as <bbarit from="<this tab>">…</bbarit>.
       Waits while the user is typing; refused while that agent waits for approval or an
       answer unless --force (use --force to answer a blocked child's question).
+      Into an idle Claude tab it then waits, up to 10 s, until the agent starts working.
+      If it does not: a warning and "notStarted": true, still ok and exit code 0.
+      --no-wait-start returns right after the text was submitted.
   agent wait [--id <terminalId> | --children any|all] [--timeout <s>=600]
       Poll every 2 s until one child (any) / every child (all, default) of this tab — or
       the one --id — is done, blocked or exited. Prints the states (--json for JSON).
@@ -566,6 +569,57 @@ export async function waitForAgents({
     if (now() - startedAt >= timeoutMs) return { timedOut: true, agents };
     await sleep(intervalMs);
   }
+}
+
+/** `agent send <terminalId> <text…> [--no-wait-start]`; words after `--` are text. */
+export function parseSendArgs(list) {
+  const end = list.indexOf('--');
+  const head = end >= 0 ? list.slice(0, end) : [...list];
+  const waitStart = !pickBoolFrom(head, '--no-wait-start');
+  const [terminalId, ...words] = [...head, ...(end >= 0 ? list.slice(end) : [])];
+  const text = words.join(' ');
+  if (!terminalId || !text.trim()) throw new Error('usage: agent send <terminalId> <text…> [--force] [--no-wait-start]');
+  return { terminalId, text, waitStart };
+}
+
+export const AGENT_START_POLL_MS = 500;
+/** The app flags a submit after 8 s (SUBMIT_START_GRACE_MS in src/terminal/submitWatch.ts), plus a margin. */
+export const AGENT_START_CONFIRM_MS = 10000;
+export const AGENT_NOT_STARTED_WARNING = 'The text was submitted but the agent has not started working: check the tab, and do not send the same text again while it is still in the input box';
+
+/**
+ * After `agent send`: did the tab start working? Asked with agent.status polls because one
+ * bridge request is cut at 5 s. Only when the app says it watches this submit (`watching`: a
+ * Claude tab that reports its status and was idle); any other reply returns at once. The
+ * message was already sent, so a failed status call or no verdict in time returns the reply
+ * as it was, never an error.
+ */
+export async function confirmSendStarted({
+  reply,
+  fetchStatus,
+  timeoutMs = AGENT_START_CONFIRM_MS,
+  intervalMs = AGENT_START_POLL_MS,
+  now = Date.now,
+  sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+}) {
+  if (!reply || reply.ok === false || !reply.watching) return reply;
+  const startedAt = now();
+  while (now() - startedAt < timeoutMs) {
+    await sleep(intervalMs);
+    let row;
+    try {
+      [row] = await fetchStatus();
+    } catch {
+      return reply;
+    }
+    if (!row) return reply;
+    if (row.submitWatching) continue;
+    const { watching: _watching, ...rest } = reply;
+    if (!row.submitNotStarted) return rest;
+    const warning = [reply.warning, AGENT_NOT_STARTED_WARNING].filter(Boolean).join('. ');
+    return { ...rest, notStarted: true, warning };
+  }
+  return reply;
 }
 
 /** 3 timed out · 1 a child could not be started · 2 a settled child is blocked · 0 otherwise. */
@@ -1257,14 +1311,16 @@ async function agentCommand(list) {
   }
 
   if (sub === 'send') {
-    const terminalId = list.shift();
-    const text = list.join(' ');
-    if (!terminalId || !text.trim()) throw new Error('usage: agent send <terminalId> <text…> [--force]');
+    const { terminalId, text, waitStart } = parseSendArgs(list);
     // The input gate may wait up to 20 s for the user to stop typing (same as term write).
     flags.timeout = 40000;
     const payload = { cmd: 'agent.send', terminalId, text, ...who };
     if (flags.force) payload.force = true;
-    const { parsed } = await dispatch(payload);
+    let { parsed } = await dispatch(payload);
+    if (waitStart) {
+      flags.timeout = 2000; // per status call: a hung one must not hold the reply
+      parsed = await confirmSendStarted({ reply: parsed, fetchStatus: () => statusOf({ terminalId }) });
+    }
     if (parsed.ok !== false && parsed.warning && !flags.json) console.error(`⚠ ${parsed.warning}`);
     return out(parsed);
   }

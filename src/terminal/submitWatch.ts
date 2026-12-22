@@ -51,11 +51,14 @@ export function noteSubmitWatchStatus(
   if (event.cleared || isTurnRunning(event.state)) submittedAt.delete(terminalId);
 }
 
+/** Input was submitted and the tab (which reports OSC 7501) has not started a turn yet. */
+export function submitWatching(terminalId: string, state: AgentTabState | undefined): boolean {
+  return state !== undefined && !isTurnRunning(state) && submittedAt.has(terminalId);
+}
+
 /** Input was submitted at least SUBMIT_START_GRACE_MS ago and the tab still has not started. */
 export function submitNotStarted(terminalId: string, now: number, state: AgentTabState | undefined): boolean {
-  if (state === undefined || isTurnRunning(state)) return false;
-  const at = submittedAt.get(terminalId);
-  return at !== undefined && now - at >= SUBMIT_START_GRACE_MS;
+  return submitWatching(terminalId, state) && now - (submittedAt.get(terminalId) ?? now) >= SUBMIT_START_GRACE_MS;
 }
 
 /** Tests only. */

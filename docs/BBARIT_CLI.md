@@ -272,10 +272,16 @@ still accepted. `--caller-token <t>` is as visible as the env var: it shows in t
 process argv (`ps`) the way `BBARIT_TERM_TOKEN` shows in `ps eww`; prefer running inside
 the tab, where the CLI reads the env.
 
-#### `agent send <terminalId> <text…> [--force]`
+#### `agent send <terminalId> <text…> [--force] [--no-wait-start]`
 `agent.send`: type `<text>` + Enter, wrapped as `<bbarit from="<caller>">…</bbarit>` when
 a caller is known. Same gate and refusals as `term write` (`--force` to answer a
 blocked agent); waits up to 40 s by default.
+
+Into an idle Claude tab that reports 7501 (the reply carries `watching: true`) the CLI then
+polls `agent.status` every 500 ms, for up to 10 s, until the agent starts working. If it does
+not, the output gains `notStarted: true` and a `warning` (also on stderr without `--json`);
+`ok` stays `true` and the exit code `0`. Other tabs return at once, and a failed status call
+leaves the reply as it was. `--no-wait-start` skips this check.
 
 #### `agent wait [--id <terminalId> | --children any|all] [--timeout <s>]`
 Client-side: polls `agent.status` every 2 s until the one terminal, any child, or all

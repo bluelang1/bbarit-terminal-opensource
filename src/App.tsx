@@ -201,7 +201,7 @@ import { agentTeamEnabled, agentTeamRefusal, gaugeButtonLabel, refusalAfterWorkt
 import { Spotlight } from './guide/Spotlight';
 import { anyRelayChildWorking, effectiveAgentState, markLinkStopped, restoreStopMark, selectStopTargets, stopAgentTerminal, type AgentStopResult } from './terminal/agentRelay';
 import { UNREPORTED_SETTLE_MS, orphanAgentLink, agentRunTerminalSpec, agentSettledBy, dedicatedClaudeSessionFields, canDeliverToParent, decideAgentNote, decideExitNote, dropParent, enqueueNote, flushNotes, formatAgentBrief, formatAgentNote, parentAcceptsNotes, restoreAgentLinks, resyncLinkAfterReplay, runAgentBrief, serializeAgentLinks, wrapAgentMessage, type AgentLink, type PersistedAgentLink, type AgentNoteState, type AgentStatusSnapshot, type PendingNotes } from './terminal/agentRelay';
-import { noteAgentSubmit, noteSubmitWatchStatus, pruneSubmitWatch, submitNotStarted } from './terminal/submitWatch';
+import { noteAgentSubmit, noteSubmitWatchStatus, pruneSubmitWatch, submitNotStarted, submitWatching } from './terminal/submitWatch';
 import { agentWorktreeBaseDir, parseWorktreeRequest, prepareAgentWorktree } from './terminal/agentWorktree';
 import { agentDepth, createAgentRunReservations, normalizeAgentLimits } from './terminal/agentLimits';
 import { buildAgentRelayLogEntry, type AgentRelayLogInput } from './terminal/agentRelayLog';
@@ -7045,8 +7045,10 @@ Office project scaffold created by BBARIT Terminal.
       ...(term ? {} : { closed: true }),
       settled,
       ...(settledBy === 'quiet' ? { settledBy } : {}),
-      // Input was submitted into this Claude tab but no turn started (terminal/submitWatch.ts).
-      ...(!exited && submitNotStarted(terminalId, Date.now(), reported) ? { submitNotStarted: true } : {}),
+      // Input was submitted into this Claude tab but no turn started: not yet (submitWatching,
+      // read by `agent send` in ctl) or past the grace time (terminal/submitWatch.ts).
+      ...(exited || !submitWatching(terminalId, reported) ? {}
+        : submitNotStarted(terminalId, Date.now(), reported) ? { submitNotStarted: true } : { submitWatching: true }),
       turn,
       reported: reported !== undefined,
       agentRunning: isTerminalAgentRunning(terminalId),
@@ -8743,8 +8745,8 @@ Office project scaffold created by BBARIT Terminal.
               : `terminal not writable: ${result.reason}`;
           return { ok: false, error, reason: result.reason, terminalId };
         }
-        // Not awaited here: one bridge request is cut at 5 s (mcp-bridge execute_js), so a tab
-        // that does not start shows up as `submitNotStarted` in agent.status instead.
+        // Not awaited here: one bridge request is cut at 5 s (mcp-bridge execute_js). The reply
+        // says `watching` and ctl polls agent.status for the outcome.
         if (target.cliType === 'claude') noteAgentSubmit(terminalId, Date.now(), getTerminalAgentState(terminalId));
         const link = agentLinksRef.current.get(terminalId);
         if (link) agentLinksRef.current.set(terminalId, { ...link, sentAt: Date.now(), sentTurn, sentWhileBlocked, stopped: false, stopTurn: undefined });
@@ -8760,7 +8762,12 @@ Office project scaffold created by BBARIT Terminal.
           const lastSendTurn = getTerminalAgentState(caller) === 'working' ? callerTurn + 1 : callerTurn;
           agentLinksRef.current.set(caller, { ...reporter, lastSendTurn });
         }
-        return { ok: true, terminalId, ...claudeSubmitWarning(target.cliType) };
+        return {
+          ok: true,
+          terminalId,
+          ...claudeSubmitWarning(target.cliType),
+          ...(submitWatching(terminalId, getTerminalAgentState(terminalId)) ? { watching: true } : {}),
+        };
       }
       case 'agent.stop': {
         pruneAgentRunJobs();

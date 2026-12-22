@@ -49,7 +49,7 @@ herdr-core 의 모델을 따른다.
 | 커맨드 | 파라미터 | 동작 / 반환 |
 |---|---|---|
 | `agent.run` | `cliType` (claude·codex·shell…), `prompt`, `caller?`, `workDir?`, `name?`, `worktree?` (`true`·이름) | 현재 프로젝트에 터미널을 만들고 `agentLinks` 에 `{child, parent: caller}` 를 넣는다. 에이전트가 준비되면(7501 `idle` 보고 또는 기존 `looksLikeAgentUiReady`, 최대 60 s) 3 절의 첫 메시지를 게이트로 넣는다. 즉시 `{ ok, terminalId }` 를 돌려준다(비동기 주입). `caller` 없으면 링크 없이 터미널만 만든다. |
-| `agent.send` | `terminalId`, `text`, `caller?`, `force?` | `queueAutoInput(terminalId, wrapped, { source: 'agent', submit: true, force })`. `caller` 가 있으면 `<bbarit from="<callerName>">text</bbarit>` 로 감싼다. 거부 사유는 `terminal.write` 와 같다. `warning` 이 있으면 ctl 이 stderr 에도 찍는다(`--json` 제외). |
+| `agent.send` | `terminalId`, `text`, `caller?`, `force?` | `queueAutoInput(terminalId, wrapped, { source: 'agent', submit: true, force })`. `caller` 가 있으면 `<bbarit from="<callerName>">text</bbarit>` 로 감싼다. 거부 사유는 `terminal.write` 와 같다. `warning` 이 있으면 ctl 이 stderr 에도 찍는다(`--json` 제외). 시작을 지켜보는 중이면 `watching: true` — 아래 "제출했는데 시작하지 않은 탭" 참고. |
 | `agent.status` | `caller?`, `terminalId?` | `terminalId` 가 있으면 그 하나, 없으면 `caller` 의 자식 전부: `{ terminalId, name, cliType, state (7501 rollup 또는 busy 폴백), kind?, exited, submitNotStarted?, lastLines (12줄) }`. `submitNotStarted` 는 아래 "제출했는데 시작하지 않은 탭" 참고. |
 | `agent.list` | `caller?` | `agent.status` 와 같되 `lastLines` 없음. |
 | `agent.stop` | `terminalId?`, `caller?`, `close?` | `terminalId` 하나(caller 가 있으면 그 caller 의 자식이어야 함) 또는 caller 의 자식 전부(손자 제외)를 멈춘다: 쌓인 자동 입력을 버린 뒤 인터럽트 키를 보낸다. `{ ok, stopped: [{ terminalId, name, ok, keys, reason?, closed? }] }`. |
@@ -61,7 +61,7 @@ herdr-core 의 모델을 따른다.
 
     agent run <cliType> <prompt…> [--bg] [--workdir <dir>] [--name <n>] [--worktree [name]]
               [--model <m>] [--effort <level>] [--timeout <s>]
-    agent send <terminalId> <text…> [--force]
+    agent send <terminalId> <text…> [--force] [--no-wait-start]
     agent wait [--id <terminalId> | --children any|all] [--timeout <s>=600]
     agent status [terminalId] | agent list
     agent stop [<terminalId> | --children] [--close]
@@ -384,8 +384,13 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
   `idle (not-started?)` 로 보인다. `settled` 와 `agent wait` 의 판정·종료 코드는 그대로다. `done` 은 앞 턴이 남긴
   상태일 수 있어 시작으로 치지 않는다. 7501 을 보고한 적 없는 탭, 다른 CLI, 제출 순간 이미 working·blocked 인
   탭(Claude 가 줄 세운다)은 표시하지 않는다. 에이전트가 끝나거나 다시 시작하면(cleared), 탭이 닫히면 잊고, 재생
-  중의 보고는 무시한다. `agent.send` 응답은 이 결과를 기다리지 않는다: ctl 요청 하나는 mcp-bridge
-  `execute_js` 가 5 s 에서 끊으므로(아래 한계) 8 s 를 기다리면 이미 보낸 메시지가 실패로 보인다.
+  중의 보고는 무시한다. 8 s 가 되기 전, 아직 지켜보는 동안의 항목에는 `submitWatching: true` 가 있다.
+  `agent.send` 는 앱 안에서 기다리지 않는다: ctl 요청 하나는 mcp-bridge `execute_js` 가 5 s 에서 끊으므로(아래
+  한계) 기다리면 이미 보낸 메시지가 실패로 보인다. 대신 지켜보는 중이면 응답에 `watching: true` 를 싣고, ctl
+  (`confirmSendStarted`)이 `agent.status` 를 500 ms 간격, 최대 10 s 폴링한다. 시작했으면(지켜보기가 풀렸으면) 바로
+  끝내고, `submitNotStarted` 면 출력에 `notStarted: true` 와 `warning` 문장을 더한다. `ok` 는 true, 종료 코드는 0
+  그대로다. `watching` 이 없는 응답(다른 CLI, 7501 없는 탭, 이미 일하는 탭, 거부)은 폴링 없이 바로 돌려준다.
+  폴링이 실패하거나 결론이 없으면 원래 응답을 그대로 낸다. `--no-wait-start` 는 폴링을 건너뛴다.
 
 - **릴레이 제한**(설계 [2026-11-16-agent-limits-and-log-design.md](superpowers/specs/2026-11-16-agent-limits-and-log-design.md)):
   자식이 다시 `agent run` 을 부를 수 있어 팬아웃이 끝없이 커질 수 있다. `agent.run` 은 caller·프롬프트 검사 바로

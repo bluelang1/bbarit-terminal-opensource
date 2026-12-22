@@ -7,6 +7,7 @@ import {
   pruneSubmitWatch,
   resetSubmitWatch,
   submitNotStarted,
+  submitWatching,
 } from './submitWatch';
 
 const T0 = 1_000_000;
@@ -83,6 +84,17 @@ describe('submitWatch', () => {
     pruneSubmitWatch(new Set(['t2']));
     expect(submitNotStarted('t1', LATE, 'idle')).toBe(false);
     expect(submitNotStarted('t2', LATE, 'idle')).toBe(true);
+  });
+
+  it('submitWatching is true from the submit until the tab starts or is forgotten', () => {
+    expect(submitWatching('t1', 'idle')).toBe(false);
+    noteAgentSubmit('t1', T0, 'done');
+    expect(submitWatching('t1', 'done')).toBe(true);
+    expect(submitWatching('t1', undefined)).toBe(false);
+    expect(submitWatching('t1', 'working')).toBe(false);
+    noteSubmitWatchStatus('t1', { state: 'working' });
+    // The turn may be over by the next look: the watch stays cleared.
+    expect(submitWatching('t1', 'done')).toBe(false);
   });
 
   it('a second submit restarts the grace time', () => {
