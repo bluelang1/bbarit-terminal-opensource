@@ -11574,6 +11574,12 @@ input[type="range"]::-webkit-slider-thumb {
   max-width: 42px !important;
   margin-left: auto !important;
 }
+/* 6+ tabs: the tab count (two digits) and up to four state dots need a little more room than
+   five plain dots (37 px); nothing may be cut off. */
+.project-selector-terminal-dots.summary {
+  max-width: 56px !important;
+  overflow: visible;
+}
 
 /* Cap the branch badge so a long branch never squeezes the name. */
 .project-selector-item .project-tab-branch {

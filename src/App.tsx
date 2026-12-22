@@ -3773,6 +3773,33 @@ function App() {
   };
   const projectAgentStateOf = (terminals: { id: string }[]): AgentTabState =>
     aggregateProjectAgentState(terminals.map((tm) => agentStateOf(tm.id)));
+  // Status dots next to a project name (project list, project tabs, project picker). Up to 5
+  // tabs: a dot per tab. More: the tab count and one dot per state present
+  // (src/terminal/projectDots.ts), so the row never cuts the dots off.
+  const renderProjectDots = (terminals: { id: string; name: string }[], containerClass: string) => {
+    if (terminals.length === 0) return null;
+    const dots = projectDots(terminals.map((tm) => agentStateOf(tm.id)));
+    if (dots.mode === 'each') {
+      return (
+        <span className={`${containerClass} agent-${projectAgentStateOf(terminals)}`}>
+          {terminals.map((tm) => (
+            <span key={tm.id} className={`project-terminal-dot ${terminalStatusClass(tm.id)}`} title={`${tm.name}: ${terminalStatusLabel(tm.id)}`} />
+          ))}
+        </span>
+      );
+    }
+    return (
+      <span
+        className={`${containerClass} summary agent-${projectAgentStateOf(terminals)}`}
+        title={projectDotsSummaryTitle(dots, AGENT_STATE_LABEL)}
+      >
+        <span className="project-terminal-dots-count">{dots.total}</span>
+        {dots.states.map((s) => (
+          <span key={s.state} className={`project-terminal-dot ${s.state === 'working' ? 'running' : 'stopped'} ${s.state}`} />
+        ))}
+      </span>
+    );
+  };
   const [terminalGitStatuses, setTerminalGitStatuses] = useState<Record<string, TerminalGitStatus>>({});
   // Filter terminals by activity: 'all' | 'running' | 'stopped'
   const [terminalActivityFilter, setTerminalActivityFilter] = useState<'all' | 'running' | 'stopped'>('all');
@@ -10191,17 +10218,7 @@ Office project scaffold created by BBARIT Terminal.
                 <span className="project-tab-branch-name">{projectBranches[project.id]}</span>
               </span>
             )}
-            {project.terminals.length > 0 && (
-              <span className={`project-selector-terminal-dots agent-${projectAgentStateOf(project.terminals)}`}>
-                {project.terminals.map(tm => (
-                  <span
-                    key={tm.id}
-                    className={`project-terminal-dot ${terminalStatusClass(tm.id)}`}
-                    title={`${tm.name}: ${terminalStatusLabel(tm.id)}`}
-                  />
-                ))}
-              </span>
-            )}
+            {renderProjectDots(project.terminals, 'project-selector-terminal-dots')}
           </span>
         </span>
         <span className="project-selector-actions" data-project-tab-ignore-drag="true" onMouseDown={(e) => e.stopPropagation()}>
@@ -18955,31 +18972,7 @@ Office project scaffold created by BBARIT Terminal.
               </span>
             )}
             {/* <ProjectCategoryBadge category={project.category} size="xs" iconOnly /> */}
-            {project.terminals.length > 0 && (() => {
-              // Up to 5 tabs: a dot per tab. More: the tab count and one dot per state present
-              // (src/terminal/projectDots.ts), so the row never cuts the dots off.
-              const dots = projectDots(project.terminals.map(tm => agentStateOf(tm.id)));
-              if (dots.mode === 'each') {
-                return (
-                  <span className={`project-terminal-dots agent-${projectAgentStateOf(project.terminals)}`}>
-                    {project.terminals.map(tm => (
-                      <span key={tm.id} className={`project-terminal-dot ${terminalStatusClass(tm.id)}`} title={`${tm.name}: ${terminalStatusLabel(tm.id)}`} />
-                    ))}
-                  </span>
-                );
-              }
-              return (
-                <span
-                  className={`project-terminal-dots summary agent-${projectAgentStateOf(project.terminals)}`}
-                  title={projectDotsSummaryTitle(dots, AGENT_STATE_LABEL)}
-                >
-                  <span className="project-terminal-dots-count">{dots.total}</span>
-                  {dots.states.map(s => (
-                    <span key={s.state} className={`project-terminal-dot ${s.state === 'working' ? 'running' : 'stopped'} ${s.state}`} />
-                  ))}
-                </span>
-              );
-            })()}
+            {renderProjectDots(project.terminals, 'project-terminal-dots')}
             {renderTeamBadge(projectNeeds(project.id), 'ts-badge ts-tab-badge', () => openTeamStatus((projectTeamMap.get(project.id) || [])[0], project.id))}
             {renderProjectThemePicker(project)}
             <span className="tab-close" data-project-tab-ignore-drag="true" onClick={(e) => { e.stopPropagation(); closeProject(project.id); }}>
@@ -22398,17 +22391,7 @@ Office project scaffold created by BBARIT Terminal.
                               </span>
                             )}
                             <span className="project-selector-name">{project.displayName}</span>
-                            {project.terminals.length > 0 && (
-                              <span className={`project-selector-terminal-dots agent-${projectAgentStateOf(project.terminals)}`}>
-                                {project.terminals.map(tm => (
-                                  <span
-                                    key={tm.id}
-                                    className={`project-terminal-dot ${terminalStatusClass(tm.id)}`}
-                                    title={`${tm.name}: ${terminalStatusLabel(tm.id)}`}
-                                  />
-                                ))}
-                              </span>
-                            )}
+                            {renderProjectDots(project.terminals, 'project-selector-terminal-dots')}
                           </span>
 		                      </span>
                       <span className="project-selector-actions" data-project-tab-ignore-drag="true" onMouseDown={(e) => e.stopPropagation()}>
