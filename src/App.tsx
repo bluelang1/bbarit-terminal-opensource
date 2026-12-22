@@ -203,6 +203,8 @@ import { agentWorktreeBaseDir, parseWorktreeRequest, prepareAgentWorktree } from
 import { agentDepth, createAgentRunReservations, normalizeAgentLimits } from './terminal/agentLimits';
 import { buildAgentRelayLogEntry, type AgentRelayLogInput } from './terminal/agentRelayLog';
 import { verifyAgentCaller, type CallerDecision, type CallerKeyInfo } from './terminal/agentCaller';
+import { backgroundHostTerminalIds, pruneBackgroundStart, startsInBackground } from './terminal/backgroundStart';
+import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, decideTerminalActivate, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './terminal/ctlFocus';
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
 import { isProtectedConfigPath, keepProtectedConfig, protectedConfigRefusal, readBoardModeSetting, redactProtectedConfig } from './terminal/agentBoardStorage';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
@@ -2191,6 +2193,9 @@ function App() {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>([]);
   const [startupDeferredTerminalIds, setStartupDeferredTerminalIds] = useState<Set<string>>(() => new Set());
+  // Tabs created for a project that is not on screen; mounted off screen until it is shown
+  // (src/terminal/backgroundStart.ts, renderBackgroundTerminalHost).
+  const [backgroundStartIds, setBackgroundStartIds] = useState<ReadonlySet<string>>(() => new Set());
   const projectsRef = useRef<Project[]>([]);
   const activeProjectIdLatestRef = useRef<string | null>(null);
   // ── Window pin (config.window): applied once config has loaded; always-on-top carries to the app's other windows (not the pet) ──
@@ -5650,6 +5655,15 @@ Office project scaffold created by BBARIT Terminal.
     || designWorkspaceTab === 'bbarit-motion'
   );
   const hideChromeForWorkspace = isMakekeWorkspace && !makekeFileTreeWorkspace;
+  // Is the terminal grid (`.terminals-area`) mounted at all? The grid render uses exactly this;
+  // the background host (src/terminal/backgroundStart.ts) hosts tabs while it is false.
+  const terminalGridMounted = viewMode !== 'editor' && viewMode !== 'pm2' && viewMode !== 'hub' && !makekeFileTreeWorkspace && !terminalCollapsed;
+  const terminalGridMountedLatestRef = useRef(terminalGridMounted);
+  useEffect(() => { terminalGridMountedLatestRef.current = terminalGridMounted; }, [terminalGridMounted]);
+  // Background-started tabs: the grid takes over once it shows them; closed ones go.
+  useEffect(() => {
+    setBackgroundStartIds((prev) => pruneBackgroundStart(prev, projects, activeProjectId, terminalGridMounted));
+  }, [projects, activeProjectId, terminalGridMounted]);
   const termBeforeMakekeRef = useRef<boolean | null>(null);
   const sidebarBeforeMakekeRef = useRef<boolean | null>(null);
   const sidebarTabBeforeMakekeRef = useRef<typeof sidebarTab | null>(null);
@@ -8210,7 +8224,13 @@ Office project scaffold created by BBARIT Terminal.
         const path = normalizeFsPath(workDir);
         if (!path) return { ok: false, error: 'invalid workDir' };
         const existing = projects.find((p) => normalizeFsPath(p.workDir) === path);
-        if (existing) { setActiveProjectId(existing.id); return { ok: true, projectId: existing.id, note: 'already open — switched' }; }
+        // From a tab inside the app: never switch the owner's screen without --focus (ctlFocus.ts).
+        const mayFocus = ctlMayFocus(request, projects);
+        if (existing) {
+          if (!mayFocus) return { ok: true, projectId: existing.id, switched: false, note: `already open; ${NOT_FOCUSED_NOTE}` };
+          setActiveProjectId(existing.id);
+          return { ok: true, projectId: existing.id, note: 'already open — switched' };
+        }
         try { await invoke('read_directory', { path }); } catch {
           try { await invoke('create_directory', { path }); } catch (e) { return { ok: false, error: `failed to create dir: ${String(e)}` }; }
         }
@@ -8234,14 +8254,17 @@ Office project scaffold created by BBARIT Terminal.
           };
           return [...prev, newProject];
         });
+        if (!mayFocus) return { ok: true, projectId: newId, switched: false, note: NOT_FOCUSED_NOTE };
         setActiveProjectId(newId);
         return { ok: true, projectId: newId };
       }
       case 'project.switch': {
         const projectId = String(request?.projectId || '').trim();
-        if (!projects.find((p) => p.id === projectId)) return { ok: false, error: 'project not found' };
+        const decision = decideProjectSwitch(request, projects, projectId);
+        if (!decision.ok) return decision;
+        if (!decision.switch) return { ok: true, projectId, switched: false, note: decision.note };
         setActiveProjectId(projectId);
-        return { ok: true };
+        return { ok: true, projectId };
       }
       case 'view.set': {
         const view = String(request?.view || '').trim();
@@ -8251,9 +8274,19 @@ Office project scaffold created by BBARIT Terminal.
         return { ok: true, view };
       }
       case 'terminal.create': {
-        if (!activeProjectId) return { ok: false, error: 'no active project' };
         const workDir = request?.workDir ? String(request.workDir) : undefined;
         const cliType = (request?.cliType ? String(request.cliType) : 'shell') as Parameters<typeof addTerminal>[0];
+        // From a tab inside the app: the new tab goes into the caller's project and takes no
+        // focus unless --focus (then its project is shown too). Otherwise as before.
+        const callerOwn = ctlCallerProject(request, projects);
+        if (callerOwn) {
+          const focus = request?.focus === true;
+          const terminalId = addTerminal(cliType, undefined, undefined, workDir, { projectId: callerOwn.project.id, activate: focus });
+          if (!terminalId) return { ok: false, error: 'failed to create terminal' };
+          if (focus && callerOwn.project.id !== activeProjectId) setActiveProjectId(callerOwn.project.id);
+          return { ok: true, terminalId, projectId: callerOwn.project.id };
+        }
+        if (!activeProjectId) return { ok: false, error: 'no active project' };
         const terminalId = addTerminal(cliType, undefined, undefined, workDir);
         if (!terminalId) return { ok: false, error: 'failed to create terminal' };
         return { ok: true, terminalId };
@@ -8403,7 +8436,8 @@ Office project scaffold created by BBARIT Terminal.
       case 'commands.list':
         return { ok: true, commands: GATEWAY_UI_COMMAND_DOCS };
       case 'terminal.list': {
-        const project = projects.find((p) => p.id === activeProjectId);
+        // A tab caller lists its own project's tabs; otherwise the shown project (ctlFocus.ts).
+        const project = ctlDefaultProject(request, projects, activeProjectId);
         if (!project) return { ok: false, error: 'no active project' };
         return {
           ok: true,
@@ -8418,8 +8452,9 @@ Office project scaffold created by BBARIT Terminal.
         };
       }
       case 'terminal.write': {
-        const project = projects.find((p) => p.id === activeProjectId);
-        const terminalId = String(request?.terminalId || project?.activeTerminalId || '').trim();
+        // --id: any project; no id: the caller's project (tab caller) or the shown one.
+        const target = resolveCtlTerminal(request, projects, activeProjectId);
+        const terminalId = target.ok ? target.terminalId : String(request?.terminalId || '').trim();
         // Popped-out terminals have no mounted writer in this window — write to
         // the shared PTY directly so ctl/gateway control keeps working.
         const write = terminalWritersRef.current[terminalId]
@@ -8449,8 +8484,8 @@ Office project scaffold created by BBARIT Terminal.
         return { ok: true, terminalId };
       }
       case 'terminal.read': {
-        const project = projects.find((p) => p.id === activeProjectId);
-        const terminalId = String(request?.terminalId || project?.activeTerminalId || '').trim();
+        const target = resolveCtlTerminal(request, projects, activeProjectId);
+        const terminalId = target.ok ? target.terminalId : String(request?.terminalId || '').trim();
         const readers = (window as unknown as { __BBARIT_TERM_READERS__?: Record<string, (lines?: number) => string> }).__BBARIT_TERM_READERS__;
         const lines = Math.max(1, Math.min(2000, Number(request?.lines) || 80));
         // Popped-out terminals have no xterm in this window — readTerminalTail falls back
@@ -8461,17 +8496,24 @@ Office project scaffold created by BBARIT Terminal.
         return { ok: true, terminalId, text: await readTerminalTail(terminalId, lines) };
       }
       case 'terminal.activate': {
-        const terminalId = String(request?.terminalId || '').trim();
-        const project = projects.find((p) => p.id === activeProjectId);
-        if (!project?.terminals.some((t) => t.id === terminalId)) return { ok: false, error: 'terminal not found' };
-        updateActiveProject({ activeTerminalId: terminalId });
-        return { ok: true };
+        // Without focus (a tab caller, no --focus) the shown tab never changes; a tab in another
+        // project still becomes that project's current tab (src/terminal/ctlFocus.ts).
+        const decision = decideTerminalActivate(request, projects, activeProjectId);
+        if (!decision.ok) return decision;
+        const { projectId: targetProjectId, terminalId } = decision;
+        if (decision.setActiveTab) {
+          if (targetProjectId === activeProjectId) updateActiveProject({ activeTerminalId: terminalId });
+          else setProjects((prev) => prev.map((p) => (p.id === targetProjectId ? { ...p, activeTerminalId: terminalId } : p)));
+        }
+        if (decision.showProject) setActiveProjectId(targetProjectId);
+        return decision.reply;
       }
       case 'terminal.close': {
         const terminalId = String(request?.terminalId || '').trim();
-        const project = projects.find((p) => p.id === activeProjectId);
-        if (!project?.terminals.some((t) => t.id === terminalId)) return { ok: false, error: 'terminal not found' };
-        closeTerminal(terminalId, true);
+        if (!terminalId) return { ok: false, error: 'terminal not found' };
+        // Any project (a relay child lives in its caller's project, often not the shown one).
+        if (!findTerminalAnywhere(terminalId)) return { ok: false, error: `terminal not found: ${terminalId}` };
+        closeTerminalAnywhere(terminalId);
         return { ok: true };
       }
       // ── 에이전트 간 위임(docs/AGENT_RELAY.md) ── agent.wait 는 ctl 이 agent.status 를 폴링한다.
@@ -15834,6 +15876,12 @@ Office project scaffold created by BBARIT Terminal.
     // Optional per-terminal working directory (e.g. a Broker Harness git worktree),
     // so the CLI launches inside that isolated dir instead of the project root.
     if (workDirOverride && workDirOverride.trim()) terminal.lastWorkDir = workDirOverride.trim();
+    // A tab for a project that is not on screen never mounts in the grid: start it off screen.
+    // Compare with the latest shown project, not this render's: agent.run calls back here after
+    // an async worktree setup, and the owner may have switched projects meanwhile.
+    if (startsInBackground({ targetProjectId, activeProjectId: activeProjectIdLatestRef.current, activate, gridMounted: terminalGridMountedLatestRef.current })) {
+      setBackgroundStartIds((prev) => new Set(prev).add(terminal.id));
+    }
 
     // In tree mode, new terminals should appear as a new pane by splitting the active pane.
     if (terminalSplitMode === 'tree') {
@@ -18229,6 +18277,112 @@ Office project scaffold created by BBARIT Terminal.
     </div>
   );
 
+  // Tabs made for a project that is not on screen, or while the grid is not mounted at all
+  // (agent run children): mounted here, off screen, so their PTY and agent start now
+  // (src/terminal/backgroundStart.ts). The grid takes over once it shows them; the same
+  // `terminalGridMounted` drives both, so the host copy leaves in the render the grid mounts.
+  const renderBackgroundTerminalHost = () => {
+    const hosted = backgroundHostTerminalIds({
+      wanted: backgroundStartIds,
+      projects,
+      activeProjectId,
+      splitMode: terminalSplitMode,
+      monitorSelection: mixSelectedTerminals,
+      gridMounted: terminalGridMounted,
+    });
+    if (hosted.length === 0) return null;
+    return (
+      <div
+        className="background-terminal-host"
+        aria-hidden="true"
+        inert
+        style={{ position: 'fixed', left: -10000, top: 0, width: 960, height: 600, visibility: 'hidden', pointerEvents: 'none', overflow: 'hidden' }}
+      >
+        {hosted.map(({ projectId, terminalId }) => {
+          const proj = projects.find((p) => p.id === projectId);
+          const terminal = proj?.terminals.find((tt) => tt.id === terminalId);
+          if (!proj || !terminal || detachedTerminalIds.has(terminal.id)) return null;
+          const projectStyle = STYLES[proj.styleIndex] || STYLES[0];
+          const projectFont = { name: FONTS[proj.fontIndex]?.name || 'Custom', value: getEffectiveFont(proj.fontIndex, proj.customFontFamily) };
+          return (
+            <div key={terminal.id} style={{ width: 960, height: 600, display: 'flex', flexDirection: 'column' }}>
+              <MainGridTerminal
+                detached={false}
+                onShowWindow={() => {}}
+                onReattach={() => {}}
+                terminalId={terminal.id}
+                workDir={terminal.lastWorkDir || proj.workDir}
+                projectWorkDir={proj.workDir}
+                githubAccount={proj.githubAccount}
+                isActive={false}
+                isRestored={isRestoredTerminal(terminal.id, terminal.lastWorkDir)}
+                deferStart={shouldDeferStartupTerminal(terminal.id, false)}
+                style={projectStyle}
+                fontFamily={projectFont.value}
+                fontSize={terminalSettings.fontSize}
+                cursorBlink={terminalSettings.cursorBlink}
+                cursorStyle={terminalSettings.cursorShape}
+                scrollback={terminalSettings.scrollback}
+                inputMode={terminalSettings.inputMode}
+                shellType={terminal.shellType || terminalSettings.shellType}
+                cliType={terminal.cliType || 'shell'}
+                autoAccept={terminal.autoAccept || false}
+                startupMode={terminal.startupMode}
+                codexWebSearch={agentSettings.codexWebSearch ?? true}
+                resumeLastSession={agentSettings.resumeLastSession ?? false}
+                claudeSessionId={terminal.claudeSessionId}
+                launchOptions={terminal.agentLaunch}
+                claudeSessionSource={terminal.claudeSessionSource}
+                codexFreshSession={terminal.codexFreshSession}
+                extraFlags={
+                  (terminal.cliType === 'claude' ? agentSettings.claudeFlags :
+                    terminal.cliType === 'codex' ? agentSettings.codexFlags :
+                    terminal.cliType === 'cursor' ? agentSettings.cursorFlags :
+                    terminal.cliType === 'kimi' ? agentSettings.kimiFlags :
+                    terminal.cliType === 'gemini' ? agentSettings.geminiFlags :
+                    terminal.cliType === 'qwen' ? agentSettings.qwenFlags :
+                    terminal.cliType === 'reasonix' ? agentSettings.reasonixFlags :
+                    terminal.cliType === 'bbarit' ? bbaritAgentExtraFlags : STABLE_EMPTY_FLAGS) || STABLE_EMPTY_FLAGS
+                }
+                modelId={
+                  terminal.cliType === 'claude' ? agentSettings.claudeModel :
+                  terminal.cliType === 'codex' ? agentSettings.codexModel :
+                  terminal.cliType === 'cursor' ? agentSettings.cursorModel :
+                  terminal.cliType === 'gemini' ? agentSettings.geminiModel :
+                  terminal.cliType === 'qwen' ? agentSettings.qwenModel : undefined
+                }
+                mcpConfigPath={
+                  terminal.cliType === 'claude' ? mcpClaudeConfigPath :
+                  terminal.cliType === 'codex' ? mcpCodexConfigPath : undefined
+                }
+                playSoundWhenDone={agentSettings.playSoundWhenDone}
+                notifyWhenWaiting={agentSettings.notifyWhenWaiting}
+                tmuxAutoStart={terminalSettings.tmuxAutoStart}
+                telegram={{
+                  enabled: agentSettings.telegramEnabled,
+                  mirrorCommands: agentSettings.telegramMirrorCommands,
+                  mirrorOutput: agentSettings.telegramMirrorOutput,
+                  label: `${proj.icon} ${proj.displayName} / ${terminal.name}`,
+                  chatId: terminal.telegramChatId,
+                  botToken: telegramBotToken,
+                }}
+                skills={allSkills}
+                onRunSkill={executeSkill}
+                onReady={(write) => {
+                  markTerminalStarted(terminal.id);
+                  terminalWritersRef.current[terminal.id] = write;
+                  void flushPromptLibraryCommand(terminal.id);
+                }}
+                onDispose={() => { delete terminalWritersRef.current[terminal.id]; }}
+                quickCommands={getConfigSnapshot().quickCommands}
+              />
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <>
     {dragGhostInfo && (
@@ -18238,6 +18392,7 @@ Office project scaffold created by BBARIT Terminal.
     )}
     <NoteProvider>
     <NoteEffectsBridge />
+    {renderBackgroundTerminalHost()}
     {showNoteSearch && (
       <React.Suspense fallback={null}>
         <NoteSearchModal
@@ -22563,7 +22718,7 @@ Office project scaffold created by BBARIT Terminal.
             </div>
             )
           )}
-          {viewMode !== 'editor' && viewMode !== 'pm2' && viewMode !== 'hub' && !makekeFileTreeWorkspace && !terminalCollapsed && (
+          {terminalGridMounted && (
 	          <div className="terminals-area" style={
 	            browserInEditor
 	              ? { display: 'none' }

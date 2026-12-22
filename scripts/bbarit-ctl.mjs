@@ -218,6 +218,8 @@ Options  --port <n>     target port (dev app auto-scan 9323–9422 / installed 9
   project list                    open projects
   project create <workDir> [name] open a folder as a project (switch if open)
   project switch <projectId>      switch the active project
+  (inside a BBARIT tab these never switch the screen; add --focus to bring it forward.
+   agent run children start in the background without switching)
 
 ■ Layout & view
   view <mode>                     default|terminal|editor|kanban|pm2|hub|side|project-terminal
@@ -225,14 +227,18 @@ Options  --port <n>     target port (dev app auto-scan 9323–9422 / installed 9
   sidebar <on|off>                show/hide the file tree sidebar
 
 ■ Terminals
-  term list                       terminals of the active project
-  term create [cliType] [workDir] new terminal (shell|claude|codex|bbarit…)
-  term write <text…>              type into the active terminal + Enter
+  term list                       terminals of the active project (inside a tab: that tab's project)
+  term create [cliType] [workDir] new terminal (shell|claude|codex|bbarit…); inside a tab: always in
+                                  that tab's project (reply has projectId), in the background
+                                  unless --focus
+  term write <text…>              type into the active terminal + Enter (quote the text: bare
+                                  --focus/--caller/--id/--force words are taken as flags)
   term write-raw <text…>          type without Enter
   term read [lines]               last N lines of the terminal buffer (default 80)
-  term use <terminalId>           focus a terminal tab
-  term close <terminalId>         close a terminal
-  (target a specific terminal: add --id <terminalId> to write/read)
+  term use <terminalId>           make a tab current (inside a tab: the shown tab or project
+                                  changes only with --focus)
+  term close <terminalId>         close a terminal (any project)
+  (target a specific terminal in any project: add --id <terminalId> to write/read/use/close)
 
 ■ Agents (one agent delegates to another — details: agent --help)
   agent run <cliType> <prompt…>   new agent tab + prompt; waits for done/blocked (--bg: don't wait,
@@ -594,6 +600,18 @@ function pickBoolFrom(list, name) {
   if (i < 0) return false;
   list.splice(i, 1);
   return true;
+}
+
+/**
+ * `caller` / `focus` for project.* and terminal.* requests (removes --focus, --caller and
+ * --caller-token from `list`). Inside a BBARIT tab the app then keeps the owner's screen:
+ * no project switch, no other project brought forward, unless --focus. No token is sent:
+ * the caller only narrows what the request does.
+ */
+export function ctlViewFields(list, env = process.env) {
+  const focus = pickBoolFrom(list, '--focus');
+  const { caller } = agentCallerFields(list, env);
+  return { ...(caller ? { caller } : {}), ...(focus ? { focus: true } : {}) };
 }
 
 /**
@@ -1387,14 +1405,15 @@ async function main() {
 
     case 'project': {
       const sub = args.shift();
+      const view = ctlViewFields(args);
       if (sub === 'list') {
         const { parsed } = await dispatch({ cmd: 'project.list' });
         if (flags.json || parsed.ok === false) return out(parsed);
         return table(parsed.projects, ['id', 'name', 'workDir']);
       }
-      if (sub === 'create') return out((await dispatch({ cmd: 'project.create', workDir: args[0], name: args[1] })).parsed);
-      if (sub === 'switch') return out((await dispatch({ cmd: 'project.switch', projectId: args[0] })).parsed);
-      throw new Error('usage: project list|create <workDir> [name]|switch <projectId>');
+      if (sub === 'create') return out((await dispatch({ cmd: 'project.create', workDir: args[0], name: args[1], ...view })).parsed);
+      if (sub === 'switch') return out((await dispatch({ cmd: 'project.switch', projectId: args[0], ...view })).parsed);
+      throw new Error('usage: project list|create <workDir> [name] [--focus]|switch <projectId> [--focus]');
     }
 
     case 'view': return out((await dispatch({ cmd: 'view.set', view: args[0] })).parsed);
@@ -1404,29 +1423,31 @@ async function main() {
     case 'term': {
       const sub = args.shift();
       const id = pickIdFlag(args);
+      // Inside a BBARIT tab: no id → this tab's project; nothing is brought forward without --focus.
+      const view = ctlViewFields(args);
       if (sub === 'list') {
-        const { parsed } = await dispatch({ cmd: 'terminal.list' });
+        const { parsed } = await dispatch({ cmd: 'terminal.list', ...view });
         if (flags.json || parsed.ok === false) return out(parsed);
         console.log(`splitMode: ${parsed.splitMode}`);
         return table(parsed.terminals, ['id', 'name', 'cliType', 'active']);
       }
-      if (sub === 'create') return out((await dispatch({ cmd: 'terminal.create', cliType: args[0], workDir: args[1] })).parsed);
+      if (sub === 'create') return out((await dispatch({ cmd: 'terminal.create', cliType: args[0], workDir: args[1], ...view })).parsed);
       if (sub === 'write' || sub === 'write-raw') {
         // The app's input gate waits up to 20 s for the user to stop typing, then sends Enter
         // after the paste settles; the bridge itself allows 30 s. Wait past both by default.
         if (!flags.timeoutSet) flags.timeout = 40000;
-        const payload = { cmd: 'terminal.write', terminalId: id, text: args.join(' ') };
+        const payload = { cmd: 'terminal.write', terminalId: id, text: args.join(' '), ...view };
         if (sub === 'write-raw') payload.submit = false;
         if (flags.force) payload.force = true;
         return out((await dispatch(payload)).parsed);
       }
       if (sub === 'read') {
-        const { parsed } = await dispatch({ cmd: 'terminal.read', terminalId: id, lines: Number(args[0]) || 80 });
+        const { parsed } = await dispatch({ cmd: 'terminal.read', terminalId: id, lines: Number(args[0]) || 80, ...view });
         if (flags.json || parsed.ok === false) return out(parsed);
         return console.log(parsed.text);
       }
-      if (sub === 'use') return out((await dispatch({ cmd: 'terminal.activate', terminalId: args[0] })).parsed);
-      if (sub === 'close') return out((await dispatch({ cmd: 'terminal.close', terminalId: args[0] })).parsed);
+      if (sub === 'use') return out((await dispatch({ cmd: 'terminal.activate', terminalId: id || args[0], ...view })).parsed);
+      if (sub === 'close') return out((await dispatch({ cmd: 'terminal.close', terminalId: id || args[0], ...view })).parsed);
       throw new Error('usage: term list|create|write|write-raw|read|use|close');
     }
 

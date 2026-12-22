@@ -26,7 +26,8 @@ describe('project GitHub account', () => {
     const invoke = sourceSection('src/XTerminal.tsx', "await invoke('create_shell', {", '});');
     expect(invoke).toContain('githubAccount: githubAccountRef.current || undefined');
     const app = readFileSync(join(process.cwd(), 'src/App.tsx'), 'utf8');
-    expect(app.match(/githubAccount=\{(activeProject|proj)\.githubAccount\}/g)?.length).toBe(6);
+    // Six grid render sites plus the off-screen host for tabs of a hidden project (backgroundStart.ts).
+    expect(app.match(/githubAccount=\{(activeProject|proj)\.githubAccount\}/g)?.length).toBe(7);
     expect(app).toContain('githubAccount={selProj?.githubAccount}');
   });
 
