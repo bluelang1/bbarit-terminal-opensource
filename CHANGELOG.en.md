@@ -12,6 +12,8 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 ### Fixed
 
 - A child tab that an agent opened with `agent run` while you were looking at another project, or while the terminal area was not shown (editor, PM2 or Hub view, collapsed terminal), no longer sits on an empty screen: it now starts at once in the background without changing what you see. An agent in a tab that calls `project switch`, `term use` and the like no longer changes the project or tab on your screen (only with `--focus`), and `term read`/`write`/`close --id` also find tabs in other projects.
+- Hovering or selecting a Claude tab no longer widens it and pushes the tabs after it to the right. Claude tabs now have a fixed width (230px); when the buttons appear, the tab name gives them room.
+- Hovering a button inside a tab no longer shows the tab name's tooltip on top of the button's. Over a button, only the button's tooltip shows.
 
 ## [1.1.74] - 2026-12-22
 
