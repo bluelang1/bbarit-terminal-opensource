@@ -172,7 +172,6 @@ pub async fn list_gallery() -> Result<Vec<SkillPayload>, String> {
 }
 
 pub async fn set_my(skills: Vec<SkillPayload>) -> Result<usize, String> {
-    crate::db_export::refuse_writes_if_quitting()?;
     let db = ensure_db_ready().await?;
     ensure_schema(&db).await?;
     let normalized = sanitize_skills(skills, false);
@@ -181,7 +180,6 @@ pub async fn set_my(skills: Vec<SkillPayload>) -> Result<usize, String> {
 }
 
 pub async fn upsert_my(skill: SkillPayload) -> Result<SkillPayload, String> {
-    crate::db_export::refuse_writes_if_quitting()?;
     let db = ensure_db_ready().await?;
     ensure_schema(&db).await?;
 
@@ -211,7 +209,6 @@ pub async fn upsert_my(skill: SkillPayload) -> Result<SkillPayload, String> {
 }
 
 pub async fn delete_my(skill_id: String) -> Result<bool, String> {
-    crate::db_export::refuse_writes_if_quitting()?;
     let db = ensure_db_ready().await?;
     ensure_schema(&db).await?;
 
@@ -270,7 +267,6 @@ pub async fn install_pack(
     skills: Vec<SkillPayload>,
     replace_existing: Option<bool>,
 ) -> Result<SkillPackInstallResult, String> {
-    crate::db_export::refuse_writes_if_quitting()?;
     let db = ensure_db_ready().await?;
     ensure_schema(&db).await?;
 
@@ -338,7 +334,6 @@ pub async fn install_pack(
 }
 
 pub async fn remove_pack(pack_name: String) -> Result<SkillPackRemoveResult, String> {
-    crate::db_export::refuse_writes_if_quitting()?;
     let db = ensure_db_ready().await?;
     ensure_schema(&db).await?;
 
@@ -410,8 +405,14 @@ async fn ensure_db_ready() -> Result<std::sync::Arc<Surreal<Db>>, String> {
 }
 
 async fn ensure_schema(db: &Surreal<Db>) -> Result<(), String> {
-    db.query(
-        r#"
+    db.query(SCHEMA_SQL)
+        .await
+        .map_err(|e| format!("Skills DB schema setup failed: {e}"))?;
+    Ok(())
+}
+
+/// skills_* schema; also run by db.rs tests over imported data.
+pub(crate) const SCHEMA_SQL: &str = r#"
         DEFINE TABLE IF NOT EXISTS skills_my SCHEMALESS;
         DEFINE FIELD IF NOT EXISTS skill_id ON skills_my TYPE string;
         DEFINE FIELD IF NOT EXISTS payload ON skills_my TYPE object;
@@ -435,12 +436,7 @@ async fn ensure_schema(db: &Surreal<Db>) -> Result<(), String> {
         DEFINE FIELD IF NOT EXISTS installedSkillCount ON skills_pack TYPE int;
         DEFINE FIELD IF NOT EXISTS installedAt ON skills_pack TYPE string;
         DEFINE INDEX IF NOT EXISTS idx_skills_pack_name ON skills_pack FIELDS packName UNIQUE;
-        "#,
-    )
-    .await
-    .map_err(|e| format!("Skills DB schema setup failed: {e}"))?;
-    Ok(())
-}
+        "#;
 
 fn sanitize_skills(skills: Vec<SkillPayload>, force_builtin: bool) -> Vec<SkillPayload> {
     let mut out = Vec::new();

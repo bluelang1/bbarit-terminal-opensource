@@ -217,12 +217,23 @@ Build/test gotchas:
 - New Tauri commands that read user files: check the path as text (and canonicalize into
   the allowed root), open regular files only, bound the read, never hold a lock during IO
   (src-tauri/src/claude_usage.rs `open_regular`).
-- SurrealDB stays on 2.7 (RocksDB) until the phase-2 move to 4.x (SurrealKV, which cannot
-  read 2.x stores): every start writes ~/.config/octo/bbarit.db.export/ (JSON dump + v3
-  .surql) for that import (src-tauri/src/db_export.rs), and RunEvent::Exit / the update
-  relaunch (command + watchdog) write a `"final": true` one, capped at 20 s; after that
-  kv/skills write commands refuse. handleUpdate awaits `db_export_before_update` before
-  `downloadAndInstall` and stops the update when it fails (src/updateBackup.ts).
+- SurrealDB is 4.x on SurrealKV at ~/.config/octo/bbarit.v4.db (4.x cannot read the 2.x
+  RocksDB `bbarit.db`). init_db imports the 1.1.72/1.1.73 backup `bbarit.db.export/bbarit-dump.json`
+  (else `.prev.json`) once, in one transaction with the marker `bbarit_meta:db_import`, before
+  DB.set, so no caller sees the store mid-import (src-tauri/src/db_import.rs). Never write
+  `bbarit.db` or its `.export/`; a failed import leaves no marker and retries next start, and
+  so does an old store without an export, including a lone `orchestra.db` or one in another
+  candidate folder (db.rs find_old_store; an old store next to the new store always wins).
+  A later merge: kv_store (by `key`) and skills_my (by `skill_id`) take the backup's row, after
+  saving the clashing rows to `bbarit.v4.db.replaced-<UTC>.json` (removed again if the
+  transaction fails; any replaced row always shows a notice); other tables keep the store's
+  row (INSERT IGNORE). The
+  transaction lifts field types of SCHEMALESS tables (REMOVE/re-DEFINE) so a retry accepts
+  what the first import did; SCHEMAFULL tables stay typed. The UI notice comes
+  from `db_import_status` (src/dbImportNotice.ts). A dump is final only when the sidecar
+  `bbarit-dump.final` holds its exportedAt (JSON `final` is info only); a newer
+  `bbarit-dump.refused.json` is reported, never imported. 4.x refuses `null` in `option<string>`
+  fields (2.x took it): leave the key out instead of sending None as null.
 - Last command (src/terminal/lastCommand.ts): shells commit on Enter only if the line was
   echoed on the cursor row (password prompts are not); agent tabs commit when OSC 7501
   reports work starting, since Enter is a newline there. Only human input and clicked

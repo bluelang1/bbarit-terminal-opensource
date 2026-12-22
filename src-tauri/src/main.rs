@@ -42,7 +42,7 @@ mod pty_backend;
 #[cfg(unix)]
 mod pty_holder;
 mod db;
-mod db_export;
+mod db_import;
 mod webview_browser;
 // semble_rs에서 벤더링한 코드 검색 라이브러리 — graph/encoder/file_walker만 사용 중
 #[allow(dead_code)]
@@ -4474,93 +4474,37 @@ const RELAUNCH_WATCHDOG: Duration = Duration::from_secs(8);
 /// GOODBYE handover to the holder(s) right now (the terminals are safe whatever happens
 /// next), ask Tauri to restart, and if this process is still here after
 /// `RELAUNCH_WATCHDOG`, respawn and exit directly.
-///
-/// The SurrealDB final export (db_export.rs; the next release imports only that dump) runs
-/// first, awaited with a timeout (≤ `FINAL_EXPORT_TIMEOUT`, no worker blocked): before the
-/// holder handover, the restart request and the watchdog's clock, so none of them cuts it
-/// short. From then on the DB write commands refuse. The export the frontend awaited
-/// before installing (`db_export_before_update`) already checked that exporting works.
-/// RunEvent::Exit (Tauri restart) or the watchdog export once more right before respawning.
-/// Never fails: the frontend falls back to a plain `relaunch()` on an error.
-#[tauri::command]
-async fn app_relaunch_for_update(app: AppHandle) -> Result<(), String> {
-    relaunch_sequence(
-        db_export::final_export_async("update relaunch"),
-        || {
-            // Held tabs survive the handover: no task lease may be released from here on.
-            agent_board::mark_exiting();
-            HANDOVER_ON_EXIT.store(true, Ordering::SeqCst);
-            RELAUNCH_REQUESTED.store(true, Ordering::SeqCst);
-            if let Some(state) = app.try_state::<AppState>() {
-                state.pty_selection.on_app_exit(exit_reason_now());
-            }
-        },
-        || {
-            let env = app.env();
-            let watchdog_app = app.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(RELAUNCH_WATCHDOG);
-                if !claim_restart(&RESTARTING) {
-                    return; // RunEvent::Exit got there first; Tauri's restart (or a quit) is under way.
-                }
-                safe_eprintln!("[update] restart request not handled within {RELAUNCH_WATCHDOG:?}; relaunching directly");
-                agent_rpc_stop_all();
-                // RunEvent::Exit never ran: in-process PTYs still need the exit sweep.
-                let in_process = watchdog_app
-                    .try_state::<AppState>()
-                    .is_some_and(|state| !state.pty_selection.uses_holder());
-                if in_process {
-                    sweep_all_scopes_on_exit(&watchdog_app);
-                }
-                // RunEvent::Exit skips its export once we claimed (it waits for us instead,
-                // `EXIT_WAIT_FOR_WATCHDOG`), so take the last one here, before the fate is
-                // committed: a "quit and end all" meanwhile still wins.
-                db_export::final_export_blocking("update watchdog");
-                // "Quit and end all terminals" since the claim: RunEvent::Exit ends the app instead.
-                if !commit_relaunch(&RELAUNCH_FATE) {
-                    safe_eprintln!("[update] quit-and-end-all requested during the relaunch; not relaunching");
-                    return;
-                }
-                tauri::process::restart(&env);
-            });
-        },
-        || app.request_restart(),
-    )
-    .await;
-    Ok(())
-}
-
-/// Update relaunch order: final DB export first (awaited), then the holder handover, the
-/// watchdog's clock, and the restart request (which lets RunEvent::Exit run at any moment).
-async fn relaunch_sequence(
-    final_export: impl std::future::Future<Output = ()>,
-    handover: impl FnOnce(),
-    start_watchdog: impl FnOnce(),
-    request_restart: impl FnOnce(),
-) {
-    final_export.await;
-    handover();
-    start_watchdog();
-    request_restart();
-}
-
-/// Before an update is installed (frontend handleUpdate, ahead of `downloadAndInstall`):
-/// export the store and fail when that does not work, so the update stops while the
-/// current build is still installed. The next release imports only this dump.
-#[tauri::command]
-async fn db_export_before_update() -> Result<(), String> {
-    db_export::export_before_update().await.map(|_| ())
-}
-
-/// How long RunEvent::Exit waits for a watchdog that claimed the relaunch: its own sweep and
-/// final export (≤ `FINAL_EXPORT_TIMEOUT`) come before `process::restart` ends this process.
-const EXIT_WAIT_FOR_WATCHDOG: Duration =
-    Duration::from_secs(10 + db_export::FINAL_EXPORT_TIMEOUT.as_secs());
-
-/// RunEvent::Exit takes the final DB export itself unless the update watchdog claimed the
-/// relaunch (the watchdog exports right before it respawns).
-fn exit_takes_final_export(restart: ExitRestart) -> bool {
-    !matches!(restart, ExitRestart::WaitForWatchdog)
+#[tauri::command(async)]
+fn app_relaunch_for_update(app: AppHandle, state: State<'_, AppState>) {
+    // Held tabs survive the handover: no task lease may be released from here on.
+    agent_board::mark_exiting();
+    HANDOVER_ON_EXIT.store(true, Ordering::SeqCst);
+    RELAUNCH_REQUESTED.store(true, Ordering::SeqCst);
+    state.pty_selection.on_app_exit(exit_reason_now());
+    let env = app.env();
+    let watchdog_app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(RELAUNCH_WATCHDOG);
+        if !claim_restart(&RESTARTING) {
+            return; // RunEvent::Exit got there first; Tauri's restart (or a quit) is under way.
+        }
+        safe_eprintln!("[update] restart request not handled within {RELAUNCH_WATCHDOG:?}; relaunching directly");
+        agent_rpc_stop_all();
+        // RunEvent::Exit never ran: in-process PTYs still need the exit sweep.
+        let in_process = watchdog_app
+            .try_state::<AppState>()
+            .is_some_and(|state| !state.pty_selection.uses_holder());
+        if in_process {
+            sweep_all_scopes_on_exit(&watchdog_app);
+        }
+        // "Quit and end all terminals" since the claim: RunEvent::Exit ends the app instead.
+        if !commit_relaunch(&RELAUNCH_FATE) {
+            safe_eprintln!("[update] quit-and-end-all requested during the relaunch; not relaunching");
+            return;
+        }
+        tauri::process::restart(&env);
+    });
+    app.request_restart();
 }
 
 /// `app_relaunch_for_update` asked Tauri to restart (its RunEvent::Exit respawns the app).
@@ -4727,46 +4671,6 @@ mod pty_holder_gate_tests {
         let watchdog_first = fresh();
         assert!(claim_restart(&watchdog_first));
         assert_eq!(exit_restart_action(true, false, &watchdog_first, &open()), ExitRestart::WaitForWatchdog);
-    }
-
-    #[test]
-    fn the_update_relaunch_exports_the_db_before_the_watchdog_and_the_restart() {
-        use std::cell::RefCell;
-        let calls = RefCell::new(Vec::new());
-        tauri::async_runtime::block_on(super::relaunch_sequence(
-            async {
-                calls.borrow_mut().push("final_export:start");
-                // The export awaits (e.g. its blocking pool work) before the rest may run.
-                tokio::task::yield_now().await;
-                calls.borrow_mut().push("final_export:done");
-            },
-            || calls.borrow_mut().push("holder_handover"),
-            || calls.borrow_mut().push("start_watchdog"),
-            || calls.borrow_mut().push("request_restart"),
-        ));
-        assert_eq!(
-            *calls.borrow(),
-            [
-                "final_export:start",
-                "final_export:done",
-                "holder_handover",
-                "start_watchdog",
-                "request_restart"
-            ]
-        );
-    }
-
-    #[test]
-    fn every_exit_takes_a_final_export_unless_the_watchdog_does() {
-        use super::{exit_takes_final_export, ExitRestart, EXIT_WAIT_FOR_WATCHDOG};
-        use crate::db_export::FINAL_EXPORT_TIMEOUT;
-        assert!(exit_takes_final_export(ExitRestart::Ordinary));
-        assert!(exit_takes_final_export(ExitRestart::Tauri));
-        assert!(exit_takes_final_export(ExitRestart::Quit));
-        assert!(!exit_takes_final_export(ExitRestart::WaitForWatchdog));
-        // Exit waiting for the watchdog must outlast the watchdog's own export, or the
-        // process ends before the respawn.
-        assert!(EXIT_WAIT_FOR_WATCHDOG >= FINAL_EXPORT_TIMEOUT + std::time::Duration::from_secs(10));
     }
 
     #[test]
@@ -9911,18 +9815,45 @@ async fn db_scrum_save_history(
     let created_at = db::now_iso8601();
     let result: Option<serde_json::Value> = db
         .create("scrum_history")
-        .content(serde_json::json!({
-            "project_id": project_id,
-            "project_name": project_name,
-            "sprint_goal": sprint_goal,
-            "mode": mode,
-            "created_at": created_at,
-            "plan_json": plan_json,
-            "run_log": run_log,
-        }))
+        .content(scrum_history_content(
+            project_id,
+            project_name,
+            sprint_goal,
+            mode,
+            created_at,
+            plan_json,
+            run_log,
+        ))
         .await
         .map_err(|e| format!("DB insert failed: {e}"))?;
     Ok(serde_json::to_string(&result).unwrap_or_default())
+}
+
+/// scrum_history row. SurrealDB 4.x refuses `null` in an `option<string>` field (2.x took
+/// it), so absent `plan_json` / `run_log` are left out (NONE) instead of sent as null.
+fn scrum_history_content(
+    project_id: String,
+    project_name: String,
+    sprint_goal: String,
+    mode: String,
+    created_at: String,
+    plan_json: Option<String>,
+    run_log: Option<String>,
+) -> serde_json::Value {
+    let mut row = serde_json::json!({
+        "project_id": project_id,
+        "project_name": project_name,
+        "sprint_goal": sprint_goal,
+        "mode": mode,
+        "created_at": created_at,
+    });
+    if let Some(v) = plan_json {
+        row["plan_json"] = serde_json::Value::String(v);
+    }
+    if let Some(v) = run_log {
+        row["run_log"] = serde_json::Value::String(v);
+    }
+    row
 }
 
 #[tauri::command]
@@ -10198,18 +10129,27 @@ async fn kv_ensure_schema(
     let db = db::wait_db(15_000)
         .await
         .map_err(|_| "SurrealDB not ready".to_string())?;
-    db.query(
-        r#"
+    db.query(KV_SCHEMA_SQL)
+        .await
+        .map_err(|e| format!("KV schema setup failed: {e}"))?;
+    Ok(db)
+}
+
+/// kv_store schema; also run by db.rs tests over imported data.
+const KV_SCHEMA_SQL: &str = r#"
         DEFINE TABLE IF NOT EXISTS `kv_store` SCHEMALESS;
         DEFINE FIELD IF NOT EXISTS `key` ON `kv_store` TYPE string;
         DEFINE FIELD IF NOT EXISTS `value` ON `kv_store` TYPE string;
         DEFINE FIELD IF NOT EXISTS updated_at ON `kv_store` TYPE string;
         DEFINE INDEX IF NOT EXISTS idx_kv_key ON `kv_store` FIELDS `key` UNIQUE;
-        "#,
-    )
-    .await
-    .map_err(|e| format!("KV schema setup failed: {e}"))?;
-    Ok(db)
+        "#;
+
+/// What this start's move of the 2.x data did (db.rs DbImportStatus); the frontend shows a
+/// notice once when `needsNotice`. Waits for init like the KV reads do.
+#[tauri::command(async)]
+async fn db_import_status() -> Result<Option<db::DbImportStatus>, String> {
+    let _ = db::wait_db(20_000).await;
+    Ok(db::import_status())
 }
 
 #[tauri::command]
@@ -10230,23 +10170,22 @@ async fn kv_get(key: String) -> Result<Option<String>, String> {
 
 #[tauri::command]
 async fn kv_set(key: String, value: String) -> Result<(), String> {
-    db_export::refuse_writes_if_quitting()?;
     let db = kv_ensure_schema().await?;
     db.query("DELETE `kv_store` WHERE `key` = $key")
         .bind(("key", key.clone()))
         .await
         .map_err(|e| format!("KV set delete: {e}"))?;
-    db.query("CREATE `kv_store` CONTENT { `key`: $key, `value`: $value, updated_at: time::now() }")
+    db.query("CREATE `kv_store` CONTENT { `key`: $key, `value`: $value, updated_at: <string> time::now() }")
         .bind(("key", key))
         .bind(("value", value))
         .await
+        .and_then(|r| r.check())
         .map_err(|e| format!("KV set insert: {e}"))?;
     Ok(())
 }
 
 #[tauri::command]
 async fn kv_delete(key: String) -> Result<bool, String> {
-    db_export::refuse_writes_if_quitting()?;
     let db = kv_ensure_schema().await?;
     db.query("DELETE `kv_store` WHERE `key` = $key")
         .bind(("key", key))
@@ -10280,7 +10219,6 @@ async fn kv_get_many(keys: Vec<String>) -> Result<HashMap<String, String>, Strin
 
 #[tauri::command]
 async fn kv_set_many(entries: HashMap<String, String>) -> Result<(), String> {
-    db_export::refuse_writes_if_quitting()?;
     let db = kv_ensure_schema().await?;
     for (key, value) in entries {
         db.query("DELETE `kv_store` WHERE `key` = $key")
@@ -10288,11 +10226,12 @@ async fn kv_set_many(entries: HashMap<String, String>) -> Result<(), String> {
             .await
             .map_err(|e| format!("KV set_many delete: {e}"))?;
         db.query(
-            "CREATE `kv_store` CONTENT { `key`: $key, `value`: $value, updated_at: time::now() }",
+            "CREATE `kv_store` CONTENT { `key`: $key, `value`: $value, updated_at: <string> time::now() }",
         )
         .bind(("key", key))
         .bind(("value", value))
         .await
+        .and_then(|r| r.check())
         .map_err(|e| format!("KV set_many insert: {e}"))?;
     }
     Ok(())
@@ -10300,7 +10239,6 @@ async fn kv_set_many(entries: HashMap<String, String>) -> Result<(), String> {
 
 #[tauri::command]
 async fn kv_migrate_from_localstorage(entries: HashMap<String, String>) -> Result<usize, String> {
-    db_export::refuse_writes_if_quitting()?;
     let db = kv_ensure_schema().await?;
     let mut count = 0usize;
     for (key, value) in entries {
@@ -10320,10 +10258,11 @@ async fn kv_migrate_from_localstorage(entries: HashMap<String, String>) -> Resul
             .unwrap_or(0)
             > 0;
         if !exists {
-            db.query("CREATE `kv_store` CONTENT { `key`: $key, `value`: $value, updated_at: time::now() }")
+            db.query("CREATE `kv_store` CONTENT { `key`: $key, `value`: $value, updated_at: <string> time::now() }")
                 .bind(("key", key))
                 .bind(("value", value))
                 .await
+                .and_then(|r| r.check())
                 .map_err(|e| format!("KV migrate insert: {e}"))?;
             count += 1;
         }
@@ -11093,7 +11032,6 @@ fn main() {
             pty_prepare_handover,
             pty_cancel_handover,
             app_relaunch_for_update,
-            db_export_before_update,
             app_quit_kill_terminals,
             destroy_pty,
             debug_log,
@@ -11226,6 +11164,7 @@ fn main() {
             db_learning_search_trajectories,
             // KV Store (DB-backed localStorage replacement)
             kv_ping,
+            db_import_status,
             kv_get,
             kv_set,
             kv_delete,
@@ -11314,19 +11253,12 @@ fn main() {
                 if !handled {
                     sweep_all_scopes_on_exit(_app_handle);
                 }
-                // Last: the SurrealDB final export (db_export.rs) for the next release's
-                // import. The main thread is held here, so the webview can send no more
-                // commands; bounded by FINAL_EXPORT_TIMEOUT. Quit and update restart alike.
-                if exit_takes_final_export(restart) {
-                    db_export::final_export_blocking("exit");
-                }
                 match restart {
                     ExitRestart::Ordinary | ExitRestart::Tauri => {}
                     ExitRestart::WaitForWatchdog => {
                         // The watchdog's process::restart exits this process; never return
-                        // into Tauri's restart. Bounded in case the watchdog died; long
-                        // enough for its final export.
-                        std::thread::sleep(EXIT_WAIT_FOR_WATCHDOG);
+                        // into Tauri's restart. Bounded in case the watchdog died.
+                        std::thread::sleep(Duration::from_secs(10));
                         std::process::exit(0);
                     }
                     ExitRestart::Quit => {
