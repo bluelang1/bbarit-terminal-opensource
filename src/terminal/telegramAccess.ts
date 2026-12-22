@@ -17,6 +17,11 @@ export interface TelegramAllowedChat {
   commands: boolean;
   /** Groups only: the people whose messages count as commands. Missing or empty = nobody. */
   allowedUserIds?: string[];
+  /**
+   * Moved here from an old link nobody may have made on purpose (migrateTelegramAccess): the
+   * chat gets nothing until the user confirms it in Settings, which removes this marker.
+   */
+  needsReview?: boolean;
 }
 
 /** The `config.agent` fields that decide access. */
@@ -26,7 +31,7 @@ export interface TelegramAccessConfig {
   telegramAllowGroups: boolean;
   /** The chats linked before the allowlist existed have been moved into it (runs once). */
   telegramAccessMigrated: boolean;
-  /** That move added chats (without commands); Settings asks the user to review them. */
+  /** That move added chats (rows with `needsReview`); Settings asks the user to review them. */
   telegramReviewMigratedChats: boolean;
   /** That move found remote control on and turned it off; Settings tells the user. */
   telegramRemoteTurnedOff: boolean;
@@ -68,7 +73,12 @@ const idText = (id: Id): string => {
   return /^-?[1-9]\d*$/.test(s) ? s : '';
 };
 
-const isGroupId = (chatId: string) => chatId.startsWith('-');
+/** A numeric chat id. `@name` is not one: incoming messages carry only the number, so it could never match. */
+export function isTelegramChatId(chatId: Id): boolean {
+  return idText(chatId) !== '';
+}
+
+const isGroupId =(chatId: string) => chatId.startsWith('-');
 
 /**
  * What a chat may do. `chatType` is Telegram's `chat.type`; leave it out when only the id is
@@ -85,7 +95,7 @@ export function isAllowedSender(
   const nothing: TelegramAccess = { mirror: false, commands: false };
   const id = idText(chatId);
   const row = id ? allowed.find((c) => c.chatId === id) : undefined;
-  if (!row) return nothing;
+  if (!row || row.needsReview) return nothing;
 
   const group = isGroupId(id);
   if (chatType && !(group ? ['group', 'supergroup'] : ['private']).includes(chatType)) return nothing;
@@ -121,6 +131,8 @@ export function normalizeTelegramAllowedChats(raw: unknown): TelegramAllowedChat
     if (!chatId || out.some((c) => c.chatId === chatId)) continue;
     const row: TelegramAllowedChat = { chatId, label: typeof r.label === 'string' ? r.label : '', commands: r.commands === true };
     if (Array.isArray(r.allowedUserIds)) row.allowedUserIds = r.allowedUserIds.map(idText).filter(Boolean);
+    // Only a missing marker or an explicit `false` means reviewed.
+    if (r.needsReview !== undefined && r.needsReview !== false) row.needsReview = true;
     out.push(row);
   }
   return out;
@@ -128,7 +140,9 @@ export function normalizeTelegramAllowedChats(raw: unknown): TelegramAllowedChat
 
 /**
  * Add a chat the person at the computer picked: a private chat may send commands, a group may
- * not until that is allowed in Settings. A chat already listed keeps its row.
+ * not until that is allowed in Settings. A chat already listed keeps its row, `needsReview`
+ * included: the connect-chat window opens filled in with the tab's old link, which a stranger may
+ * have made, so saving it is not a confirmation.
  */
 export function allowTelegramChat(allowed: TelegramAllowedChat[], chatId: Id, label = ''): TelegramAllowedChat[] {
   const id = idText(chatId);
@@ -163,8 +177,9 @@ export function telegramMigrationDue(at: {
  * the `config.agent` fields to change, or null when it already ran.
  *
  * Before the allowlist, any chat could link itself (`/project <name>` from the chat), so a link
- * does not prove the user made it: every moved chat arrives without commands, and the user is
- * asked to review the list. If remote control was on, it is turned off once for the same reason.
+ * does not prove the user made it: every moved chat arrives with `needsReview` (no mirroring, no
+ * commands) until the user confirms it. If remote control was on, it is turned off once for the
+ * same reason.
  */
 export function migrateTelegramAccess(
   agent: TelegramAccessConfig & { telegramRemoteControl: boolean },
@@ -177,7 +192,7 @@ export function migrateTelegramAccess(
   for (const project of projects) {
     for (const linked of [project, ...(project.terminals ?? [])]) allowed = allowTelegramChat(allowed, linked.telegramChatId);
   }
-  const moved = allowed.slice(before.length).map((row) => ({ ...row, commands: false }));
+  const moved = allowed.slice(before.length).map((row) => ({ ...row, commands: false, needsReview: true }));
   return {
     telegramAllowedChats: [...before, ...moved],
     telegramAccessMigrated: true,

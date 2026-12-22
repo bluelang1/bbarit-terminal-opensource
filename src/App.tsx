@@ -210,7 +210,7 @@ import { backgroundHostTerminalIds, pruneBackgroundStart, startsInBackground } f
 import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, decideTerminalActivate, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './terminal/ctlFocus';
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
 import { isProtectedConfigPath, keepProtectedConfig, protectedConfigRefusal, readBoardModeSetting, redactProtectedConfig } from './terminal/agentBoardStorage';
-import { allowTelegramChat, migrateTelegramAccess, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramIncoming } from './terminal/telegramAccess';
+import { allowTelegramChat, isTelegramChatId, migrateTelegramAccess, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramIncoming } from './terminal/telegramAccess';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
@@ -9860,6 +9860,11 @@ Office project scaffold created by BBARIT Terminal.
   const saveTelegramLink = useCallback(() => {
     if (!telegramLinkTarget) return;
     const chatId = String(telegramLinkChatId || '').trim();
+    // Empty = unlink this tab. Anything else must be an id the allowlist can hold.
+    if (chatId && !isTelegramChatId(chatId)) {
+      setTelegramLinkError(tLatestRef.current('app.telegram.chatIdInvalid'));
+      return;
+    }
     setProjects((prev) => prev.map((p) => {
       if (p.id !== telegramLinkTarget.projectId) return p;
       return {

@@ -3324,6 +3324,7 @@ export const en = {
   'app.telegram.noRecentMessages': "No recent messages found.\n1) In Telegram, open this bot in the chat you want (DM/group) and send `/start` or any message.\n2) Click `Detect` again here.\nTip: Message `@userinfobot` in Telegram to quickly find the `chat_id`.",
   'app.telegram.conflict409': "Telegram getUpdates conflict (HTTP 409).\nAnother app/server/process is also consuming getUpdates with the same bot token.\nFix: keep only one consumer for this token (close other Octo instances, bot servers, or polling scripts).\nIf this token is also used by other services, create a dedicated bot token for Octo.",
   'app.telegram.chatIdEmpty': "`chat_id` is empty. Use Detect first, or paste it above.",
+  'app.telegram.chatIdInvalid': "`chat_id` must be a number (groups start with -). A name such as @name does not work. Use Detect to find the number.",
   // i18n batch: orchestra
   'orch.feedSystem': "System",
   'orch.feedOwner': "Owner",

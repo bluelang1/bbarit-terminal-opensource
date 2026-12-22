@@ -5,6 +5,7 @@ import {
   DEFAULT_TELEGRAM_ACCESS,
   allowTelegramChat,
   isAllowedSender,
+  isTelegramChatId,
   keepTelegramAccess,
   migrateTelegramAccess,
   normalizeTelegramAllowedChats,
@@ -131,12 +132,35 @@ describe('migrateTelegramAccess', () => {
       telegramAccessMigrated: true,
       telegramReviewMigratedChats: true,
       telegramAllowedChats: [
-        { chatId: '-22', label: '', commands: false },
-        { chatId: '11', label: '', commands: false },
-        { chatId: '12', label: '', commands: false },
+        { chatId: '-22', label: '', commands: false, needsReview: true },
+        { chatId: '11', label: '', commands: false, needsReview: true },
+        { chatId: '12', label: '', commands: false, needsReview: true },
       ],
     });
-    expect(telegramCommandUpdates({ telegramAllowedChats: change!.telegramAllowedChats, telegramAllowGroups: true }, [{ chat_id: 11, from_id: 11, chat_type: 'private' }])).toEqual([]);
+    const rules = { telegramAllowedChats: change!.telegramAllowedChats, telegramAllowGroups: true };
+    expect(telegramCommandUpdates(rules, [{ chat_id: 11, from_id: 11, chat_type: 'private' }])).toEqual([]);
+    expect(['11', '12', '-22'].map((id) => telegramMirrorTarget(rules, id))).toEqual(['', '', '']);
+  });
+
+  it('a moved chat gets nothing until the review marker is cleared, even with commands on', () => {
+    expect(isAllowedSender([priv({ needsReview: true })], true, 11, 11, 'private')).toEqual(NONE);
+    expect(isAllowedSender([group({ needsReview: true })], true, -22, 11, 'group')).toEqual(NONE);
+    expect(isAllowedSender([priv({ needsReview: false })], true, 11, 11, 'private')).toEqual({ mirror: true, commands: true });
+  });
+
+  it('saving the connect-chat window for a moved chat does not confirm it; another id is a new entry', () => {
+    const moved = migrateTelegramAccess(base, [{ telegramChatId: '11' }])!.telegramAllowedChats;
+    expect(allowTelegramChat(moved, '11', 'x')).toBe(moved);
+    expect(allowTelegramChat(moved, '33', 'me')).toEqual([...moved, { chatId: '33', label: 'me', commands: true }]);
+  });
+
+  it('the marker survives the config file; an odd value counts as not reviewed', () => {
+    expect(normalizeTelegramAllowedChats([{ chatId: '11', needsReview: true }, { chatId: '12', needsReview: 'x' }, { chatId: '13', needsReview: false }]))
+      .toEqual([
+        { chatId: '11', label: '', commands: false, needsReview: true },
+        { chatId: '12', label: '', commands: false, needsReview: true },
+        { chatId: '13', label: '', commands: false },
+      ]);
   });
 
   it('nothing to move: no review; remote control is left alone when it was off', () => {
@@ -156,6 +180,11 @@ describe('migrateTelegramAccess', () => {
     const only11 = [{ telegramChatId: '11' }];
     expect(migrateTelegramAccess({ ...base, telegramAllowedChats: [kept] }, only11)).toEqual({ telegramAccessMigrated: true, telegramAllowedChats: [kept] });
   });
+});
+
+describe('isTelegramChatId (the connect-chat window refuses anything else)', () => {
+  it.each(['11', '-22', '-1000000000022', ' 11 '])('accepts %j', (id) => expect(isTelegramChatId(id)).toBe(true));
+  it.each(['@name', '', '0', '-', '1.5', '+11', '11 22', 'https://t.me/name'])('refuses %j', (id) => expect(isTelegramChatId(id)).toBe(false));
 });
 
 describe('telegramMigrationDue', () => {

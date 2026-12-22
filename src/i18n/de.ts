@@ -3268,6 +3268,7 @@ export const de: Record<TranslationKey, string> = {
   'app.telegram.noRecentMessages': "Keine aktuellen Nachrichten gefunden.\n1) Öffnen Sie in Telegram diesen Bot im gewünschten Chat (DM/Gruppe) und senden Sie `/start` oder eine beliebige Nachricht.\n2) Klicken Sie hier erneut auf `Erkennen`.\nTipp: Schreiben Sie in Telegram an `@userinfobot`, um die `chat_id` schnell zu finden.",
   'app.telegram.conflict409': "Telegram-getUpdates-Konflikt (HTTP 409).\nEine andere App/ein Server/Prozess nutzt getUpdates mit demselben Bot-Token.\nLösung: Nur einen Verbraucher für dieses Token behalten (andere Octo-Instanzen, Bot-Server oder Polling-Skripte schließen).\nWenn dieses Token auch von anderen Diensten genutzt wird, erstellen Sie ein eigenes Bot-Token für Octo.",
   'app.telegram.chatIdEmpty': "`chat_id` ist leer. Verwenden Sie zuerst Erkennen oder fügen Sie es oben ein.",
+  'app.telegram.chatIdInvalid': "`chat_id` must be a number (groups start with -). A name such as @name does not work. Use Detect to find the number.",
   // i18n batch: orchestra
   'orch.feedSystem': "System",
   'orch.feedOwner': "Besitzer",
