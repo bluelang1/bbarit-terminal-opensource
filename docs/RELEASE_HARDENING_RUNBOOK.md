@@ -71,13 +71,17 @@ gh api "repos/$R/deployments?environment=release&per_page=3" -q '.[] | .sha + " 
 printf 'Updater key password: '; IFS= read -rs KEY_PW; echo
 PROBE="$(mktemp)"; echo probe > "$PROBE"
 TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$KEY_PW" npx tauri signer sign -f ~/.tauri/bbarit-fork.key "$PROBE" > /dev/null && echo "updater key OK"
+# 비밀번호가 맞는 것만으로는 부족하다: 이 파일이 앱에 들어 있는 공개키의 짝인지 키 번호로 확인한다.
+keyid() { base64 -d | sed -n 2p | base64 -d | xxd -p -s 2 -l 8; }
+[ "$(keyid < "$PROBE.sig")" = "$(node -p "require('./src-tauri/tauri.fork.conf.json').plugins.updater.pubkey" | keyid)" ] \
+  && echo "updater key matches the app" || echo "STOP: this is not the fork's updater key"
 rm -f "$PROBE" "$PROBE.sig"
 
 C=~/.tauri/bbarit-fork-codesign
 openssl pkcs12 -in "$C/fork-codesign.p12" -passin "file:$C/fork-codesign.p12.password" -noout && echo "certificate OK"
 ```
 
-`updater key OK` 와 `certificate OK` 가 둘 다 나오고, **두 가지 모두 맥 밖에도 백업되어 있을 때만** 계속한다.
+`updater key OK`, `updater key matches the app`, `certificate OK` 가 모두 나오고, **두 가지 모두 맥 밖에도 백업되어 있을 때만** 계속한다.
 
 ### b-1. 환경 비밀값 넣기
 
@@ -161,6 +165,8 @@ JSON
 - 이름은 `opensource-ci.yml` 의 작업 이름과 글자까지 같아야 한다. 작업 이름을 바꾸면 이 목록도 바꾼다.
   안 그러면 모든 PR 이 오지 않는 검사를 기다리며 머지되지 않는다.
 - `strict: false` 는 main 이 앞서 나가도 PR 브랜치를 다시 맞추지 않고 머지할 수 있다는 뜻이다.
+- 이 명령은 아직 실행해 본 적이 없다. GitHub 이 `contexts` 가 없다고 422 로 거부하면 아무것도 바뀌지
+  않은 것이다. 그때는 `"strict": false,` 아래에 `"contexts": [],` 한 줄을 넣어 다시 보낸다.
 
 확인. `true false false` 와 검사 이름 네 개가 나와야 한다.
 
