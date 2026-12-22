@@ -13,6 +13,10 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 
 - When text that an agent sent into a Claude tab with `agent run` or `agent send` was submitted but no work started within 8 seconds, `agent status` and `agent list` (and the table `agent wait` prints at the end) now show `idle (not-started?)` (`submitNotStarted` with `--json`). `agent send` checks for up to 10 seconds (it returns as soon as work starts) that an idle Claude tab starts working, and if it does not, adds a warning and `notStarted` (`--no-wait-start` skips the check). `agent wait` and `agent run` without `--bg` warn once, right away, when they see such a tab while waiting. So a tab stuck with the text still in its input box is easy to spot.
 
+### Security
+
+- Auto-update now refuses a downloaded file whose signature names a different version than the one announced. An old build re-uploaded as a "new version" can no longer roll the app back. The protection applies to updates made after this version is installed.
+
 ## [1.1.74] - 2026-12-22
 
 ### Fixed
