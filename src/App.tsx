@@ -230,6 +230,7 @@ import { focusActiveTerminalSoon, noteKeyboardStaysInChrome, noteTerminalNavigat
 import { buildApprovalRequests, carriedEntry, nextBlockedSince, sinceCarriedOverDrop, type ApprovalRequest } from './terminal/approvalRequests';
 import { approvalsShortcutLabel, sessionPromptPanelTab, type PromptPanelTab } from './promptPanelTab';
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
+import { startRequestHistoryRecorder } from './terminal/requestHistoryHost';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
 
@@ -7477,6 +7478,8 @@ Office project scaffold created by BBARIT Terminal.
   const petSummaryRef = useRef<PetSummary>({ blocked: [], working: [], unseenDone: 0 });
   // Only the main window feeds the pet: /harness loads this same App with its own snapshot.
   const isPetFeedWindow = useMemo(() => !window.location.pathname.startsWith('/harness'), []);
+  // Request history (prompt panel's History tab): the main window alone writes it.
+  useEffect(() => (isPetFeedWindow ? startRequestHistoryRecorder() : undefined), [isPetFeedWindow]);
   useEffect(() => {
     if (!isTauri() || !isPetFeedWindow) return;
     const rows: PetFeedRow[] = [];
@@ -25173,6 +25176,7 @@ Office project scaffold created by BBARIT Terminal.
                 queuePromptLibraryCommand(termId, text);
               }}
               projectPath={activeProject?.workDir}
+              terminalId={activeProject?.activeTerminalId}
               approvalRequests={approvalRequests}
               onOpenApprovalRequest={openApprovalRequest}
               approvalsFocusRequest={approvalsFocusRequest}

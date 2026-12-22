@@ -90,17 +90,40 @@ const modes = new Map<string, LastCommandMode>();
 const agentStates = new Map<string, AgentTabState>();
 let version = 0;
 const listeners = new Set<() => void>();
-const commitListeners = new Set<(terminalId: string, cmd: string) => void>();
+/** Agent tabs whose program cleared its status (agent exited to the shell) and has not reported since. */
+const agentExited = new Set<string>();
+
+export interface CommittedCommandInfo {
+  /** The submitted text with its line breaks (`cmd` is folded onto one line). */
+  text: string;
+  /**
+   * The line did not go to the agent: it was typed at the shell the agent exited to, or at a
+   * password prompt that does not echo. Must never be stored.
+   */
+  notForAgent: boolean;
+}
+type CommitListener = (terminalId: string, cmd: string, info: CommittedCommandInfo) => void;
+const commitListeners = new Set<CommitListener>();
 
 /**
  * Every committed agent-tab command, also when it repeats the last one (lastCommandOf does not
  * change then). Only human input and clicked buttons reach this tracker, so a listener sees what
- * a person submitted (the model limit fallback watches for `/model`).
+ * a person submitted (the model limit fallback watches for `/model`, terminal/requestHistory.ts
+ * keeps the request history).
  */
-export function subscribeCommittedCommands(fn: (terminalId: string, cmd: string) => void): () => void {
+export function subscribeCommittedCommands(fn: CommitListener): () => void {
   commitListeners.add(fn);
   return () => { commitListeners.delete(fn); };
 }
+
+/** See CommittedCommandInfo.notForAgent. Agents that report 7501 commit on "working", never at a prompt. */
+const isNotForAgent = (id: string, raw: string): boolean => {
+  if (agentExited.has(id)) return true;
+  if (agentStates.has(id)) return false;
+  const row = host?.cursorLineText?.(id);
+  if (row == null || !SECRET_PROMPT.test(row)) return false;
+  return !isEchoedOnRow(raw.trim().split('\n').pop() || '', row);
+};
 
 const pendingOf = (id: string): Pending => {
   let p = pendings.get(id);
@@ -142,7 +165,10 @@ const commit = (id: string, p: Pending): boolean => {
     lastCommands.delete(id);
     return true;
   }
-  if (cmd && isAgent(id)) commitListeners.forEach((fn) => { try { fn(id, cmd); } catch { /* listener errors stay out of input */ } });
+  if (cmd && isAgent(id) && commitListeners.size > 0) {
+    const info: CommittedCommandInfo = { text: raw.trim(), notForAgent: isNotForAgent(id, raw) };
+    commitListeners.forEach((fn) => { try { fn(id, cmd, info); } catch { /* listener errors stay out of input */ } });
+  }
   if (!cmd || lastCommands.get(id) === cmd) return false;
   lastCommands.set(id, cmd);
   return true;
@@ -305,9 +331,11 @@ export function noteAgentStatus(terminalId: string, state: AgentTabState, opts?:
   if (opts?.cleared) {
     // 프로그램이 상태를 지웠다(에이전트 종료 → 셸로 복귀): 탭의 원래 모드로 돌아간다.
     agentStates.delete(terminalId);
+    agentExited.add(terminalId);
     clearPendingCommand(terminalId);
     return;
   }
+  agentExited.delete(terminalId);
   const prev = agentStates.get(terminalId);
   agentStates.set(terminalId, state);
   if (prev === state) return;
@@ -345,5 +373,6 @@ export function dropLastCommand(terminalId: string) {
   pendings.delete(terminalId);
   modes.delete(terminalId);
   agentStates.delete(terminalId);
+  agentExited.delete(terminalId);
   if (lastCommands.delete(terminalId)) notify();
 }

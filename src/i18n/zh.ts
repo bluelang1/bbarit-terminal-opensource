@@ -3104,6 +3104,8 @@ export const zh: Record<TranslationKey, string> = {
   'iconPicker.rightClickToCopy': "右键复制名称",
   'promptLib.favoritesOnly': "仅收藏",
   'promptLib.favorite': "收藏",
+  'promptLib.history.tab': "历史",
+  'promptLib.history.me': "我",
   'promptLib.approvals.tab': "审批请求",
   'promptLib.approvals.empty': "没有等待你处理的请求",
   'promptLib.approvals.kind.permission': "审批",

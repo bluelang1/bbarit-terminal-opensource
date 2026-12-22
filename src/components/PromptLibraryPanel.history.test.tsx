@@ -1,0 +1,99 @@
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { store } = vi.hoisted(() => ({ store: new Map<string, string>() }));
+vi.mock('../hooks/useKV', () => ({
+  kvGet: vi.fn(async (k: string) => store.get(k) ?? null),
+  kvSet: vi.fn(async (k: string, v: string) => { store.set(k, v); }),
+  kvDelete: vi.fn(async (k: string) => { store.delete(k); }),
+}));
+vi.mock('../i18n', () => ({
+  useTranslation: () => ({ t: (k: string, f?: string) => f ?? k, locale: 'en' }),
+}));
+
+import { kvGet, kvSet } from '../hooks/useKV';
+import { parsePromptPanelTab, setSessionPromptPanelTab, visiblePromptPanelTab } from '../promptPanelTab';
+import { dropRequestHistory, recordHostPrompt, requestHistoryKey } from '../terminal/requestHistory';
+import { PromptLibraryPanel } from './PromptLibraryPanel';
+
+let seq = 0;
+let T = '';
+beforeEach(() => { T = `panel-${++seq}`; store.clear(); });
+afterEach(() => { cleanup(); setSessionPromptPanelTab(null); vi.mocked(kvGet).mockClear(); vi.mocked(kvSet).mockClear(); });
+
+const tab = (name: string) => document.querySelector<HTMLElement>(`[data-prompt-tab="${name}"]`);
+const rows = () => [...document.querySelectorAll<HTMLElement>('[data-request-id]')];
+
+function renderPanel(terminalId: string | undefined, onSend = vi.fn()) {
+  const ui = (id?: string) => (
+    <PromptLibraryPanel isOpen onClose={() => {}} onSend={onSend} projectPath="/w/app" terminalId={id} />
+  );
+  const utils = render(ui(terminalId));
+  return { onSend, view: (id?: string) => utils.rerender(ui(id)) };
+}
+
+describe('PromptLibraryPanel History tab', () => {
+  it('has no History button until the terminal in view has an entry, and never switches by itself', async () => {
+    renderPanel(T);
+    await act(async () => {});
+    expect(tab('history')).toBeNull();
+    act(() => recordHostPrompt(`${T}-other`, 'elsewhere'));
+    expect(tab('history')).toBeNull();
+    act(() => recordHostPrompt(T, 'hello'));
+    expect(tab('history')?.textContent).toBe('promptLib.history.tab');
+    expect(tab('history')?.getAttribute('aria-pressed')).toBe('false');
+    expect(tab('project')?.getAttribute('aria-pressed')).toBe('true');
+    expect(rows()).toHaveLength(0);
+  });
+
+  it('lists the newest first with time and author, and re-sends a clicked row through onSend only', async () => {
+    recordHostPrompt(T, 'older', new Date(2026, 0, 2, 9, 5).getTime());
+    recordHostPrompt(T, 'line 1\nline 2', new Date(2026, 0, 2, 14, 7).getTime());
+    const { onSend } = renderPanel(T);
+    await act(async () => {});
+    fireEvent.click(tab('history')!);
+    await act(async () => {});
+    expect(rows().map(r => r.textContent)).toEqual([
+      '14:07promptLib.history.meline 1\nline 2',
+      '09:05promptLib.history.meolder',
+    ]);
+    vi.mocked(kvSet).mockClear();
+    fireEvent.click(rows()[0]);
+    await act(async () => {});
+    expect(onSend.mock.calls).toEqual([['line 1\nline 2']]);
+    // Re-sending does not touch the prompt library or the history by itself.
+    expect(kvSet).not.toHaveBeenCalled();
+  });
+
+  it('follows the terminal in view, loads its saved history once and keeps the picked tab', async () => {
+    const saved = `${T}-saved`;
+    store.set(requestHistoryKey(saved), JSON.stringify([{
+      id: 'r1', terminalId: saved, at: 1, kind: 'prompt', text: 'from last week', status: 'sent',
+      author: { id: 'host', name: 'Jane', kind: 'host' },
+    }]));
+    recordHostPrompt(T, 'mine');
+    const { view } = renderPanel(T);
+    await act(async () => {});
+    fireEvent.click(tab('history')!);
+    view(`${T}-empty`);
+    await act(async () => {});
+    expect(tab('history')).toBeNull();
+    expect(tab('project')?.getAttribute('aria-pressed')).toBe('true');
+    view(saved);
+    await act(async () => {});
+    view(saved);
+    await act(async () => {});
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain('Janefrom last week');
+    expect(vi.mocked(kvGet).mock.calls.filter(([k]) => k === requestHistoryKey(saved))).toHaveLength(1);
+    act(() => dropRequestHistory(saved));
+    expect(tab('history')).toBeNull();
+  });
+
+  it('remembers the History tab but falls back where there is none', () => {
+    expect(parsePromptPanelTab('history')).toBe('history');
+    expect(visiblePromptPanelTab('history', true, true)).toBe('history');
+    expect(visiblePromptPanelTab('history', true, false)).toBe('project');
+    expect(visiblePromptPanelTab('history', true)).toBe('project');
+  });
+});

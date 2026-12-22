@@ -68,6 +68,7 @@ import { mirrorScreenText, redactSecrets } from './terminal/remoteMirror';
 import { type GridSize } from './terminal/ptySize';
 import { createResizeSequencer, waitForQuietWrites, browserTimers, type ResizeJob, type ResizeSequencer } from './terminal/resizeSequencer';
 import { clearPendingCommand, dropLastCommand, noteAgentStatus, setLastCommandHost, setLastCommandMode } from './terminal/lastCommand';
+import { dropRequestHistory } from './terminal/requestHistory';
 import { applyLaunchDecision, claudeLaunchDecision, noteModelLimitStatus, registerModelLimitTab, setModelLimitHost } from './terminal/modelLimitRuntime';
 import type { LaunchDecision } from './terminal/modelLimitFallback';
 import { personChoseModel } from './terminal/modelLimitFallback';
@@ -1270,6 +1271,7 @@ export { _stopReadLoop as stopReadLoop };
 const disposeTerminalRuntime = (terminalId: string, closePty: boolean) => {
   if (closePty) disposeInputGate(terminalId);
   if (closePty) dropLastCommand(terminalId);
+  if (closePty) dropRequestHistory(terminalId);
   if (closePty) clearAwaitingRestart(terminalId);
   // Process asynchronously to avoid conflicts with React rendering
   setTimeout(() => {

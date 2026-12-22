@@ -4,10 +4,11 @@
  */
 import { useCallback, useMemo, useState, useEffect, useRef } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import Editor from '@monaco-editor/react';
 import { XTerminal } from '../XTerminal';
 import { resolveTerminalClickPath } from '../terminal/openTerminalPath';
+import { startRequestHistoryForwarder } from '../terminal/requestHistoryHost';
 import { getSubWindowContext } from './windowUtils';
 import { useRestoreFocusOnWindowFocus } from '../hooks/useRestoreFocusOnWindowFocus';
 import { useTranslation } from '../i18n';
@@ -42,6 +43,11 @@ export default function AgentTerminalPage() {
     [config.agent.bbaritFlags, config.agent.bbaritLanguage, config.agent.bbaritPersona],
   );
   useEffect(() => { getSubWindowContext().then(setCtx).catch(() => {}); }, []);
+  // A popped-out tab still belongs to the main window: its prompts go to that tab's request
+  // history. The other agent windows are not tabs and keep none.
+  useEffect(() => (
+    isTauri() && getCurrentWindow().label.startsWith('term-detach-') ? startRequestHistoryForwarder() : undefined
+  ), []);
   const { style, font, project } = ctx;
 
   // Cmd/Ctrl+클릭한 경로를 이 창 안에서 문서 뷰로 전환해 보여준다.

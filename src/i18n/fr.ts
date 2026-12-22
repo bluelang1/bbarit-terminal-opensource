@@ -3104,6 +3104,8 @@ export const fr: Record<TranslationKey, string> = {
   'iconPicker.rightClickToCopy': "Clic droit pour copier le nom",
   'promptLib.favoritesOnly': "Favoris uniquement",
   'promptLib.favorite': "Favori",
+  'promptLib.history.tab': "Historique",
+  'promptLib.history.me': "Moi",
   'promptLib.approvals.tab': "Demandes d'approbation",
   'promptLib.approvals.empty': "Rien ne vous attend",
   'promptLib.approvals.kind.permission': "Approbation",

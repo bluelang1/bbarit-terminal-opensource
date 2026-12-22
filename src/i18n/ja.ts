@@ -3104,6 +3104,8 @@ export const ja: Record<TranslationKey, string> = {
   'iconPicker.rightClickToCopy': "右クリックで名前をコピー",
   'promptLib.favoritesOnly': "お気に入りのみ",
   'promptLib.favorite': "お気に入り",
+  'promptLib.history.tab': "履歴",
+  'promptLib.history.me': "自分",
   'promptLib.approvals.tab': "承認リクエスト",
   'promptLib.approvals.empty': "待っているリクエストはありません",
   'promptLib.approvals.kind.permission': "承認",

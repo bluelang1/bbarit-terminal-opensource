@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Trash2, Star } from 'lucide-react';
 import { kvGet, kvSet } from '../hooks/useKV';
@@ -20,7 +20,9 @@ import {
   type PromptPanelTab,
 } from '../promptPanelTab';
 import type { ApprovalRequest } from '../terminal/approvalRequests';
+import { loadRequestHistory, requestHistoryOf, subscribeRequestHistory } from '../terminal/requestHistory';
 import { ApprovalRequestList } from './ApprovalRequestList';
+import { RequestHistoryList } from './RequestHistoryList';
 
 export interface PromptEntry {
   id: string;
@@ -37,6 +39,8 @@ interface PromptLibraryPanelProps {
   onClose: () => void;
   onSend: (text: string) => void;
   projectPath?: string;
+  /** The terminal in view (where onSend goes). Its request history is the History tab. */
+  terminalId?: string;
   /** Tabs waiting for the user across all projects, oldest first (App.tsx approvalRequests). */
   approvalRequests?: ApprovalRequest[];
   /** Switch the main view to that tab; focus=true also moves keyboard focus into it. */
@@ -98,7 +102,7 @@ function getPathLabel(path?: string): string {
 }
 
 export function PromptLibraryPanel({
-  isOpen, onClose, onSend, projectPath, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest,
+  isOpen, onClose, onSend, projectPath, terminalId, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest,
   approvalsFocusRequest = 0, onApprovalsFocusHandled, approvalsShortcut, onShownTabChange,
 }: PromptLibraryPanelProps) {
   const { t, locale } = useTranslation();
@@ -107,13 +111,18 @@ export function PromptLibraryPanel({
   // The user's last tab (promptPanelTab.ts), restored from KV when the panel mounts.
   // Requests arriving never switch the tab; only the user (click or shortcut) does.
   const [savedScope, setSavedScope] = useState<PromptPanelTab>(() => sessionPromptPanelTab() ?? PROMPT_PANEL_DEFAULT_TAB);
-  const filterScope = visiblePromptPanelTab(savedScope, !!onOpenApprovalRequest);
+  // The store hands out the same array until this terminal's history changes.
+  const history = useSyncExternalStore(subscribeRequestHistory, () => requestHistoryOf(terminalId));
+  const hasHistory = history.length > 0;
+  const filterScope = visiblePromptPanelTab(savedScope, !!onOpenApprovalRequest, hasHistory);
   // Set once the user picks a tab, so a slow KV read cannot undo their choice.
   const tabTouchedRef = useRef(false);
   // The shortcut asked for focus in the approvals list: done after the list renders.
   const focusApprovalsPendingRef = useRef(false);
   const approvalsTabRef = useRef<HTMLButtonElement>(null);
   const showApprovals = filterScope === 'approvals';
+  const showHistory = filterScope === 'history';
+  const showLibrary = !showApprovals && !showHistory;
   const [width, setWidth] = useState(PROMPT_PANEL_DEFAULT_WIDTH);
   const [isResizing, setIsResizing] = useState(false);
   const [handleHover, setHandleHover] = useState(false);
@@ -144,6 +153,8 @@ export function PromptLibraryPanel({
       .catch(() => {});
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => { if (isOpen && terminalId) loadRequestHistory(terminalId); }, [isOpen, terminalId]);
 
   const selectTab = useCallback((tab: PromptPanelTab) => {
     tabTouchedRef.current = true;
@@ -329,9 +340,9 @@ export function PromptLibraryPanel({
         >
           ›
         </button>
-        {(projectPath || onOpenApprovalRequest) && (
+        {(projectPath || hasHistory || onOpenApprovalRequest) && (
           <div style={{ display: 'flex', gap: 2, marginLeft: 4, minWidth: 0 }}>
-            {([...(projectPath ? ['project', 'all'] as const : []), ...(onOpenApprovalRequest ? ['approvals'] as const : [])]).map(scope => {
+            {([...(projectPath ? ['project', 'all'] as const : []), ...(hasHistory ? ['history'] as const : []), ...(onOpenApprovalRequest ? ['approvals'] as const : [])]).map(scope => {
               const active = filterScope === scope;
               const count = scope === 'approvals' ? approvalRequests.length : 0;
               return (
@@ -349,7 +360,7 @@ export function PromptLibraryPanel({
                     fontSize: 10, fontWeight: active ? 600 : 400, whiteSpace: 'nowrap',
                   }}
                 >
-                  {scope === 'project' ? getPathLabel(projectPath) : scope === 'all' ? t('settings.common.all') : t('promptLib.approvals.tab')}
+                  {scope === 'project' ? getPathLabel(projectPath) : scope === 'all' ? t('settings.common.all') : scope === 'history' ? t('promptLib.history.tab') : t('promptLib.approvals.tab')}
                   {count > 0 && (
                     <span style={{ marginLeft: 4, padding: '0 4px', borderRadius: 6, background: '#f59e0b', color: '#000', fontWeight: 700 }}>{count}</span>
                   )}
@@ -359,7 +370,7 @@ export function PromptLibraryPanel({
           </div>
         )}
         <span style={{ flex: 1 }} />
-        {!showApprovals && (
+        {showLibrary && (
           <button
             onClick={() => setFilterFav(v => !v)}
             style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2, color: filterFav ? '#eab308' : '#fff', opacity: filterFav ? 1 : 0.35, display: 'flex', flexShrink: 0 }}
@@ -381,7 +392,10 @@ export function PromptLibraryPanel({
             kindLabel={kind => t(`promptLib.approvals.kind.${kind}` as const)}
           />
         )}
-        {!showApprovals && filtered.map(entry => (
+        {showHistory && (
+          <RequestHistoryList items={history} onSend={onSend} meLabel={t('promptLib.history.me')} locale={locale} />
+        )}
+        {showLibrary && filtered.map(entry => (
           <div
             key={entry.id}
             style={{
