@@ -6175,7 +6175,7 @@ dependencies = [
 
 [[package]]
 name = "octo-ui"
-version = "1.1.73"
+version = "1.1.74"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
