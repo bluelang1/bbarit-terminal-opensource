@@ -272,10 +272,16 @@ still accepted. `--caller-token <t>` is as visible as the env var: it shows in t
 process argv (`ps`) the way `BBARIT_TERM_TOKEN` shows in `ps eww`; prefer running inside
 the tab, where the CLI reads the env.
 
-#### `agent send <terminalId> <text…> [--force]`
+#### `agent send <terminalId> <text…> [--force] [--no-wait-start]`
 `agent.send`: type `<text>` + Enter, wrapped as `<bbarit from="<caller>">…</bbarit>` when
 a caller is known. Same gate and refusals as `term write` (`--force` to answer a
 blocked agent); waits up to 40 s by default.
+
+Into an idle Claude tab that reports 7501 (the reply carries `watching: true`) the CLI then
+polls `agent.status` every 500 ms, for up to 10 s, until the agent starts working. If it does
+not, the output gains `notStarted: true` and a `warning` (also on stderr without `--json`);
+`ok` stays `true` and the exit code `0`. Other tabs return at once, and a failed status call
+leaves the reply as it was. `--no-wait-start` skips this check.
 
 #### `agent wait [--id <terminalId> | --children any|all] [--timeout <s>]`
 Client-side: polls `agent.status` every 2 s until the one terminal, any child, or all
@@ -289,7 +295,12 @@ children (default) of the caller are settled. Exit code `0`, `2` if a child is b
 `worktree`/`branch` for `--worktree` children, `depth` (1 for a child of a tab without
 a relay parent, 2 for a grandchild), and for status the last 12 lines. Children without 7501 settle only after 30 s of silence (a
 shell also needs its prompt back); those carry `settledBy: "quiet"`, shown as
-`yes (quiet-heuristic)`.
+`yes (quiet-heuristic)`. `submitNotStarted: true`, shown as `idle (not-started?)`: a prompt
+was submitted into that Claude tab at least 8 s ago and no turn started (only for tabs
+that report 7501, not for text starting with `/`; `settled` is not affected). It goes away
+when a turn starts, on `agent stop`, or 10 minutes after the submit. Look at the tab before
+sending again. `agent wait` and `agent run` without `--bg` report it once per child on
+stderr and keep waiting.
 
 #### `agent stop [<terminalId> | --children] [--close]`
 `agent.stop`: interrupt one child of the caller, or (no id / `--children`) every child

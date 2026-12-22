@@ -3,6 +3,10 @@ import test from 'node:test';
 import {
   agentExitCode,
   agentRow,
+  AGENT_NOT_STARTED_WARNING,
+  AGENT_START_CONFIRM_MS,
+  confirmSendStarted,
+  parseSendArgs,
   bridgePortCandidates,
   evaluateAgentWait,
   mcpPortFromEnv,
@@ -152,6 +156,118 @@ test('agentRow marks quiet-heuristic settles', () => {
   assert.equal(agentRow({ ...done, state: 'idle', settledBy: 'quiet' }).settled, 'yes (quiet-heuristic)');
   assert.equal(agentRow(working).settled, '-');
   assert.equal(agentRow(blocked).state, 'blocked:question');
+});
+
+test('agentRow marks a submit that did not start; the wait result does not change', () => {
+  const idle = { ...working, state: 'idle' };
+  assert.equal(agentRow({ ...idle, submitNotStarted: true }).state, 'idle (not-started?)');
+  assert.equal(agentRow(idle).state, 'idle');
+  const stuck = { ...idle, submitNotStarted: true };
+  assert.equal(evaluateAgentWait([stuck], 'all'), false);
+  assert.equal(evaluateAgentWait([stuck, done], 'any'), true);
+  assert.equal(agentExitCode({ timedOut: false, agents: [stuck] }), 0);
+  assert.deepEqual(agentTableColumns([stuck]), agentTableColumns([idle]));
+});
+
+const sendReply = { ok: true, terminalId: 't7', watching: true };
+// The fields describeAgentTerminal (src/App.tsx) returns for an open Claude tab.
+const idleRow = {
+  terminalId: 't7', name: 'rev', cliType: 'claude', state: 'idle', exited: false, settled: false,
+  turn: 1, reported: true, agentRunning: true, depth: 1, lastLines: [],
+};
+/** Runs confirmSendStarted on a fake clock; `rowAt(ms)` is the status row at that time (throws = failed call). */
+async function confirmSend(reply, rowAt) {
+  const clock = fakeClock();
+  let calls = 0;
+  const result = await confirmSendStarted({ reply, fetchStatus: async () => { calls++; return [rowAt(clock.now())]; }, ...clock });
+  return { result, calls, elapsed: clock.now() };
+}
+
+test('agent send: a tab that starts within the grace time returns early without a flag', async () => {
+  const { result, calls, elapsed } = await confirmSend(sendReply, (t) => (t < 1000 ? { ...idleRow, submitWatching: true } : { ...idleRow, state: 'working' }));
+  assert.deepEqual(result, { ok: true, terminalId: 't7' });
+  assert.equal(calls, 2);
+  assert.equal(elapsed, 1000);
+  // A turn that started and ended between two polls: idle/done again, but no longer watched.
+  const quick = await confirmSend(sendReply, () => ({ ...idleRow, state: 'done' }));
+  assert.deepEqual(quick.result, { ok: true, terminalId: 't7' });
+  assert.equal(quick.calls, 1);
+});
+
+test('agent send: a tab that never starts gets notStarted and a warning; ok stays true', async () => {
+  const row = (t) => (t < 8000 ? { ...idleRow, submitWatching: true } : { ...idleRow, submitNotStarted: true });
+  const { result, elapsed } = await confirmSend(sendReply, row);
+  assert.deepEqual(result, { ok: true, terminalId: 't7', notStarted: true, warning: AGENT_NOT_STARTED_WARNING });
+  assert.equal(elapsed, 8000);
+  const withReason = await confirmSend({ ...sendReply, warning: 'Claude submit key is not Enter (x)' }, row);
+  assert.equal(withReason.result.warning, `Claude submit key is not Enter (x). ${AGENT_NOT_STARTED_WARNING}`);
+});
+
+test('agent send: text sent to a tab whose Claude already exited to the shell is flagged, not passed as started', async () => {
+  // `state=clear` leaves the tab reported and idle with agentRunning false; the app still watches the submit.
+  const shell = { ...idleRow, agentRunning: false };
+  const row = (t) => (t < 8000 ? { ...shell, submitWatching: true } : { ...shell, submitNotStarted: true });
+  const { result, elapsed } = await confirmSend(sendReply, row);
+  assert.deepEqual(result, { ok: true, terminalId: 't7', notStarted: true, warning: AGENT_NOT_STARTED_WARNING });
+  assert.equal(elapsed, 8000);
+});
+
+test('agent send: no status call and no delay unless the app watches the submit', async () => {
+  for (const reply of [{ ok: true, terminalId: 't7' }, { ok: true, terminalId: 't7', warning: 'w' }, { ok: false, error: 'user is typing', watching: true }]) {
+    const { result, calls, elapsed } = await confirmSend(reply, () => ({ ...idleRow, submitNotStarted: true }));
+    assert.equal(result, reply);
+    assert.equal(calls, 0);
+    assert.equal(elapsed, 0);
+  }
+});
+
+test('agent send: a failed status call or no verdict in time returns the original reply', async () => {
+  const failed = await confirmSend(sendReply, (t) => { if (t >= 1000) throw new Error('reload'); return { ...idleRow, submitWatching: true }; });
+  assert.equal(failed.result, sendReply);
+  assert.equal(failed.calls, 2);
+  const gone = { ...idleRow, exited: true, reported: false, agentRunning: false };
+  const noVerdict = {
+    closed: { ...gone, closed: true },
+    exited: gone,
+    'popped out': { ...idleRow, reported: false, agentRunning: false },
+    'agent ended': { ...idleRow, agentRunning: false },
+    stopped: { ...idleRow, stopped: true },
+  };
+  for (const [name, row] of Object.entries(noVerdict)) {
+    const { result, calls } = await confirmSend(sendReply, (t) => (t < 1000 ? { ...idleRow, submitWatching: true } : row));
+    assert.equal(result, sendReply, name);
+    assert.equal(calls, 2, name);
+  }
+  const endless = await confirmSend(sendReply, () => ({ ...idleRow, submitWatching: true }));
+  assert.equal(endless.result, sendReply);
+  assert.equal(endless.elapsed, AGENT_START_CONFIRM_MS);
+});
+
+test('waitForAgents reports a prompt that did not start once per terminal and keeps waiting', async () => {
+  const stuck = { ...idleRow, submitNotStarted: true };
+  const other = { ...idleRow, terminalId: 't8' };
+  const frames = [[idleRow, other], [stuck, other], [stuck, { ...other, submitNotStarted: true }]];
+  let calls = 0;
+  const seen = [];
+  const clock = fakeClock();
+  const res = await waitForAgents({
+    fetchAgents: async () => frames[Math.min(calls++, frames.length - 1)],
+    timeoutMs: 10000,
+    onNotStarted: (a) => { seen.push([a.terminalId, clock.now()]); },
+    ...clock,
+  });
+  assert.deepEqual(seen, [['t7', 2000], ['t8', 4000]]);
+  assert.equal(res.timedOut, true);
+  assert.equal(clock.now(), 10000);
+});
+
+test('parseSendArgs: --no-wait-start is an option only before --', () => {
+  assert.deepEqual(parseSendArgs(['t7', 'hello', 'there']), { terminalId: 't7', text: 'hello there', waitStart: true });
+  assert.deepEqual(parseSendArgs(['t7', 'hello', '--no-wait-start']), { terminalId: 't7', text: 'hello', waitStart: false });
+  assert.deepEqual(parseSendArgs(['--no-wait-start', 't7', 'hello']), { terminalId: 't7', text: 'hello', waitStart: false });
+  assert.deepEqual(parseSendArgs(['t7', '--', 'use', '--no-wait-start']), { terminalId: 't7', text: '-- use --no-wait-start', waitStart: true });
+  assert.throws(() => parseSendArgs(['t7', '--no-wait-start']), /usage: agent send/);
+  assert.throws(() => parseSendArgs([]), /usage: agent send/);
 });
 
 test('takeWorktreeFlag: bare flag, a name before the prompt, --worktree=<name>', () => {

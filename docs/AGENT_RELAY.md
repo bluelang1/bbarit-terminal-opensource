@@ -49,8 +49,8 @@ herdr-core 의 모델을 따른다.
 | 커맨드 | 파라미터 | 동작 / 반환 |
 |---|---|---|
 | `agent.run` | `cliType` (claude·codex·shell…), `prompt`, `caller?`, `workDir?`, `name?`, `worktree?` (`true`·이름) | 현재 프로젝트에 터미널을 만들고 `agentLinks` 에 `{child, parent: caller}` 를 넣는다. 에이전트가 준비되면(7501 `idle` 보고 또는 기존 `looksLikeAgentUiReady`, 최대 60 s) 3 절의 첫 메시지를 게이트로 넣는다. 즉시 `{ ok, terminalId }` 를 돌려준다(비동기 주입). `caller` 없으면 링크 없이 터미널만 만든다. |
-| `agent.send` | `terminalId`, `text`, `caller?`, `force?` | `queueAutoInput(terminalId, wrapped, { source: 'agent', submit: true, force })`. `caller` 가 있으면 `<bbarit from="<callerName>">text</bbarit>` 로 감싼다. 거부 사유는 `terminal.write` 와 같다. |
-| `agent.status` | `caller?`, `terminalId?` | `terminalId` 가 있으면 그 하나, 없으면 `caller` 의 자식 전부: `{ terminalId, name, cliType, state (7501 rollup 또는 busy 폴백), kind?, exited, lastLines (12줄) }`. |
+| `agent.send` | `terminalId`, `text`, `caller?`, `force?` | `queueAutoInput(terminalId, wrapped, { source: 'agent', submit: true, force })`. `caller` 가 있으면 `<bbarit from="<callerName>">text</bbarit>` 로 감싼다. 거부 사유는 `terminal.write` 와 같다. `warning` 이 있으면 ctl 이 stderr 에도 찍는다(`--json` 제외). 시작을 지켜보는 중이면 `watching: true` — 아래 "제출했는데 시작하지 않은 탭" 참고. |
+| `agent.status` | `caller?`, `terminalId?` | `terminalId` 가 있으면 그 하나, 없으면 `caller` 의 자식 전부: `{ terminalId, name, cliType, state (7501 rollup 또는 busy 폴백), kind?, exited, submitNotStarted?, lastLines (12줄) }`. `submitNotStarted` 는 아래 "제출했는데 시작하지 않은 탭" 참고. |
 | `agent.list` | `caller?` | `agent.status` 와 같되 `lastLines` 없음. |
 | `agent.stop` | `terminalId?`, `caller?`, `close?` | `terminalId` 하나(caller 가 있으면 그 caller 의 자식이어야 함) 또는 caller 의 자식 전부(손자 제외)를 멈춘다: 쌓인 자동 입력을 버린 뒤 인터럽트 키를 보낸다. `{ ok, stopped: [{ terminalId, name, ok, keys, reason?, closed? }] }`. |
 
@@ -61,7 +61,7 @@ herdr-core 의 모델을 따른다.
 
     agent run <cliType> <prompt…> [--bg] [--workdir <dir>] [--name <n>] [--worktree [name]]
               [--model <m>] [--effort <level>] [--timeout <s>]
-    agent send <terminalId> <text…> [--force]
+    agent send <terminalId> <text…> [--force] [--no-wait-start]
     agent wait [--id <terminalId> | --children any|all] [--timeout <s>=600]
     agent status [terminalId] | agent list
     agent stop [<terminalId> | --children] [--close]
@@ -378,6 +378,27 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
   고른 제출 키가 Autocomplete 맥락에서 `autocomplete:dismiss` 이고 텍스트가 메뉴를 여는 모양(첫 글자
   `/`, 또는 마지막 단어가 `@` 로 시작)이면 첫 누름은 메뉴만 닫으므로 300 ms(`SUBMIT_REPEAT_GAP_MS`)
   뒤 한 번 더 누른다. 키는 누르는 순간에 고른다(devreview 제출도 빈 텍스트 + submit 으로 같은 경로). 시작 때와 창 포커스 때(2 s 안 중복은 건너뜀), `agent run claude`·`agent send` 직전에 다시 읽는다.
+- **제출했는데 시작하지 않은 탭**(`src/terminal/submitWatch.ts`): 게이트가 Claude 탭에 브리프나 `agent send` 의
+  제출 키를 실제로 누른 뒤 8 s(`SUBMIT_START_GRACE_MS`) 안에 7501 `working`·`blocked` 가 오지 않으면
+  `agent.status`·`agent.list` 항목에 `submitNotStarted: true` 를 싣는다(아닐 때는 필드가 없다). ctl 표에는
+  `idle (not-started?)` 로 보인다. `settled` 와 `agent wait` 의 판정·종료 코드는 그대로다. `done` 은 앞 턴이 남긴
+  상태일 수 있어 시작으로 치지 않는다. 7501 을 보고한 적 없는 탭, 다른 CLI, 제출 순간 이미 working·blocked 인
+  탭(Claude 가 줄 세운다)은 표시하지 않는다. 에이전트가 끝나거나 다시 시작하면(cleared), 탭이 닫히면 잊고, 재생
+  중의 보고는 무시한다. 8 s 가 되기 전, 아직 지켜보는 동안의 항목에는 `submitWatching: true` 가 있다.
+  `agent.send` 는 앱 안에서 기다리지 않는다: ctl 요청 하나는 mcp-bridge `execute_js` 가 5 s 에서 끊으므로(아래
+  한계) 기다리면 이미 보낸 메시지가 실패로 보인다. 대신 지켜보는 중이면 응답에 `watching: true` 를 싣고, ctl
+  (`confirmSendStarted`)이 `agent.status` 를 500 ms 간격, 최대 10 s 폴링한다. 시작했으면(지켜보기가 풀렸으면) 바로
+  끝내고, `submitNotStarted` 면 출력에 `notStarted: true` 와 `warning` 문장을 더한다. `ok` 는 true, 종료 코드는 0
+  그대로다. `watching` 이 없는 응답(다른 CLI, 7501 없는 탭, 이미 일하는 탭, 거부)은 폴링 없이 바로 돌려준다.
+  폴링이 실패하거나, 그 사이 탭이 닫히거나 종료·팝아웃·멈춤이 됐거나, 결론이 없으면 원래 응답을 그대로 낸다.
+  `--no-wait-start` 는 폴링을 건너뛴다. `agent wait` 와 `--bg` 없는 `agent run` 은 기다리는 중 `submitNotStarted` 를
+  처음 본 자식마다 stderr 에 경고를 한 번 찍고(`--json` 도 같다) 계속 기다린다.
+  지켜볼지는 `shouldWatchSubmit` 이 정한다. 감싼 뒤의 글이 `/` 로 시작하면 지켜보지 않는다: `/model` 같은 로컬
+  명령은 7501 보고가 없다([MODEL_LIMIT_FALLBACK.md](MODEL_LIMIT_FALLBACK.md)). 그래서 턴을 시작하는 `/명령` 이
+  멈춘 경우도 표시되지 않는다. 제출 순간 이 창에 7501 상태가 없는 탭(보고 전, 팝아웃 중)도 지켜보지 않는다.
+  저장된 출력을 재생하고 나면(Bring Back 등) 잊는다: 팝아웃 창에서 돈 턴은 이 창이 보지 못한다. `agent stop` 이
+  성공해도 잊는다. 사람이 입력창의 글을 손으로 지우면 아무 보고가 없으므로 표시는 제출 10 분 뒤
+  (`SUBMIT_WATCH_EXPIRE_MS`) 없어진다. 정말 멈춘 탭도 10 분이 지나면 표시가 사라진다.
 
 - **릴레이 제한**(설계 [2026-11-16-agent-limits-and-log-design.md](superpowers/specs/2026-11-16-agent-limits-and-log-design.md)):
   자식이 다시 `agent run` 을 부를 수 있어 팬아웃이 끝없이 커질 수 있다. `agent.run` 은 caller·프롬프트 검사 바로
