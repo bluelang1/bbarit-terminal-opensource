@@ -27,12 +27,45 @@ const APP_DATA_DIR: &str = "octo";
 // bbarit.db 와 그 백업 bbarit.db.export/ 는 읽기만 하고(db_import.rs) 절대 바꾸지 않는다.
 // 예전 orchestra.db → bbarit.db 이름 이관은 RocksDB 디렉토리를 옮기는 일이라 제거했고,
 // orchestra.db 를 지우던 하우스키핑도 같이 없앴다(옛 저장소는 어느 것도 지우지 않는다).
+// 대신 orchestra.db 도 옛 저장소로 본다(find_old_store): 새 설치로 오인하면 표시 없이
+// 데이터를 영영 건너뛴다.
 const DB_FILE_NAME: &str = "bbarit.v4.db";
 const OLD_DB_FILE_NAME: &str = "bbarit.db";
+/// The name before bbarit.db; 1.1.71 and older renamed it on start, 1.1.72+ do not run on it.
+const LEGACY_DB_FILE_NAME: &str = "orchestra.db";
 
 /// The 2.x store next to a 4.x store path (`.../bbarit.v4.db` -> `.../bbarit.db`).
 fn old_store_path(db_path: &Path) -> PathBuf {
     db_path.with_file_name(OLD_DB_FILE_NAME)
+}
+
+/// The 2.x store this start imports from or reports, so a user whose data sits in any old
+/// store is never treated as a fresh install. Folders: the new store's, then the other
+/// candidate folders (`other_db_paths`, Windows has three; a 2.x build may have opened a
+/// different one than 4.x does now). Names per folder: `bbarit.db`, then `orchestra.db`.
+/// 1. the first store with a `<store>.export/` folder (only a 1.1.72+ `bbarit.db` has one:
+///    those releases renamed `orchestra.db` before exporting);
+/// 2. else the first store that exists (import_once: no export -> NotMovedYet + notice);
+/// 3. else `bbarit.db` next to the new store (nothing there: a fresh install).
+fn find_old_store(db_path: &Path, other_db_paths: &[PathBuf]) -> PathBuf {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for p in std::iter::once(db_path).chain(other_db_paths.iter().map(PathBuf::as_path)) {
+        if let Some(dir) = p.parent() {
+            if !dirs.iter().any(|d| d == dir) {
+                dirs.push(dir.to_path_buf());
+            }
+        }
+    }
+    let stores: Vec<PathBuf> = dirs
+        .iter()
+        .flat_map(|d| [d.join(OLD_DB_FILE_NAME), d.join(LEGACY_DB_FILE_NAME)])
+        .collect();
+    stores
+        .iter()
+        .find(|s| crate::db_import::export_dir_for(s).is_dir())
+        .or_else(|| stores.iter().find(|s| s.exists()))
+        .cloned()
+        .unwrap_or_else(|| old_store_path(db_path))
 }
 
 fn candidate_db_paths() -> Vec<PathBuf> {
@@ -409,7 +442,7 @@ pub async fn init_db() -> Result<Arc<Surreal<Db>>, String> {
         }));
     };
 
-    let status = finish_init(&db, path, corrupt_backup).await?;
+    let status = finish_init(&db, path, &candidates, corrupt_backup).await?;
     let _ = IMPORT_STATUS.set(status);
 
     let arc = Arc::new(db);
@@ -528,10 +561,12 @@ fn import_status_from(
 /// the one-time import of the 2.x backup (db_import.rs). It runs before DB.set, so no DB
 /// user (get_db / wait_db / lazy init_db) can read or write the store until the import has
 /// finished: nothing can save defaults first. A failed import leaves no marker and is
-/// retried on the next start; the app still opens.
+/// retried on the next start; the app still opens. `other_db_paths`: the other candidate
+/// store paths, whose folders may hold the old store (find_old_store).
 async fn finish_init(
     db: &Surreal<Db>,
     db_path: &Path,
+    other_db_paths: &[PathBuf],
     corrupt_backup: Option<PathBuf>,
 ) -> Result<DbImportStatus, String> {
     db.use_ns("octo")
@@ -539,7 +574,12 @@ async fn finish_init(
         .await
         .map_err(|e| format!("SurrealDB namespace setup failed: {e}"))?;
     setup_schema(db).await?;
-    let old_store = old_store_path(db_path);
+    let old_store = {
+        let (path, others) = (db_path.to_path_buf(), other_db_paths.to_vec());
+        tokio::task::spawn_blocking(move || find_old_store(&path, &others))
+            .await
+            .map_err(|e| format!("old store lookup failed: {e}"))?
+    };
     let started = std::time::Instant::now();
     let outcome = crate::db_import::import_once(db, &old_store, db_path).await;
     log_import(&outcome, &old_store, started.elapsed().as_millis());
@@ -831,6 +871,53 @@ mod tests {
         assert!(is_corruption_error("Manifest corruption detected: x"));
     }
 
+    /// Any old store, orchestra.db or one in another candidate folder, is an old store:
+    /// never a fresh install. A store with a backup wins over one without.
+    #[test]
+    fn old_stores_are_found_by_both_names_in_every_candidate_folder() {
+        let new = temp_store("find");
+        let root = new.parent().unwrap().parent().unwrap().to_path_buf();
+        let other = root.join("roaming").join(DB_FILE_NAME);
+        let others = vec![new.clone(), other.clone()];
+        let here = new.parent().unwrap();
+        let there = other.parent().unwrap();
+        std::fs::create_dir_all(here).unwrap();
+        std::fs::create_dir_all(there).unwrap();
+        // Nothing anywhere: bbarit.db next to the new store (fresh install).
+        assert_eq!(find_old_store(&new, &others), here.join(OLD_DB_FILE_NAME));
+        // Only an orchestra.db in another candidate folder.
+        std::fs::create_dir_all(there.join(LEGACY_DB_FILE_NAME)).unwrap();
+        assert_eq!(find_old_store(&new, &others), there.join(LEGACY_DB_FILE_NAME));
+        // The new store's folder comes first.
+        std::fs::create_dir_all(here.join(LEGACY_DB_FILE_NAME)).unwrap();
+        assert_eq!(find_old_store(&new, &others), here.join(LEGACY_DB_FILE_NAME));
+        // A bbarit.db with a backup wins, in whichever folder it is.
+        std::fs::create_dir_all(there.join(OLD_DB_FILE_NAME)).unwrap();
+        std::fs::create_dir_all(there.join("bbarit.db.export")).unwrap();
+        assert_eq!(find_old_store(&new, &others), there.join(OLD_DB_FILE_NAME));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A user who only has orchestra.db (the rename to bbarit.db is gone) gets "notMoved"
+    /// with a notice naming that store, and no marker: never "none".
+    #[tokio::test]
+    async fn an_orchestra_db_alone_is_reported_not_moved() {
+        let path = temp_store("orchestra");
+        let dir = path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(dir.join(LEGACY_DB_FILE_NAME)).unwrap();
+        let db = open_db_at_path(&path).await.unwrap().db;
+        for _ in 0..2 {
+            let status = finish_init(&db, &path, &[], None).await.unwrap();
+            assert_eq!((status.kind, status.needs_notice), ("notMoved", true));
+            assert_eq!(status.old_store, dir.join(LEGACY_DB_FILE_NAME).display().to_string());
+        }
+        let marker = rows(&db, "SELECT * FROM bbarit_meta:db_import", serde_json::json!({})).await;
+        assert!(marker.is_empty(), "no marker: {marker:?}");
+        assert!(dir.join(LEGACY_DB_FILE_NAME).is_dir(), "the old store is left alone");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The app's own statements (main.rs KV, skills_db.rs, learning_db.rs, prune) on a fresh
     /// 4.x store: every one must succeed (`check`), since the app only maps transport errors.
     #[tokio::test]
@@ -1058,7 +1145,7 @@ mod tests {
         let opened = open_db_at_path(&path).await.unwrap();
         assert!(opened.corrupt_backup.is_none());
         let db = opened.db;
-        let status = finish_init(&db, &path, None).await.unwrap();
+        let status = finish_init(&db, &path, &[], None).await.unwrap();
         assert_eq!(status.kind, "imported");
         assert_eq!((status.rows, status.inserted), (9, 9));
         assert!(!status.final_export);
@@ -1125,7 +1212,7 @@ mod tests {
 
         // Second start on the same store: setup_schema over imported data, no second import.
         let db = open_db_at_path(&path).await.unwrap().db;
-        let status = finish_init(&db, &path, None).await.unwrap();
+        let status = finish_init(&db, &path, &[], None).await.unwrap();
         assert_eq!(status.kind, "none");
         assert!(!status.needs_notice);
         let c = rows(&db, "SELECT count() AS c FROM scrum_history GROUP ALL", none).await;
@@ -1144,7 +1231,7 @@ mod tests {
         write_export(&old_store, Some(true));
 
         let db = open_db_at_path(&path).await.unwrap().db;
-        let status = finish_init(&db, &path, None).await.unwrap();
+        let status = finish_init(&db, &path, &[], None).await.unwrap();
         assert_eq!(status.kind, "imported");
         assert!(!status.needs_notice, "a final export imports silently");
         run(&db, "UPDATE kv_store:a2 SET `value` = 'light'", serde_json::json!({})).await;
@@ -1169,7 +1256,7 @@ mod tests {
         let opened = open_db_at_path(&path).await.unwrap();
         let backup = opened.corrupt_backup.clone().expect("corrupt reset");
         assert!(backup.exists(), "the damaged store is kept");
-        let status = finish_init(&opened.db, &path, opened.corrupt_backup.clone())
+        let status = finish_init(&opened.db, &path, &[], opened.corrupt_backup.clone())
             .await
             .unwrap();
         assert_eq!(status.kind, "imported");
