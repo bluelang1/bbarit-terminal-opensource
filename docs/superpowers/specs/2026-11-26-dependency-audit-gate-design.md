@@ -1,6 +1,9 @@
 # 릴리스 전 의존성 취약점 검사(cargo audit) 설계
 
-- 상태: 검토 1차, 구현 보류 (다른 큰 작업이 머지된 뒤 진행)
+- 상태: 구현됨 (2026-12-22). 결정: 차단은 출시 잠금 파일(`src-tauri/Cargo.lock`)만, 나머지 둘은
+  경고만(접근 방법 1). 정리 단계는 #99·#104·#105·#111 로 끝났고(2026-12-22 기준 `src-tauri` 0건 —
+  예외 3건은 `src-tauri/.cargo/audit.toml`, `bbarit-agent` 0건, `semble` 11건은 출시되지 않음),
+  차단은 `fork-release.yml`, 보고는 CI `audit` 작업에 있다. 아래는 당시 기록이다.
 - 날짜: 2026-11-26
 - 관련: `2026-11-26-update-signing-hardening-design.md` (같은 릴리스 보안 묶음)
 

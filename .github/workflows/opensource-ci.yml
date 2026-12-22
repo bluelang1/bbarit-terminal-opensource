@@ -67,6 +67,36 @@ jobs:
           # PR comments would need pull-requests: write; keep the token read-only.
           GITLEAKS_ENABLE_COMMENTS: 'false'
 
+  audit:
+    name: Dependency advisories (cargo audit, report only)
+    # Reports and never fails: a new advisory must not block unrelated pull requests.
+    # The blocking check is in fork-release.yml, on src-tauri/Cargo.lock (the shipped one).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.23.0-${{ runner.os }}
+      - name: Install cargo-audit
+        run: command -v cargo-audit >/dev/null || cargo install cargo-audit --locked --version 0.23.0
+      - name: Audit the three lockfiles
+        run: |
+          # Each folder is audited from inside it so its own .cargo/audit.toml applies.
+          for dir in src-tauri bbarit-agent bbarit-agent/vendor/semble; do
+            echo "::group::cargo audit in $dir"
+            if (cd "$dir" && cargo audit); then
+              echo "$dir: no vulnerabilities"
+            elif [ "$dir" = src-tauri ]; then
+              echo "::warning title=cargo audit::$dir/Cargo.lock (shipped) has advisories; the next release is blocked until they are fixed or excepted in src-tauri/.cargo/audit.toml"
+            else
+              echo "::warning title=cargo audit::$dir/Cargo.lock has advisories (not shipped: the app resolves through src-tauri/Cargo.lock)"
+            fi
+            echo "::endgroup::"
+          done
+
   rust:
     name: Rust (agent tests, host check)
     runs-on: ubuntu-latest

@@ -77,6 +77,11 @@ Build/test gotchas:
   only warns; GitHub creates the tag when the draft is published). Never push
   the tag by hand: Actions caches are scoped per ref, so a tag-ref run never
   restores the Rust cache (~35 min cold); the first main run is cold too.
+- fork-release.yml runs `cargo audit` inside src-tauri/ before the build and stops on a
+  vulnerability (warnings pass). Only that lockfile ships; exceptions go into
+  src-tauri/.cargo/audit.toml with the reason (run it from inside src-tauri/: `--file` from
+  the repo root skips that config). CI job `audit` reports all three lockfiles and never
+  fails. Check locally before dispatching a release.
 - The original installed app (com.octo.terminal, author-signed) cannot receive
   fork updates; only an installed fork build (com.bbarit.terminal.source) can.
 - Fork releases sign the app with a fixed self-signed cert when the secrets

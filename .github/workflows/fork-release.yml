@@ -114,6 +114,16 @@ jobs:
             bbarit-agent
           # A failed signing step must not throw away the 30-minute Rust build.
           cache-on-failure: true
+      - name: Block the release on known vulnerabilities in the shipped lockfile
+        # The app is built from src-tauri/Cargo.lock only (bbarit-agent is a path dependency
+        # resolved there), so that is the one lockfile that blocks. Run inside src-tauri so
+        # the exceptions in src-tauri/.cargo/audit.toml apply. Warnings (unmaintained,
+        # yanked) do not fail. A new advisory: update the crate, or add an exception with
+        # its reason to that file in a PR first.
+        working-directory: src-tauri
+        run: |
+          cargo install cargo-audit --locked --version 0.23.0
+          cargo audit
       - run: npm ci
       - name: Check the signing key and password before the long build
         env:
