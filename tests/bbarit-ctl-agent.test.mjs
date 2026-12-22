@@ -154,6 +154,17 @@ test('agentRow marks quiet-heuristic settles', () => {
   assert.equal(agentRow(blocked).state, 'blocked:question');
 });
 
+test('agentRow marks a submit that did not start; the wait result does not change', () => {
+  const idle = { ...working, state: 'idle' };
+  assert.equal(agentRow({ ...idle, submitNotStarted: true }).state, 'idle (not-started?)');
+  assert.equal(agentRow(idle).state, 'idle');
+  const stuck = { ...idle, submitNotStarted: true };
+  assert.equal(evaluateAgentWait([stuck], 'all'), false);
+  assert.equal(evaluateAgentWait([stuck, done], 'any'), true);
+  assert.equal(agentExitCode({ timedOut: false, agents: [stuck] }), 0);
+  assert.deepEqual(agentTableColumns([stuck]), agentTableColumns([idle]));
+});
+
 test('takeWorktreeFlag: bare flag, a name before the prompt, --worktree=<name>', () => {
   const take = (list) => { const copy = [...list]; return { worktree: takeWorktreeFlag(copy), rest: copy }; };
   assert.deepEqual(take(['claude', 'review it']), { worktree: undefined, rest: ['claude', 'review it'] });

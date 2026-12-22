@@ -9,6 +9,10 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 
 ## [Unreleased]
 
+### Added
+
+- When text that an agent sent into a Claude tab with `agent run` or `agent send` was submitted but no work started within 8 seconds, `agent status` and `agent list` (and the table `agent wait` prints at the end) now show `idle (not-started?)` (`submitNotStarted` with `--json`), so a tab stuck with the text still in its input box is easy to spot.
+
 ## [1.1.74] - 2026-12-22
 
 ### Fixed

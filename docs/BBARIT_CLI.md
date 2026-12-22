@@ -289,7 +289,9 @@ children (default) of the caller are settled. Exit code `0`, `2` if a child is b
 `worktree`/`branch` for `--worktree` children, `depth` (1 for a child of a tab without
 a relay parent, 2 for a grandchild), and for status the last 12 lines. Children without 7501 settle only after 30 s of silence (a
 shell also needs its prompt back); those carry `settledBy: "quiet"`, shown as
-`yes (quiet-heuristic)`.
+`yes (quiet-heuristic)`. `submitNotStarted: true`, shown as `idle (not-started?)`: a prompt
+was submitted into that Claude tab at least 8 s ago and no turn started (only for tabs
+that report 7501; `settled` is not affected). Look at the tab before sending again.
 
 #### `agent stop [<terminalId> | --children] [--close]`
 `agent.stop`: interrupt one child of the caller, or (no id / `--children`) every child

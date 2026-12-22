@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### 추가
+
+- 에이전트가 `agent run`·`agent send`로 Claude 탭에 보낸 글이 제출됐는데도 8초가 지나도록 작업이 시작되지 않으면, `agent status`·`agent list`(와 `agent wait`가 끝날 때 나오는 표)에 `idle (not-started?)`로 표시합니다(`--json`에서는 `submitNotStarted`). 글이 입력창에 남은 채 멈춘 탭을 바로 알아볼 수 있습니다.
+
 ## [1.1.74] - 2026-12-22
 
 ### 수정

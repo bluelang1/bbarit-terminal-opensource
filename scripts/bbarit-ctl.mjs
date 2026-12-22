@@ -396,7 +396,10 @@ command except agent log fails at once (exit code 1, code agents_disabled) with
       Exit code: 0 · 2 if a child is blocked · 3 timed out.
   agent status [terminalId]
       State (working|blocked|done|idle), kind, exited, settled and the last 12 lines —
-      for <terminalId>, or every child of this tab.
+      for <terminalId>, or every child of this tab. "idle (not-started?)" (JSON:
+      submitNotStarted) means a prompt was submitted into that Claude tab at least 8 s ago
+      and no turn started: look at the tab; do not send the same text again while it still
+      sits in the input box.
   agent list
       Child agents of this tab (same fields, no lines).
   agent stop [<terminalId> | --children] [--close]
@@ -724,11 +727,15 @@ export function stopExitCode(parsed) {
   return (parsed.stopped || []).every((r) => r && r.ok) ? 0 : 1;
 }
 
-/** Table row for one agent. A settle guessed from 30 s of silence (no OSC 7501) is marked. */
+/**
+ * Table row for one agent. A settle guessed from 30 s of silence (no OSC 7501) is marked, and
+ * so is a Claude tab whose submitted input did not start a turn (submitNotStarted).
+ */
 export function agentRow(a) {
+  const state = a.state === 'blocked' && a.kind ? `blocked:${a.kind}` : a.state;
   return {
     ...a,
-    state: a.state === 'blocked' && a.kind ? `blocked:${a.kind}` : a.state,
+    state: a.submitNotStarted ? `${state} (not-started?)` : state,
     exited: a.exited ? 'yes' : '-',
     settled: a.settled ? (a.settledBy === 'quiet' ? 'yes (quiet-heuristic)' : 'yes') : '-',
     branch: a.branch || '-',
@@ -1257,7 +1264,9 @@ async function agentCommand(list) {
     flags.timeout = 40000;
     const payload = { cmd: 'agent.send', terminalId, text, ...who };
     if (flags.force) payload.force = true;
-    return out((await dispatch(payload)).parsed);
+    const { parsed } = await dispatch(payload);
+    if (parsed.ok !== false && parsed.warning && !flags.json) console.error(`⚠ ${parsed.warning}`);
+    return out(parsed);
   }
 
   if (sub === 'wait') {

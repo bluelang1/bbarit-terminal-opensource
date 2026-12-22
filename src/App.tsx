@@ -201,6 +201,7 @@ import { agentTeamEnabled, agentTeamRefusal, gaugeButtonLabel, refusalAfterWorkt
 import { Spotlight } from './guide/Spotlight';
 import { anyRelayChildWorking, effectiveAgentState, markLinkStopped, restoreStopMark, selectStopTargets, stopAgentTerminal, type AgentStopResult } from './terminal/agentRelay';
 import { UNREPORTED_SETTLE_MS, orphanAgentLink, agentRunTerminalSpec, agentSettledBy, dedicatedClaudeSessionFields, canDeliverToParent, decideAgentNote, decideExitNote, dropParent, enqueueNote, flushNotes, formatAgentBrief, formatAgentNote, parentAcceptsNotes, restoreAgentLinks, resyncLinkAfterReplay, runAgentBrief, serializeAgentLinks, wrapAgentMessage, type AgentLink, type PersistedAgentLink, type AgentNoteState, type AgentStatusSnapshot, type PendingNotes } from './terminal/agentRelay';
+import { noteAgentSubmit, noteSubmitWatchStatus, pruneSubmitWatch, submitNotStarted } from './terminal/submitWatch';
 import { agentWorktreeBaseDir, parseWorktreeRequest, prepareAgentWorktree } from './terminal/agentWorktree';
 import { agentDepth, createAgentRunReservations, normalizeAgentLimits } from './terminal/agentLimits';
 import { buildAgentRelayLogEntry, type AgentRelayLogInput } from './terminal/agentRelayLog';
@@ -6781,6 +6782,7 @@ Office project scaffold created by BBARIT Terminal.
       if (!d?.terminalId) return;
       const tid = d.terminalId;
       const snap: AgentStatusSnapshot = { state: d.state, kind: d.kind, msg: d.msg, turn: d.turn, cleared: d.cleared, at: Date.now(), replaying: d.replaying };
+      noteSubmitWatchStatus(tid, d);
       if (d.cleared) agentRelayStatusRef.current.delete(tid);
       else agentRelayStatusRef.current.set(tid, snap);
       const link = agentLinksRef.current.get(tid);
@@ -6870,6 +6872,7 @@ Office project scaffold created by BBARIT Terminal.
     for (const tid of [...agentReplayedTurnRef.current.keys()]) {
       if (!alive.has(tid)) agentReplayedTurnRef.current.delete(tid);
     }
+    pruneSubmitWatch(alive);
     if (projectsLoadedRef.current) {
       // Team tasks: a closed owner tab hands its tasks back; once per start, the previous
       // instance's claims are re-adopted (tab recovered by the PTY holder) or released.
@@ -6905,6 +6908,7 @@ Office project scaffold created by BBARIT Terminal.
           submitDelayMs: gateSubmitDelayFor(cliType),
           fallbackWrite: agentPtyFallbackWrite(terminalId),
         });
+        if (r.ok && cliType === 'claude') noteAgentSubmit(terminalId, Date.now(), getTerminalAgentState(terminalId));
         return r.ok ? { ok: true } : { ok: false, reason: r.reason };
       },
       sleep: (ms) => new Promise<void>((resolve) => { window.setTimeout(resolve, ms); }),
@@ -7041,6 +7045,8 @@ Office project scaffold created by BBARIT Terminal.
       ...(term ? {} : { closed: true }),
       settled,
       ...(settledBy === 'quiet' ? { settledBy } : {}),
+      // Input was submitted into this Claude tab but no turn started (terminal/submitWatch.ts).
+      ...(!exited && submitNotStarted(terminalId, Date.now(), reported) ? { submitNotStarted: true } : {}),
       turn,
       reported: reported !== undefined,
       agentRunning: isTerminalAgentRunning(terminalId),
@@ -8737,6 +8743,9 @@ Office project scaffold created by BBARIT Terminal.
               : `terminal not writable: ${result.reason}`;
           return { ok: false, error, reason: result.reason, terminalId };
         }
+        // Not awaited here: one bridge request is cut at 5 s (mcp-bridge execute_js), so a tab
+        // that does not start shows up as `submitNotStarted` in agent.status instead.
+        if (target.cliType === 'claude') noteAgentSubmit(terminalId, Date.now(), getTerminalAgentState(terminalId));
         const link = agentLinksRef.current.get(terminalId);
         if (link) agentLinksRef.current.set(terminalId, { ...link, sentAt: Date.now(), sentTurn, sentWhileBlocked, stopped: false, stopTurn: undefined });
         // Soft budget: new work from the child's own parent re-arms it, counted from the
