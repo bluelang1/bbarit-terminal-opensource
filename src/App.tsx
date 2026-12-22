@@ -203,6 +203,7 @@ import { agentWorktreeBaseDir, parseWorktreeRequest, prepareAgentWorktree } from
 import { agentDepth, createAgentRunReservations, normalizeAgentLimits } from './terminal/agentLimits';
 import { buildAgentRelayLogEntry, type AgentRelayLogInput } from './terminal/agentRelayLog';
 import { verifyAgentCaller, type CallerDecision, type CallerKeyInfo } from './terminal/agentCaller';
+import { backgroundHostTerminalIds, pruneBackgroundStart, startsInBackground } from './terminal/backgroundStart';
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
 import { isProtectedConfigPath, keepProtectedConfig, protectedConfigRefusal, readBoardModeSetting, redactProtectedConfig } from './terminal/agentBoardStorage';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
@@ -2191,6 +2192,9 @@ function App() {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>([]);
   const [startupDeferredTerminalIds, setStartupDeferredTerminalIds] = useState<Set<string>>(() => new Set());
+  // Tabs created for a project that is not on screen; mounted off screen until it is shown
+  // (src/terminal/backgroundStart.ts, renderBackgroundTerminalHost).
+  const [backgroundStartIds, setBackgroundStartIds] = useState<ReadonlySet<string>>(() => new Set());
   const projectsRef = useRef<Project[]>([]);
   const activeProjectIdLatestRef = useRef<string | null>(null);
   // ── Window pin (config.window): applied once config has loaded; always-on-top carries to the app's other windows (not the pet) ──
@@ -2287,6 +2291,11 @@ function App() {
   const shouldDeferStartupTerminal = useCallback((terminalId: string, isActiveTerminal: boolean) => (
     startupDeferredTerminalIds.has(terminalId) && !isActiveTerminal
   ), [startupDeferredTerminalIds]);
+
+  // Background-started tabs: the grid takes over once their project is shown; closed ones go.
+  useEffect(() => {
+    setBackgroundStartIds((prev) => pruneBackgroundStart(prev, projects, activeProjectId));
+  }, [projects, activeProjectId]);
 
   // 시작 게이트: 저장된 프로젝트를 바로 열지 않고, 목록을 보여주고 조정/확인
   // 후 '열기'로 진행한다. 폴더가 삭제된 프로젝트는 기본 체크 해제 + 배지로
@@ -15834,6 +15843,10 @@ Office project scaffold created by BBARIT Terminal.
     // Optional per-terminal working directory (e.g. a Broker Harness git worktree),
     // so the CLI launches inside that isolated dir instead of the project root.
     if (workDirOverride && workDirOverride.trim()) terminal.lastWorkDir = workDirOverride.trim();
+    // A tab for a project that is not on screen never mounts in the grid: start it off screen.
+    if (startsInBackground({ targetProjectId, activeProjectId, activate })) {
+      setBackgroundStartIds((prev) => new Set(prev).add(terminal.id));
+    }
 
     // In tree mode, new terminals should appear as a new pane by splitting the active pane.
     if (terminalSplitMode === 'tree') {
@@ -18229,6 +18242,107 @@ Office project scaffold created by BBARIT Terminal.
     </div>
   );
 
+  // Tabs made for a project that is not on screen (agent run children): mounted here, off
+  // screen, so their PTY and agent start now (src/terminal/backgroundStart.ts). The grid takes
+  // over once the project is shown.
+  const renderBackgroundTerminalHost = () => {
+    const hosted = backgroundHostTerminalIds({
+      wanted: backgroundStartIds,
+      projects,
+      activeProjectId,
+      splitMode: terminalSplitMode,
+      monitorSelection: mixSelectedTerminals,
+    });
+    if (hosted.length === 0) return null;
+    return (
+      <div
+        className="background-terminal-host"
+        aria-hidden="true"
+        inert
+        style={{ position: 'fixed', left: -10000, top: 0, width: 960, height: 600, visibility: 'hidden', pointerEvents: 'none', overflow: 'hidden' }}
+      >
+        {hosted.map(({ projectId, terminalId }) => {
+          const proj = projects.find((p) => p.id === projectId);
+          const terminal = proj?.terminals.find((tt) => tt.id === terminalId);
+          if (!proj || !terminal || detachedTerminalIds.has(terminal.id)) return null;
+          const projectStyle = STYLES[proj.styleIndex] || STYLES[0];
+          const projectFont = { name: FONTS[proj.fontIndex]?.name || 'Custom', value: getEffectiveFont(proj.fontIndex, proj.customFontFamily) };
+          return (
+            <div key={terminal.id} style={{ width: 960, height: 600, display: 'flex', flexDirection: 'column' }}>
+              <XTerminal
+                terminalId={terminal.id}
+                workDir={terminal.lastWorkDir || proj.workDir}
+                projectWorkDir={proj.workDir}
+                githubAccount={proj.githubAccount}
+                isActive={false}
+                isRestored={isRestoredTerminal(terminal.id, terminal.lastWorkDir)}
+                deferStart={shouldDeferStartupTerminal(terminal.id, false)}
+                style={projectStyle}
+                fontFamily={projectFont.value}
+                fontSize={terminalSettings.fontSize}
+                cursorBlink={terminalSettings.cursorBlink}
+                cursorStyle={terminalSettings.cursorShape}
+                scrollback={terminalSettings.scrollback}
+                inputMode={terminalSettings.inputMode}
+                shellType={terminal.shellType || terminalSettings.shellType}
+                cliType={terminal.cliType || 'shell'}
+                autoAccept={terminal.autoAccept || false}
+                startupMode={terminal.startupMode}
+                codexWebSearch={agentSettings.codexWebSearch ?? true}
+                resumeLastSession={agentSettings.resumeLastSession ?? false}
+                claudeSessionId={terminal.claudeSessionId}
+                launchOptions={terminal.agentLaunch}
+                claudeSessionSource={terminal.claudeSessionSource}
+                codexFreshSession={terminal.codexFreshSession}
+                extraFlags={
+                  (terminal.cliType === 'claude' ? agentSettings.claudeFlags :
+                    terminal.cliType === 'codex' ? agentSettings.codexFlags :
+                    terminal.cliType === 'cursor' ? agentSettings.cursorFlags :
+                    terminal.cliType === 'kimi' ? agentSettings.kimiFlags :
+                    terminal.cliType === 'gemini' ? agentSettings.geminiFlags :
+                    terminal.cliType === 'qwen' ? agentSettings.qwenFlags :
+                    terminal.cliType === 'reasonix' ? agentSettings.reasonixFlags :
+                    terminal.cliType === 'bbarit' ? bbaritAgentExtraFlags : STABLE_EMPTY_FLAGS) || STABLE_EMPTY_FLAGS
+                }
+                modelId={
+                  terminal.cliType === 'claude' ? agentSettings.claudeModel :
+                  terminal.cliType === 'codex' ? agentSettings.codexModel :
+                  terminal.cliType === 'cursor' ? agentSettings.cursorModel :
+                  terminal.cliType === 'gemini' ? agentSettings.geminiModel :
+                  terminal.cliType === 'qwen' ? agentSettings.qwenModel : undefined
+                }
+                mcpConfigPath={
+                  terminal.cliType === 'claude' ? mcpClaudeConfigPath :
+                  terminal.cliType === 'codex' ? mcpCodexConfigPath : undefined
+                }
+                playSoundWhenDone={agentSettings.playSoundWhenDone}
+                notifyWhenWaiting={agentSettings.notifyWhenWaiting}
+                tmuxAutoStart={terminalSettings.tmuxAutoStart}
+                telegram={{
+                  enabled: agentSettings.telegramEnabled,
+                  mirrorCommands: agentSettings.telegramMirrorCommands,
+                  mirrorOutput: agentSettings.telegramMirrorOutput,
+                  label: `${proj.icon} ${proj.displayName} / ${terminal.name}`,
+                  chatId: terminal.telegramChatId,
+                  botToken: telegramBotToken,
+                }}
+                skills={allSkills}
+                onRunSkill={executeSkill}
+                onReady={(write) => {
+                  markTerminalStarted(terminal.id);
+                  terminalWritersRef.current[terminal.id] = write;
+                  void flushPromptLibraryCommand(terminal.id);
+                }}
+                onDispose={() => { delete terminalWritersRef.current[terminal.id]; }}
+                quickCommands={getConfigSnapshot().quickCommands}
+              />
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <>
     {dragGhostInfo && (
@@ -18238,6 +18352,7 @@ Office project scaffold created by BBARIT Terminal.
     )}
     <NoteProvider>
     <NoteEffectsBridge />
+    {renderBackgroundTerminalHost()}
     {showNoteSearch && (
       <React.Suspense fallback={null}>
         <NoteSearchModal
