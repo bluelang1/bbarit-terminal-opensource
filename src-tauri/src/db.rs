@@ -40,32 +40,39 @@ fn old_store_path(db_path: &Path) -> PathBuf {
 }
 
 /// The 2.x store this start imports from or reports, so a user whose data sits in any old
-/// store is never treated as a fresh install. Folders: the new store's, then the other
-/// candidate folders (`other_db_paths`, Windows has three; a 2.x build may have opened a
-/// different one than 4.x does now). Names per folder: `bbarit.db`, then `orchestra.db`.
+/// store is never treated as a fresh install. Names per folder: `bbarit.db`, then
+/// `orchestra.db`. The new store's own folder is looked at first and alone; only when it
+/// holds no old store are the other candidate folders (`other_db_paths`, Windows has three;
+/// a 2.x build may have opened a different one than 4.x does now) looked at, together.
+/// Within that group of folders:
 /// 1. the first store with a `<store>.export/` folder (only a 1.1.72+ `bbarit.db` has one:
 ///    those releases renamed `orchestra.db` before exporting);
-/// 2. else the first store that exists (import_once: no export -> NotMovedYet + notice);
-/// 3. else `bbarit.db` next to the new store (nothing there: a fresh install).
+/// 2. else the first store that exists (import_once: no export -> NotMovedYet + notice).
+///
+/// Nothing anywhere: `bbarit.db` next to the new store (a fresh install).
 fn find_old_store(db_path: &Path, other_db_paths: &[PathBuf]) -> PathBuf {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    for p in std::iter::once(db_path).chain(other_db_paths.iter().map(PathBuf::as_path)) {
-        if let Some(dir) = p.parent() {
-            if !dirs.iter().any(|d| d == dir) {
-                dirs.push(dir.to_path_buf());
-            }
+    fn pick(dirs: &[&Path]) -> Option<PathBuf> {
+        let stores: Vec<PathBuf> = dirs
+            .iter()
+            .flat_map(|d| [d.join(OLD_DB_FILE_NAME), d.join(LEGACY_DB_FILE_NAME)])
+            .collect();
+        stores
+            .iter()
+            .find(|s| crate::db_import::export_dir_for(s).is_dir())
+            .or_else(|| stores.iter().find(|s| s.exists()))
+            .cloned()
+    }
+    let own = db_path.parent();
+    if let Some(found) = own.and_then(|d| pick(&[d])) {
+        return found;
+    }
+    let mut others: Vec<&Path> = Vec::new();
+    for dir in other_db_paths.iter().filter_map(|p| p.parent()) {
+        if Some(dir) != own && !others.contains(&dir) {
+            others.push(dir);
         }
     }
-    let stores: Vec<PathBuf> = dirs
-        .iter()
-        .flat_map(|d| [d.join(OLD_DB_FILE_NAME), d.join(LEGACY_DB_FILE_NAME)])
-        .collect();
-    stores
-        .iter()
-        .find(|s| crate::db_import::export_dir_for(s).is_dir())
-        .or_else(|| stores.iter().find(|s| s.exists()))
-        .cloned()
-        .unwrap_or_else(|| old_store_path(db_path))
+    pick(&others).unwrap_or_else(|| old_store_path(db_path))
 }
 
 fn candidate_db_paths() -> Vec<PathBuf> {
@@ -873,7 +880,8 @@ mod tests {
     }
 
     /// Any old store, orchestra.db or one in another candidate folder, is an old store:
-    /// never a fresh install. A store with a backup wins over one without.
+    /// never a fresh install. The new store's folder wins; within a group of folders a
+    /// store with a backup wins over one without.
     #[test]
     fn old_stores_are_found_by_both_names_in_every_candidate_folder() {
         // Both candidate folders live inside this test's own unique folder.
@@ -890,13 +898,17 @@ mod tests {
         // Only an orchestra.db in another candidate folder.
         std::fs::create_dir_all(there.join(LEGACY_DB_FILE_NAME)).unwrap();
         assert_eq!(find_old_store(&new, &others), there.join(LEGACY_DB_FILE_NAME));
-        // The new store's folder comes first.
-        std::fs::create_dir_all(here.join(LEGACY_DB_FILE_NAME)).unwrap();
-        assert_eq!(find_old_store(&new, &others), here.join(LEGACY_DB_FILE_NAME));
-        // A bbarit.db with a backup wins, in whichever folder it is.
+        // Among the other folders a bbarit.db with a backup wins.
         std::fs::create_dir_all(there.join(OLD_DB_FILE_NAME)).unwrap();
         std::fs::create_dir_all(there.join("bbarit.db.export")).unwrap();
         assert_eq!(find_old_store(&new, &others), there.join(OLD_DB_FILE_NAME));
+        // An old store next to the new store comes first, even without a backup.
+        std::fs::create_dir_all(here.join(LEGACY_DB_FILE_NAME)).unwrap();
+        assert_eq!(find_old_store(&new, &others), here.join(LEGACY_DB_FILE_NAME));
+        // In the new store's folder a store with a backup wins over one without.
+        std::fs::create_dir_all(here.join(OLD_DB_FILE_NAME)).unwrap();
+        std::fs::create_dir_all(here.join("bbarit.db.export")).unwrap();
+        assert_eq!(find_old_store(&new, &others), here.join(OLD_DB_FILE_NAME));
         let _ = std::fs::remove_dir_all(&root);
     }
 

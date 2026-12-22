@@ -223,9 +223,11 @@ Build/test gotchas:
   DB.set, so no caller sees the store mid-import (src-tauri/src/db_import.rs). Never write
   `bbarit.db` or its `.export/`; a failed import leaves no marker and retries next start, and
   so does an old store without an export, including a lone `orchestra.db` or one in another
-  candidate folder (db.rs find_old_store). A later merge: kv_store (by `key`) and skills_my
-  (by `skill_id`) take the backup's row, after saving the clashing rows to
-  `bbarit.v4.db.replaced-<UTC>.json`; other tables keep the store's row (INSERT IGNORE). The
+  candidate folder (db.rs find_old_store; an old store next to the new store always wins).
+  A later merge: kv_store (by `key`) and skills_my (by `skill_id`) take the backup's row, after
+  saving the clashing rows to `bbarit.v4.db.replaced-<UTC>.json` (removed again if the
+  transaction fails; any replaced row always shows a notice); other tables keep the store's
+  row (INSERT IGNORE). The
   transaction lifts field types of SCHEMALESS tables (REMOVE/re-DEFINE) so a retry accepts
   what the first import did; SCHEMAFULL tables stay typed. The UI notice comes
   from `db_import_status` (src/dbImportNotice.ts). A dump is final only when the sidecar
