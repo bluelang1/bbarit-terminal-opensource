@@ -9387,14 +9387,26 @@ body.ftree-dragging * {
   align-items: center;
   gap: 3px;
   margin-left: 2px;
-  /* JSX에서 점 6개 + "+N"으로 캡핑되어 최대 폭이 고정 — 이름(.tab-name)만 줄어든다. */
+  /* At most 5 dots, or (6+ tabs) the tab count and one dot per state present: the width is
+     bounded (src/terminal/projectDots.ts), so only the name (.tab-name) shrinks. */
   flex-shrink: 0;
 }
 
-.project-terminal-dots-more {
-  font-size: 9px;
+.project-terminal-dots-count {
+  font-size: 10px;
+  font-weight: 700;
   line-height: 1;
-  opacity: 0.75;
+  opacity: 0.85;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Thin bar between the state dots and the tab count. */
+.project-terminal-dots-sep {
+  width: 1px;
+  height: 9px;
+  background: currentColor;
+  opacity: 0.35;
   flex-shrink: 0;
 }
 
@@ -11570,6 +11582,12 @@ input[type="range"]::-webkit-slider-thumb {
   max-width: 42px !important;
   margin-left: auto !important;
 }
+/* 6+ tabs: the tab count (two digits) and up to four state dots need a little more room than
+   five plain dots (37 px); nothing may be cut off. */
+.project-selector-terminal-dots.summary {
+  max-width: 56px !important;
+  overflow: visible;
+}
 
 /* Cap the branch badge so a long branch never squeezes the name. */
 .project-selector-item .project-tab-branch {
@@ -12406,15 +12424,6 @@ textarea,
   color: #f59e0b;
 }
 
-.project-terminal-dots.agent-blocked .project-terminal-dots-more {
-  color: #f59e0b;
-  opacity: 1;
-}
-
-.project-terminal-dots.agent-done .project-terminal-dots-more {
-  color: #22c55e;
-  opacity: 1;
-}
 
 /* ── Hint mode (src/hints, keybinding hints.toggle) ──────────────────────────
    Every visual value is a custom property on .hint-theme (the overlay root and the

@@ -192,6 +192,7 @@ import { getLoungeHandle } from './collab/loungeClient';
 import { LOUNGE_UNREAD_EVENT, loadLoungeUnreadCounts, startLoungeUnreadMonitor, totalLoungeUnread, type LoungeUnreadCounts } from './collab/loungeNotifications';
 import { listenRemoteNoteChanges } from './collab/notesSync';
 import { aggregateProjectAgentState, type AgentTabState } from './terminal/programStatus';
+import { projectDots, projectDotsSummaryTitle } from './terminal/projectDots';
 import { AGENT_STATE_LABEL, AGENT_STATUS_EVENT, BLOCKED_KIND_LABEL, blockedAlertText, clearedStatusDisplay, displayAgentState, isUserLooking, type AgentStatusEventDetail } from './terminal/agentAlert';
 import { collectBusyAgentTabs, formatBusyAgentWarning, updateInterruptsTerminals } from './terminal/busyAgentTabs';
 import { isAgentCli, newPetFeedMemory, petFeedTick, summaryEquals, type PetFeedRow, type PetSummary } from './pet/summary';
@@ -3772,6 +3773,44 @@ function App() {
   };
   const projectAgentStateOf = (terminals: { id: string }[]): AgentTabState =>
     aggregateProjectAgentState(terminals.map((tm) => agentStateOf(tm.id)));
+  // Status dots next to a project name (project list, project tabs, project picker). Up to 5
+  // tabs: a dot per tab. More: the tab count and one dot per state present
+  // (src/terminal/projectDots.ts), so the row never cuts the dots off.
+  // Tooltip of a project row: its folder, then what the dots stand for. Hovering the row swaps
+  // the dots for the row's buttons, so the dots cannot carry this tooltip themselves.
+  const projectRowTitle = (workDir: string, terminals: { id: string; name: string }[]): string => {
+    if (terminals.length === 0) return workDir;
+    const dots = projectDots(terminals.map((tm) => agentStateOf(tm.id)));
+    const lines = dots.mode === 'summary'
+      ? projectDotsSummaryTitle(dots, AGENT_STATE_LABEL)
+      : terminals.map((tm) => `${tm.name}: ${terminalStatusLabel(tm.id)}`).join('\n');
+    return `${workDir}\n${lines}`;
+  };
+  const renderProjectDots = (terminals: { id: string; name: string }[], containerClass: string) => {
+    if (terminals.length === 0) return null;
+    const dots = projectDots(terminals.map((tm) => agentStateOf(tm.id)));
+    if (dots.mode === 'each') {
+      return (
+        <span className={`${containerClass} agent-${projectAgentStateOf(terminals)}`}>
+          {terminals.map((tm) => (
+            <span key={tm.id} className={`project-terminal-dot ${terminalStatusClass(tm.id)}`} title={`${tm.name}: ${terminalStatusLabel(tm.id)}`} />
+          ))}
+        </span>
+      );
+    }
+    return (
+      <span
+        className={`${containerClass} summary agent-${projectAgentStateOf(terminals)}`}
+        title={projectDotsSummaryTitle(dots, AGENT_STATE_LABEL)}
+      >
+        {dots.states.map((s) => (
+          <span key={s.state} className={`project-terminal-dot ${s.state === 'working' ? 'running' : 'stopped'} ${s.state}`} />
+        ))}
+        <span className="project-terminal-dots-sep" aria-hidden="true" />
+        <span className="project-terminal-dots-count">{dots.total}</span>
+      </span>
+    );
+  };
   const [terminalGitStatuses, setTerminalGitStatuses] = useState<Record<string, TerminalGitStatus>>({});
   // Filter terminals by activity: 'all' | 'running' | 'stopped'
   const [terminalActivityFilter, setTerminalActivityFilter] = useState<'all' | 'running' | 'stopped'>('all');
@@ -10172,7 +10211,7 @@ Office project scaffold created by BBARIT Terminal.
           }
         }}
         style={{ '--selector-accent': projStyle.accent, ...projectShiftStyle(listProjects, project.id, 'vertical') } as React.CSSProperties}
-        title={project.workDir}
+        title={projectRowTitle(project.workDir, project.terminals)}
       >
         {renderProjectDropCue(project.id)}
         <span className="project-selector-icon">{project.icon}</span>
@@ -10190,17 +10229,7 @@ Office project scaffold created by BBARIT Terminal.
                 <span className="project-tab-branch-name">{projectBranches[project.id]}</span>
               </span>
             )}
-            {project.terminals.length > 0 && (
-              <span className={`project-selector-terminal-dots agent-${projectAgentStateOf(project.terminals)}`}>
-                {project.terminals.map(tm => (
-                  <span
-                    key={tm.id}
-                    className={`project-terminal-dot ${terminalStatusClass(tm.id)}`}
-                    title={`${tm.name}: ${terminalStatusLabel(tm.id)}`}
-                  />
-                ))}
-              </span>
-            )}
+            {renderProjectDots(project.terminals, 'project-selector-terminal-dots')}
           </span>
         </span>
         <span className="project-selector-actions" data-project-tab-ignore-drag="true" onMouseDown={(e) => e.stopPropagation()}>
@@ -18954,18 +18983,7 @@ Office project scaffold created by BBARIT Terminal.
               </span>
             )}
             {/* <ProjectCategoryBadge category={project.category} size="xs" iconOnly /> */}
-            {project.terminals.length > 0 && (
-              <span className={`project-terminal-dots agent-${projectAgentStateOf(project.terminals)}`}>
-                {project.terminals.slice(0, 6).map(tm => (
-                  <span key={tm.id} className={`project-terminal-dot ${terminalStatusClass(tm.id)}`} title={`${tm.name}: ${terminalStatusLabel(tm.id)}`} />
-                ))}
-                {project.terminals.length > 6 && (
-                  <span className="project-terminal-dots-more" title={`${project.terminals.length} terminals`}>
-                    +{project.terminals.length - 6}
-                  </span>
-                )}
-              </span>
-            )}
+            {renderProjectDots(project.terminals, 'project-terminal-dots')}
             {renderTeamBadge(projectNeeds(project.id), 'ts-badge ts-tab-badge', () => openTeamStatus((projectTeamMap.get(project.id) || [])[0], project.id))}
             {renderProjectThemePicker(project)}
             <span className="tab-close" data-project-tab-ignore-drag="true" onClick={(e) => { e.stopPropagation(); closeProject(project.id); }}>
@@ -22372,7 +22390,7 @@ Office project scaffold created by BBARIT Terminal.
                           }
                         }}
 	                      style={{ '--selector-accent': projStyle.accent, ...projectShiftStyle(visibleProjects, project.id, 'vertical') } as React.CSSProperties}
-	                      title={project.workDir}
+	                      title={projectRowTitle(project.workDir, project.terminals)}
 	                    >
                         {renderProjectDropCue(project.id)}
 	                      <span className="project-selector-icon">{project.icon}</span>
@@ -22384,17 +22402,7 @@ Office project scaffold created by BBARIT Terminal.
                               </span>
                             )}
                             <span className="project-selector-name">{project.displayName}</span>
-                            {project.terminals.length > 0 && (
-                              <span className={`project-selector-terminal-dots agent-${projectAgentStateOf(project.terminals)}`}>
-                                {project.terminals.map(tm => (
-                                  <span
-                                    key={tm.id}
-                                    className={`project-terminal-dot ${terminalStatusClass(tm.id)}`}
-                                    title={`${tm.name}: ${terminalStatusLabel(tm.id)}`}
-                                  />
-                                ))}
-                              </span>
-                            )}
+                            {renderProjectDots(project.terminals, 'project-selector-terminal-dots')}
                           </span>
 		                      </span>
                       <span className="project-selector-actions" data-project-tab-ignore-drag="true" onMouseDown={(e) => e.stopPropagation()}>
