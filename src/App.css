@@ -12339,9 +12339,11 @@ textarea,
    width (it was always at the cap anyway, since hidden buttons used to reserve their width), and on
    an inactive, unhovered tab the hidden buttons leave the layout instead of sitting at opacity 0, so
    the name gets their room. Hover/active brings them back and the name shrinks: the width never
-   jumps. Other tabs keep their old behaviour. */
+   jumps, so the other tabs never slide under the pointer. 230 px (not the 190 px cap) leaves
+   "Claude 12" readable with all three buttons showing. Other tabs keep their old behaviour. */
 .terminal-tab.has-model-switch {
-  width: 190px;
+  width: 230px;
+  max-width: 230px !important;
   flex: 0 0 auto;
 }
 .terminal-tab.has-model-switch .terminal-tab-name {
@@ -12350,19 +12352,8 @@ textarea,
 .terminal-tab.has-model-switch:not(:hover):not(.active) .terminal-telegram-badge:not(.is-switched):not(.is-unconfirmed) {
   display: none !important;
 }
-/* Active or hovered: the tab grows by exactly the buttons it reveals (27 px each: 20 px button,
-   2 px margin, 5 px gap), so the name keeps its inactive width. Capture + pop-out + model icon,
-   or only capture + pop-out when the switched icon was already showing. */
-.terminal-tab.has-model-switch:hover,
-.terminal-tab.has-model-switch.active {
-  width: 271px;
-  max-width: 271px !important;
-}
-.terminal-tab.has-model-switch.model-switch-shown:hover,
-.terminal-tab.has-model-switch.model-switch-shown.active {
-  width: 244px;
-  max-width: 244px !important;
-}
+/* Active or hovered tabs do NOT grow: the revealed buttons (27 px each: 20 px button, 2 px margin,
+   5 px gap) take their room from the name. Growing on hover pushed every tab to the right. */
 
 /* The switched state stays visible on inactive tabs; the other states follow the hover rule. */
 .terminal-tab .terminal-model-switch.is-switched,

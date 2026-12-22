@@ -1,6 +1,7 @@
 // Tab layout guard for the model-switch icon (docs/MODEL_LIMIT_FALLBACK.md). An inactive Claude tab
 // must show "Claude 12" fully next to the switched icon: the hidden capture/pop-out buttons (and the
-// icon in its quiet states) leave the layout there, and the tab keeps the 190 px cap.
+// icon in its quiet states) leave the layout there. Claude tabs are 230 px wide in every state
+// (hover and active reveal buttons without growing); other tabs keep the 190 px cap.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -22,8 +23,8 @@ function lastPx(selector: string, prop: string): number {
 describe('Claude tab layout with the model-switch icon', () => {
   it('should_keep_the_190px_cap_and_a_fixed_claude_tab_width', () => {
     expect(lastPx('.terminal-tab', 'max-width')).toBe(190);
-    expect(lastPx('.terminal-tab.has-model-switch', 'width')).toBe(190);
-    expect(css).not.toMatch(/\.terminal-tab\.has-model-switch\s*\{[^}]*max-width:\s*217px/);
+    expect(lastPx('.terminal-tab.has-model-switch', 'width')).toBe(230);
+    expect(lastPx('.terminal-tab.has-model-switch', 'max-width')).toBe(230);
   });
 
   it('should_take_hidden_buttons_out_of_the_layout_on_inactive_claude_tabs', () => {
@@ -33,7 +34,7 @@ describe('Claude tab layout with the model-switch icon', () => {
   });
 
   it('should_leave_room_for_claude_12_on_an_inactive_switched_tab', () => {
-    const tab = 190;
+    const tab = 230;
     const padding = 8 + 6; // .terminal-tab padding: 0 6px 0 8px
     const close = lastPx('.terminal-tab .tab-close', 'width');
     const gap = lastPx('.terminal-tab-label', 'gap');
@@ -41,20 +42,22 @@ describe('Claude tab layout with the model-switch icon', () => {
     const cliIcon = 14;
     const icon = lastPx('.terminal-tab .terminal-telegram-badge', 'width') + lastPx('.terminal-tab .terminal-telegram-badge', 'margin-left');
     const name = tab - padding - close - dot - cliIcon - icon - 3 * gap;
-    expect(name).toBe(97);
-    expect(name).toBeGreaterThanOrEqual(70); // "Claude 12" at 12-13 px bold is about 65 px
-  });
-
-  it('should_grow_active_and_hovered_claude_tabs_by_the_revealed_buttons', () => {
+    expect(name).toBe(137);
+    // Hovered or active: two more buttons (capture, pop-out) appear and the name gives them room.
     const button = lastPx('.terminal-tab .terminal-telegram-badge', 'width')
       + lastPx('.terminal-tab .terminal-telegram-badge', 'margin-left')
-      + lastPx('.terminal-tab-label', 'gap');
+      + gap;
     expect(button).toBe(27);
-    const grown = (sel: string) => new RegExp(`${esc(sel)}\\s*\\{\\s*width:\\s*(\\d+)px;\\s*max-width:\\s*(\\d+)px !important;`).exec(css);
-    const quiet = grown('.terminal-tab.has-model-switch:hover,\n.terminal-tab.has-model-switch.active');
-    const shown = grown('.terminal-tab.has-model-switch.model-switch-shown:hover,\n.terminal-tab.has-model-switch.model-switch-shown.active');
-    expect(quiet && Number(quiet[1])).toBe(190 + 3 * button);
-    expect(shown && Number(shown[1])).toBe(190 + 2 * button);
+    expect(name - 2 * button).toBeGreaterThanOrEqual(70); // "Claude 12" at 12-13 px bold is about 65 px
+  });
+
+  it('should_never_change_a_claude_tab_width_on_hover_or_when_active', () => {
+    // A tab that grows under the pointer pushes every tab after it to the right.
+    for (const m of css.matchAll(/([^{}]*\.terminal-tab[^{}]*(?::hover|\.active)[^{}]*)\{([^}]*)\}/g)) {
+      const selector = m[1].split(',').filter((s) => /\.terminal-tab(?![-\w])[^ ]*(:hover|\.active)[^ ]*\s*$/.test(s.trim()));
+      if (selector.length === 0) continue;
+      expect(m[2], selector.join(',').trim()).not.toMatch(/(^|[;\s])(max-|min-)?width\s*:/);
+    }
   });
 
   it('should_keep_the_switched_icon_visible_on_inactive_tabs', () => {

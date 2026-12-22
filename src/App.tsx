@@ -49,6 +49,7 @@ import { claudeSubmitKey, claudeSubmitSpec, refreshClaudeSubmitKey, submitKeyFor
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { resolveTerminalClickPath } from './terminal/openTerminalPath';
 import { withBbaritAgentLanguageFlags } from './terminal/bbaritAgentLanguage';
+import { parkAncestorTitles, restoreParkedTitles } from './tooltipTitles';
 import { buildBbaritPersonaProfile, findBbaritPersonaProfile, type BbaritPersonaEntry, type BbaritPersonaProfile } from './terminal/bbaritAgentPersonaProfile';
 import { GATEWAY_UI_COMMAND_DOCS } from './gatewayUiCommands';
 import { useTranslation, type Locale } from './i18n';
@@ -12836,6 +12837,9 @@ Office project scaffold created by BBARIT Terminal.
       // Store title and remove to suppress native tooltip
       target.setAttribute('data-tooltip-text', text);
       target.removeAttribute('title');
+      // A button inside a titled row (terminal tab): keep the row's native tooltip from
+      // showing on top of the button's.
+      parkAncestorTitles(target);
       showTimer = setTimeout(() => show(target, text, e), 400);
     };
 
@@ -12846,6 +12850,7 @@ Office project scaffold created by BBARIT Terminal.
         const text = target.getAttribute('data-tooltip-text');
         if (text) { target.setAttribute('title', text); target.removeAttribute('data-tooltip-text'); }
       }
+      restoreParkedTitles();
       hide();
     };
 
