@@ -348,7 +348,10 @@ continues, in order.
   update: tell the user to open a new tab.
 - `node "$BBARIT_CTL" agent log [--tail N]` shows the relay audit log (who started,
   messaged and stopped whom, refused runs) — useful to explain what happened.
-- Children open in the active project of the app window.
+- Children open in this tab's project and start at once in the background, even when the
+  person is looking at another project. Never run `project switch` before `agent run`: from
+  a tab it does not switch the screen anyway (only `--focus` does, and that interrupts the
+  person). `term read|write|close --id <id>` reach a child in any project.
 - Closing this tab drops the links; child tabs stay open for the user to read.
 - A plain shell tab receives no notes (they would run as commands); use `agent wait`.
 - A child without status reporting counts as done after 30 s of silence

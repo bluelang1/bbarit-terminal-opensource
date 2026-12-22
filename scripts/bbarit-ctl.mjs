@@ -218,6 +218,8 @@ Options  --port <n>     target port (dev app auto-scan 9323–9422 / installed 9
   project list                    open projects
   project create <workDir> [name] open a folder as a project (switch if open)
   project switch <projectId>      switch the active project
+  (inside a BBARIT tab these never switch the screen; add --focus to bring it forward.
+   agent run children start in the background without switching)
 
 ■ Layout & view
   view <mode>                     default|terminal|editor|kanban|pm2|hub|side|project-terminal
@@ -225,14 +227,16 @@ Options  --port <n>     target port (dev app auto-scan 9323–9422 / installed 9
   sidebar <on|off>                show/hide the file tree sidebar
 
 ■ Terminals
-  term list                       terminals of the active project
-  term create [cliType] [workDir] new terminal (shell|claude|codex|bbarit…)
+  term list                       terminals of the active project (inside a tab: that tab's project)
+  term create [cliType] [workDir] new terminal (shell|claude|codex|bbarit…); inside a tab: in that
+                                  tab's project, in the background unless --focus
   term write <text…>              type into the active terminal + Enter
   term write-raw <text…>          type without Enter
   term read [lines]               last N lines of the terminal buffer (default 80)
-  term use <terminalId>           focus a terminal tab
-  term close <terminalId>         close a terminal
-  (target a specific terminal: add --id <terminalId> to write/read)
+  term use <terminalId>           make a tab current (another project is shown only with --focus
+                                  when run inside a tab)
+  term close <terminalId>         close a terminal (any project)
+  (target a specific terminal in any project: add --id <terminalId> to write/read/use/close)
 
 ■ Agents (one agent delegates to another — details: agent --help)
   agent run <cliType> <prompt…>   new agent tab + prompt; waits for done/blocked (--bg: don't wait,

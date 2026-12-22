@@ -67,8 +67,14 @@ project if it is already open.
 npm run ctl -- project create ~/Documents/bbarit/web "Web"
 ```
 
-#### `project switch <projectId>`
+#### `project switch <projectId> [--focus]`
 Switches the active project. Get ids from `project list`.
+
+Run inside a BBARIT tab (`BBARIT_TERMINAL_ID` set, sent as `caller`), `project switch`,
+`project create`, `term create` and `term use` never change the project on screen: they
+reply `ok` with `switched: false` and the note `not switched (pass --focus to bring it
+forward)`. Add `--focus` to bring it forward. From an outside shell (no tab id) they switch
+as before.
 
 ---
 
@@ -138,6 +144,11 @@ npm run ctl -- term read 200 --id 17834163…
 
 #### `term use <terminalId>` / `term close <terminalId>`
 Focus a terminal tab / close a terminal (no confirmation).
+
+`--id` (and the id of `use`/`close`) finds the terminal in every open project, not only
+the one on screen. Without `--id`, a command run inside a BBARIT tab works on that tab's
+project (`term list`, the default terminal of `write`/`read`), and `term create` opens the
+new tab there in the background (it starts at once) unless `--focus`.
 
 > ⚠️ Right after a session restore, old terminals may not have a live PTY yet and
 > writes are silently dropped. Run `term use <id>` first to attach the PTY.

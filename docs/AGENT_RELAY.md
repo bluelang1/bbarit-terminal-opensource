@@ -218,6 +218,19 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
   `lastWorkDir` || 그 프로젝트 폴더로 만들고 포커스를 옮기지 않는다(`addTerminal` 에
   `projectId`·`activate` 옵션 추가, 기존 호출은 그대로). caller 가 없으면 예전처럼 활성
   프로젝트에 만들고 활성화한다.
+- **화면에 없는 프로젝트의 자식도 바로 시작**: 터미널 그리드는 보이는 프로젝트의 탭만 마운트하고
+  XTerminal 은 마운트될 때 PTY 와 시작 명령을 띄운다. 그래서 사용자가 다른 프로젝트를 보고 있으면
+  caller 프로젝트에 만든 자식이 셸 없이 빈 화면으로 남았고(브리프는 `agent not ready`), 에이전트가
+  우회로 `project switch` 를 먼저 불러 사용자 화면을 바꿨다. 이제 `addTerminal` 이 보이지 않는
+  프로젝트에 활성화 없이 만든 탭을 표시해 두고, App 이 그 탭을 화면 밖 숨은 호스트에 마운트한다
+  (`src/terminal/backgroundStart.ts`, `renderBackgroundTerminalHost`). 그 프로젝트가 보이면 그리드가
+  넘겨받고 표시는 지운다. 마운트된 적 있는 탭은 언마운트돼도 계속 돈다.
+- **ctl 이 사용자 화면을 바꾸지 않는다**: bbarit-ctl 은 `project`·`term` 요청에도 탭의
+  `BBARIT_TERMINAL_ID` 를 `caller` 로 보낸다(토큰 없음, 동작을 줄이기만 한다). 열린 탭이 caller 면
+  `project switch`·`project create`·`term create`·`term use` 는 `--focus`(`focus: true`) 없이는
+  보이는 프로젝트를 바꾸지 않고 `switched: false` 와 안내 노트를 돌려준다(`src/terminal/ctlFocus.ts`).
+  `term read|write|use|close --id` 는 모든 프로젝트에서 탭을 찾고, id 가 없으면 caller 의 프로젝트를
+  쓴다. caller 가 없는 요청(바깥 셸, 개발 도구, 원격 비서)은 예전 그대로다.
 - **Claude 자식 = 전용 세션**: 실기에서 자식이 `claude --continue` 로 떠서 같은 폴더의 부모 대화를
   이어받았다. `agent.run` 은 Claude 자식을 "Claude (새 대화)" 경로(`freshClaudeSession`:
   `claudeSessionId` + `claudeSessionSource: 'app'`, `--session-id <uuid>` 로 시작)로 만든다

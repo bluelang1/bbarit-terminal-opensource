@@ -18301,7 +18301,10 @@ Office project scaffold created by BBARIT Terminal.
           const projectFont = { name: FONTS[proj.fontIndex]?.name || 'Custom', value: getEffectiveFont(proj.fontIndex, proj.customFontFamily) };
           return (
             <div key={terminal.id} style={{ width: 960, height: 600, display: 'flex', flexDirection: 'column' }}>
-              <XTerminal
+              <MainGridTerminal
+                detached={false}
+                onShowWindow={() => {}}
+                onReattach={() => {}}
                 terminalId={terminal.id}
                 workDir={terminal.lastWorkDir || proj.workDir}
                 projectWorkDir={proj.workDir}

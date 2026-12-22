@@ -9,6 +9,10 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 
 ## [Unreleased]
 
+### Fixed
+
+- A child tab that an agent opened with `agent run` while you were looking at another project no longer sits on an empty screen: it now starts at once in the background without changing what you see. An agent in a tab that calls `project switch`, `term use` and the like no longer changes the project on your screen (only with `--focus`), and `term read`/`write`/`close --id` also find tabs in other projects.
+
 ## [1.1.74] - 2026-12-22
 
 ### Security
