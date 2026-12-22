@@ -23,6 +23,7 @@ import {
   formatRelayLogLine,
   readFileTail,
   agentCallerFields,
+  ctlViewFields,
   parseBoardArgs,
   boardTeamRows,
   parseTaskArgs,
@@ -305,6 +306,19 @@ test('agentCallerFields: a real tab sends its id with its token', () => {
   const list = ['claude', 'review it'];
   assert.deepEqual(agentCallerFields(list, tab), { caller: 't1', callerToken: 'tok-of-t1' });
   assert.deepEqual(list, ['claude', 'review it'], 'nothing else is taken from the arguments');
+});
+
+test('ctlViewFields: inside a tab project/term requests carry the caller (no token), --focus only when asked', () => {
+  const tab = { BBARIT_TERMINAL_ID: 't1', BBARIT_TERM_TOKEN: 'tok-of-t1' };
+  const plain = ['p2'];
+  assert.deepEqual(ctlViewFields(plain, tab), { caller: 't1' });
+  assert.deepEqual(plain, ['p2']);
+  const focused = ['--focus', 'p2'];
+  assert.deepEqual(ctlViewFields(focused, tab), { caller: 't1', focus: true });
+  assert.deepEqual(focused, ['p2'], '--focus is not taken as the project id');
+  // Outside a tab (a person in another shell, dev tooling): no caller, the app switches as before.
+  assert.deepEqual(ctlViewFields(['p2'], {}), {});
+  assert.deepEqual(ctlViewFields(['p2', '--focus'], {}), { focus: true });
 });
 
 test('agentCallerFields: --caller alone carries this tab\'s token (the app refuses it for another tab)', () => {

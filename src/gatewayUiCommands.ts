@@ -16,19 +16,19 @@ export const GATEWAY_UI_COMMAND_DOCS: GatewayUiCommandDoc[] = [
   { group: 'Status', cmd: 'commands.list', args: '-', desc: 'This full command dictionary' },
 
   { group: 'Projects', cmd: 'project.list', args: '-', desc: 'Open projects (id / name / workDir)' },
-  { group: 'Projects', cmd: 'project.create', args: 'workDir, name?', desc: 'Open a folder as a project (switches if already open)' },
-  { group: 'Projects', cmd: 'project.switch', args: 'projectId', desc: 'Switch the active project' },
+  { group: 'Projects', cmd: 'project.create', args: 'workDir, name?, caller?, focus?=false', desc: 'Open a folder as a project (switches to it, also if already open). From a BBARIT tab (caller) it opens without switching unless focus=true' },
+  { group: 'Projects', cmd: 'project.switch', args: 'projectId, caller?, focus?=false', desc: 'Switch the active project. From a BBARIT tab (caller) nothing switches unless focus=true: ok with switched=false and a note' },
 
   { group: 'Layout', cmd: 'view.set', args: 'view=default|terminal|editor|kanban|pm2|hub|side|project-terminal', desc: 'Change the main view mode' },
   { group: 'Layout', cmd: 'terminal.layout.set', args: 'layout=tabs|horizontal|vertical|grid|mix|tiled|tiled_tb|tree|monitor', desc: 'Change the terminal split layout' },
   { group: 'Layout', cmd: 'sidebar.set', args: 'visible=true|false', desc: 'Show/hide the file tree sidebar' },
 
-  { group: 'Terminals', cmd: 'terminal.list', args: '-', desc: 'Terminals of the active project (id / name / cliType / active)' },
-  { group: 'Terminals', cmd: 'terminal.create', args: 'cliType?=shell|claude|codex|…, workDir?', desc: 'Create a new terminal' },
-  { group: 'Terminals', cmd: 'terminal.write', args: 'text, terminalId?, submit?=true, force?=false', desc: 'Type into a terminal (defaults: active terminal, Enter appended). Waits until the user has stopped typing (up to 20s); refused while the agent waits for approval unless force=true' },
-  { group: 'Terminals', cmd: 'terminal.read', args: 'terminalId?, lines?=80', desc: 'Read the last N lines of a terminal buffer' },
-  { group: 'Terminals', cmd: 'terminal.activate', args: 'terminalId', desc: 'Focus a terminal tab' },
-  { group: 'Terminals', cmd: 'terminal.close', args: 'terminalId', desc: 'Close a terminal (no confirm)' },
+  { group: 'Terminals', cmd: 'terminal.list', args: 'caller?', desc: 'Terminals of the active project, or of the caller tab\'s project (id / name / cliType / active)' },
+  { group: 'Terminals', cmd: 'terminal.create', args: 'cliType?=shell|claude|codex|…, workDir?, caller?, focus?=false', desc: 'Create a new terminal. From a BBARIT tab (caller) it opens in that tab\'s project in the background (starts at once) unless focus=true' },
+  { group: 'Terminals', cmd: 'terminal.write', args: 'text, terminalId?, submit?=true, force?=false, caller?', desc: 'Type into a terminal in any project (defaults: active terminal of the caller tab\'s project, else of the active project; Enter appended). Waits until the user has stopped typing (up to 20s); refused while the agent waits for approval unless force=true' },
+  { group: 'Terminals', cmd: 'terminal.read', args: 'terminalId?, lines?=80, caller?', desc: 'Read the last N lines of a terminal buffer (any project)' },
+  { group: 'Terminals', cmd: 'terminal.activate', args: 'terminalId, caller?, focus?=false', desc: 'Make a tab the current one of its project; its project is shown only without a caller tab or with focus=true' },
+  { group: 'Terminals', cmd: 'terminal.close', args: 'terminalId', desc: 'Close a terminal in any project (no confirm)' },
 
   { group: 'Agents', cmd: 'agent.run', args: 'cliType=claude|codex|shell|…, prompt, caller?, callerToken?, workDir?, name?, worktree?=true|name, model?, effort?=low|medium|high|xhigh|max', desc: 'Start an agent in a new terminal and hand it the prompt once it is ready (returns terminalId at once). model/effort: claude only (other CLIs are refused, no tab), passed as --model/--effort and kept when the tab resumes. With caller, the child is told how to report back and its blocked/done/exit notes are typed into the caller. With worktree, the child gets its own git worktree <repo>/.bbarit/worktrees/<slug> on branch agent/<slug> (replies { pending, jobId } at once; poll agent.run.result. Error and no tab outside a git repo). Refused, with no tab or worktree, past the relay limits in config agents { maxChildren=6, maxDepth=2, maxTotal=12 }' },
   { group: 'Agents', cmd: 'agent.send', args: 'terminalId, text, caller?, callerToken?, force?=false', desc: 'Type a message into an agent terminal (wrapped as <bbarit from="caller"> when caller is set); same gate as terminal.write' },

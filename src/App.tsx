@@ -204,6 +204,7 @@ import { agentDepth, createAgentRunReservations, normalizeAgentLimits } from './
 import { buildAgentRelayLogEntry, type AgentRelayLogInput } from './terminal/agentRelayLog';
 import { verifyAgentCaller, type CallerDecision, type CallerKeyInfo } from './terminal/agentCaller';
 import { backgroundHostTerminalIds, pruneBackgroundStart, startsInBackground } from './terminal/backgroundStart';
+import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './terminal/ctlFocus';
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
 import { isProtectedConfigPath, keepProtectedConfig, protectedConfigRefusal, readBoardModeSetting, redactProtectedConfig } from './terminal/agentBoardStorage';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
@@ -8219,7 +8220,13 @@ Office project scaffold created by BBARIT Terminal.
         const path = normalizeFsPath(workDir);
         if (!path) return { ok: false, error: 'invalid workDir' };
         const existing = projects.find((p) => normalizeFsPath(p.workDir) === path);
-        if (existing) { setActiveProjectId(existing.id); return { ok: true, projectId: existing.id, note: 'already open — switched' }; }
+        // From a tab inside the app: never switch the owner's screen without --focus (ctlFocus.ts).
+        const mayFocus = ctlMayFocus(request, projects);
+        if (existing) {
+          if (!mayFocus) return { ok: true, projectId: existing.id, switched: false, note: `already open; ${NOT_FOCUSED_NOTE}` };
+          setActiveProjectId(existing.id);
+          return { ok: true, projectId: existing.id, note: 'already open — switched' };
+        }
         try { await invoke('read_directory', { path }); } catch {
           try { await invoke('create_directory', { path }); } catch (e) { return { ok: false, error: `failed to create dir: ${String(e)}` }; }
         }
@@ -8243,14 +8250,17 @@ Office project scaffold created by BBARIT Terminal.
           };
           return [...prev, newProject];
         });
+        if (!mayFocus) return { ok: true, projectId: newId, switched: false, note: NOT_FOCUSED_NOTE };
         setActiveProjectId(newId);
         return { ok: true, projectId: newId };
       }
       case 'project.switch': {
         const projectId = String(request?.projectId || '').trim();
-        if (!projects.find((p) => p.id === projectId)) return { ok: false, error: 'project not found' };
+        const decision = decideProjectSwitch(request, projects, projectId);
+        if (!decision.ok) return decision;
+        if (!decision.switch) return { ok: true, projectId, switched: false, note: decision.note };
         setActiveProjectId(projectId);
-        return { ok: true };
+        return { ok: true, projectId };
       }
       case 'view.set': {
         const view = String(request?.view || '').trim();
@@ -8260,9 +8270,19 @@ Office project scaffold created by BBARIT Terminal.
         return { ok: true, view };
       }
       case 'terminal.create': {
-        if (!activeProjectId) return { ok: false, error: 'no active project' };
         const workDir = request?.workDir ? String(request.workDir) : undefined;
         const cliType = (request?.cliType ? String(request.cliType) : 'shell') as Parameters<typeof addTerminal>[0];
+        // From a tab inside the app: the new tab goes into the caller's project and takes no
+        // focus unless --focus (then its project is shown too). Otherwise as before.
+        const callerOwn = ctlCallerProject(request, projects);
+        if (callerOwn) {
+          const focus = request?.focus === true;
+          const terminalId = addTerminal(cliType, undefined, undefined, workDir, { projectId: callerOwn.project.id, activate: focus });
+          if (!terminalId) return { ok: false, error: 'failed to create terminal' };
+          if (focus && callerOwn.project.id !== activeProjectId) setActiveProjectId(callerOwn.project.id);
+          return { ok: true, terminalId, projectId: callerOwn.project.id };
+        }
+        if (!activeProjectId) return { ok: false, error: 'no active project' };
         const terminalId = addTerminal(cliType, undefined, undefined, workDir);
         if (!terminalId) return { ok: false, error: 'failed to create terminal' };
         return { ok: true, terminalId };
@@ -8412,7 +8432,8 @@ Office project scaffold created by BBARIT Terminal.
       case 'commands.list':
         return { ok: true, commands: GATEWAY_UI_COMMAND_DOCS };
       case 'terminal.list': {
-        const project = projects.find((p) => p.id === activeProjectId);
+        // A tab caller lists its own project's tabs; otherwise the shown project (ctlFocus.ts).
+        const project = ctlDefaultProject(request, projects, activeProjectId);
         if (!project) return { ok: false, error: 'no active project' };
         return {
           ok: true,
@@ -8427,8 +8448,9 @@ Office project scaffold created by BBARIT Terminal.
         };
       }
       case 'terminal.write': {
-        const project = projects.find((p) => p.id === activeProjectId);
-        const terminalId = String(request?.terminalId || project?.activeTerminalId || '').trim();
+        // --id: any project; no id: the caller's project (tab caller) or the shown one.
+        const target = resolveCtlTerminal(request, projects, activeProjectId);
+        const terminalId = target.ok ? target.terminalId : String(request?.terminalId || '').trim();
         // Popped-out terminals have no mounted writer in this window — write to
         // the shared PTY directly so ctl/gateway control keeps working.
         const write = terminalWritersRef.current[terminalId]
@@ -8458,8 +8480,8 @@ Office project scaffold created by BBARIT Terminal.
         return { ok: true, terminalId };
       }
       case 'terminal.read': {
-        const project = projects.find((p) => p.id === activeProjectId);
-        const terminalId = String(request?.terminalId || project?.activeTerminalId || '').trim();
+        const target = resolveCtlTerminal(request, projects, activeProjectId);
+        const terminalId = target.ok ? target.terminalId : String(request?.terminalId || '').trim();
         const readers = (window as unknown as { __BBARIT_TERM_READERS__?: Record<string, (lines?: number) => string> }).__BBARIT_TERM_READERS__;
         const lines = Math.max(1, Math.min(2000, Number(request?.lines) || 80));
         // Popped-out terminals have no xterm in this window — readTerminalTail falls back
@@ -8471,16 +8493,26 @@ Office project scaffold created by BBARIT Terminal.
       }
       case 'terminal.activate': {
         const terminalId = String(request?.terminalId || '').trim();
-        const project = projects.find((p) => p.id === activeProjectId);
-        if (!project?.terminals.some((t) => t.id === terminalId)) return { ok: false, error: 'terminal not found' };
-        updateActiveProject({ activeTerminalId: terminalId });
-        return { ok: true };
+        if (!terminalId) return { ok: false, error: 'terminal not found' };
+        const target = resolveCtlTerminal(request, projects, activeProjectId);
+        if (!target.ok) return { ok: false, error: 'terminal not found' };
+        if (target.project.id === activeProjectId) {
+          updateActiveProject({ activeTerminalId: terminalId });
+          return { ok: true };
+        }
+        // A tab in another project: it becomes that project's current tab; the project itself
+        // is shown only when focus is allowed (no tab caller, or --focus).
+        setProjects((prev) => prev.map((p) => (p.id === target.project.id ? { ...p, activeTerminalId: terminalId } : p)));
+        if (!ctlMayFocus(request, projects)) return { ok: true, projectId: target.project.id, switched: false, note: NOT_FOCUSED_NOTE };
+        setActiveProjectId(target.project.id);
+        return { ok: true, projectId: target.project.id };
       }
       case 'terminal.close': {
         const terminalId = String(request?.terminalId || '').trim();
-        const project = projects.find((p) => p.id === activeProjectId);
-        if (!project?.terminals.some((t) => t.id === terminalId)) return { ok: false, error: 'terminal not found' };
-        closeTerminal(terminalId, true);
+        if (!terminalId) return { ok: false, error: 'terminal not found' };
+        // Any project (a relay child lives in its caller's project, often not the shown one).
+        if (!findTerminalAnywhere(terminalId)) return { ok: false, error: `terminal not found: ${terminalId}` };
+        closeTerminalAnywhere(terminalId);
         return { ok: true };
       }
       // ── 에이전트 간 위임(docs/AGENT_RELAY.md) ── agent.wait 는 ctl 이 agent.status 를 폴링한다.
