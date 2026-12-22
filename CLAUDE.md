@@ -137,6 +137,11 @@ Build/test gotchas:
 - Re-attaching a terminal replays saved PTY output through the parsers with
   `replayingOutput` set; output-driven handlers must not alert or reply during it.
 - `bbarit-ctl term write` waits up to 40 s (gate) and takes `--force`.
+- One ctl request is cut at 5 s by the mcp-bridge (vendored `execute_js.rs`), whatever
+  timeout ctl passes: an app handler must reply at once, and anything slower is polled from
+  ctl (`agent send` polls `agent.status` for the submit watch, src/terminal/submitWatch.ts).
+- Driving the dev app with ctl from a shell inside an app tab: `unset BBARIT_TERMINAL_ID
+  BBARIT_TERM_TOKEN` first, or every agent command fails with "caller not verified".
 - Every PTY gets `BBARIT_TERM_SCOPE=<ms>-<hex>`; closing a tab (and app exit) sweeps
   processes still carrying that token, even after setsid/nohup reparenting. Daemons
   in `scope_sweep_excluded` (tmux, pm2, Electron/Code, colima, docker, ollama…) are
