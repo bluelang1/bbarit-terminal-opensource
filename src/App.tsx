@@ -25559,7 +25559,17 @@ Office project scaffold created by BBARIT Terminal.
         keybindingPreset={keybindingPreset}
         onKeybindingPresetChange={setKeybindingPreset}
         onAgentSettingsChange={setAgentSettingsState}
-        onTelegramBotTokenChange={(tok) => setTelegramBotToken((tok || '').trim())}
+        onTelegramBotTokenChange={(tok) => {
+          const next = (tok || '').trim();
+          // Another bot numbers its messages differently; the old number could hide all of its messages.
+          if (next !== telegramBotToken) telegramOffsetRef.current = 0;
+          setTelegramBotToken(next);
+        }}
+        onTelegramSwitchesChange={(switches) => setAgentSettingsState((prev) => ({ ...prev, ...switches }))}
+        // Like the connect-chat window: remote control pauses during Detect (in this copy only, the
+        // config keeps the user's choice) and does not run the messages Detect has read.
+        onTelegramDetecting={(active) => setAgentSettingsState((prev) => ({ ...prev, telegramRemoteControl: !active && getConfigSnapshot().agent.telegramRemoteControl }))}
+        onTelegramUpdatesSeen={(nextOffset) => { if (nextOffset > telegramOffsetRef.current) telegramOffsetRef.current = nextOffset; }}
         onDiscordBotTokenChange={(tok) => setDiscordBotToken((tok || '').trim())}
         onSlackBotTokenChange={(tok) => setSlackBotToken((tok || '').trim())}
         onOpenFile={(p) => {
