@@ -2430,6 +2430,19 @@ struct TelegramMessage {
     #[serde(default)]
     text: Option<String>,
     chat: TelegramChat,
+    #[serde(default)]
+    from: Option<TelegramUser>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TelegramUser {
+    id: i64,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    first_name: Option<String>,
+    #[serde(default)]
+    last_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2458,6 +2471,11 @@ struct TelegramIncoming {
     chat_username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_type: Option<String>,
+    /// Who wrote it; in a group this is not the chat (src/terminal/telegramAccess.ts checks it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_name: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2642,17 +2660,13 @@ fn parse_telegram_updates(
             }
         }
 
-        let chat_title = msg.chat.title.clone().or_else(|| {
-            let first = msg.chat.first_name.clone().unwrap_or_default();
-            let last = msg.chat.last_name.clone().unwrap_or_default();
-            let combined = format!("{} {}", first.trim(), last.trim())
-                .trim()
-                .to_string();
-            if combined.is_empty() {
-                None
-            } else {
-                Some(combined)
-            }
+        let chat_title = msg
+            .chat
+            .title
+            .clone()
+            .or_else(|| telegram_full_name(&msg.chat.first_name, &msg.chat.last_name));
+        let from_name = msg.from.as_ref().and_then(|f| {
+            telegram_full_name(&f.first_name, &f.last_name).or_else(|| f.username.clone())
         });
 
         updates.push(TelegramIncoming {
@@ -2662,6 +2676,8 @@ fn parse_telegram_updates(
             chat_title,
             chat_username: msg.chat.username.clone(),
             chat_type: msg.chat.chat_type.clone(),
+            from_id: msg.from.as_ref().map(|f| f.id),
+            from_name,
         });
     }
 
@@ -2670,6 +2686,61 @@ fn parse_telegram_updates(
         updates,
         next_offset,
     })
+}
+
+/// "First Last" without stray spaces; None when both are missing or blank.
+fn telegram_full_name(first: &Option<String>, last: &Option<String>) -> Option<String> {
+    let first = first.as_deref().unwrap_or_default().trim();
+    let last = last.as_deref().unwrap_or_default().trim();
+    let full = format!("{first} {last}").trim().to_string();
+    (!full.is_empty()).then_some(full)
+}
+
+#[cfg(test)]
+mod telegram_updates_tests {
+    use super::{parse_telegram_updates, TelegramUpdateResponse};
+    use serde_json::{json, Value};
+
+    fn parse(result: Value) -> Value {
+        let body: TelegramUpdateResponse =
+            serde_json::from_value(json!({ "ok": true, "result": result })).unwrap();
+        serde_json::to_value(parse_telegram_updates(body, 0, None).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_group_message_carries_its_sender_apart_from_the_chat() {
+        let out = parse(json!([{ "update_id": 7, "message": {
+            "text": "ls",
+            "chat": { "id": -22, "title": "Team", "type": "supergroup" },
+            "from": { "id": 11, "is_bot": false, "first_name": "Test", "last_name": "User", "username": "tester" }
+        }}]));
+        assert_eq!(out["next_offset"], 8);
+        assert_eq!(
+            out["updates"][0],
+            json!({
+                "update_id": 7, "chat_id": -22, "text": "ls", "chat_title": "Team",
+                "chat_type": "supergroup", "from_id": 11, "from_name": "Test User"
+            })
+        );
+    }
+
+    #[test]
+    fn the_name_falls_back_to_the_username_and_a_missing_sender_stays_missing() {
+        let out = parse(json!([
+            { "update_id": 1, "message": { "text": "a", "chat": { "id": 11, "first_name": " Test ", "type": "private" },
+                "from": { "id": 11, "first_name": " ", "username": "tester" } } },
+            { "update_id": 2, "message": { "text": "b", "chat": { "id": -22, "type": "group" } } },
+            { "update_id": 3, "message": { "chat": { "id": 11, "type": "private" }, "from": { "id": 11 } } }
+        ]));
+        let updates = out["updates"].as_array().unwrap();
+        assert_eq!(updates.len(), 2, "a message without text is skipped");
+        assert_eq!(updates[0]["from_name"], "tester");
+        assert_eq!(updates[0]["chat_title"], "Test");
+        assert_eq!(updates[0]["chat_type"], "private");
+        assert!(updates[1].get("from_id").is_none());
+        assert!(updates[1].get("from_name").is_none());
+        assert_eq!(out["next_offset"], 4);
+    }
 }
 
 /// Owner segment of a github.com remote URL (https, ssh or scp-style), if any.

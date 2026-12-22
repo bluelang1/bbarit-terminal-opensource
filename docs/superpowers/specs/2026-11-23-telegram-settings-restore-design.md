@@ -1,7 +1,22 @@
 # 텔레그램 설정 화면 복구 설계
 
-상태: 설계 2차 (소유자 답변 반영). **구현 보류** — 진행 중인 다른 큰 작업이 머지된 뒤 시작한다.
+상태: 설계 2차 (소유자 답변 반영). 작업 순서 1(보안 먼저) 구현됨, 2(화면)는 아직.
 작성일 2026-11-23.
+
+1단계에서 정해진 것 (2026-12-22):
+
+- 설정 키: `agent.telegramAllowedChats`, `agent.telegramAllowGroups`, 이관을 끝냈다는 표시
+  `agent.telegramAccessMigrated`, 이관이 원격 제어를 껐다는 표시 `agent.telegramRemoteTurnedOff`.
+  화면은 마지막 값이 `true` 일 때 안내를 띄우고, 사용자가 확인하면 `false` 로 바꾼다.
+- 이관은 프로젝트 목록이 있어야 해서 `schema.ts` 가 아니라 `App.tsx` 에서 프로젝트 복원 직후에 한 번
+  돈다. 그래서 설정 버전은 올리지 않았다.
+- 설정 창은 닫힐 때 `config.agent` 를 통째로 저장하므로 위 값들과 `telegramRemoteControl` 은
+  `keepTelegramAccess` 로 지금 값을 지킨다. 2단계 화면은 이 값들을 `updateConfig` 로 바로 바꿔야 하고,
+  원격 제어는 `App.tsx` 의 `agentSettings` 상태에도 함께 반영해야 한다.
+- 이관된 그룹도 "그룹 채팅 허용" 이 꺼져 있는 동안에는(기본) 미러링을 받지 못한다.
+- 아래 3번 지적은 `remoteMirror.ts` 에만 맞다. 실제로 도는 텔레그램 화면 미러는 `XTerminal.tsx` 의
+  복사본이고 이미 가림을 거친다. `redactSecrets` 는 정해진 이름 7개와 `sk-…` 만 가린다
+  (`*_TOKEN`·`*_KEY` 같은 패턴이 아니다).
 
 ## 왜 하는가
 

@@ -10,6 +10,7 @@ import { DEFAULT_AGENT_LIMITS, normalizeAgentLimits, type AgentLimits } from '..
 import { DEFAULT_AGENT_BOARD_CONFIG, normalizeAgentBoardConfig, type AgentBoardConfig } from '../terminal/agentTasks';
 import { DEFAULT_LEAD_PHRASE, agentTeamEnabled, readLeadPhrase } from '../terminal/agentTeamSwitch';
 import { DEFAULT_AGENT_BUDGETS, normalizeAgentBudgets, type AgentBudgets } from '../terminal/agentBudget';
+import { DEFAULT_TELEGRAM_ACCESS, normalizeTelegramAllowedChats, type TelegramAccessConfig } from '../terminal/telegramAccess';
 
 /** config.agents: relay limits plus `board` (team board lease timing, src/terminal/agentTasks.ts)
  *  and `enabled` (Settings → "Agent team in tabs", src/terminal/agentTeamSwitch.ts; default on).
@@ -81,7 +82,8 @@ export function effectivePtyHolder(value: string | undefined, defaultOn: boolean
   return defaultOn;
 }
 
-export interface AgentConfig {
+/** `telegramAllowedChats` and the other access fields: src/terminal/telegramAccess.ts. */
+export interface AgentConfig extends TelegramAccessConfig {
   claudeMode: 'normal' | 'auto-accept' | 'bypass-permissions';
   claudeFlags: string[];
   claudeModel: string;
@@ -474,6 +476,7 @@ export const DEFAULT_AGENT_CONFIG: AgentConfig = {
   telegramMirrorCommands: true,
   telegramMirrorOutput: true,
   telegramRemoteControl: false,
+  ...DEFAULT_TELEGRAM_ACCESS,
   discordEnabled: false,
   discordMirrorCommands: true,
   discordMirrorOutput: true,
@@ -620,10 +623,20 @@ export function validateConfig(raw: unknown): OctoConfig {
     terminal.showTelegramControls = false;
   }
 
+  const agent = deepMerge(input.agent ?? {}, DEFAULT_AGENT_CONFIG);
+
   return {
     version: DEFAULT_CONFIG.version,
     terminal,
-    agent: deepMerge(input.agent ?? {}, DEFAULT_AGENT_CONFIG),
+    // The chats linked before the allowlist existed live in the projects, not here: App.tsx moves
+    // them once (migrateTelegramAccess), marked by telegramAccessMigrated instead of `version`.
+    agent: {
+      ...agent,
+      telegramAllowedChats: normalizeTelegramAllowedChats(agent.telegramAllowedChats),
+      telegramAllowGroups: agent.telegramAllowGroups === true,
+      telegramAccessMigrated: agent.telegramAccessMigrated === true,
+      telegramRemoteTurnedOff: agent.telegramRemoteTurnedOff === true,
+    },
     editor: deepMerge(input.editor ?? {}, DEFAULT_EDITOR_CONFIG),
     stt: deepMerge(input.stt ?? {}, DEFAULT_STT_CONFIG),
     ollama: deepMerge(input.ollama ?? {}, DEFAULT_OLLAMA_CONFIG),

@@ -100,6 +100,9 @@ export function queueAutoInput(terminalId: string, text: string, opts: AutoInput
 | devreview 릴레이 | `devreview` | `true` | `false`. 거부되면 다음 틱에 재시도 |
 | 허브 주입, 에디터 프롬프트, 칸반 전송 | 각각 | `true` | `true` (사용자가 방금 클릭했다) |
 
+Telegram 수신은 게이트보다 먼저 허용 목록(`src/terminal/telegramAccess.ts`)을 거친다. 명령이 허용된
+채팅·보낸 사람이 아니면 게이트까지 오지 않고 회신도 없다. Discord·Slack 에는 아직 이 검사가 없다.
+
 Discord·Slack·Telegram 의 `ctrl+c`/`esc`/`enter` 커맨드는 사용자가 명시적으로 보낸 것이므로
 게이트를 `submit: false, force: true` 로 통과시킨다. 원격에서 권한 프롬프트에 Enter 로 답하는
 경로를 막지 않기 위해서다. (초안에는 "선행 제어문자를 없앤다" 고 썼으나 그런 코드는 없었다.)

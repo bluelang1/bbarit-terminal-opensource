@@ -189,7 +189,8 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
   setScreenDirty(st, stateKey, false);
 
   const currentScreen = readTerminalScreen(st.term!);
-  const cleaned = filterMirrorNoise(currentScreen);
+  // Before the diff and the length cut below, so neither can split `KEY=value` and hide it from the match.
+  const cleaned = redactSecrets(filterMirrorNoise(currentScreen));
   const trimmed = cleaned.replace(/\n{3,}/g, '\n\n').trimEnd();
 
   const ss = getScreenState(st, stateKey);

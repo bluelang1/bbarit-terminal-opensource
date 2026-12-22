@@ -29,6 +29,25 @@ describe('effectiveKeepRunningOnQuit', () => {
   });
 });
 
+describe('Telegram access (agent.telegramAllowedChats)', () => {
+  const access = (agent: unknown) => {
+    const a = validateConfig({ agent } as any).agent;
+    return [a.telegramAllowedChats, a.telegramAllowGroups, a.telegramRemoteControl, a.telegramAccessMigrated, a.telegramRemoteTurnedOff];
+  };
+
+  it('defaults: nobody allowed, groups off, remote control off, not moved yet', () => {
+    expect(access(undefined)).toEqual([[], false, false, false, false]);
+    expect(access({ telegramEnabled: true })).toEqual([[], false, false, false, false]);
+  });
+
+  it('keeps saved values and falls back to the closed side on bad ones', () => {
+    const chats = [{ chatId: '11', label: 'me', commands: true }];
+    expect(access({ telegramAllowedChats: chats, telegramAllowGroups: true, telegramRemoteControl: true, telegramAccessMigrated: true, telegramRemoteTurnedOff: true }))
+      .toEqual([chats, true, true, true, true]);
+    expect(access({ telegramAllowedChats: 'x', telegramAllowGroups: 'yes' })).toEqual([[], false, false, false, false]);
+  });
+});
+
 describe('pet config', () => {
   it('defaults on / octo / walk and survives validateConfig (unknown keys are dropped)', () => {
     expect(validateConfig({}).pet).toEqual(DEFAULT_PET_CONFIG);
