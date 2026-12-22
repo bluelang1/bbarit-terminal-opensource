@@ -9397,9 +9397,17 @@ body.ftree-dragging * {
   font-weight: 700;
   line-height: 1;
   opacity: 0.85;
-  margin-right: 1px;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
+}
+
+/* Thin bar between the state dots and the tab count. */
+.project-terminal-dots-sep {
+  width: 1px;
+  height: 9px;
+  background: currentColor;
+  opacity: 0.35;
+  flex-shrink: 0;
 }
 
 .project-terminal-dot {

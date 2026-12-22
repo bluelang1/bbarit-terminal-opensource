@@ -3793,10 +3793,11 @@ function App() {
         className={`${containerClass} summary agent-${projectAgentStateOf(terminals)}`}
         title={projectDotsSummaryTitle(dots, AGENT_STATE_LABEL)}
       >
-        <span className="project-terminal-dots-count">{dots.total}</span>
         {dots.states.map((s) => (
           <span key={s.state} className={`project-terminal-dot ${s.state === 'working' ? 'running' : 'stopped'} ${s.state}`} />
         ))}
+        <span className="project-terminal-dots-sep" aria-hidden="true" />
+        <span className="project-terminal-dots-count">{dots.total}</span>
       </span>
     );
   };
