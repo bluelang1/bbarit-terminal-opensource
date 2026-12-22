@@ -396,6 +396,8 @@ command except agent log fails at once (exit code 1, code agents_disabled) with
       the one --id — is done, blocked or exited. Prints the states (--json for JSON).
       A child without OSC 7501 status counts as done after 30 s of silence (a shell only
       once its prompt is back), shown as "yes (quiet-heuristic)".
+      A child whose prompt did not start a turn (see agent status) is reported once on
+      stderr; the wait goes on. Same for agent run without --bg.
       Exit code: 0 · 2 if a child is blocked · 3 timed out.
   agent status [terminalId]
       State (working|blocked|done|idle), kind, exited, settled and the last 12 lines —
@@ -546,7 +548,10 @@ export async function waitForAgents({
   sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
   isUnreachable = isAppUnreachable,
   onUnreachable = () => {},
+  /** Called once per terminal, the first time its row says the prompt did not start a turn. */
+  onNotStarted = () => {},
 }) {
+  const notStarted = new Set();
   const startedAt = now();
   let agents = [];
   let failures = 0;
@@ -555,6 +560,11 @@ export async function waitForAgents({
     try {
       agents = await fetchAgents();
       failures = 0;
+      for (const a of agents) {
+        if (!a?.submitNotStarted || notStarted.has(a.terminalId)) continue;
+        notStarted.add(a.terminalId);
+        onNotStarted(a);
+      }
       if (evaluateAgentWait(agents, mode)) return { timedOut: false, agents };
     } catch (e) {
       // The app refused for good (agent team turned off): no point polling again.
@@ -612,7 +622,8 @@ export async function confirmSendStarted({
     } catch {
       return reply;
     }
-    if (!row) return reply;
+    // Closed, exited, popped out, ended or stopped meanwhile: the watch is gone without a start.
+    if (!row || row.closed || row.exited || row.stopped || !row.reported || !row.agentRunning) return reply;
     if (row.submitWatching) continue;
     const { watching: _watching, ...rest } = reply;
     if (!row.submitNotStarted) return rest;
@@ -1266,6 +1277,8 @@ async function agentCommand(list) {
   };
   const waitsOut = unreachableWaitPolicy(flags.port);
   const warnUnreachable = () => { console.error('… app not reachable, waiting… (terminals keep running; Ctrl-C stops waiting)'); };
+  // stderr in both modes: stdout stays the result only.
+  const warnNotStarted = (a) => { console.error(`⚠ ${a.terminalId}: ${AGENT_NOT_STARTED_WARNING}`); };
   const finish = (result, withLines) => {
     printAgents(result.agents, withLines);
     if (result.timedOut && !flags.json) console.error(`✗ timed out after ${waitSeconds}s`);
@@ -1306,6 +1319,7 @@ async function agentCommand(list) {
       timeoutMs: waitSeconds * 1000,
       isUnreachable: waitsOut,
       onUnreachable: warnUnreachable,
+      onNotStarted: warnNotStarted,
     });
     return finish(result, true);
   }
@@ -1340,6 +1354,7 @@ async function agentCommand(list) {
       timeoutMs: waitSeconds * 1000,
       isUnreachable: waitsOut,
       onUnreachable: warnUnreachable,
+      onNotStarted: warnNotStarted,
     });
     return finish(result, false);
   }

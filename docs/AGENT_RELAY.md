@@ -390,7 +390,15 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
   (`confirmSendStarted`)이 `agent.status` 를 500 ms 간격, 최대 10 s 폴링한다. 시작했으면(지켜보기가 풀렸으면) 바로
   끝내고, `submitNotStarted` 면 출력에 `notStarted: true` 와 `warning` 문장을 더한다. `ok` 는 true, 종료 코드는 0
   그대로다. `watching` 이 없는 응답(다른 CLI, 7501 없는 탭, 이미 일하는 탭, 거부)은 폴링 없이 바로 돌려준다.
-  폴링이 실패하거나 결론이 없으면 원래 응답을 그대로 낸다. `--no-wait-start` 는 폴링을 건너뛴다.
+  폴링이 실패하거나, 그 사이 탭이 닫히거나 종료·팝아웃·멈춤이 됐거나, 결론이 없으면 원래 응답을 그대로 낸다.
+  `--no-wait-start` 는 폴링을 건너뛴다. `agent wait` 와 `--bg` 없는 `agent run` 은 기다리는 중 `submitNotStarted` 를
+  처음 본 자식마다 stderr 에 경고를 한 번 찍고(`--json` 도 같다) 계속 기다린다.
+  지켜볼지는 `shouldWatchSubmit` 이 정한다. 감싼 뒤의 글이 `/` 로 시작하면 지켜보지 않는다: `/model` 같은 로컬
+  명령은 7501 보고가 없다([MODEL_LIMIT_FALLBACK.md](MODEL_LIMIT_FALLBACK.md)). 그래서 턴을 시작하는 `/명령` 이
+  멈춘 경우도 표시되지 않는다. 제출 순간 이 창에 7501 상태가 없는 탭(보고 전, 팝아웃 중)도 지켜보지 않는다.
+  저장된 출력을 재생하고 나면(Bring Back 등) 잊는다: 팝아웃 창에서 돈 턴은 이 창이 보지 못한다. `agent stop` 이
+  성공해도 잊는다. 사람이 입력창의 글을 손으로 지우면 아무 보고가 없으므로 표시는 제출 10 분 뒤
+  (`SUBMIT_WATCH_EXPIRE_MS`) 없어진다. 정말 멈춘 탭도 10 분이 지나면 표시가 사라진다.
 
 - **릴레이 제한**(설계 [2026-11-16-agent-limits-and-log-design.md](superpowers/specs/2026-11-16-agent-limits-and-log-design.md)):
   자식이 다시 `agent run` 을 부를 수 있어 팬아웃이 끝없이 커질 수 있다. `agent.run` 은 caller·프롬프트 검사 바로

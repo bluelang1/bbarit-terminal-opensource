@@ -297,7 +297,10 @@ a relay parent, 2 for a grandchild), and for status the last 12 lines. Children 
 shell also needs its prompt back); those carry `settledBy: "quiet"`, shown as
 `yes (quiet-heuristic)`. `submitNotStarted: true`, shown as `idle (not-started?)`: a prompt
 was submitted into that Claude tab at least 8 s ago and no turn started (only for tabs
-that report 7501; `settled` is not affected). Look at the tab before sending again.
+that report 7501, not for text starting with `/`; `settled` is not affected). It goes away
+when a turn starts, on `agent stop`, or 10 minutes after the submit. Look at the tab before
+sending again. `agent wait` and `agent run` without `--bg` report it once per child on
+stderr and keep waiting.
 
 #### `agent stop [<terminalId> | --children] [--close]`
 `agent.stop`: interrupt one child of the caller, or (no id / `--children`) every child

@@ -201,7 +201,7 @@ import { agentTeamEnabled, agentTeamRefusal, gaugeButtonLabel, refusalAfterWorkt
 import { Spotlight } from './guide/Spotlight';
 import { anyRelayChildWorking, effectiveAgentState, markLinkStopped, restoreStopMark, selectStopTargets, stopAgentTerminal, type AgentStopResult } from './terminal/agentRelay';
 import { UNREPORTED_SETTLE_MS, orphanAgentLink, agentRunTerminalSpec, agentSettledBy, dedicatedClaudeSessionFields, canDeliverToParent, decideAgentNote, decideExitNote, dropParent, enqueueNote, flushNotes, formatAgentBrief, formatAgentNote, parentAcceptsNotes, restoreAgentLinks, resyncLinkAfterReplay, runAgentBrief, serializeAgentLinks, wrapAgentMessage, type AgentLink, type PersistedAgentLink, type AgentNoteState, type AgentStatusSnapshot, type PendingNotes } from './terminal/agentRelay';
-import { noteAgentSubmit, noteSubmitWatchStatus, pruneSubmitWatch, submitNotStarted, submitWatching } from './terminal/submitWatch';
+import { forgetTerminal as forgetSubmitWatch, noteAgentSubmit, noteSubmitWatchStatus, pruneSubmitWatch, submitNotStarted, submitWatching } from './terminal/submitWatch';
 import { agentWorktreeBaseDir, parseWorktreeRequest, prepareAgentWorktree } from './terminal/agentWorktree';
 import { agentDepth, createAgentRunReservations, normalizeAgentLimits } from './terminal/agentLimits';
 import { buildAgentRelayLogEntry, type AgentRelayLogInput } from './terminal/agentRelayLog';
@@ -6823,6 +6823,8 @@ Office project scaffold created by BBARIT Terminal.
     const onPtyReplayed = (ev: Event) => {
       const d = (ev as CustomEvent).detail as { terminalId?: string; turn?: number; state?: AgentTabState } | undefined;
       if (!d?.terminalId) return;
+      // Bring Back: a turn that ran in the pop-out window never reached this window's watch.
+      forgetSubmitWatch(d.terminalId);
       const turn = Number(d.turn) || 0;
       agentReplayedTurnRef.current.set(d.terminalId, { turn, state: d.state });
       const link = agentLinksRef.current.get(d.terminalId);
@@ -6908,7 +6910,7 @@ Office project scaffold created by BBARIT Terminal.
           submitDelayMs: gateSubmitDelayFor(cliType),
           fallbackWrite: agentPtyFallbackWrite(terminalId),
         });
-        if (r.ok && cliType === 'claude') noteAgentSubmit(terminalId, Date.now(), getTerminalAgentState(terminalId));
+        noteAgentSubmit(terminalId, Date.now(), { ok: r.ok, cliType, state: getTerminalAgentState(terminalId), text });
         return r.ok ? { ok: true } : { ok: false, reason: r.reason };
       },
       sleep: (ms) => new Promise<void>((resolve) => { window.setTimeout(resolve, ms); }),
@@ -7001,6 +7003,7 @@ Office project scaffold created by BBARIT Terminal.
         },
         close: closeTerminalAnywhere,
       }, { terminalId, cliType, close: opts.close });
+      if (res.ok) forgetSubmitWatch(terminalId);
       results.push({ ...res, name: term?.name || link?.name || '' });
       logAgentRelay({
         event: 'stop',
@@ -7047,7 +7050,7 @@ Office project scaffold created by BBARIT Terminal.
       ...(settledBy === 'quiet' ? { settledBy } : {}),
       // Input was submitted into this Claude tab but no turn started: not yet (submitWatching,
       // read by `agent send` in ctl) or past the grace time (terminal/submitWatch.ts).
-      ...(exited || !submitWatching(terminalId, reported) ? {}
+      ...(exited || !submitWatching(terminalId, Date.now(), reported) ? {}
         : submitNotStarted(terminalId, Date.now(), reported) ? { submitNotStarted: true } : { submitWatching: true }),
       turn,
       reported: reported !== undefined,
@@ -8747,7 +8750,7 @@ Office project scaffold created by BBARIT Terminal.
         }
         // Not awaited here: one bridge request is cut at 5 s (mcp-bridge execute_js). The reply
         // says `watching` and ctl polls agent.status for the outcome.
-        if (target.cliType === 'claude') noteAgentSubmit(terminalId, Date.now(), getTerminalAgentState(terminalId));
+        noteAgentSubmit(terminalId, Date.now(), { ok: result.ok, cliType: target.cliType, state: getTerminalAgentState(terminalId), text: wrapped });
         const link = agentLinksRef.current.get(terminalId);
         if (link) agentLinksRef.current.set(terminalId, { ...link, sentAt: Date.now(), sentTurn, sentWhileBlocked, stopped: false, stopTurn: undefined });
         // Soft budget: new work from the child's own parent re-arms it, counted from the
@@ -8766,7 +8769,7 @@ Office project scaffold created by BBARIT Terminal.
           ok: true,
           terminalId,
           ...claudeSubmitWarning(target.cliType),
-          ...(submitWatching(terminalId, getTerminalAgentState(terminalId)) ? { watching: true } : {}),
+          ...(submitWatching(terminalId, Date.now(), getTerminalAgentState(terminalId)) ? { watching: true } : {}),
         };
       }
       case 'agent.stop': {

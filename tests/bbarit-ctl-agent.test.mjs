@@ -170,7 +170,11 @@ test('agentRow marks a submit that did not start; the wait result does not chang
 });
 
 const sendReply = { ok: true, terminalId: 't7', watching: true };
-const idleRow = { terminalId: 't7', state: 'idle' };
+// The fields describeAgentTerminal (src/App.tsx) returns for an open Claude tab.
+const idleRow = {
+  terminalId: 't7', name: 'rev', cliType: 'claude', state: 'idle', exited: false, settled: false,
+  turn: 1, reported: true, agentRunning: true, depth: 1, lastLines: [],
+};
 /** Runs confirmSendStarted on a fake clock; `rowAt(ms)` is the status row at that time (throws = failed call). */
 async function confirmSend(reply, rowAt) {
   const clock = fakeClock();
@@ -212,11 +216,40 @@ test('agent send: a failed status call or no verdict in time returns the origina
   const failed = await confirmSend(sendReply, (t) => { if (t >= 1000) throw new Error('reload'); return { ...idleRow, submitWatching: true }; });
   assert.equal(failed.result, sendReply);
   assert.equal(failed.calls, 2);
-  const missing = await confirmSend(sendReply, () => undefined);
-  assert.equal(missing.result, sendReply);
+  const gone = { ...idleRow, exited: true, reported: false, agentRunning: false };
+  const noVerdict = {
+    closed: { ...gone, closed: true },
+    exited: gone,
+    'popped out': { ...idleRow, reported: false, agentRunning: false },
+    'agent ended': { ...idleRow, agentRunning: false },
+    stopped: { ...idleRow, stopped: true },
+  };
+  for (const [name, row] of Object.entries(noVerdict)) {
+    const { result, calls } = await confirmSend(sendReply, (t) => (t < 1000 ? { ...idleRow, submitWatching: true } : row));
+    assert.equal(result, sendReply, name);
+    assert.equal(calls, 2, name);
+  }
   const endless = await confirmSend(sendReply, () => ({ ...idleRow, submitWatching: true }));
   assert.equal(endless.result, sendReply);
   assert.equal(endless.elapsed, AGENT_START_CONFIRM_MS);
+});
+
+test('waitForAgents reports a prompt that did not start once per terminal and keeps waiting', async () => {
+  const stuck = { ...idleRow, submitNotStarted: true };
+  const other = { ...idleRow, terminalId: 't8' };
+  const frames = [[idleRow, other], [stuck, other], [stuck, { ...other, submitNotStarted: true }]];
+  let calls = 0;
+  const seen = [];
+  const clock = fakeClock();
+  const res = await waitForAgents({
+    fetchAgents: async () => frames[Math.min(calls++, frames.length - 1)],
+    timeoutMs: 10000,
+    onNotStarted: (a) => { seen.push([a.terminalId, clock.now()]); },
+    ...clock,
+  });
+  assert.deepEqual(seen, [['t7', 2000], ['t8', 4000]]);
+  assert.equal(res.timedOut, true);
+  assert.equal(clock.now(), 10000);
 });
 
 test('parseSendArgs: --no-wait-start is an option only before --', () => {
