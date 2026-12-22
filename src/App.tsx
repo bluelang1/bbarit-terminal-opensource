@@ -192,6 +192,7 @@ import { getLoungeHandle } from './collab/loungeClient';
 import { LOUNGE_UNREAD_EVENT, loadLoungeUnreadCounts, startLoungeUnreadMonitor, totalLoungeUnread, type LoungeUnreadCounts } from './collab/loungeNotifications';
 import { listenRemoteNoteChanges } from './collab/notesSync';
 import { aggregateProjectAgentState, type AgentTabState } from './terminal/programStatus';
+import { projectDots, projectDotsSummaryTitle } from './terminal/projectDots';
 import { AGENT_STATE_LABEL, AGENT_STATUS_EVENT, BLOCKED_KIND_LABEL, blockedAlertText, clearedStatusDisplay, displayAgentState, isUserLooking, type AgentStatusEventDetail } from './terminal/agentAlert';
 import { collectBusyAgentTabs, formatBusyAgentWarning, updateInterruptsTerminals } from './terminal/busyAgentTabs';
 import { isAgentCli, newPetFeedMemory, petFeedTick, summaryEquals, type PetFeedRow, type PetSummary } from './pet/summary';
@@ -18954,18 +18955,31 @@ Office project scaffold created by BBARIT Terminal.
               </span>
             )}
             {/* <ProjectCategoryBadge category={project.category} size="xs" iconOnly /> */}
-            {project.terminals.length > 0 && (
-              <span className={`project-terminal-dots agent-${projectAgentStateOf(project.terminals)}`}>
-                {project.terminals.slice(0, 6).map(tm => (
-                  <span key={tm.id} className={`project-terminal-dot ${terminalStatusClass(tm.id)}`} title={`${tm.name}: ${terminalStatusLabel(tm.id)}`} />
-                ))}
-                {project.terminals.length > 6 && (
-                  <span className="project-terminal-dots-more" title={`${project.terminals.length} terminals`}>
-                    +{project.terminals.length - 6}
+            {project.terminals.length > 0 && (() => {
+              // Up to 5 tabs: a dot per tab. More: the tab count and one dot per state present
+              // (src/terminal/projectDots.ts), so the row never cuts the dots off.
+              const dots = projectDots(project.terminals.map(tm => agentStateOf(tm.id)));
+              if (dots.mode === 'each') {
+                return (
+                  <span className={`project-terminal-dots agent-${projectAgentStateOf(project.terminals)}`}>
+                    {project.terminals.map(tm => (
+                      <span key={tm.id} className={`project-terminal-dot ${terminalStatusClass(tm.id)}`} title={`${tm.name}: ${terminalStatusLabel(tm.id)}`} />
+                    ))}
                   </span>
-                )}
-              </span>
-            )}
+                );
+              }
+              return (
+                <span
+                  className={`project-terminal-dots summary agent-${projectAgentStateOf(project.terminals)}`}
+                  title={projectDotsSummaryTitle(dots, AGENT_STATE_LABEL)}
+                >
+                  <span className="project-terminal-dots-count">{dots.total}</span>
+                  {dots.states.map(s => (
+                    <span key={s.state} className={`project-terminal-dot ${s.state === 'working' ? 'running' : 'stopped'} ${s.state}`} />
+                  ))}
+                </span>
+              );
+            })()}
             {renderTeamBadge(projectNeeds(project.id), 'ts-badge ts-tab-badge', () => openTeamStatus((projectTeamMap.get(project.id) || [])[0], project.id))}
             {renderProjectThemePicker(project)}
             <span className="tab-close" data-project-tab-ignore-drag="true" onClick={(e) => { e.stopPropagation(); closeProject(project.id); }}>
