@@ -2293,11 +2293,6 @@ function App() {
     startupDeferredTerminalIds.has(terminalId) && !isActiveTerminal
   ), [startupDeferredTerminalIds]);
 
-  // Background-started tabs: the grid takes over once their project is shown; closed ones go.
-  useEffect(() => {
-    setBackgroundStartIds((prev) => pruneBackgroundStart(prev, projects, activeProjectId));
-  }, [projects, activeProjectId]);
-
   // 시작 게이트: 저장된 프로젝트를 바로 열지 않고, 목록을 보여주고 조정/확인
   // 후 '열기'로 진행한다. 폴더가 삭제된 프로젝트는 기본 체크 해제 + 배지로
   // 표시되며, 열기 시 체크 해제된 항목은 목록에서 제거된다 (없는 프로젝트가
@@ -5660,6 +5655,15 @@ Office project scaffold created by BBARIT Terminal.
     || designWorkspaceTab === 'bbarit-motion'
   );
   const hideChromeForWorkspace = isMakekeWorkspace && !makekeFileTreeWorkspace;
+  // Is the terminal grid (`.terminals-area`) mounted at all? The grid render uses exactly this;
+  // the background host (src/terminal/backgroundStart.ts) hosts tabs while it is false.
+  const terminalGridMounted = viewMode !== 'editor' && viewMode !== 'pm2' && viewMode !== 'hub' && !makekeFileTreeWorkspace && !terminalCollapsed;
+  const terminalGridMountedLatestRef = useRef(terminalGridMounted);
+  useEffect(() => { terminalGridMountedLatestRef.current = terminalGridMounted; }, [terminalGridMounted]);
+  // Background-started tabs: the grid takes over once it shows them; closed ones go.
+  useEffect(() => {
+    setBackgroundStartIds((prev) => pruneBackgroundStart(prev, projects, activeProjectId, terminalGridMounted));
+  }, [projects, activeProjectId, terminalGridMounted]);
   const termBeforeMakekeRef = useRef<boolean | null>(null);
   const sidebarBeforeMakekeRef = useRef<boolean | null>(null);
   const sidebarTabBeforeMakekeRef = useRef<typeof sidebarTab | null>(null);
@@ -15876,7 +15880,7 @@ Office project scaffold created by BBARIT Terminal.
     // so the CLI launches inside that isolated dir instead of the project root.
     if (workDirOverride && workDirOverride.trim()) terminal.lastWorkDir = workDirOverride.trim();
     // A tab for a project that is not on screen never mounts in the grid: start it off screen.
-    if (startsInBackground({ targetProjectId, activeProjectId, activate })) {
+    if (startsInBackground({ targetProjectId, activeProjectId, activate, gridMounted: terminalGridMountedLatestRef.current })) {
       setBackgroundStartIds((prev) => new Set(prev).add(terminal.id));
     }
 
@@ -18274,9 +18278,10 @@ Office project scaffold created by BBARIT Terminal.
     </div>
   );
 
-  // Tabs made for a project that is not on screen (agent run children): mounted here, off
-  // screen, so their PTY and agent start now (src/terminal/backgroundStart.ts). The grid takes
-  // over once the project is shown.
+  // Tabs made for a project that is not on screen, or while the grid is not mounted at all
+  // (agent run children): mounted here, off screen, so their PTY and agent start now
+  // (src/terminal/backgroundStart.ts). The grid takes over once it shows them; the same
+  // `terminalGridMounted` drives both, so the host copy leaves in the render the grid mounts.
   const renderBackgroundTerminalHost = () => {
     const hosted = backgroundHostTerminalIds({
       wanted: backgroundStartIds,
@@ -18284,6 +18289,7 @@ Office project scaffold created by BBARIT Terminal.
       activeProjectId,
       splitMode: terminalSplitMode,
       monitorSelection: mixSelectedTerminals,
+      gridMounted: terminalGridMounted,
     });
     if (hosted.length === 0) return null;
     return (
@@ -22713,7 +22719,7 @@ Office project scaffold created by BBARIT Terminal.
             </div>
             )
           )}
-          {viewMode !== 'editor' && viewMode !== 'pm2' && viewMode !== 'hub' && !makekeFileTreeWorkspace && !terminalCollapsed && (
+          {terminalGridMounted && (
 	          <div className="terminals-area" style={
 	            browserInEditor
 	              ? { display: 'none' }
