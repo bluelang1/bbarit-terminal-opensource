@@ -3776,6 +3776,16 @@ function App() {
   // Status dots next to a project name (project list, project tabs, project picker). Up to 5
   // tabs: a dot per tab. More: the tab count and one dot per state present
   // (src/terminal/projectDots.ts), so the row never cuts the dots off.
+  // Tooltip of a project row: its folder, then what the dots stand for. Hovering the row swaps
+  // the dots for the row's buttons, so the dots cannot carry this tooltip themselves.
+  const projectRowTitle = (workDir: string, terminals: { id: string; name: string }[]): string => {
+    if (terminals.length === 0) return workDir;
+    const dots = projectDots(terminals.map((tm) => agentStateOf(tm.id)));
+    const lines = dots.mode === 'summary'
+      ? projectDotsSummaryTitle(dots, AGENT_STATE_LABEL)
+      : terminals.map((tm) => `${tm.name}: ${terminalStatusLabel(tm.id)}`).join('\n');
+    return `${workDir}\n${lines}`;
+  };
   const renderProjectDots = (terminals: { id: string; name: string }[], containerClass: string) => {
     if (terminals.length === 0) return null;
     const dots = projectDots(terminals.map((tm) => agentStateOf(tm.id)));
@@ -10201,7 +10211,7 @@ Office project scaffold created by BBARIT Terminal.
           }
         }}
         style={{ '--selector-accent': projStyle.accent, ...projectShiftStyle(listProjects, project.id, 'vertical') } as React.CSSProperties}
-        title={project.workDir}
+        title={projectRowTitle(project.workDir, project.terminals)}
       >
         {renderProjectDropCue(project.id)}
         <span className="project-selector-icon">{project.icon}</span>
@@ -22380,7 +22390,7 @@ Office project scaffold created by BBARIT Terminal.
                           }
                         }}
 	                      style={{ '--selector-accent': projStyle.accent, ...projectShiftStyle(visibleProjects, project.id, 'vertical') } as React.CSSProperties}
-	                      title={project.workDir}
+	                      title={projectRowTitle(project.workDir, project.terminals)}
 	                    >
                         {renderProjectDropCue(project.id)}
 	                      <span className="project-selector-icon">{project.icon}</span>
