@@ -30,10 +30,7 @@ export function RequestHistoryList({ items, onSend, block, meLabel, locale }: Re
     <>
       {block && (
         <div data-history-block={block} role="status" style={{ padding: '4px 6px', fontSize: 10, color: '#f59e0b' }}>
-          {/* TODO: move to i18n (promptLib.history.waiting / .notRunning, 8 locales). */}
-          {block === 'waiting'
-            ? (locale === 'ko' ? 'Claude가 답을 기다리고 있어요' : 'Claude is waiting for an answer')
-            : (locale === 'ko' ? '이 탭에서 Claude가 실행 중이 아니에요' : 'Claude is not running in this tab')}
+          {t(block === 'waiting' ? 'promptLib.history.waiting' : 'promptLib.history.notRunning')}
         </div>
       )}
       {items.map(item => {

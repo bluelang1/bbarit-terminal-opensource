@@ -115,7 +115,7 @@ describe.skipIf(process.platform === 'win32')('user-prompt-submit.sh (lead mode)
   it('ships a quick UserPromptSubmit hook that runs the script beside session-start.sh', () => {
     const entry = JSON.parse(readFileSync(SETTINGS, 'utf8')).hooks.UserPromptSubmit[0];
     expect(entry.matcher).toBeUndefined();
-    expect(entry.hooks[0]).toMatchObject({ type: 'command', timeout: 1 });
+    expect(entry.hooks[0]).toMatchObject({ type: 'command', timeout: 2 });
     const cmd = entry.hooks[0].command as string;
     const sh = (env: Record<string, string>) => spawnSync('/bin/sh', ['-c', cmd], {
       input: JSON.stringify({ prompt: '리드 에이전트로 진행해줘' }), encoding: 'utf8',
@@ -182,7 +182,19 @@ esac
     expect(existsSync(file('report.body'))).toBe(false);
   });
 
-  it('waits for a hung app once, not twice (real curl)', async () => {
+  it('caps both requests at 0.7 s and runs them side by side', () => {
+    const code = readFileSync(SCRIPT, 'utf8').replace(/^\s*#.*$/gm, '').replace(/\\\n\s*/g, '');
+    const calls = code.split('\n').filter((line) => /\bcurl\b/.test(line));
+    expect(calls.map((c) => /\/api\/[a-z-]+/.exec(c)?.[0])).toEqual(['/api/claude-prompt', '/api/agent-lead']);
+    for (const call of calls) {
+      expect(Number(/ -m ([\d.]+) /.exec(call)?.[1])).toBeLessThanOrEqual(0.7);
+      expect(call).toMatch(/ --connect-timeout 0\.3 /);
+    }
+    // The report is in the background before the lookup starts; every exit waits for it.
+    expect(code).toMatch(/trap 'wait' 0\n\s*\{\n[^\n]*\/api\/claude-prompt"\n\s*\} >\/dev\/null 2>&1 &\nfi\n[\s\S]*\/api\/agent-lead/);
+  });
+
+  it('gives up on a hung app quietly (real curl)', async () => {
     // spawnSync blocks this process, so the connection is accepted by the system and never answered.
     const server = createServer(() => {});
     await new Promise<void>((r) => { server.listen(0, '127.0.0.1', r); });
@@ -191,8 +203,7 @@ esac
       const res = run(JSON.stringify(hook('hello')), { ...TAB, BBARIT_BRIDGE_PORT: String((server.address() as AddressInfo).port) }, '');
       const took = Date.now() - started;
       expect([res.status, res.stdout, res.stderr]).toEqual([0, '', '']);
-      expect(took).toBeGreaterThanOrEqual(650);
-      expect(took).toBeLessThan(1300); // one after the other would be 1.4 s
+      expect(took).toBeLessThan(10_000); // only a sanity bound: a busy CI machine is slow
     } finally {
       server.close();
     }

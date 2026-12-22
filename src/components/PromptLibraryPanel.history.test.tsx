@@ -62,7 +62,7 @@ describe('rules', () => {
 
 describe('PromptLibraryPanel History tab', () => {
   it.each([
-    ['not-running', 'Claude is not running in this tab'], ['waiting', 'Claude is waiting for an answer'],
+    ['not-running', 'promptLib.history.notRunning'], ['waiting', 'promptLib.history.waiting'],
   ] as const)('sends nothing while %s and says why', async (block, reason) => {
     recordHostPrompt(T, 'rm the build folder');
     const { onSend, libraryOnSend, view } = renderPanel(T, block);

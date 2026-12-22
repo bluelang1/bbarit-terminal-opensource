@@ -17,8 +17,8 @@
 raw=$(LC_ALL=C tr -d '\000' 2>/dev/null) || exit 0
 [ -n "$raw" ] || exit 0
 
-# Job 1 runs beside job 2, so the hook takes as long as the slower one (0.7 s at most each) and
-# stays inside its 1 s timeout. The JSON is passed on as it is, for the bridge to parse. The
+# Job 1 runs beside job 2, so the hook waits for the slower one (0.7 s at most each), not for
+# both, and stays inside its 2 s timeout even with a very long prompt. The JSON is passed on as it is, for the bridge to parse. The
 # token proves which tab this is (src-tauri/src/agent_caller.rs).
 if [ -n "$BBARIT_TERMINAL_ID" ] && [ -n "$BBARIT_TERM_TOKEN" ]; then
   trap 'wait' 0
