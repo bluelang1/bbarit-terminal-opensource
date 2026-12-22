@@ -79,6 +79,17 @@ describe('PromptLibraryPanel History tab', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it('marks what the app typed in, and still sends it again', async () => {
+    recordHostPrompt(T, 'nightly check', { automatic: true });
+    recordHostPrompt(T, 'by hand');
+    const { onSend } = renderPanel(T);
+    await act(async () => {});
+    fireEvent.click(tab('history')!);
+    expect(rows().map((r) => r.textContent?.includes('promptLib.history.automatic'))).toEqual([false, true]);
+    fireEvent.click(rows()[1]);
+    expect(onSend.mock.calls).toEqual([['nightly check']]);
+  });
+
   it('follows the terminal in view, loads its saved history once and keeps the picked tab', async () => {
     const saved = `${T}-saved`;
     store.set(requestHistoryKey(saved), JSON.stringify([{

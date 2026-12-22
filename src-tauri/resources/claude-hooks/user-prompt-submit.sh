@@ -1,18 +1,37 @@
 #!/bin/sh
-# BBARIT Terminal: Claude Code UserPromptSubmit hook (docs/AGENT_RELAY.md "Lead mode").
-# Loaded only through `claude --settings <bundled bbarit-session.json>` in app tabs.
-# When the submitted prompt contains the lead phrase (Settings → "Lead agent phrase",
-# `agents.leadPhrase`, or the English default "proceed as the lead agent"), prints
-# hookSpecificOutput.additionalContext telling Claude to run the request as the lead of a
-# BBARIT tab team. The phrases come from the app's local bridge (GET /api/agent-lead), which
-# answers nothing while "Agent team in tabs" is off, so a stopped app or a turned-off team adds
-# nothing. POSIX sh + sed + tr + curl only. Every path exits 0; the prompt is never written
-# anywhere (not to the bridge, not to a log).
+# BBARIT Terminal: Claude Code UserPromptSubmit hook. Two independent jobs:
+# 1. History tab (docs/CLAUDE_SESSION_HOOK.md "UserPromptSubmit"): sends the hook JSON, which
+#    holds the exact prompt, to the app's local bridge (POST /api/claude-prompt on 127.0.0.1).
+# 2. Lead mode (docs/AGENT_RELAY.md "Lead mode"): when the submitted prompt contains the lead
+#    phrase (Settings → "Lead agent phrase", `agents.leadPhrase`, or the English default
+#    "proceed as the lead agent"), prints hookSpecificOutput.additionalContext telling Claude to
+#    run the request as the lead of a BBARIT tab team. The phrases come from the bridge
+#    (GET /api/agent-lead), which answers nothing while "Agent team in tabs" is off, so a stopped
+#    app or a turned-off team adds nothing.
+# Loaded only through `claude --settings <bundled bbarit-session.json>` in app tabs. POSIX sh +
+# sed + tr + curl only. Every path exits 0 and only job 2 prints. The prompt goes to the app's
+# local bridge and nowhere else: never to a log, a file or a command line (`ps` shows those).
 
 [ -n "$BBARIT_BRIDGE_PORT" ] || exit 0
 
-# Join stdin into one line (control characters become spaces).
-input=$(sed -n '1h;1!H;${x;s/[[:cntrl:]]/ /g;p;}' 2>/dev/null) || exit 0
+raw=$(LC_ALL=C tr -d '\000' 2>/dev/null) || exit 0
+[ -n "$raw" ] || exit 0
+
+# Job 1 runs beside job 2, so the hook takes as long as the slower one (0.7 s at most each) and
+# stays inside its 1 s timeout. The JSON is passed on as it is, for the bridge to parse. The
+# token proves which tab this is (src-tauri/src/agent_caller.rs).
+if [ -n "$BBARIT_TERMINAL_ID" ] && [ -n "$BBARIT_TERM_TOKEN" ]; then
+  trap 'wait' 0
+  {
+    printf '{"terminalId":"%s","token":"%s","hook":%s}' "$BBARIT_TERMINAL_ID" "$BBARIT_TERM_TOKEN" "$raw" \
+      | curl -s --connect-timeout 0.3 -m 0.7 --noproxy '*' -o /dev/null -X POST \
+        -H 'Content-Type: application/json' -H 'Expect:' --data-binary @- \
+        "http://127.0.0.1:${BBARIT_BRIDGE_PORT}/api/claude-prompt"
+  } >/dev/null 2>&1 &
+fi
+
+# Join the JSON into one line (control characters become spaces).
+input=$(printf '%s\n' "$raw" | sed -n '1h;1!H;${x;s/[[:cntrl:]]/ /g;p;}' 2>/dev/null) || exit 0
 [ -n "$input" ] || exit 0
 
 # The "prompt" string body, escapes kept verbatim (the phrases are sent JSON-escaped too).

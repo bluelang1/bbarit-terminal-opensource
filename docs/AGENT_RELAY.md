@@ -619,7 +619,9 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
     (`with_local_guard` 안의 로컬 브리지, curl 0.7 s)가 돌려준 문구(한 줄에 하나, 같은 정규화 + `\`·`"` JSON 이스케이프,
     `lead_hook_phrases`)가 들어 있는지 본다. 스위치가 꺼져 있으면 브리지는 빈 본문을 주고, 앱이 꺼져 있으면 curl 이
     실패한다 — 둘 다 아무것도 붙이지 않는다. 맞으면 stdout 에 `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit",
-    "additionalContext":"BBARIT lead mode: …"}}` 한 줄. 모든 경로가 exit 0, 프롬프트는 브리지로 보내지도 기록하지도 않는다.
+    "additionalContext":"BBARIT lead mode: …"}}` 한 줄. 모든 경로가 exit 0. 이 요청에는 프롬프트를 싣지 않는다.
+    같은 스크립트가 "기록" 탭을 위해 프롬프트를 로컬 브리지(`POST /api/claude-prompt`)에 따로 보낸다. 그 밖의 곳이나
+    로그로는 보내지 않는다([CLAUDE_SESSION_HOOK.md](CLAUDE_SESSION_HOOK.md) "UserPromptSubmit").
     설정에서 문구를 바꾸면 다음 프롬프트부터 쓰인다(스킬을 다시 설치할 필요 없음). 형식 근거: Claude Code hooks 문서의
     UserPromptSubmit 절("`additionalContext` | String added to Claude's context alongside the submitted prompt",
     `hookSpecificOutput.hookEventName` 필수, 입력 필드 `prompt`, timeout 단위 초).

@@ -1,7 +1,8 @@
 // Runs the bundled Claude UserPromptSubmit hook (lead mode) with a fake `curl` first on PATH
 // standing in for GET /api/agent-lead. docs/AGENT_RELAY.md "Lead mode".
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -55,7 +56,7 @@ describe.skipIf(process.platform === 'win32')('user-prompt-submit.sh (lead mode)
     expect(ctx).toMatch(/Do not ask the user for further direction unless something is truly ambiguous or needs approval from the user/);
     const args = readFileSync(log, 'utf8').trimEnd().split('\n');
     expect(args).toContain('http://127.0.0.1:1/api/agent-lead');
-    // The prompt never leaves the hook.
+    // This request never carries the prompt.
     expect(args.join(' ')).not.toMatch(/로그인/);
   });
 
@@ -129,5 +130,71 @@ describe.skipIf(process.platform === 'win32')('user-prompt-submit.sh (lead mode)
     const old = sh({ BBARIT_CLAUDE_HOOK: path.join(dir, 'session-start.sh') });
     expect(old.status).toBe(0);
     expect(old.stdout).toBe('');
+  });
+});
+
+// The same script reports the prompt for the History tab. docs/CLAUDE_SESSION_HOOK.md
+describe.skipIf(process.platform === 'win32')('user-prompt-submit.sh (prompt report)', () => {
+  const TAB = { BBARIT_TERMINAL_ID: 't1', BBARIT_TERM_TOKEN: 'tok-of-t1' };
+  let dir = '';
+  const file = (name: string) => path.join(dir, name);
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'bbarit-prompt-hook-'));
+    writeFileSync(file('curl'), `#!/bin/sh
+for url in "$@"; do :; done
+case "$url" in
+  */api/claude-prompt) printf '%s\\n' "$@" > "${file('report.args')}"; cat > "${file('report.body')}"; echo '{"ok":true}'; echo noise >&2 ;;
+  *) printf '%s' '${DEFAULT_PHRASES}' ;;
+esac
+`);
+    chmodSync(file('curl'), 0o755);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const run = (stdin: string, env: Record<string, string> = TAB, bin = `${dir}:`) => spawnSync('/bin/sh', [SCRIPT], {
+    input: stdin, encoding: 'utf8',
+    env: { PATH: `${bin}${process.env.PATH ?? '/usr/bin:/bin'}`, BBARIT_BRIDGE_PORT: '1', ...env },
+  });
+  const hook = (prompt: string) => ({ session_id: 's', cwd: '/p', hook_event_name: 'UserPromptSubmit', prompt });
+
+  it('sends the hook JSON untouched on stdin, never on the command line, and prints nothing', () => {
+    const sent = hook('줄 1\n\t"quoted" \\n $HOME `id` %s \'x\' 😀');
+    for (const stdin of [JSON.stringify(sent), JSON.stringify(sent, null, 2)]) {
+      const res = run(stdin);
+      expect([res.status, res.stdout, res.stderr]).toEqual([0, '', '']);
+      expect(JSON.parse(readFileSync(file('report.body'), 'utf8'))).toEqual({ terminalId: 't1', token: 'tok-of-t1', hook: sent });
+      const args = readFileSync(file('report.args'), 'utf8');
+      expect(args).toContain('http://127.0.0.1:1/api/claude-prompt');
+      expect(args).not.toMatch(/quoted|tok-of-t1/);
+    }
+  });
+
+  it('leaves the lead mode answer as it is', () => {
+    const stdin = JSON.stringify(hook('리드 에이전트로 진행해줘'));
+    const res = run(stdin);
+    expect(JSON.parse(res.stdout).hookSpecificOutput.additionalContext).toMatch(/lead mode/);
+    expect(existsSync(file('report.body'))).toBe(true);
+    rmSync(file('report.body'));
+    // A tab without an id or a token (an older app's PTY) reports nothing; lead mode still works.
+    for (const env of [{}, { BBARIT_TERMINAL_ID: 't1' }, { BBARIT_TERM_TOKEN: 'tok-of-t1' }]) {
+      expect(run(stdin, env as Record<string, string>).stdout).toBe(res.stdout);
+    }
+    expect(existsSync(file('report.body'))).toBe(false);
+  });
+
+  it('waits for a hung app once, not twice (real curl)', async () => {
+    // spawnSync blocks this process, so the connection is accepted by the system and never answered.
+    const server = createServer(() => {});
+    await new Promise<void>((r) => { server.listen(0, '127.0.0.1', r); });
+    try {
+      const started = Date.now();
+      const res = run(JSON.stringify(hook('hello')), { ...TAB, BBARIT_BRIDGE_PORT: String((server.address() as AddressInfo).port) }, '');
+      const took = Date.now() - started;
+      expect([res.status, res.stdout, res.stderr]).toEqual([0, '', '']);
+      expect(took).toBeGreaterThanOrEqual(650);
+      expect(took).toBeLessThan(1300); // one after the other would be 1.4 s
+    } finally {
+      server.close();
+    }
   });
 });

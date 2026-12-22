@@ -230,7 +230,7 @@ import { focusActiveTerminalSoon, noteKeyboardStaysInChrome, noteTerminalNavigat
 import { buildApprovalRequests, carriedEntry, nextBlockedSince, sinceCarriedOverDrop, type ApprovalRequest } from './terminal/approvalRequests';
 import { approvalsShortcutLabel, sessionPromptPanelTab, type PromptPanelTab } from './promptPanelTab';
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
-import { startRequestHistoryRecorder } from './terminal/requestHistoryHost';
+import { startClaudePromptHistory } from './terminal/claudePromptReport';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
 
@@ -7478,10 +7478,6 @@ Office project scaffold created by BBARIT Terminal.
   const petSummaryRef = useRef<PetSummary>({ blocked: [], working: [], unseenDone: 0 });
   // Only the main window feeds the pet: /harness loads this same App with its own snapshot.
   const isPetFeedWindow = useMemo(() => !window.location.pathname.startsWith('/harness'), []);
-  // Request history (prompt panel's History tab): the main window alone writes it.
-  useEffect(() => (isPetFeedWindow
-    ? startRequestHistoryRecorder((id) => projectsRef.current.some((p) => p.terminals.some((tm) => tm.id === id)))
-    : undefined), [isPetFeedWindow]);
   useEffect(() => {
     if (!isTauri() || !isPetFeedWindow) return;
     const rows: PetFeedRow[] = [];
@@ -16406,6 +16402,12 @@ Office project scaffold created by BBARIT Terminal.
       disposed = true;
       if (unlisten) unlisten();
     };
+  }, [isHarnessWindow]);
+  // Claude UserPromptSubmit hook → bridge → the prompt panel's History tab. Main window only:
+  // two windows writing the same history would overwrite each other.
+  useEffect(() => {
+    if (isHarnessWindow) return;
+    return startClaudePromptHistory((id) => projectsRef.current.some((p) => p.terminals.some((tm) => tm.id === id)));
   }, [isHarnessWindow]);
   // Model limit fallback (docs/MODEL_LIMIT_FALLBACK.md). The StopFailure hook report goes to
   // the runtime, which acts only on Claude tabs mounted in this window.

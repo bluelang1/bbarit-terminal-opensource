@@ -1,4 +1,4 @@
-// History tab of the prompt panel: prompts that went to the agent in the terminal in view, newest
+// History tab of the prompt panel: prompts Claude received in the terminal in view, newest
 // first (terminal/requestHistory.ts). Clicking a row sends that text again, except a row that
 // holds only the beginning of a very long text: sending half a prompt would be worse than none.
 import { useTranslation } from '../i18n';
@@ -46,6 +46,7 @@ export function RequestHistoryList({ items, onSend, meLabel, locale }: RequestHi
             <span style={{ minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {item.author.name || meLabel}
             </span>
+            {item.automatic && <span style={{ whiteSpace: 'nowrap' }}>· {t('promptLib.history.automatic')}</span>}
             {item.truncated && (
               <span style={{ color: '#f59e0b', whiteSpace: 'nowrap' }}>{t('promptLib.history.truncated')}</span>
             )}

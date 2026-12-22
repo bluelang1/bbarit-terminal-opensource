@@ -205,8 +205,46 @@ export function setInputGateClock(next: Partial<InputGateClock> | null): void {
   clock = next ? { ...defaultClock, ...next } : defaultClock;
 }
 
+// ── Recent automatic inputs (request history, src/terminal/claudePromptReport.ts) ──
+/** How long after its Enter a text still counts as typed by the app. */
+export const AUTOMATIC_INPUT_MS = 30_000;
+const MAX_AUTOMATIC_INPUTS = 20;
+/** Sources behind which a person just clicked something in the app. */
+const CLICKED_SOURCES: ReadonlySet<AutoInputSource> = new Set(['button', 'hub', 'editor', 'kanban']);
+const automaticInputs = new Map<string, { text: string; at: number }[]>();
+
+const comparableInput = (text: string) => text.normalize('NFC').replace(/\r\n?/g, '\n').trim();
+
+const freshAutomaticInputs = (terminalId: string) => (
+  (automaticInputs.get(terminalId) ?? []).filter((r) => clock.now() - r.at <= AUTOMATIC_INPUT_MS)
+);
+
+/** Called right before the Enter (each press again, so a repeated press only moves the time). */
+function noteAutomaticInput(terminalId: string, text: string, source: AutoInputSource): void {
+  if (CLICKED_SOURCES.has(source) || isKeyInput(text)) return;
+  const comparable = comparableInput(text);
+  if (!comparable) return;
+  const others = freshAutomaticInputs(terminalId).filter((r) => r.text !== comparable);
+  automaticInputs.set(terminalId, [...others, { text: comparable, at: clock.now() }].slice(-MAX_AUTOMATIC_INPUTS));
+}
+
+/**
+ * Did the app itself, not a person, submit `text` in this terminal just now? A yes is used up,
+ * so the same text sent by the person right after counts as theirs. `prefix`: `text` is only
+ * the beginning of what was submitted.
+ */
+export function takeAutomaticInput(terminalId: string, text: string, prefix = false): boolean {
+  const comparable = comparableInput(text);
+  const recent = freshAutomaticInputs(terminalId);
+  const index = recent.findIndex((r) => (prefix ? r.text.startsWith(comparable) : r.text === comparable));
+  if (index >= 0) recent.splice(index, 1);
+  if (recent.length > 0) automaticInputs.set(terminalId, recent); else automaticInputs.delete(terminalId);
+  return index >= 0;
+}
+
 /** 테스트용: 모든 상태와 등록을 지운다. */
 export function resetInputGate(): void {
+  automaticInputs.clear();
   for (const g of gates.values()) dropPending(g, 'disposed');
   gates.clear();
   host = null;
@@ -218,6 +256,7 @@ export function resetInputGate(): void {
 
 /** 터미널이 닫히면 기록과 보류 키를 버린다. 대기 중인 요청은 writer 가 없어 끝난다. */
 export function disposeInputGate(terminalId: string): void {
+  automaticInputs.delete(terminalId);
   const g = gates.get(terminalId);
   if (!g) return;
   g.held = [];
@@ -451,6 +490,7 @@ async function runAutoInput(
   g.cancelled = false;
   try {
     // 4. 본문. submit:false(write-raw)는 바이트 그대로 — 안의 \r 은 예전처럼 제출된다.
+    if (!submit) noteAutomaticInput(terminalId, text, opts.source);
     if (text) {
       if (!submit || isKeyInput(text) || isCommandToken(text)) {
         write(text);
@@ -484,6 +524,7 @@ async function runAutoInput(
         }
         const enter = resolveWriter(terminalId, opts);
         if (!enter) return { ok: false, reason: 'disposed' };
+        noteAutomaticInput(terminalId, text, opts.source);
         enter(spec.key);
       }
     }
@@ -572,6 +613,7 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
       if (ended) { dropPending(g, ended); return 'stopped'; }
       const enter = resolveWriter(terminalId, rec.opts);
       if (!enter) { dropPending(g, 'disposed'); return 'stopped'; }
+      noteAutomaticInput(terminalId, rec.text, rec.source);
       enter(rec.key);
       rec.presses -= 1;
       if (rec.presses > 0) await clock.sleep(SUBMIT_REPEAT_GAP_MS);

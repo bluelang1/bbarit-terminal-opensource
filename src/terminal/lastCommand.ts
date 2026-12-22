@@ -26,7 +26,6 @@
 // 확정된 글자(NFC)만 한 번 보낸다. 그래서 여기서는 확정 글자만 보이고, Backspace 는 코드포인트
 // 하나(완성형 음절 하나)를 지운다.
 
-import { claudeSubmitKey } from './claudeSubmitKey';
 import type { AgentTabState } from './programStatus';
 
 export type LastCommandMode = 'shell' | 'agent';
@@ -47,8 +46,6 @@ export function setLastCommandHost(next: LastCommandHost | null) {
 
 /** 대기 글 상한(코드포인트). 넘으면 앞부분만 남기고 더 붙이지 않는다. */
 const MAX_PENDING = 4000;
-/** 에이전트 탭의 대기 글 상한(코드포인트). 요청 기록이 원문을 저장하므로 더 길다(표시는 MAX_PENDING). */
-export const MAX_PROMPT_TEXT = 20_000;
 /** 에코가 아직 도착하지 않았을 수 있는 마지막 키 수. */
 const ECHO_LAG = 3;
 const SECRET_PROMPT = /password|passphrase|암호|비밀번호/i;
@@ -85,14 +82,6 @@ interface Pending {
   /** 히스토리 호출·Tab 완성처럼 줄 내용을 알 수 없게 된 상태. */
   unknown: boolean;
   inPaste: boolean;
-  /** Text past the limit was left out. */
-  truncated: boolean;
-  /**
-   * The agent's input box may hold text that is not in `chars`, or `chars` text that did not go
-   * to the agent: the next submit is not stored. 'esc': one Esc on a draft (Claude Code clears
-   * the box on the second one).
-   */
-  tainted: boolean | 'esc';
 }
 
 const pendings = new Map<string, Pending>();
@@ -101,63 +90,22 @@ const modes = new Map<string, LastCommandMode>();
 const agentStates = new Map<string, AgentTabState>();
 let version = 0;
 const listeners = new Set<() => void>();
-
-// ── What may be stored (request history) ──────────────────────────────────────────────────
-// The last command above is a display hint and may guess. Stored text may not: a shell line or
-// a password typed "in an agent tab" must never reach the disk. So `CommittedCommandInfo.prompt`
-// fails closed and is set only when all of this holds:
-//  - a live (not replayed) OSC 7501 report says an agent runs in the tab, and nothing since
-//    says otherwise (clear, exit, release, stale, Ctrl+Z, a new shell prompt);
-//  - all of the text was typed while that was so, and none of it was lost track of;
-//  - it ended with the key that submits in Claude Code (claudeSubmitKey), which is kept in the
-//    buffer as '\r' (every other Enter variant is '\n').
-// Submitted while idle: confirmed by the next `working` report. Submitted while working (the
-// agent queues it): its own entry, handed out at the next live report, so an agent that was
-// killed without a word never confirms what was typed at the shell after it. When two pieces of
-// text have a submit key between them but nothing confirmed the first one (a file picked with
-// Enter from the @ menu), there is no telling what was sent: null.
-
-/** Tabs where a live 7501 report says an agent is running now. */
-const liveAgents = new Set<string>();
-/** Ctrl+Z or a new shell prompt since the last report: typed text goes to the shell. */
-const suspendedAgents = new Set<string>();
-
-export interface CommittedCommandInfo {
-  /** The prompt with its line breaks, or null when it is not certain that an agent got exactly this. Store nothing else. */
-  prompt: string | null;
-  /** The text was longer than MAX_PROMPT_TEXT and `prompt` is only its beginning. */
-  truncated: boolean;
-  /** When it was submitted (ms). */
-  at: number;
-}
-type CommitListener = (terminalId: string, cmd: string, info: CommittedCommandInfo) => void;
-const commitListeners = new Set<CommitListener>();
-/** Submitted while the agent worked, waiting for the next live report. */
-const queuedPrompts = new Map<string, { cmd: string; info: CommittedCommandInfo }[]>();
+const commitListeners = new Set<(terminalId: string, cmd: string) => void>();
 
 /**
  * Every committed agent-tab command, also when it repeats the last one (lastCommandOf does not
  * change then). Only human input and clicked buttons reach this tracker, so a listener sees what
- * a person submitted (the model limit fallback watches for `/model`, terminal/requestHistory.ts
- * keeps the request history).
+ * a person submitted (the model limit fallback watches for `/model`).
  */
-export function subscribeCommittedCommands(fn: CommitListener): () => void {
+export function subscribeCommittedCommands(fn: (terminalId: string, cmd: string) => void): () => void {
   commitListeners.add(fn);
   return () => { commitListeners.delete(fn); };
 }
 
-/** The Enter variant that submits in Claude Code; null when it is a key the app does not know. */
-const submitKey = (): string | null => {
-  const pick = claudeSubmitKey();
-  return pick.reason ? null : pick.key;
-};
-
-const hasText = (chars: string[]) => chars.some((ch) => ch.trim() !== '');
-
 const pendingOf = (id: string): Pending => {
   let p = pendings.get(id);
   if (!p) {
-    p = { chars: [], cursor: 0, unknown: false, inPaste: false, truncated: false, tainted: false };
+    p = { chars: [], cursor: 0, unknown: false, inPaste: false };
     pendings.set(id, p);
   }
   return p;
@@ -167,8 +115,6 @@ const resetPending = (p: Pending) => {
   p.chars = [];
   p.cursor = 0;
   p.unknown = false;
-  p.truncated = false;
-  p.tainted = false;
 };
 
 const isAgent = (id: string) => modes.get(id) === 'agent' || agentStates.has(id);
@@ -178,57 +124,15 @@ const notify = () => {
   listeners.forEach((fn) => fn());
 };
 
-const foldLine = (raw: string) => Array.from(raw.replace(/\s+/g, ' ').trim()).slice(0, MAX_PENDING).join('');
-
-const tellCommitted = (id: string, cmd: string, info: CommittedCommandInfo) => {
-  commitListeners.forEach((fn) => { try { fn(id, cmd, info); } catch { /* listener errors stay out of input */ } });
-};
-
-/** The storable prompt in `raw` (see "What may be stored"), taken before the buffer is reset. */
-const promptInfo = (id: string, p: Pending, raw: string): CommittedCommandInfo => {
-  const certain = liveAgents.has(id) && !p.tainted && !p.unknown && raw.includes('\r') && agentStates.get(id) !== 'blocked';
-  const parts = certain ? raw.split('\r').map((s) => s.trim()).filter(Boolean) : [];
-  return { prompt: parts.length === 1 ? parts[0] : null, truncated: p.truncated, at: Date.now() };
-};
-
-/** Submitted while the agent works: an entry of its own, never joined with a later prompt. */
-const queueSubmitted = (id: string, p: Pending) => {
-  const raw = p.chars.join('').normalize('NFC');
-  const cmd = p.unknown ? '' : foldLine(raw);
-  if (cmd) queuedPrompts.set(id, [...(queuedPrompts.get(id) ?? []), { cmd, info: promptInfo(id, p, raw) }]);
-  resetPending(p);
-};
-
-/** A live report confirms the agent that took the queued prompts is still there. */
-const flushQueued = (id: string): boolean => {
-  const queued = queuedPrompts.get(id);
-  if (!queued) return false;
-  queuedPrompts.delete(id);
-  for (const { cmd, info } of queued) {
-    lastCommands.set(id, cmd);
-    tellCommitted(id, cmd, info);
-  }
-  return true;
-};
-
 /** 대기 중인 글을 커밋한다. 바뀌었으면 true. */
 const commit = (id: string, p: Pending): boolean => {
   const unknown = p.unknown;
-  // Text after the last submit key is already the next draft.
-  const cut = liveAgents.has(id) ? p.chars.lastIndexOf('\r') + 1 : 0;
-  const draft = cut > 0 ? p.chars.slice(cut) : [];
-  const draftCursor = Math.max(0, p.cursor - cut);
-  const raw = (cut > 0 ? p.chars.slice(0, cut) : p.chars).join('').normalize('NFC');
-  const info = promptInfo(id, p, raw);
-  // Work started without a submit key: the text may still be in the input box.
-  const unsent = liveAgents.has(id) && cut === 0 && raw.trim() !== '';
+  const raw = p.chars.join('').normalize('NFC');
   resetPending(p);
-  if (unsent || (unknown && hasText(draft))) p.tainted = true;
-  else if (draft.length > 0) { p.chars = draft; p.cursor = draftCursor; }
   if (!unknown && !isAgent(id) && !shellLineVisible(id, raw)) return false;
   let cmd: string;
   if (isAgent(id)) {
-    cmd = foldLine(raw);
+    cmd = raw.replace(/\s+/g, ' ').trim();
   } else {
     const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
     cmd = lines.length > 1 ? `${lines[0]} …` : (lines[0] || '');
@@ -238,14 +142,14 @@ const commit = (id: string, p: Pending): boolean => {
     lastCommands.delete(id);
     return true;
   }
-  if (cmd && isAgent(id)) tellCommitted(id, cmd, info);
+  if (cmd && isAgent(id)) commitListeners.forEach((fn) => { try { fn(id, cmd); } catch { /* listener errors stay out of input */ } });
   if (!cmd || lastCommands.get(id) === cmd) return false;
   lastCommands.set(id, cmd);
   return true;
 };
 
-const insert = (p: Pending, ch: string, limit: number) => {
-  if (p.chars.length >= limit) { p.truncated = true; return; }
+const insert = (p: Pending, ch: string) => {
+  if (p.chars.length >= MAX_PENDING) return;
   p.chars.splice(p.cursor, 0, ch);
   p.cursor++;
 };
@@ -270,53 +174,19 @@ const wordEndAfter = (p: Pending): number => {
   return i;
 };
 
-/** 제출 키는 커서 위치와 상관없이 글 끝에 남긴다(상한과도 무관). */
-const markSubmit = (p: Pending) => {
-  p.chars.push('\r');
-  p.cursor = p.chars.length;
-};
-
-/** Enter 변형 하나. `key` 는 받은 바이트, CSI-u 이면 `csiU`. 커밋했으면 true. */
-const enter = (id: string, p: Pending, csiU: boolean, key: string): boolean => {
+/** Enter 변형 하나. CSI-u 이면 `csiU`. 커밋했으면 true. */
+const enter = (id: string, p: Pending, csiU: boolean): boolean => {
   if (isAgent(id)) {
-    const submits = !p.inPaste && liveAgents.has(id) && key === submitKey();
     const text = p.chars.join('').trimStart();
-    if (isInstantCommand(text)) {
-      if (submits) markSubmit(p);
-      return commit(id, p);
-    }
+    if (isInstantCommand(text)) return commit(id, p);
     // 7501 을 아직 보고하지 않은 에이전트: 일반 Enter 가 제출.
     if (!csiU && !p.inPaste && !agentStates.has(id)) return commit(id, p);
-    if (submits && p.chars[p.cursor - 1] === '\\') {
-      // Claude Code: a backslash before Enter makes it a line break.
-      deleteBefore(p);
-      insert(p, '\n', MAX_PROMPT_TEXT);
-    } else if (submits) {
-      markSubmit(p);
-      // Enter after an @mention may only pick a file from the menu: wait for what follows.
-      if (agentStates.get(id) === 'working' && !/(?:^|\s)@\S*$/.test(text)) queueSubmitted(id, p);
-    } else {
-      // Unknown whether an agent runs: never stored, but the box is empty again after this key.
-      insert(p, !p.inPaste && key === submitKey() ? '\r' : '\n', MAX_PROMPT_TEXT);
-    }
+    insert(p, '\n');
     return false;
   }
   if (csiU) return false;
-  if (p.inPaste) { insert(p, '\n', MAX_PENDING); return false; }
+  if (p.inPaste) { insert(p, '\n'); return false; }
   return commit(id, p);
-};
-
-/** Nothing says an agent is running any more: what is typed from here on is not stored. */
-const forgetLiveAgent = (id: string) => {
-  liveAgents.delete(id);
-  queuedPrompts.delete(id);
-};
-
-/** The keyboard went back to the shell while the agent's last report still stands. */
-const suspendAgent = (id: string, p: Pending) => {
-  forgetLiveAgent(id);
-  resetPending(p);
-  if (agentStates.has(id)) suspendedAgents.add(id);
 };
 
 /** 사람 입력 또는 사용자가 누른 버튼 입력을 PTY 에 쓰는 순서대로 넣는다. */
@@ -337,12 +207,7 @@ export function feedTerminalInput(terminalId: string, data: string) {
       const next = chars[i + 1];
       if (next === undefined || next === '\x1b') {
         // Esc 단독: 에이전트 TUI 에서는 입력 취소.
-        if (agent) {
-          // The box itself is empty only after the second Esc (see Pending.tainted).
-          const tainted = hasText(p.chars) ? 'esc' : p.tainted === 'esc' ? false : p.tainted;
-          resetPending(p);
-          p.tainted = tainted;
-        }
+        if (agent) resetPending(p);
         continue;
       }
       if (next === '[') {
@@ -359,11 +224,7 @@ export function feedTerminalInput(terminalId: string, data: string) {
           else if (params === '3') p.chars.splice(p.cursor, 1);
           continue;
         }
-        if (final === 'u' && /^13(;|$)/.test(params)) {
-          changed = enter(terminalId, p, true, /^13(;1)?$/.test(params) ? '\r' : `\x1b[${params}u`) || changed;
-          continue;
-        }
-        if (final === 'u' && params === '122;5') { if (agent) suspendAgent(terminalId, p); continue; } // Ctrl+Z
+        if (final === 'u' && /^13(;|$)/.test(params)) { changed = enter(terminalId, p, true) || changed; continue; }
         if (params === '' || /^1;\d+$/.test(params)) {
           const word = params !== '';
           if (final === 'A' || final === 'B') p.unknown = true;
@@ -392,7 +253,7 @@ export function feedTerminalInput(terminalId: string, data: string) {
         continue;
       }
       // Option+Enter(ESC CR): 다른 Enter 변형과 같다(에이전트는 줄바꿈, 셸은 실행 안 함).
-      if (next === '\r') { changed = enter(terminalId, p, true, '\x1b\r') || changed; i += 1; continue; }
+      if (next === '\r') { changed = enter(terminalId, p, true) || changed; i += 1; continue; }
       // Alt+키: ESC + 글자.
       if (next === '\x7f' || next === '\b') deleteBefore(p, p.cursor - wordStartBefore(p));
       else if (next === 'b') p.cursor = wordStartBefore(p);
@@ -404,21 +265,15 @@ export function feedTerminalInput(terminalId: string, data: string) {
     if (ch === '\r' || ch === '\n') {
       // CRLF 는 Enter 한 번.
       if (ch === '\r' && chars[i + 1] === '\n') i++;
-      changed = enter(terminalId, p, false, ch) || changed;
+      changed = enter(terminalId, p, false) || changed;
       continue;
     }
     switch (ch) {
       case '\x7f': case '\b': deleteBefore(p); continue;
       case '\x03': resetPending(p); continue; // Ctrl+C
       case '\x15': // Ctrl+U: 셸은 줄 앞까지, 에이전트는 입력 전체를 버린 것으로 본다.
-        if (agent) {
-          // Claude Code clears one line: the other lines of a draft stay in its box.
-          const leftover = p.chars.includes('\n') || !!p.tainted;
-          resetPending(p);
-          p.tainted = leftover;
-        } else deleteBefore(p, p.cursor);
+        if (agent) resetPending(p); else deleteBefore(p, p.cursor);
         continue;
-      case '\x1a': if (agent) suspendAgent(terminalId, p); continue; // Ctrl+Z: 셸로 나감
       case '\x17': deleteBefore(p, p.cursor - wordStartBefore(p)); continue; // Ctrl+W
       case '\x0b': p.chars.splice(p.cursor); continue; // Ctrl+K
       case '\x01': p.cursor = 0; continue; // Ctrl+A
@@ -430,7 +285,7 @@ export function feedTerminalInput(terminalId: string, data: string) {
       case '\x12': if (!agent) p.unknown = true; continue; // Ctrl+R: 히스토리 검색
       case '\t': if (!agent) p.unknown = true; continue; // 셸: Tab 완성
       default:
-        if (ch >= ' ') insert(p, ch, agent ? MAX_PROMPT_TEXT : MAX_PENDING);
+        if (ch >= ' ') insert(p, ch);
     }
   }
   if (changed) notify();
@@ -445,61 +300,20 @@ export function setLastCommandMode(terminalId: string, mode: LastCommandMode) {
  * OSC 7501 상태 전환. working 으로 바뀌면 대기 글을 커밋하고, 승인 대기(blocked)에서 벗어나면
  * 커밋되지 않은 글(승인 답)을 버린다. idle/done 에서는 버리지 않는다 — 작업 중에 미리 친 글은
  * 입력창에 남아 다음 제출에 쓰인다. 재생(replay) 중인 보고는 넘기지 않는다.
- *
- * `live`: the program itself just reported this (not a replay, and not the app dropping the
- * state because the tab was released, went stale or its process ended). Only that allows text
- * to be stored; anything else means "unknown" until the next live report.
  */
-export function noteAgentStatus(terminalId: string, state: AgentTabState, opts?: { cleared?: boolean; live?: boolean }) {
-  const live = !!opts?.live && !opts.cleared;
-  if (!live) forgetLiveAgent(terminalId);
+export function noteAgentStatus(terminalId: string, state: AgentTabState, opts?: { cleared?: boolean }) {
   if (opts?.cleared) {
     // 프로그램이 상태를 지웠다(에이전트 종료 → 셸로 복귀): 탭의 원래 모드로 돌아간다.
     agentStates.delete(terminalId);
-    suspendedAgents.delete(terminalId);
     clearPendingCommand(terminalId);
     return;
   }
-  const p = pendingOf(terminalId);
   const prev = agentStates.get(terminalId);
   agentStates.set(terminalId, state);
-  if (suspendedAgents.has(terminalId)) {
-    // Everything typed since went to the shell (`sudo …`, a password, `fg`): not even shown.
-    if (!live) return;
-    suspendedAgents.delete(terminalId);
-    liveAgents.add(terminalId);
-    resetPending(p);
-    return;
-  }
-  let changed = false;
-  if (live) {
-    if (!liveAgents.has(terminalId) && p.chars.length > 0) p.tainted = true; // typed while unknown
-    liveAgents.add(terminalId);
-    changed = flushQueued(terminalId);
-  }
-  if (prev !== state) {
-    if (prev === 'blocked') {
-      const tainted = p.tainted;
-      resetPending(p);
-      p.tainted = tainted;
-    } else if (state === 'blocked') {
-      // The dialog's answers are dropped with this draft, which stays in the input box.
-      if (hasText(p.chars)) p.tainted = true;
-    } else if (state === 'working') {
-      changed = commit(terminalId, p) || changed;
-    }
-  }
-  if (changed) notify();
-}
-
-/** OSC 133 A (not replayed): a shell prompt is on screen, so no agent has the keyboard. */
-export function noteShellPrompt(terminalId: string) {
-  if (agentStates.has(terminalId)) suspendAgent(terminalId, pendingOf(terminalId));
-}
-
-/** Saved output is being replayed or the process ended: whether an agent runs is unknown. */
-export function noteAgentUnknown(terminalId: string) {
-  forgetLiveAgent(terminalId);
+  if (prev === state) return;
+  const p = pendingOf(terminalId);
+  if (prev === 'blocked') { resetPending(p); return; }
+  if (state === 'working' && commit(terminalId, p)) notify();
 }
 
 /** A person has typed text in this tab that is not submitted yet (automatic input must wait). */
@@ -531,7 +345,5 @@ export function dropLastCommand(terminalId: string) {
   pendings.delete(terminalId);
   modes.delete(terminalId);
   agentStates.delete(terminalId);
-  suspendedAgents.delete(terminalId);
-  forgetLiveAgent(terminalId);
   if (lastCommands.delete(terminalId)) notify();
 }
