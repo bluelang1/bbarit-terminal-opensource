@@ -6,11 +6,11 @@ name: Fork release
 # releases/latest/download/latest.json, which is the updater endpoint in
 # src-tauri/tauri.fork.conf.json.
 #
-# Required repository secrets (never commit these):
+# Required secrets, in the `release` environment or the repository (never commit these):
 #   TAURI_SIGNING_PRIVATE_KEY           contents of the minisign private key file
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password (omit the secret if the key has none)
 #
-# Optional repository secrets for a stable macOS app signature (make them with
+# Optional secrets, same places, for a stable macOS app signature (make them with
 # scripts/fork-codesign-cert.sh; without them the app is signed ad-hoc and the
 # run warns). A fixed self-signed certificate keeps the designated requirement
 # `identifier "com.bbarit.terminal.source" and certificate root = H"<sha1>"`
@@ -52,6 +52,10 @@ jobs:
     name: macOS (Apple Silicon)
     runs-on: macos-latest
     timeout-minutes: 120
+    # Lets the signing secrets live in the `release` environment, restricted to main.
+    # Until the owner moves them there (docs/RELEASE_HARDENING_RUNBOOK.md), the job
+    # still reads the repository-level secrets of the same names.
+    environment: release
     steps:
       - name: Require main
         # Releases are cut from main only (that is also where the cache lives);
@@ -60,7 +64,7 @@ jobs:
         run: |
           echo "::error::Run this workflow with --ref main (got $GITHUB_REF)."
           exit 1
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Check the release tag before the long build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,12 +106,14 @@ jobs:
             echo "::error::Set the TAURI_SIGNING_PRIVATE_KEY repository secret before running a release."
             exit 1
           fi
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '22'
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             src-tauri

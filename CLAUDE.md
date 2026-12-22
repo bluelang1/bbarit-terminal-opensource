@@ -82,6 +82,12 @@ Build/test gotchas:
   src-tauri/.cargo/audit.toml with the reason (run it from inside src-tauri/: `--file` from
   the repo root skips that config). CI job `audit` reports all three lockfiles and never
   fails. Check locally before dispatching a release.
+- Workflow actions are pinned to a commit SHA with the version as a comment (a test in
+  tests/export_opensource_test.py fails otherwise). To bump one: `gh api
+  repos/<owner>/<repo>/commits/<tag> -q .sha`, then change SHA and comment together.
+  dtolnay/rust-toolchain needs a SHA from its `master` plus the `toolchain:` input.
+  The release job runs in the `release` environment; the GitHub settings are the owner's
+  step (docs/RELEASE_HARDENING_RUNBOOK.md).
 - The original installed app (com.octo.terminal, author-signed) cannot receive
   fork updates; only an installed fork build (com.bbarit.terminal.source) can.
 - Fork releases sign the app with a fixed self-signed cert when the secrets

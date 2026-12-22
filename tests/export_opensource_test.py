@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import tarfile
 import tempfile
 import hashlib
@@ -168,6 +169,23 @@ class ExportGuardTests(unittest.TestCase):
         self.write("api/fixture.go", data + b"\nchanged")
         findings = EXPORTER.source_inventory(self.source, self.policy)[2]
         self.assertIn("github-token", [item["rule"] for item in findings])
+
+
+class WorkflowPinTests(unittest.TestCase):
+    def test_third_party_actions_are_pinned_to_a_commit(self):
+        """A tag or branch can be moved to other code; a full commit SHA cannot."""
+        workflows = sorted((EXPORTER.ROOT / ".github/workflows").glob("*.y*ml"))
+        found, unpinned = 0, []
+        for workflow in workflows:
+            for number, line in enumerate(workflow.read_text(encoding="utf-8").splitlines(), 1):
+                match = re.match(r"\s*(?:-\s+)?uses:\s*[\"']?([^\s\"'#]+)", line)
+                if not match or match[1].startswith("./"):
+                    continue
+                found += 1
+                if not re.search(r"@[0-9a-f]{40}$", match[1]):
+                    unpinned.append(f"{workflow.name}:{number}: {match[1]}")
+        self.assertGreater(found, 0, "no `uses:` line found; the check no longer sees the workflows")
+        self.assertEqual(unpinned, [], "pin these to a full commit SHA with the version as a comment")
 
 
 if __name__ == "__main__":
