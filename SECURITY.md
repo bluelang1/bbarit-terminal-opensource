@@ -10,6 +10,17 @@ Supply external service credentials locally. User configuration and agent sessio
 
 Use a dedicated temporary project and test credentials for verification. Native macOS and Windows behavior must be checked separately. Public builds must use the open-source build wrapper, without the original release signing identities, updater endpoints, or private deployment scripts. A fork may ship its own updater through `src-tauri/tauri.fork.conf.json` (`npm run tauri:build:fork`): that file holds only the fork's minisign public key and GitHub release endpoint, the private key lives in CI secrets or a local file and is never committed, and the release workflow only produces draft releases that a maintainer publishes by hand.
 
+## Update-signing key
+
+Installed fork builds accept an update only if it is signed with the fork's minisign key; the matching public key is built into the app.
+
+- **Where it lives:** in GitHub as the secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, read by the release workflow, and on the owner's Mac as `~/.tauri/bbarit-fork.key` (password-protected). GitHub never shows a stored secret again, so it does not count as a backup.
+- **Back it up:** keep the key file and its password in a second place off that Mac, such as a password manager or an encrypted disk. Never commit either one.
+- **If the key or its password is lost:** existing installs can no longer update automatically, because they reject anything signed with a new key. Users have to download and reinstall a build that carries the new public key.
+- **If the key leaks:** treat it as compromised, remove it from GitHub, and ship a build with a new key. Existing installs keep trusting the old key until they are reinstalled.
+
+## Reporting a vulnerability
+
 Report vulnerabilities privately through the repository's private vulnerability reporting feature when available, or contact the maintainers privately through their GitHub profile. Do not post credentials, private captures, or exploit details in a public issue. Include the affected revision, platform, minimal reproduction, and expected/actual behavior with sensitive values removed.
 
 No security support lifetime or completed independent security audit is claimed by this source release.

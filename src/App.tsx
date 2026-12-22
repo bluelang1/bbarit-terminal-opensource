@@ -12001,6 +12001,9 @@ Office project scaffold created by BBARIT Terminal.
       if (url) await openExternalUrl(url);
     } catch (e) {
       console.error('Update open failed:', e);
+      // Shown on the update pill: a refused file (bad signature, signed version differs from
+      // the announced one) must not look like a button that does nothing.
+      setUpdateCheck((prev) => ({ ...prev, status: 'error', error: e instanceof Error ? e.message : String(e) }));
     } finally {
       setIsUpdating(false);
     }

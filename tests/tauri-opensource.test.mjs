@@ -92,6 +92,8 @@ test('fork config carries only this fork\'s updater key and GitHub endpoint', ()
   assert.equal(fork.identifier, undefined, 'identifier stays com.bbarit.terminal.source from the source config');
   assert.notEqual(fork.plugins.updater.pubkey, production.plugins.updater.pubkey);
   assert.match(fork.plugins.updater.pubkey, /^[A-Za-z0-9+/=]{100,}$/);
+  // The updater ignores unknown keys, so a typo here would silently drop the downgrade guard.
+  assert.equal(fork.plugins.updater.requireSignedVersion, true);
   assert.deepEqual(fork.plugins.updater.endpoints, [
     'https://github.com/bluelang1/bbarit-terminal-opensource/releases/latest/download/latest.json',
   ]);
