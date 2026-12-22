@@ -9,6 +9,8 @@ import {
   keepTelegramAccess,
   migrateTelegramAccess,
   normalizeTelegramAllowedChats,
+  saveTelegramLinkChat,
+  telegramChatNeedsReview,
   telegramCommandUpdates,
   telegramMigrationDue,
   telegramMirrorTarget,
@@ -182,13 +184,61 @@ describe('migrateTelegramAccess', () => {
   });
 });
 
+describe('saveTelegramLinkChat (Save in the connect-chat window)', () => {
+  const old = { storedChatIds: ['11', '-22'], pickedFromDetect: false };
+
+  it('an old link that is not listed yet goes in unconfirmed: the window was filled in with it', () => {
+    expect(saveTelegramLinkChat([], ' 11 ', 'x', old)).toEqual([{ chatId: '11', label: 'x', commands: false, needsReview: true }]);
+    expect(saveTelegramLinkChat([], '-22', '', old)).toEqual([{ chatId: '-22', label: '', commands: false, needsReview: true }]);
+    expect(telegramChatNeedsReview(saveTelegramLinkChat([], '11', 'x', old), '11')).toBe(true);
+  });
+
+  it('a different id, or one picked from Detect, is a new entry with the usual defaults', () => {
+    expect(saveTelegramLinkChat([], '33', 'me', old)).toEqual([{ chatId: '33', label: 'me', commands: true }]);
+    expect(saveTelegramLinkChat([], '-44', 'team', old)).toEqual([{ chatId: '-44', label: 'team', commands: false }]);
+    expect(saveTelegramLinkChat([], '11', 'me', { ...old, pickedFromDetect: true })).toEqual([{ chatId: '11', label: 'me', commands: true }]);
+    expect(saveTelegramLinkChat([], '11', 'me', { storedChatIds: ['', undefined], pickedFromDetect: false })).toEqual([{ chatId: '11', label: 'me', commands: true }]);
+  });
+
+  it('a listed chat stays as it is, confirmed or not, even when picked from Detect', () => {
+    const confirmed = [priv()];
+    const waiting = [priv({ commands: false, needsReview: true })];
+    for (const pickedFromDetect of [false, true]) {
+      expect(saveTelegramLinkChat(confirmed, '11', 'x', { ...old, pickedFromDetect })).toBe(confirmed);
+      expect(saveTelegramLinkChat(waiting, '11', 'x', { ...old, pickedFromDetect })).toBe(waiting);
+    }
+    expect(telegramChatNeedsReview(confirmed, '11')).toBe(false);
+    expect(telegramChatNeedsReview(waiting, ' 11 ')).toBe(true);
+    expect(telegramChatNeedsReview(waiting, '33')).toBe(false);
+    expect(telegramChatNeedsReview(waiting, '')).toBe(false);
+  });
+
+  it('unlinking (an empty id) adds nothing', () => {
+    const list = [priv()];
+    expect(saveTelegramLinkChat(list, '', '', old)).toBe(list);
+  });
+});
+
 describe('isTelegramChatId (the connect-chat window refuses anything else)', () => {
   it.each(['11', '-22', '-1000000000022', ' 11 '])('accepts %j', (id) => expect(isTelegramChatId(id)).toBe(true));
   it.each(['@name', '', '0', '-', '1.5', '+11', '11 22', 'https://t.me/name'])('refuses %j', (id) => expect(isTelegramChatId(id)).toBe(false));
 });
 
 describe('telegramMigrationDue', () => {
-  const ok = { mainWindow: true, projectsLoaded: true, projectsDegraded: false, debugBuild: false };
+  const ok = { mainWindow: true, projectsLoaded: true, projectsDegraded: false, debugBuild: false, dbImport: { kind: 'none' as const, corruptBackup: null } };
+
+  it('waits while the old database has not been moved into the new one (it is tried again on the next start)', () => {
+    expect(telegramMigrationDue({ ...ok, dbImport: { kind: 'imported', corruptBackup: null } })).toBe(true);
+    expect(telegramMigrationDue({ ...ok, dbImport: { kind: 'notMoved', corruptBackup: null } })).toBe(false);
+    expect(telegramMigrationDue({ ...ok, dbImport: { kind: 'failed', corruptBackup: null } })).toBe(false);
+    for (const kind of ['none', 'imported'] as const) {
+      expect(telegramMigrationDue({ ...ok, dbImport: { kind, corruptBackup: '/x/bbarit.v4.db.corrupt-1.bak' } })).toBe(false);
+    }
+    // Not answered yet, the call failed, or a state this version does not know.
+    expect(telegramMigrationDue({ ...ok, dbImport: null })).toBe(false);
+    expect(telegramMigrationDue({ ...ok, dbImport: { kind: 'later' as never, corruptBackup: null } })).toBe(false);
+  });
+
   it('only in the main window of a release build, on a project list that was really read', () => {
     expect(telegramMigrationDue(ok)).toBe(true);
     expect(telegramMigrationDue({ ...ok, mainWindow: false })).toBe(false);
@@ -228,6 +278,32 @@ describe('App.tsx wiring', () => {
     expect(poller.match(/for \(const u of /g)).toHaveLength(1);
     expect(poller).toContain('for (const u of telegramCommandUpdates(getConfigSnapshot().agent, res?.updates)) {');
     expect(poller).not.toContain('telegramAllowedChats');
+  });
+
+  it('the Broker Harness window neither polls nor migrates, and the move waits for a real project list', () => {
+    const migration = app.slice(app.indexOf('// Once, after the saved projects are in place'), app.indexOf('// Telegram remote control (polling)'));
+    expect(migration).toMatch(/^[^\n]*\n\s*useEffect\(\(\) => \{\n\s*if \(!telegramMigrationDue\(\{/);
+    for (const arg of [
+      'mainWindow: !isHarnessWindowRef.current,',
+      'projectsLoaded: projectsLoadedRef.current,',
+      'projectsDegraded: projectsLoadDegraded,',
+      'debugBuild: hostDebugBuild(getPtyRecovery(), import.meta.env.DEV),',
+      'dbImport: dbImportStatus,',
+    ]) expect(migration).toContain(arg);
+    // Re-runs when the import status arrives after the projects.
+    expect(migration).toContain('}, [projects, dbImportStatus, updateConfig]);');
+    expect(app).toContain('projectsLoadDegraded = kvKeyDegraded(STORAGE_KEY);');
+    expect(app).toMatch(/invoke<DbImportStatus \| null>\('db_import_status'\)\.then\(\(status\) => \{\n\s*setDbImportStatus\(status \?\? null\);/);
+    expect(app).toMatch(/\/\/ Telegram remote control \(polling\)\n\s*useEffect\(\(\) => \{\n(\s*\/\/[^\n]*\n)*\s*if \(isHarnessWindowRef\.current\) return;/);
+  });
+
+  it('Save in the connect-chat window refuses bad ids and tells when the chat stays off', () => {
+    const save = app.slice(app.indexOf('const saveTelegramLink = useCallback'), app.indexOf('const captureProjectReorderRects'));
+    expect(save.indexOf("'app.telegram.chatIdInvalid'")).toBeGreaterThan(0);
+    expect(save.indexOf("'app.telegram.chatIdInvalid'")).toBeLessThan(save.indexOf('setProjects('));
+    expect(save).toContain('saveTelegramLinkChat(');
+    expect(save).not.toContain('allowTelegramChat(');
+    expect(save).toContain("'app.telegram.chatNeedsReview'");
   });
 
   it('no terminal mirrors to a chat without the access check', () => {

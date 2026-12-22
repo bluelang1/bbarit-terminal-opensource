@@ -21,8 +21,11 @@
   - 한 줄이라도 옮겨졌으면 `agent.telegramReviewMigratedChats` 를 켠다. 화면은 이 값이 `true` 일 때
     "예전에 연결된 채팅을 가져왔습니다. 믿는 채팅만 확인하세요" 를 띄우고, 확인하면 `false` 로 바꾼다.
   - 연결 모달에서 같은 채팅을 다시 저장해도 표시는 지워지지 않는다. 모달은 탭의 예전 연결로 채워진 채
-    열리므로 저장이 확인을 뜻하지 않는다. 목록에 없던 다른 ID 를 넣으면 새 항목으로 들어간다(개인은
-    명령 켜짐, 그룹은 꺼짐).
+    열리므로 저장이 확인을 뜻하지 않는다. 아직 목록에 없는 예전 연결을 그대로 저장해도 `needsReview` 로
+    들어간다. 이런 채팅을 저장하면 모달이 닫히지 않고 "확인 전까지 꺼져 있다" 는 안내가 나온다. 목록에
+    없던 다른 ID 를 넣거나 [감지] 에서 고르면 새 항목으로 들어간다(개인은 명령 켜짐, 그룹은 꺼짐).
+  - 예전 DB 를 새 DB 로 옮기지 못했거나(`failed`, `notMoved`) 저장소가 초기화된 시작에서는 이관하지 않고
+    다음 시작 때 다시 본다. 그때는 읽기가 정상이어도 목록이 비어 있고, 나중에 예전 연결이 돌아올 수 있다.
 - 연결 모달은 숫자가 아닌 ID(`@name` 등)를 오류로 거절한다. 빈칸 저장은 연결 해제다.
 - 이관은 메인 창에서, 릴리스 빌드에서, 프로젝트 목록을 DB 에서 제대로 읽었을 때만 한다
   (`telegramMigrationDue`). 개발 빌드는 프로젝트 DB 는 따로 쓰고 `config.json` 은 같이 쓴다.
@@ -253,7 +256,7 @@
 | `src/terminal/telegramAccess.ts` (새 파일) | 허용 판정 순수 함수 + 이관 함수 |
 | `src/App.tsx` 폴러 | 허용 판정 호출, 연결 모달 저장 시 허용 목록에도 추가 |
 | `src/terminal/remoteMirror.ts` | 화면 출력에 `redactSecrets` 적용 |
-| `src/config/schema.ts` | `telegramAllowedChats` 추가, 이관, 설정 버전 올림 |
+| `src/config/schema.ts` | `telegramAllowedChats` 등 추가. 설정 버전은 올리지 않음(이관은 `App.tsx`, 문서 앞부분 참고) |
 | `src-tauri/src/main.rs` | `TelegramIncoming` 에 `from_id`, `from_name` 추가 |
 | `src/i18n/*.ts` | 새 문구(원격 제어 확인, 보낸 사람 제한, 평문 저장 안내 등)만 추가. 기존 키는 재사용 |
 | `CHANGELOG.md`, `CHANGELOG.en.md` | 추가 1줄, 보안 1줄 |

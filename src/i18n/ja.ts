@@ -3269,6 +3269,7 @@ export const ja: Record<TranslationKey, string> = {
   'app.telegram.conflict409': "Telegram getUpdates の競合 (HTTP 409)。\n同じボットトークンで別のアプリ/サーバー/プロセスも getUpdates を使用しています。\n対処: このトークンの利用元を1つだけにしてください（他の Octo インスタンス、ボットサーバー、ポーリングスクリプトを終了）。\nこのトークンを他のサービスでも使っている場合は、Octo 専用のボットトークンを作成してください。",
   'app.telegram.chatIdEmpty': "`chat_id` が空です。先に検出を使うか、上に貼り付けてください。",
   'app.telegram.chatIdInvalid': "`chat_id` must be a number (groups start with -). A name such as @name does not work. Use Detect to find the number.",
+  'app.telegram.chatNeedsReview': "This chat was linked before. It stays off (nothing is sent, no commands) until you confirm it in Settings.",
   // i18n batch: orchestra
   'orch.feedSystem': "システム",
   'orch.feedOwner': "オーナー",

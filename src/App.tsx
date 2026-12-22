@@ -210,7 +210,7 @@ import { backgroundHostTerminalIds, pruneBackgroundStart, startsInBackground } f
 import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, decideTerminalActivate, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './terminal/ctlFocus';
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
 import { isProtectedConfigPath, keepProtectedConfig, protectedConfigRefusal, readBoardModeSetting, redactProtectedConfig } from './terminal/agentBoardStorage';
-import { allowTelegramChat, isTelegramChatId, migrateTelegramAccess, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramIncoming } from './terminal/telegramAccess';
+import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
@@ -3557,6 +3557,10 @@ function App() {
 
   const [telegramLinkTarget, setTelegramLinkTarget] = useState<{ projectId: string; terminalId: string } | null>(null);
   const [telegramLinkChatId, setTelegramLinkChatId] = useState('');
+  /** The id last chosen from the Detect list while the window is open. */
+  const telegramLinkPickedRef = useRef('');
+  /** This start's `db_import_status`; null until it answers (telegramMigrationDue). */
+  const [dbImportStatus, setDbImportStatus] = useState<DbImportStatus | null>(null);
   const [telegramLinkDetecting, setTelegramLinkDetecting] = useState(false);
   const [telegramLinkError, setTelegramLinkError] = useState<string | null>(null);
   const [telegramLinkCandidates, setTelegramLinkCandidates] = useState<Array<{
@@ -5821,6 +5825,7 @@ Office project scaffold created by BBARIT Terminal.
       // Moving the 2.x data into the 4.x store (src-tauri db.rs): say once per launch when the
       // import may be stale, did not happen yet, failed, or the store was reset.
       void invoke<DbImportStatus | null>('db_import_status').then((status) => {
+        setDbImportStatus(status ?? null);
         const notice = dbImportNotice(status, tLatestRef.current);
         if (notice) pushToast(notice.id, notice.title, notice.desc, 60_000);
       }).catch(() => {});
@@ -9669,6 +9674,7 @@ Office project scaffold created by BBARIT Terminal.
   const openTelegramLink = useCallback((projectId: string, terminalId: string) => {
     const proj = projects.find((p) => p.id === projectId);
     const term = proj?.terminals?.find((t) => t.id === terminalId) || null;
+    telegramLinkPickedRef.current = '';
     setTelegramLinkTarget({ projectId, terminalId });
     setTelegramLinkChatId(String(term?.telegramChatId || '').trim());
     setTelegramLinkError(null);
@@ -9872,15 +9878,25 @@ Office project scaffold created by BBARIT Terminal.
         terminals: (p.terminals || []).map((t) => t.id !== telegramLinkTarget.terminalId ? t : { ...t, telegramChatId: chatId }),
       };
     }));
-    // Picking a chat here, at the computer, is what allows it (private: commands on, group: off).
-    const picked = telegramLinkCandidates.find((c) => String(c.chat_id) === chatId);
-    const label = picked?.chat_title || picked?.chat_username || '';
-    updateConfig((prev) => ({
-      ...prev,
-      agent: { ...prev.agent, telegramAllowedChats: allowTelegramChat(prev.agent.telegramAllowedChats, chatId, label) },
-    }));
+    // Picking a chat here, at the computer, is what allows it (private: commands on, group: off);
+    // the tab's old link saved as it stands is not a pick (saveTelegramLinkChat).
+    const seen = telegramLinkCandidates.find((c) => String(c.chat_id) === chatId);
+    const label = seen?.chat_title || seen?.chat_username || '';
+    const project = projects.find((p) => p.id === telegramLinkTarget.projectId);
+    const terminal = project?.terminals?.find((t) => t.id === telegramLinkTarget.terminalId);
+    const from = {
+      storedChatIds: [terminal?.telegramChatId, project?.telegramChatId],
+      pickedFromDetect: !!chatId && telegramLinkPickedRef.current === chatId,
+    };
+    const save = (allowed: TelegramAllowedChat[]) => saveTelegramLinkChat(allowed, chatId, label, from);
+    updateConfig((prev) => ({ ...prev, agent: { ...prev.agent, telegramAllowedChats: save(prev.agent.telegramAllowedChats) } }));
+    if (telegramChatNeedsReview(save(getConfigSnapshot().agent.telegramAllowedChats), chatId)) {
+      // The tab is linked but nothing is sent yet: stay open and say so.
+      setTelegramLinkError(tLatestRef.current('app.telegram.chatNeedsReview'));
+      return;
+    }
     closeTelegramLink();
-  }, [closeTelegramLink, telegramLinkCandidates, telegramLinkChatId, telegramLinkTarget, updateConfig]);
+  }, [closeTelegramLink, projects, telegramLinkCandidates, telegramLinkChatId, telegramLinkTarget, updateConfig]);
 
   const captureProjectReorderRects = useCallback(() => {
     const rects = new Map<string, DOMRect>();
@@ -10948,12 +10964,13 @@ Office project scaffold created by BBARIT Terminal.
       projectsLoaded: projectsLoadedRef.current,
       projectsDegraded: projectsLoadDegraded,
       debugBuild: hostDebugBuild(getPtyRecovery(), import.meta.env.DEV),
+      dbImport: dbImportStatus,
     })) return;
     const change = migrateTelegramAccess(getConfigSnapshot().agent, projects);
     if (!change) return;
     updateConfig((prev) => ({ ...prev, agent: { ...prev.agent, ...change } }));
     setAgentSettingsState((prev) => ({ ...prev, ...change }));
-  }, [projects, updateConfig]);
+  }, [projects, dbImportStatus, updateConfig]);
 
   // Telegram remote control (polling)
   useEffect(() => {
@@ -19852,7 +19869,10 @@ Office project scaffold created by BBARIT Terminal.
                         </div>
                         <button
                           className="telegram-link-use"
-                          onClick={() => setTelegramLinkChatId(String(c.chat_id))}
+                          onClick={() => {
+                            telegramLinkPickedRef.current = String(c.chat_id);
+                            setTelegramLinkChatId(String(c.chat_id));
+                          }}
                           title={t('app.telegram.useChatId' as any)}
                         >
                           {t('app.telegram.use' as any)}

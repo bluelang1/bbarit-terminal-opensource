@@ -8,6 +8,8 @@
  * may add one.
  */
 
+import type { DbImportStatus } from '../dbImportNotice';
+
 export interface TelegramAllowedChat {
   /** Numeric chat id as text; negative = group. */
   chatId: string;
@@ -150,6 +152,31 @@ export function allowTelegramChat(allowed: TelegramAllowedChat[], chatId: Id, la
   return [...allowed, { chatId: id, label, commands: !isGroupId(id) }];
 }
 
+/**
+ * The list after Save in the connect-chat window. The window opens filled in with the tab's stored
+ * link. While that link is not on the list (not moved yet, or a debug build, which never moves), it
+ * is as untrusted as a moved one, so saving it as it stands adds it with `needsReview`. Another id,
+ * or one the user picked from Detect, is a choice made now and gets the usual defaults.
+ */
+export function saveTelegramLinkChat(
+  allowed: TelegramAllowedChat[],
+  chatId: Id,
+  label: string,
+  from: { storedChatIds: readonly Id[]; pickedFromDetect: boolean },
+): TelegramAllowedChat[] {
+  const next = allowTelegramChat(allowed, chatId, label);
+  if (next === allowed || from.pickedFromDetect) return next;
+  const id = idText(chatId);
+  if (!from.storedChatIds.some((stored) => idText(stored) === id)) return next;
+  return [...allowed, { chatId: id, label, commands: false, needsReview: true }];
+}
+
+/** Is this chat listed but off until the user confirms it? */
+export function telegramChatNeedsReview(allowed: readonly TelegramAllowedChat[], chatId: Id): boolean {
+  const id = idText(chatId);
+  return !!id && allowed.some((c) => c.chatId === id && !!c.needsReview);
+}
+
 type LinkedProject = {
   telegramChatId?: string | null;
   terminals?: ReadonlyArray<{ telegramChatId?: string | null }> | null;
@@ -161,15 +188,21 @@ type LinkedProject = {
  * - the Broker Harness window mounts the same App with its own, older copy of the config;
  * - after a failed read of the saved projects the list may be empty or out of date;
  * - a debug build has its own project database but shares config.json with the installed app,
- *   so it would use up the installed app's move.
+ *   so it would use up the installed app's move;
+ * - when the old database was not moved into the new one, or the store was reset, reads work but
+ *   the store is empty, and a later start may bring the projects and their old links back.
+ * Nothing is remembered when it is not due: the next start asks again.
  */
 export function telegramMigrationDue(at: {
   mainWindow: boolean;
   projectsLoaded: boolean;
   projectsDegraded: boolean;
   debugBuild: boolean;
+  /** This start's `db_import_status`; null = not known (yet). */
+  dbImport: Pick<DbImportStatus, 'kind' | 'corruptBackup'> | null;
 }): boolean {
-  return at.mainWindow && at.projectsLoaded && !at.projectsDegraded && !at.debugBuild;
+  const storeComplete = !!at.dbImport && !at.dbImport.corruptBackup && (at.dbImport.kind === 'none' || at.dbImport.kind === 'imported');
+  return at.mainWindow && at.projectsLoaded && !at.projectsDegraded && !at.debugBuild && storeComplete;
 }
 
 /**

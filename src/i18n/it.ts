@@ -3269,6 +3269,7 @@ export const it: Record<TranslationKey, string> = {
   'app.telegram.conflict409': "Conflitto Telegram getUpdates (HTTP 409).\nUn'altra app/server/processo sta usando getUpdates con lo stesso token del bot.\nSoluzione: mantieni un solo consumatore per questo token (chiudi altre istanze Octo, server bot o script di polling).\nSe questo token è usato anche da altri servizi, crea un token bot dedicato per Octo.",
   'app.telegram.chatIdEmpty': "`chat_id` è vuoto. Usa prima Rileva o incollalo sopra.",
   'app.telegram.chatIdInvalid': "`chat_id` must be a number (groups start with -). A name such as @name does not work. Use Detect to find the number.",
+  'app.telegram.chatNeedsReview': "This chat was linked before. It stays off (nothing is sent, no commands) until you confirm it in Settings.",
   // i18n batch: orchestra
   'orch.feedSystem': "Sistema",
   'orch.feedOwner': "Proprietario",
