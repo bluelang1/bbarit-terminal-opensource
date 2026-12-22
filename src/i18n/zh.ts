@@ -3268,6 +3268,8 @@ export const zh: Record<TranslationKey, string> = {
   'app.telegram.noRecentMessages': "未找到最近的消息。\n1) 在 Telegram 中，在目标聊天（私聊/群组）里向此机器人发送 `/start` 或任意消息。\n2) 然后在此处再次点击`检测`。\n提示：在 Telegram 中给 `@userinfobot` 发消息可快速查到 `chat_id`。",
   'app.telegram.conflict409': "Telegram getUpdates 冲突（HTTP 409）。\n另一个应用/服务器/进程也在用同一个机器人令牌调用 getUpdates。\n解决：仅保留一个使用者（关闭其他 Octo 实例、机器人服务器或轮询脚本）。\n如果其他服务也使用此令牌，请为 Octo 创建专用的机器人令牌。",
   'app.telegram.chatIdEmpty': "`chat_id` 为空。请先使用检测，或在上方粘贴。",
+  'app.telegram.chatIdInvalid': "`chat_id` must be a number (groups start with -). A name such as @name does not work. Use Detect to find the number.",
+  'app.telegram.chatNeedsReview': "This chat was linked before. It stays off (nothing is sent, no commands) until you confirm it in Settings.",
   // i18n batch: orchestra
   'orch.feedSystem': "系统",
   'orch.feedOwner': "所有者",

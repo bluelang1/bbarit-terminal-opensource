@@ -61,7 +61,17 @@ export const redactSecrets = (text: string) => {
   return out;
 };
 
-export const readTerminalScreen = (term: Terminal): string => {
+/**
+ * The text of a screen that may leave this computer; every screen mirror (XTerminal.tsx's
+ * Telegram one too) sends only this. Secrets go first, before the length cut here and the
+ * callers' diff, so neither can split `KEY=value` and hide it from the match.
+ */
+export const mirrorScreenText = (screen: string, maxChars = Infinity): string => {
+  const text = redactSecrets(filterMirrorNoise(screen)).replace(/\n{3,}/g, '\n\n').trimEnd();
+  return text.length > maxChars ? text.slice(-maxChars) : text;
+};
+
+export const readTerminalScreen =(term: Terminal): string => {
   const buf = term.buffer.active;
   const baseY = buf.baseY;
   const lines: string[] = [];
@@ -188,9 +198,7 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
   setScreenFirstDirtyAt(st, stateKey, null);
   setScreenDirty(st, stateKey, false);
 
-  const currentScreen = readTerminalScreen(st.term!);
-  const cleaned = filterMirrorNoise(currentScreen);
-  const trimmed = cleaned.replace(/\n{3,}/g, '\n\n').trimEnd();
+  const trimmed = mirrorScreenText(readTerminalScreen(st.term!));
 
   const ss = getScreenState(st, stateKey);
   if (!trimmed || trimmed === ss.snapshot) return;

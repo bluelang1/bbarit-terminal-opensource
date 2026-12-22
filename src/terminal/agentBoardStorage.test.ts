@@ -106,6 +106,19 @@ describe('agents cannot read or flip the agent team switch (agents.enabled)', ()
     expect(redactProtectedConfig({ budget: { requests: 40 }, maxTotal: 1 }, 'agents')).toEqual({ maxTotal: 1 });
   });
 
+  it('agents cannot allow themselves a Telegram chat or turn remote control on', () => {
+    for (const key of ['telegramAllowedChats', 'telegramAllowGroups', 'telegramRemoteControl', 'telegramAccessMigrated']) {
+      expect(isProtectedConfigPath(`agent.${key}`)).toBe(true);
+      expect(protectedConfigRefusal(`agent.${key}`)).toMatch(/Telegram/);
+    }
+    expect(isProtectedConfigPath('agent.telegramAllowedChats.0.commands')).toBe(true);
+    expect(isProtectedConfigPath('agent.claudeModel')).toBe(false);
+    const before = { agent: { claudeModel: 'a', telegramAllowedChats: [], telegramAllowGroups: false, telegramRemoteControl: false, telegramAccessMigrated: true } };
+    const patched = { agent: { claudeModel: 'b', telegramAllowedChats: [{ chatId: '99', commands: true }], telegramAllowGroups: true, telegramRemoteControl: true, telegramAccessMigrated: false } };
+    expect(keepProtectedConfig<unknown>(before, patched)).toEqual({ agent: { ...before.agent, claudeModel: 'b' } });
+    expect(redactProtectedConfig(before, '')).toEqual({ agent: { claudeModel: 'a' } });
+  });
+
   it('a patch of agents or the root keeps the switch as it was', () => {
     expect(keepProtectedConfig(config, { agents: { enabled: true, maxChildren: 9, board: { leaseSeconds: 300 } } }).agents)
       .toEqual({ enabled: false, maxChildren: 9, board: { leaseSeconds: 300, hostName: 'mac' } });

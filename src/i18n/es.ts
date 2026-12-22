@@ -3268,6 +3268,8 @@ export const es: Record<TranslationKey, string> = {
   'app.telegram.noRecentMessages': "No se encontraron mensajes recientes.\n1) En Telegram, abre este bot en el chat deseado (DM/grupo) y envía `/start` o cualquier mensaje.\n2) Haz clic de nuevo en `Detectar` aquí.\nConsejo: escribe a `@userinfobot` en Telegram para encontrar rápidamente el `chat_id`.",
   'app.telegram.conflict409': "Conflicto de Telegram getUpdates (HTTP 409).\nOtra app/servidor/proceso también consume getUpdates con el mismo token del bot.\nSolución: mantén un solo consumidor para este token (cierra otras instancias de Octo, servidores de bots o scripts de sondeo).\nSi este token también lo usan otros servicios, crea un token de bot dedicado para Octo.",
   'app.telegram.chatIdEmpty': "`chat_id` está vacío. Usa Detectar primero o pégalo arriba.",
+  'app.telegram.chatIdInvalid': "`chat_id` must be a number (groups start with -). A name such as @name does not work. Use Detect to find the number.",
+  'app.telegram.chatNeedsReview': "This chat was linked before. It stays off (nothing is sent, no commands) until you confirm it in Settings.",
   // i18n batch: orchestra
   'orch.feedSystem': "Sistema",
   'orch.feedOwner': "Propietario",

@@ -147,7 +147,7 @@ const TodoGanttPanel = React.lazy(() => import('./components/TodoGanttPanel'));
 // const ScrumModal = React.lazy(() => import('./components/ScrumModal'));
 // Scrum modal is now a separate window — launch is handled by ScrumPage.tsx
 import { aiChat, getAiTagProvider } from './notes/ollamaTagging';
-import { kvGet, kvSet, kvGetMany, kvSetMany, kvGetJSON, kvSetJSON } from './hooks/useKV';
+import { kvGet, kvSet, kvGetMany, kvSetMany, kvGetJSON, kvSetJSON, kvKeyDegraded } from './hooks/useKV';
 import { describePtyBackend, getPtyRecovery, holderIntroWanted, hostDebugBuild, isRestoredTerminal, loadPtyRecovery, onRecoveryWait, placeUnknownRecovered, recoveredPtyFor, withoutRecovered, type RecoveredPty } from './terminal/ptyRecovery';
 import { GITHUB_ACCOUNT_NONE, projectEditUpdates, projectGithubAccountFor } from './projectEdit';
 import {
@@ -210,6 +210,7 @@ import { backgroundHostTerminalIds, pruneBackgroundStart, startsInBackground } f
 import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, decideTerminalActivate, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './terminal/ctlFocus';
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
 import { isProtectedConfigPath, keepProtectedConfig, protectedConfigRefusal, readBoardModeSetting, redactProtectedConfig } from './terminal/agentBoardStorage';
+import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
@@ -1969,9 +1970,13 @@ function saveProjects(projects: Project[], activeId: string | null, agentLinks?:
   void kvSet(STORAGE_KEY, JSON.stringify(data));
 }
 
+/** The last loadProjects could not read the saved list (DB fallback or bad JSON): what it returned may not be the user's. */
+let projectsLoadDegraded = false;
+
 async function loadProjects(): Promise<{ projects: Project[]; activeProjectId: string | null; agentLinks?: unknown }> {
   try {
     const data = await kvGet(STORAGE_KEY);
+    projectsLoadDegraded = kvKeyDegraded(STORAGE_KEY);
     console.log('[loadProjects] kvGet result:', data ? `${data.length} chars` : 'NULL');
     if (!data) return { projects: [], activeProjectId: null };
     const parsed = JSON.parse(data);
@@ -2068,6 +2073,7 @@ async function loadProjects(): Promise<{ projects: Project[]; activeProjectId: s
     });
     return { projects, activeProjectId: parsed.activeProjectId || (projects[0]?.id || null), agentLinks: parsed.agentLinks };
   } catch {
+    projectsLoadDegraded = true;
     return { projects: [], activeProjectId: null };
   }
 }
@@ -3551,6 +3557,10 @@ function App() {
 
   const [telegramLinkTarget, setTelegramLinkTarget] = useState<{ projectId: string; terminalId: string } | null>(null);
   const [telegramLinkChatId, setTelegramLinkChatId] = useState('');
+  /** The id last chosen from the Detect list while the window is open. */
+  const telegramLinkPickedRef = useRef('');
+  /** This start's `db_import_status`; null until it answers (telegramMigrationDue). */
+  const [dbImportStatus, setDbImportStatus] = useState<DbImportStatus | null>(null);
   const [telegramLinkDetecting, setTelegramLinkDetecting] = useState(false);
   const [telegramLinkError, setTelegramLinkError] = useState<string | null>(null);
   const [telegramLinkCandidates, setTelegramLinkCandidates] = useState<Array<{
@@ -5815,6 +5825,7 @@ Office project scaffold created by BBARIT Terminal.
       // Moving the 2.x data into the 4.x store (src-tauri db.rs): say once per launch when the
       // import may be stale, did not happen yet, failed, or the store was reset.
       void invoke<DbImportStatus | null>('db_import_status').then((status) => {
+        setDbImportStatus(status ?? null);
         const notice = dbImportNotice(status, tLatestRef.current);
         if (notice) pushToast(notice.id, notice.title, notice.desc, 60_000);
       }).catch(() => {});
@@ -9663,6 +9674,7 @@ Office project scaffold created by BBARIT Terminal.
   const openTelegramLink = useCallback((projectId: string, terminalId: string) => {
     const proj = projects.find((p) => p.id === projectId);
     const term = proj?.terminals?.find((t) => t.id === terminalId) || null;
+    telegramLinkPickedRef.current = '';
     setTelegramLinkTarget({ projectId, terminalId });
     setTelegramLinkChatId(String(term?.telegramChatId || '').trim());
     setTelegramLinkError(null);
@@ -9854,6 +9866,11 @@ Office project scaffold created by BBARIT Terminal.
   const saveTelegramLink = useCallback(() => {
     if (!telegramLinkTarget) return;
     const chatId = String(telegramLinkChatId || '').trim();
+    // Empty = unlink this tab. Anything else must be an id the allowlist can hold.
+    if (chatId && !isTelegramChatId(chatId)) {
+      setTelegramLinkError(tLatestRef.current('app.telegram.chatIdInvalid'));
+      return;
+    }
     setProjects((prev) => prev.map((p) => {
       if (p.id !== telegramLinkTarget.projectId) return p;
       return {
@@ -9861,8 +9878,25 @@ Office project scaffold created by BBARIT Terminal.
         terminals: (p.terminals || []).map((t) => t.id !== telegramLinkTarget.terminalId ? t : { ...t, telegramChatId: chatId }),
       };
     }));
+    // Picking a chat here, at the computer, is what allows it (private: commands on, group: off);
+    // the tab's old link saved as it stands is not a pick (saveTelegramLinkChat).
+    const seen = telegramLinkCandidates.find((c) => String(c.chat_id) === chatId);
+    const label = seen?.chat_title || seen?.chat_username || '';
+    const project = projects.find((p) => p.id === telegramLinkTarget.projectId);
+    const terminal = project?.terminals?.find((t) => t.id === telegramLinkTarget.terminalId);
+    const from = {
+      storedChatIds: [terminal?.telegramChatId, project?.telegramChatId],
+      pickedFromDetect: !!chatId && telegramLinkPickedRef.current === chatId,
+    };
+    const save = (allowed: TelegramAllowedChat[]) => saveTelegramLinkChat(allowed, chatId, label, from);
+    updateConfig((prev) => ({ ...prev, agent: { ...prev.agent, telegramAllowedChats: save(prev.agent.telegramAllowedChats) } }));
+    if (telegramChatNeedsReview(save(getConfigSnapshot().agent.telegramAllowedChats), chatId)) {
+      // The tab is linked but nothing is sent yet: stay open and say so.
+      setTelegramLinkError(tLatestRef.current('app.telegram.chatNeedsReview'));
+      return;
+    }
     closeTelegramLink();
-  }, [closeTelegramLink, telegramLinkChatId, telegramLinkTarget]);
+  }, [closeTelegramLink, projects, telegramLinkCandidates, telegramLinkChatId, telegramLinkTarget, updateConfig]);
 
   const captureProjectReorderRects = useCallback(() => {
     const rects = new Map<string, DOMRect>();
@@ -10923,8 +10957,25 @@ Office project scaffold created by BBARIT Terminal.
     return () => clearInterval(interval);
   }, [projects]);
 
+  // Once, after the saved projects are in place: move the chats linked before the allowlist existed into it.
+  useEffect(() => {
+    if (!telegramMigrationDue({
+      mainWindow: !isHarnessWindowRef.current,
+      projectsLoaded: projectsLoadedRef.current,
+      projectsDegraded: projectsLoadDegraded,
+      debugBuild: hostDebugBuild(getPtyRecovery(), import.meta.env.DEV),
+      dbImport: dbImportStatus,
+    })) return;
+    const change = migrateTelegramAccess(getConfigSnapshot().agent, projects);
+    if (!change) return;
+    updateConfig((prev) => ({ ...prev, agent: { ...prev.agent, ...change } }));
+    setAgentSettingsState((prev) => ({ ...prev, ...change }));
+  }, [projects, dbImportStatus, updateConfig]);
+
   // Telegram remote control (polling)
   useEffect(() => {
+    // The Broker Harness window mounts this App too, with its own older copy of the config.
+    if (isHarnessWindowRef.current) return;
     if (!agentSettings.telegramEnabled) return;
     if (!agentSettings.telegramRemoteControl) return;
     // getUpdates is global per-bot. While the Telegram Link modal is open, pause remote control polling
@@ -10933,14 +10984,6 @@ Office project scaffold created by BBARIT Terminal.
 
     let cancelled = false;
 
-    type TelegramIncoming = {
-      update_id: number;
-      chat_id: number;
-      text: string;
-      chat_title?: string | null;
-      chat_username?: string | null;
-      chat_type?: string | null;
-    };
     type TelegramGetUpdatesOutput = { updates: TelegramIncoming[]; next_offset: number };
 
     const pollOnce = async () => {
@@ -11022,7 +11065,11 @@ Office project scaffold created by BBARIT Terminal.
           );
         };
 
-        for (const u of (res?.updates || [])) {
+        // Access check first (src/terminal/telegramAccess.ts): an update from a chat or sender that is
+        // not allowed to command never reaches this loop, so it gets no reply either. The snapshot is
+        // this window's config: a change made in this window counts from the next poll result, one made
+        // in the config file or by another window only after a restart.
+        for (const u of telegramCommandUpdates(getConfigSnapshot().agent, res?.updates)) {
           const raw = (u?.text || '').trim();
           if (!raw) continue;
 
@@ -18419,7 +18466,7 @@ Office project scaffold created by BBARIT Terminal.
                   mirrorCommands: agentSettings.telegramMirrorCommands,
                   mirrorOutput: agentSettings.telegramMirrorOutput,
                   label: `${proj.icon} ${proj.displayName} / ${terminal.name}`,
-                  chatId: terminal.telegramChatId,
+                  chatId: telegramMirrorTarget(appConfig.agent, terminal.telegramChatId),
                   botToken: telegramBotToken,
                 }}
                 skills={allSkills}
@@ -19822,7 +19869,10 @@ Office project scaffold created by BBARIT Terminal.
                         </div>
                         <button
                           className="telegram-link-use"
-                          onClick={() => setTelegramLinkChatId(String(c.chat_id))}
+                          onClick={() => {
+                            telegramLinkPickedRef.current = String(c.chat_id);
+                            setTelegramLinkChatId(String(c.chat_id));
+                          }}
                           title={t('app.telegram.useChatId' as any)}
                         >
                           {t('app.telegram.use' as any)}
@@ -23369,7 +23419,7 @@ Office project scaffold created by BBARIT Terminal.
 			                              mirrorCommands: agentSettings.telegramMirrorCommands,
 			                              mirrorOutput: agentSettings.telegramMirrorOutput,
 			                              label: `${activeProject.icon} ${activeProject.displayName} / ${terminal.name}`,
-			                              chatId: terminal.telegramChatId,
+			                              chatId: telegramMirrorTarget(appConfig.agent, terminal.telegramChatId),
 			                              botToken: telegramBotToken,
 			                            }}
 			                            skills={allSkills}
@@ -23759,7 +23809,7 @@ Office project scaffold created by BBARIT Terminal.
                               mirrorCommands: agentSettings.telegramMirrorCommands,
                               mirrorOutput: agentSettings.telegramMirrorOutput,
                               label: `${proj.icon} ${proj.displayName} / ${terminal.name}`,
-                              chatId: terminal.telegramChatId,
+                              chatId: telegramMirrorTarget(appConfig.agent, terminal.telegramChatId),
                               botToken: telegramBotToken,
                             }}
                             skills={allSkills}
@@ -24065,7 +24115,7 @@ Office project scaffold created by BBARIT Terminal.
                                       mirrorCommands: agentSettings.telegramMirrorCommands,
                                       mirrorOutput: agentSettings.telegramMirrorOutput,
                                       label: `${proj.icon} ${proj.displayName} / ${terminal.name}`,
-                                      chatId: terminal.telegramChatId,
+                                      chatId: telegramMirrorTarget(appConfig.agent, terminal.telegramChatId),
                                       botToken: telegramBotToken,
                                     }}
                                     skills={allSkills}
@@ -24346,7 +24396,7 @@ Office project scaffold created by BBARIT Terminal.
 			                                mirrorCommands: agentSettings.telegramMirrorCommands,
 			                                mirrorOutput: agentSettings.telegramMirrorOutput,
 			                                label: `${activeProject.icon} ${activeProject.displayName} / ${terminal.name}`,
-			                                chatId: terminal.telegramChatId,
+			                                chatId: telegramMirrorTarget(appConfig.agent, terminal.telegramChatId),
 			                                botToken: telegramBotToken,
 			                              }}
 			                              skills={allSkills}
@@ -24685,7 +24735,7 @@ Office project scaffold created by BBARIT Terminal.
 		                                    mirrorCommands: agentSettings.telegramMirrorCommands,
 		                                    mirrorOutput: agentSettings.telegramMirrorOutput,
 		                                    label: `${activeProject.icon} ${activeProject.displayName} / ${terminal.name}`,
-		                                    chatId: terminal.telegramChatId,
+		                                    chatId: telegramMirrorTarget(appConfig.agent, terminal.telegramChatId),
 		                                    botToken: telegramBotToken,
 		                                  }}
 		                                  skills={allSkills}
@@ -24998,7 +25048,7 @@ Office project scaffold created by BBARIT Terminal.
                             mirrorCommands: agentSettings.telegramMirrorCommands,
                             mirrorOutput: agentSettings.telegramMirrorOutput,
                             label: `${activeProject.icon} ${activeProject.displayName} / ${terminal.name}`,
-                            chatId: terminal.telegramChatId,
+                            chatId: telegramMirrorTarget(appConfig.agent, terminal.telegramChatId),
                             botToken: telegramBotToken,
                           }}
                           skills={allSkills}

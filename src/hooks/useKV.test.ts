@@ -10,7 +10,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   isTauri: () => true,
 }));
 
-import { kvGet, kvSet, kvSetMany, kvDelete, kvMigrateFromLocalStorage, _kvDegradedKeysForTest } from './useKV';
+import { kvGet, kvSet, kvSetMany, kvDelete, kvKeyDegraded, kvMigrateFromLocalStorage, _kvDegradedKeysForTest } from './useKV';
 
 const KEY = 'octo-terminal-projects';
 
@@ -27,6 +27,17 @@ describe('useKV degraded-key write guard (D7)', () => {
     const val = await kvGet(KEY);
     expect(val).toBe('local-copy');
     expect(_kvDegradedKeysForTest().has(KEY)).toBe(true);
+  });
+
+  it('kvKeyDegraded: 읽기 실패한 키만 true, 다음 정상 읽기(빈 값 포함)에서 false', async () => {
+    expect(kvKeyDegraded(KEY)).toBe(false);
+    invokeMock.mockRejectedValueOnce(new Error('SurrealDB not ready'));
+    await kvGet(KEY);
+    expect(kvKeyDegraded(KEY)).toBe(true);
+    expect(kvKeyDegraded(`${KEY}-other`)).toBe(false);
+    invokeMock.mockResolvedValueOnce(null);
+    await kvGet(KEY);
+    expect(kvKeyDegraded(KEY)).toBe(false);
   });
 
   it('degraded 키의 kvSet은 DB invoke 없이 localStorage에만 기록', async () => {

@@ -100,8 +100,10 @@ export function missingPgFields(pg: BoardPgSettings): Array<'host' | 'database' 
  * Config paths agents may neither read nor change through `config.get` / `config.patch`.
  * `agents.enabled` / `agents.leadPhrase` / `agents.budget` are Settings → Agent team
  * (src/terminal/agentTeamSwitch.ts, src/terminal/agentBudget.ts).
+ * `agent.telegram…`: who may control this computer from Telegram (src/terminal/telegramAccess.ts);
+ * `telegramAccessMigrated` too, because clearing it would add linked chats to the list again.
  */
-export const PROTECTED_CONFIG_PATHS = ['agents.enabled', 'agents.leadPhrase', 'agents.budget', 'agents.board.mode', 'agents.board.backend', 'agents.board.postgres', 'agents.board.server', 'agents.board.hostName', 'agents.board.adoptAfterHours'] as const;
+export const PROTECTED_CONFIG_PATHS = ['agents.enabled', 'agents.leadPhrase', 'agents.budget', 'agents.board.mode', 'agents.board.backend', 'agents.board.postgres', 'agents.board.server', 'agents.board.hostName', 'agents.board.adoptAfterHours', 'agent.telegramEnabled', 'agent.telegramMirrorCommands', 'agent.telegramMirrorOutput', 'agent.telegramRemoteControl', 'agent.telegramAllowedChats', 'agent.telegramAllowGroups', 'agent.telegramAccessMigrated', 'agent.telegramReviewMigratedChats', 'agent.telegramRemoteTurnedOff'] as const;
 
 function splitPath(path: string): string[] {
   return path.split('.').map((k) => k.trim()).filter((k) => k.length > 0);
@@ -120,6 +122,7 @@ export function isProtectedConfigPath(path: string): boolean {
 /** `config.patch`'s refusal for a protected path (only Settings changes these). */
 export function protectedConfigRefusal(path: string): string {
   const p = splitPath(path);
+  if (p[0] === 'agent') return 'who may control this computer from Telegram can only be changed by the user in the app';
   if (isPrefix(['agents', 'budget'], p)) return 'the agent wrap-up budget can only be changed in Settings → Agent team';
   return isPrefix(['agents', 'enabled'], p) || isPrefix(['agents', 'leadPhrase'], p)
     ? 'the agent team switch and the lead agent phrase can only be changed in Settings → Agent team'

@@ -22,6 +22,7 @@ import {
   type LinearTeam,
 } from '../integrations/linear';
 import { useConfig, getConfigSnapshot } from '../config/ConfigContext';
+import { keepTelegramAccess } from '../terminal/telegramAccess';
 import { HINT_SIZES, HINT_STYLES, normalizeHintsConfig } from '../config/schema';
 import { useTranslation } from '../i18n';
 import type { TranslationKey } from '../i18n/en';
@@ -1874,7 +1875,7 @@ export function SettingsPanel({
 
     // Mode is stored in codexMode/claudeMode/kimiMode fields only.
     // Flags array contains only user-specified extra flags (no mode flags).
-    const persistedAgent: AgentSettings = {
+    const persistedAgent: AgentSettings = keepTelegramAccess<AgentSettings>(getConfigSnapshot().agent, {
       ...agentSettings,
       claudeFlags: withoutModeFlags(normalizedClaudeInput, CLAUDE_MODE_FLAGS),
       codexFlags: withoutModeFlags(normalizedCodexInput, CODEX_MODE_FLAGS),
@@ -1890,7 +1891,7 @@ export function SettingsPanel({
       bbaritLanguage: normalizeBbaritAgentLanguage(agentSettings.bbaritLanguage),
       bbaritPersona: agentSettings.bbaritPersona || '',
       bbaritFlags: normalizedBbaritInput,
-    };
+    });
     const persistedStt = buildSttConfig();
     // Persist all settings to config (file-backed)
     updateConfig(prev => ({

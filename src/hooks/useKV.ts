@@ -38,6 +38,11 @@ const KV_MIGRATE_TIMEOUT_MS = 30000;
 // so nothing typed during a degraded session is silently dropped.)
 const degradedKeys = new Set<string>();
 
+/** Did the last read of `key` fail and fall back to localStorage (value may be empty or stale)? */
+export function kvKeyDegraded(key: string): boolean {
+  return degradedKeys.has(key);
+}
+
 /** Test hook: inspect/clear the degraded-key guard. */
 export function _kvDegradedKeysForTest(): Set<string> {
   return degradedKeys;

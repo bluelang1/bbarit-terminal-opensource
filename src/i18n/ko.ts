@@ -3326,6 +3326,8 @@ export const ko: Record<TranslationKey, string> = {
   'app.telegram.noRecentMessages': "최근 메시지가 없습니다.\n1) 텔레그램에서 원하는 채팅(DM/그룹)에서 이 봇에게 `/start` 또는 아무 메시지나 보내세요.\n2) 여기서 `감지`를 다시 누르세요.\n팁: 텔레그램에서 `@userinfobot`에게 메시지를 보내면 `chat_id`를 빠르게 확인할 수 있습니다.",
   'app.telegram.conflict409': "Telegram getUpdates 충돌 (HTTP 409).\n같은 봇 토큰으로 다른 앱/서버/프로세스가 getUpdates를 사용 중입니다.\n해결: 이 토큰의 소비자를 하나만 유지하세요 (다른 Octo 인스턴스, 봇 서버, 폴링 스크립트 종료).\n이 토큰을 다른 서비스에서도 쓴다면 Octo 전용 봇 토큰을 만드세요.",
   'app.telegram.chatIdEmpty': "`chat_id`가 비어 있습니다. 먼저 감지를 사용하거나 위에 붙여넣으세요.",
+  'app.telegram.chatIdInvalid': "`chat_id`는 숫자여야 합니다(그룹은 -로 시작). @name 같은 이름은 쓸 수 없습니다. 감지를 눌러 숫자를 찾으세요.",
+  'app.telegram.chatNeedsReview': "예전에 연결된 채팅입니다. 설정에서 확인하기 전까지는 꺼져 있습니다(아무것도 보내지 않고 명령도 받지 않음).",
   // i18n batch: orchestra
   'orch.feedSystem': "시스템",
   'orch.feedOwner': "주인",
