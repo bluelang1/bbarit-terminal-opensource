@@ -9,6 +9,8 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 
 ## [Unreleased]
 
+## [1.1.74] - 2026-12-22
+
 ### Security
 
 - The database engine that stores settings, projects and skills is upgraded to a version with the security fixes (RUSTSEC-2026-0453, RUSTSEC-2026-0454). The new version cannot read the old store directly, so on the first start after the update the data is moved once from the backup that 1.1.72 and 1.1.73 made (`~/.config/octo/bbarit.db.export/`) into the new store (`~/.config/octo/bbarit.v4.db`). 1.1.73 writes a last backup when it quits and when it restarts for an update, so normally everything up to that moment is moved. The old store (`bbarit.db`) and the backup folder are kept as they are, never deleted or changed. A backup that is not such a last one (made by 1.1.72, or 1.1.73 could not finish its backup at quit, so it may be out of date) is still moved, and the app says so once. Without a backup (1.1.72 and 1.1.73 were never started) the app starts without the old data, says so, and moves it automatically on a later start once a backup exists (also when only the older store name `orchestra.db` is there). Settings and my-skills entries saved in the meantime that the backup also holds are set back to the backup's values, and the values they replace are kept in `~/.config/octo/bbarit.v4.db.replaced-<time>.json`; the app then says how many were set back and where that file is. A damaged store that has to be recreated is reported as well.
@@ -334,7 +336,8 @@ The first release of this fork, based on the original author's `v1.1.50`.
 - The built-in agent reads `.mcp.json` and `.bbarit/models.json` only in trusted projects, and `/trust no` takes precedence over the app's auto-approve run option.
 - Updated or replaced dependencies with known vulnerabilities and removed unused ones.
 
-[Unreleased]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.73...HEAD
+[Unreleased]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.74...HEAD
+[1.1.74]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.73...v1.1.74
 [1.1.73]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.72...v1.1.73
 [1.1.72]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.71...v1.1.72
 [1.1.71]: https://github.com/bluelang1/bbarit-terminal-opensource/compare/v1.1.70...v1.1.71
