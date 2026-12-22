@@ -15880,7 +15880,9 @@ Office project scaffold created by BBARIT Terminal.
     // so the CLI launches inside that isolated dir instead of the project root.
     if (workDirOverride && workDirOverride.trim()) terminal.lastWorkDir = workDirOverride.trim();
     // A tab for a project that is not on screen never mounts in the grid: start it off screen.
-    if (startsInBackground({ targetProjectId, activeProjectId, activate, gridMounted: terminalGridMountedLatestRef.current })) {
+    // Compare with the latest shown project, not this render's: agent.run calls back here after
+    // an async worktree setup, and the owner may have switched projects meanwhile.
+    if (startsInBackground({ targetProjectId, activeProjectId: activeProjectIdLatestRef.current, activate, gridMounted: terminalGridMountedLatestRef.current })) {
       setBackgroundStartIds((prev) => new Set(prev).add(terminal.id));
     }
 
