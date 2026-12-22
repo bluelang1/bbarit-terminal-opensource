@@ -231,6 +231,8 @@ import { buildApprovalRequests, carriedEntry, nextBlockedSince, sinceCarriedOver
 import { approvalsShortcutLabel, sessionPromptPanelTab, type PromptPanelTab } from './promptPanelTab';
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
 import { startClaudePromptHistory } from './terminal/claudePromptReport';
+import { dropRequestHistory } from './terminal/requestHistory';
+import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
 
@@ -2419,6 +2421,8 @@ function App() {
     selected: Set<string>;
   }) => {
     setStartupGate(null);
+    // These tabs never open, so nothing else would delete their saved request history.
+    unopenedTerminalIds(gate.entries, gate.selected).forEach((id) => dropRequestHistory(id));
     const chosen = gate.entries
       .filter((entry) => gate.selected.has(entry.project.id))
       .map((entry) => entry.project);
@@ -3768,6 +3772,45 @@ function App() {
   // Track which terminals have recent I/O activity (for status display)
   const [busyTerminals, setBusyTerminals] = useState<Set<string>>(new Set());
   const [agentStatus, setAgentStatus] = useState<Map<string, AgentStatusEntry>>(() => new Map());
+  // Tabs whose process ended after its last 7501 report: a `done` entry stays in agentStatus for
+  // the dots, but no agent is there any more. The next real report takes the tab out again.
+  const [exitedAgentTabs, setExitedAgentTabs] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    const mark = (id: string | undefined, exited: boolean) => {
+      if (!id) return;
+      setExitedAgentTabs((prev) => {
+        if (prev.has(id) === exited) return prev;
+        const next = new Set(prev);
+        if (exited) next.add(id); else next.delete(id);
+        return next;
+      });
+    };
+    const onExit = (ev: Event) => mark((ev as CustomEvent<{ terminalId?: string }>).detail?.terminalId, true);
+    const onStatus = (ev: Event) => {
+      const d = (ev as CustomEvent<AgentStatusEventDetail | undefined>).detail;
+      if (d && !d.cleared) mark(d.terminalId, false);
+    };
+    window.addEventListener(PTY_EXITED_EVENT, onExit);
+    window.addEventListener(AGENT_STATUS_EVENT, onStatus);
+    return () => {
+      window.removeEventListener(PTY_EXITED_EVENT, onExit);
+      window.removeEventListener(AGENT_STATUS_EVENT, onStatus);
+    };
+  }, []);
+  // Prompt panel, History tab: whether a row may be sent to this tab now.
+  const historyBlockOf = (terminalId: string | undefined) => (
+    historyResendBlock(terminalId ? agentStatus.get(terminalId) : undefined, !!terminalId && exitedAgentTabs.has(terminalId))
+  );
+  const historyBlockOfRef = useRef(historyBlockOf);
+  historyBlockOfRef.current = historyBlockOf;
+  // Not queueButtonInput: that one writes into a permission dialog too (force) and keeps trying.
+  const sendHistoryPrompt = async (terminalId: string, text: string) => {
+    const allowed = () => historyBlockOfRef.current(terminalId) === null;
+    if (!allowed()) return;
+    // An agent that was killed reports nothing: do not trust its last status over a shell prompt.
+    if (looksLikePlainShellPrompt(await readTerminalTail(terminalId, 12))) return;
+    await queueAutoInput(terminalId, text, { source: 'button', submit: true, quietMs: 0, stillWanted: allowed });
+  };
   // Display state: OSC 7501 when the terminal reports it, else I/O activity (busyTerminals).
   const agentStateOf = (terminalId: string): AgentTabState => {
     return displayAgentState(agentStatus.get(terminalId), busyTerminals.has(terminalId));
@@ -25181,6 +25224,11 @@ Office project scaffold created by BBARIT Terminal.
               }}
               projectPath={activeProject?.workDir}
               terminalId={activeProject?.activeTerminalId}
+              historyBlock={historyBlockOf(activeProject?.activeTerminalId)}
+              onSendHistory={(text) => {
+                const termId = activeProject?.activeTerminalId;
+                if (termId) void sendHistoryPrompt(termId, text);
+              }}
               approvalRequests={approvalRequests}
               onOpenApprovalRequest={openApprovalRequest}
               approvalsFocusRequest={approvalsFocusRequest}

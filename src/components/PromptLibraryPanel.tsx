@@ -22,7 +22,7 @@ import {
 import type { ApprovalRequest } from '../terminal/approvalRequests';
 import { loadRequestHistory, requestHistoryOf, subscribeRequestHistory } from '../terminal/requestHistory';
 import { ApprovalRequestList } from './ApprovalRequestList';
-import { RequestHistoryList } from './RequestHistoryList';
+import { RequestHistoryList, type RequestHistoryListProps } from './RequestHistoryList';
 
 export interface PromptEntry {
   id: string;
@@ -41,6 +41,9 @@ interface PromptLibraryPanelProps {
   projectPath?: string;
   /** The terminal in view (where onSend goes). Its request history is the History tab. */
   terminalId?: string;
+  /** History rows are prompts for a running agent: why they cannot be sent now, null = they can. */
+  historyBlock?: RequestHistoryListProps['block'];
+  onSendHistory?: (text: string) => void;
   /** Tabs waiting for the user across all projects, oldest first (App.tsx approvalRequests). */
   approvalRequests?: ApprovalRequest[];
   /** Switch the main view to that tab; focus=true also moves keyboard focus into it. */
@@ -102,7 +105,7 @@ function getPathLabel(path?: string): string {
 }
 
 export function PromptLibraryPanel({
-  isOpen, onClose, onSend, projectPath, terminalId, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest,
+  isOpen, onClose, onSend, projectPath, terminalId, historyBlock = 'not-running', onSendHistory, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest,
   approvalsFocusRequest = 0, onApprovalsFocusHandled, approvalsShortcut, onShownTabChange,
 }: PromptLibraryPanelProps) {
   const { t, locale } = useTranslation();
@@ -393,7 +396,7 @@ export function PromptLibraryPanel({
           />
         )}
         {showHistory && (
-          <RequestHistoryList items={history} onSend={onSend} meLabel={t('promptLib.history.me')} locale={locale} />
+          <RequestHistoryList items={history} onSend={text => onSendHistory?.(text)} block={historyBlock} meLabel={t('promptLib.history.me')} locale={locale} />
         )}
         {showLibrary && filtered.map(entry => (
           <div

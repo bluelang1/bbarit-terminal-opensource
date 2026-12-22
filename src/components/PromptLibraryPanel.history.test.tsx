@@ -15,6 +15,8 @@ vi.mock('../i18n', () => ({
 import { kvGet, kvSet } from '../hooks/useKV';
 import { parsePromptPanelTab, setSessionPromptPanelTab, visiblePromptPanelTab } from '../promptPanelTab';
 import { dropRequestHistory, recordHostPrompt, requestHistoryKey } from '../terminal/requestHistory';
+import { historyResendBlock, unopenedTerminalIds, type HistoryResendBlock } from '../terminal/requestHistoryRules';
+import { readFileSync } from 'node:fs';
 import { PromptLibraryPanel } from './PromptLibraryPanel';
 
 let seq = 0;
@@ -25,15 +27,58 @@ afterEach(() => { cleanup(); setSessionPromptPanelTab(null); vi.mocked(kvGet).mo
 const tab = (name: string) => document.querySelector<HTMLElement>(`[data-prompt-tab="${name}"]`);
 const rows = () => [...document.querySelectorAll<HTMLElement>('[data-request-id]')];
 
-function renderPanel(terminalId: string | undefined, onSend = vi.fn()) {
-  const ui = (id?: string) => (
-    <PromptLibraryPanel isOpen onClose={() => {}} onSend={onSend} projectPath="/w/app" terminalId={id} />
+/** `onSend` is the History tab's own send; the library's must never be called for a row. */
+function renderPanel(terminalId: string | undefined, block: HistoryResendBlock = null) {
+  const onSend = vi.fn();
+  const libraryOnSend = vi.fn();
+  const ui = (id: string | undefined, b: HistoryResendBlock) => (
+    <PromptLibraryPanel isOpen onClose={() => {}} onSend={libraryOnSend} projectPath="/w/app" terminalId={id} historyBlock={b} onSendHistory={onSend} />
   );
-  const utils = render(ui(terminalId));
-  return { onSend, view: (id?: string) => utils.rerender(ui(id)) };
+  const utils = render(ui(terminalId, block));
+  return { onSend, libraryOnSend, view: (id?: string, b: HistoryResendBlock = null) => utils.rerender(ui(id, b)) };
 }
 
+describe('rules', () => {
+  it('a row may be sent only to an agent known to be running and not blocked', () => {
+    expect(historyResendBlock(undefined, false)).toBe('not-running');
+    expect(historyResendBlock({ state: 'idle', resetAt: 5 }, false)).toBe('not-running');
+    expect(historyResendBlock({ state: 'done' }, true)).toBe('not-running');
+    expect(historyResendBlock({ state: 'blocked' }, false)).toBe('waiting');
+    for (const state of ['idle', 'working', 'done'] as const) expect(historyResendBlock({ state }, false)).toBeNull();
+  });
+
+  it('finds the tabs of projects left unchecked at startup, and the app drops their history', () => {
+    const entries = [
+      { project: { id: 'a', terminals: [{ id: 'a1' }, { id: 'shared' }] } },
+      { project: { id: 'b', terminals: [{ id: 'b1' }, { id: 'b2' }, { id: 'shared' }] } },
+      { project: { id: 'c' } },
+    ];
+    expect(unopenedTerminalIds(entries, new Set(['a']))).toEqual(['b1', 'b2']);
+    expect(unopenedTerminalIds(entries, new Set(['a', 'b', 'c']))).toEqual([]);
+    const app = readFileSync('src/App.tsx', 'utf8');
+    expect(app).toContain('unopenedTerminalIds(gate.entries, gate.selected).forEach((id) => dropRequestHistory(id));');
+  });
+});
+
 describe('PromptLibraryPanel History tab', () => {
+  it.each([
+    ['not-running', 'Claude is not running in this tab'], ['waiting', 'Claude is waiting for an answer'],
+  ] as const)('sends nothing while %s and says why', async (block, reason) => {
+    recordHostPrompt(T, 'rm the build folder');
+    const { onSend, libraryOnSend, view } = renderPanel(T, block);
+    await act(async () => {});
+    fireEvent.click(tab('history')!);
+    expect(document.querySelector('[data-history-block]')?.textContent).toBe(reason);
+    expect(rows()[0].getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(rows()[0]);
+    expect(onSend).not.toHaveBeenCalled();
+    view(T, null);
+    expect(document.querySelector('[data-history-block]')).toBeNull();
+    fireEvent.click(rows()[0]);
+    expect(onSend.mock.calls).toEqual([['rm the build folder']]);
+    expect(libraryOnSend).not.toHaveBeenCalled();
+  });
+
   it('has no History button until the terminal in view has an entry, and never switches by itself', async () => {
     renderPanel(T);
     await act(async () => {});
