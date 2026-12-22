@@ -9,6 +9,8 @@ const base: DbImportStatus = {
   source: '/home/u/.config/octo/bbarit.db.export/bbarit-dump.json',
   rows: 10,
   inserted: 10,
+  replaced: 0,
+  replacedFile: null,
   finalExport: false,
   finalFlag: true,
   exportedAt: '2026-12-01T00:00:00Z',

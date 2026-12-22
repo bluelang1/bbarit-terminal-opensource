@@ -440,6 +440,10 @@ pub struct DbImportStatus {
     pub source: Option<String>,
     pub rows: usize,
     pub inserted: usize,
+    /// kv_store / skills_my rows of the new store replaced by the backup's (same key).
+    pub replaced: usize,
+    /// Where those rows were saved first (`<new store>.replaced-<UTC time>.json`).
+    pub replaced_file: Option<String>,
     /// The imported dump is the final one (sidecar `bbarit-dump.final` names its exportedAt).
     pub final_export: bool,
     /// The dump's JSON `final` key, information only (None: 1.1.72 export without it).
@@ -475,6 +479,8 @@ fn import_status_from(
         source: None,
         rows: 0,
         inserted: 0,
+        replaced: 0,
+        replaced_file: None,
         final_export: false,
         final_flag: None,
         exported_at: None,
@@ -492,6 +498,8 @@ fn import_status_from(
             s.source = Some(r.source.display().to_string());
             s.rows = r.rows;
             s.inserted = r.inserted;
+            s.replaced = r.replaced;
+            s.replaced_file = r.replaced_file.as_ref().map(|p| p.display().to_string());
             s.final_export = r.final_export;
             s.final_flag = r.final_flag;
             s.exported_at = Some(r.exported_at.clone());
@@ -533,7 +541,7 @@ async fn finish_init(
     setup_schema(db).await?;
     let old_store = old_store_path(db_path);
     let started = std::time::Instant::now();
-    let outcome = crate::db_import::import_once(db, &old_store).await;
+    let outcome = crate::db_import::import_once(db, &old_store, db_path).await;
     log_import(&outcome, &old_store, started.elapsed().as_millis());
     let status = import_status_from(&outcome, &old_store, corrupt_backup.as_deref());
     if let Some(backup) = &status.corrupt_backup {
@@ -555,12 +563,15 @@ fn log_import(
         Ok(ImportOutcome::AlreadyDone) => {}
         Ok(ImportOutcome::Imported(r)) => safe_eprintln!(
             "[db-import] moved {} rows ({} already present, skipped) from {} tables out of {} \
-             in {ms} ms; final (sidecar)={} json final={:?} exportedAt={} old store \
-             modified={:?} newer={:?} newer refused dump={:?}; {} left untouched",
+             in {ms} ms; replaced {} rows (saved to {:?}); final (sidecar)={} json \
+             final={:?} exportedAt={} old store modified={:?} newer={:?} newer refused \
+             dump={:?}; {} left untouched",
             r.inserted,
             r.rows.saturating_sub(r.inserted),
             r.tables,
             r.source.display(),
+            r.replaced,
+            r.replaced_file,
             r.final_export,
             r.final_flag,
             r.exported_at,
@@ -613,7 +624,7 @@ pub async fn wait_db(max_ms: u64) -> Result<Arc<Surreal<Db>>, String> {
     }
 }
 
-async fn setup_schema(db: &Surreal<Db>) -> Result<(), String> {
+pub(crate) async fn setup_schema(db: &Surreal<Db>) -> Result<(), String> {
     db.query(
         r#"
         -- Agent (squid/octopus)
@@ -1230,6 +1241,8 @@ mod tests {
             source: PathBuf::from("/x/bbarit.db.export/bbarit-dump.json"),
             rows: 3,
             inserted: 2,
+            replaced: 1,
+            replaced_file: Some(PathBuf::from("/x/bbarit.v4.db.replaced-1.json")),
             tables: 1,
             final_export,
             final_flag,
@@ -1248,7 +1261,11 @@ mod tests {
         assert!(s(Ok(ImportOutcome::Imported(report(false, Some(true)))), None).needs_notice);
         let stale = s(Ok(ImportOutcome::Imported(report(false, Some(false)))), None);
         assert!(stale.needs_notice);
-        assert_eq!((stale.rows, stale.inserted), (3, 2));
+        assert_eq!((stale.rows, stale.inserted, stale.replaced), (3, 2, 1));
+        assert_eq!(
+            stale.replaced_file.as_deref(),
+            Some("/x/bbarit.v4.db.replaced-1.json")
+        );
         assert!(s(Ok(ImportOutcome::Imported(report(false, None))), None).needs_notice);
         // A newer refused dump is always mentioned.
         let mut with_refused = report(true, Some(true));

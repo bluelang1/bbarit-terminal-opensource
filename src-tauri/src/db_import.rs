@@ -18,7 +18,22 @@
 //! - The old store directory and the export directory are only read, never changed.
 //! - No export but an old store: no marker. The app starts without the old data, the UI
 //!   says so (db::import_status), and every start tries again; an export written later is
-//!   merged in with `INSERT IGNORE`. No old store at all: the marker says `source: "none"`.
+//!   merged in. No old store at all: the marker says `source: "none"`.
+//! - Merging into a store that already has rows (no marker yet: a start without a backup,
+//!   or a failed import): meanwhile the app copied localStorage values into `kv_store` and
+//!   wrote defaults, which are placeholders next to the real data in the export. So for
+//!   `kv_store` (by `key`) and `skills_my` (by `skill_id`) the export's row wins: the clashing
+//!   rows are first written to `<new store>.replaced-<UTC time>.json` (no file, no import),
+//!   then deleted and the export's rows inserted, in the import's transaction. Every other
+//!   table keeps the store's row (`INSERT IGNORE`): its rows come from what the user did in
+//!   this version (packs installed, scrum/learning state) or from re-fetchable caches
+//!   (skills gallery/meta), not from stale copies.
+//! - A retry must accept the same rows the first import would. On the first start the
+//!   SCHEMALESS tables other modules define lazily (kv_store, skills_*, learning_*) have no
+//!   field types yet; by a retry they do (e.g. old snake_case `skills_pack` rows lack the
+//!   typed `packName`). So inside the transaction the field definitions of every SCHEMALESS
+//!   table being written are removed before the inserts and re-defined, unchanged, after
+//!   them. Indexes stay. SCHEMAFULL tables (db.rs setup_schema) are typed on both paths.
 //! - Staleness: 1.1.73+ writes the sidecar `bbarit-dump.final` (holding the dump's
 //!   `exportedAt`) only after a completed final export (quit / before the update restart) and
 //!   deletes it when any export begins or fails and when 2.x opens the store again. The dump
@@ -75,6 +90,10 @@ pub struct ImportReport {
     pub rows: usize,
     /// Rows actually inserted; the rest already existed (same id or same unique key).
     pub inserted: usize,
+    /// Rows of the store that the export's row replaced (kv_store / skills_my, same key).
+    pub replaced: usize,
+    /// Where those rows were saved before they were replaced (`None` when nothing was).
+    pub replaced_file: Option<PathBuf>,
     pub tables: usize,
     /// The dump is the final (end-of-life) one: `bbarit-dump.json` was read and the sidecar
     /// `bbarit-dump.final` holds exactly its `exportedAt` (1.1.73+, written on quit / before
@@ -399,14 +418,122 @@ async fn write_marker(db: &Surreal<Db>, marker: serde_json::Value) -> Result<(),
     Ok(())
 }
 
+/// Tables whose clashing rows the export replaces, with the field that identifies a row
+/// across stores (record ids differ: the new store made its own). Both have a UNIQUE index
+/// on that field.
+const EXPORT_WINS: [(&str, &str); 2] = [("kv_store", "key"), ("skills_my", "skill_id")];
+
+/// `<new store>.replaced-<UTC time>.json`, next to the new store.
+pub fn replaced_file_for(new_store: &Path, at: chrono::DateTime<chrono::Utc>) -> PathBuf {
+    let mut s = new_store.as_os_str().to_owned();
+    s.push(format!(".replaced-{}.json", at.format("%Y%m%dT%H%M%S%.3fZ")));
+    PathBuf::from(s)
+}
+
+/// What the store holds before the merge: tables to lift field types on, and clashing rows.
+#[derive(Default)]
+struct MergePrep {
+    /// `REMOVE FIELD` statements run before the inserts.
+    lift_remove: Vec<String>,
+    /// The same fields' definitions as the store printed them, run after the inserts.
+    lift_define: Vec<String>,
+    /// (table, field, export keys) for the EXPORT_WINS tables in the plan.
+    replace: Vec<(String, &'static str, Vec<String>)>,
+    /// The store's rows those keys hit, per table.
+    replaced_rows: serde_json::Map<String, serde_json::Value>,
+    replaced_count: usize,
+}
+
+async fn take_info(db: &Surreal<Db>, sql: &str) -> Result<serde_json::Value, String> {
+    let mut res = db
+        .query(sql)
+        .await
+        .map_err(|e| format!("{sql} failed: {e}"))?;
+    let info: Option<serde_json::Value> = res.take(0).map_err(|e| format!("{sql}: {e}"))?;
+    Ok(info.unwrap_or(serde_json::Value::Null))
+}
+
+async fn prepare_merge(
+    db: &Surreal<Db>,
+    tables: &[(String, Vec<serde_json::Value>)],
+) -> Result<MergePrep, String> {
+    let mut prep = MergePrep::default();
+    let db_info = take_info(db, "INFO FOR DB").await?;
+    let defined = db_info.get("tables").and_then(|t| t.as_object());
+    for (name, rows) in tables {
+        let Some(def) = defined.and_then(|t| t.get(name)).and_then(|d| d.as_str()) else {
+            continue; // Not defined yet: no field types and no rows to clash with.
+        };
+        if !def.contains("SCHEMAFULL") {
+            let info = take_info(db, &format!("INFO FOR TABLE `{name}`")).await?;
+            if let Some(fields) = info.get("fields").and_then(|f| f.as_object()) {
+                for field_def in fields.values().filter_map(|v| v.as_str()) {
+                    // "DEFINE FIELD <name as printed> ON <table> ..." -> REMOVE the same name.
+                    let field = field_def
+                        .strip_prefix("DEFINE FIELD ")
+                        .and_then(|r| r.split(" ON ").next())
+                        .filter(|f| !f.is_empty())
+                        .ok_or_else(|| format!("{name}: unexpected field definition {field_def:?}"))?;
+                    prep.lift_remove
+                        .push(format!("REMOVE FIELD {field} ON `{name}`;\n"));
+                    prep.lift_define.push(format!("{field_def};\n"));
+                }
+            }
+        }
+        let Some((_, key_field)) = EXPORT_WINS.iter().find(|(t, _)| t == name) else {
+            continue;
+        };
+        let keys: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r.get(*key_field).and_then(|k| k.as_str()).map(str::to_string))
+            .collect();
+        if keys.is_empty() {
+            continue;
+        }
+        let mut res = db
+            .query(format!("SELECT * FROM `{name}` WHERE `{key_field}` IN $keys"))
+            .bind(("keys", keys.clone()))
+            .await
+            .map_err(|e| format!("{name}: reading rows to replace failed: {e}"))?;
+        let hit: Vec<serde_json::Value> = res
+            .take(0)
+            .map_err(|e| format!("{name}: reading rows to replace: {e}"))?;
+        if !hit.is_empty() {
+            prep.replaced_count += hit.len();
+            prep.replaced_rows
+                .insert(name.clone(), serde_json::Value::Array(hit));
+            prep.replace.push((name.clone(), key_field, keys));
+        }
+    }
+    Ok(prep)
+}
+
+/// Saves the rows about to be replaced; a new file every time, never overwritten.
+fn write_replaced_file(path: &Path, content: &serde_json::Value) -> Result<(), String> {
+    use std::io::Write;
+    let bytes = serde_json::to_vec_pretty(content).map_err(|e| format!("encode: {e}"))?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("create {}: {e}", path.display()))?;
+    f.write_all(&bytes)
+        .and_then(|_| f.sync_all())
+        .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
 /// Import the phase 1 export once. `old_db_path` is the 2.x store (`.../bbarit.db`); only
-/// `<old_db_path>.export/` is read. Errors leave no marker, so the next start retries.
+/// `<old_db_path>.export/` is read. `new_store` is the 4.x store's path; rows the export
+/// replaces are saved next to it. Errors leave no marker, so the next start retries.
 ///
 /// The marker is written only when the rows landed or when there is nothing to move at all
 /// (no 2.x store). An old store without an export leaves no marker, so an export that shows
-/// up later is still merged in: `INSERT IGNORE` keeps rows the new store already holds
-/// (same record id or same unique-index value) and adds the rest.
-pub async fn import_once(db: &Surreal<Db>, old_db_path: &Path) -> Result<ImportOutcome, String> {
+/// up later is still merged in (see the module notes for which side wins).
+pub async fn import_once(
+    db: &Surreal<Db>,
+    old_db_path: &Path,
+    new_store: &Path,
+) -> Result<ImportOutcome, String> {
     if marker_exists(db).await? {
         return Ok(ImportOutcome::AlreadyDone);
     }
@@ -448,11 +575,51 @@ pub async fn import_once(db: &Surreal<Db>, old_db_path: &Path) -> Result<ImportO
         .await
         .map_err(|e| format!("import task failed: {e}"))?;
 
+    // Nothing else can write between these reads and the transaction: init_db publishes
+    // the handle only after the import (module notes).
+    let prep = prepare_merge(db, &plan.tables).await?;
+    let replaced_file = if prep.replaced_count > 0 {
+        let path = replaced_file_for(new_store, chrono::Utc::now());
+        let content = serde_json::json!({
+            "replacedAt": crate::db::now_iso8601(),
+            "why": "rows of the 4.x store replaced by the 2.x backup's rows with the same key",
+            "source": plan.source.display().to_string(),
+            "tables": prep.replaced_rows,
+        });
+        let target = path.clone();
+        tokio::task::spawn_blocking(move || write_replaced_file(&target, &content))
+            .await
+            .map_err(|e| format!("import task failed: {e}"))?
+            .map_err(|e| format!("saving the rows to replace failed, nothing imported: {e}"))?;
+        Some(path)
+    } else {
+        None
+    };
+
     // One transaction: every table plus the marker, or nothing. `RETURN id` lists only the
     // rows INSERT IGNORE actually wrote, so the count below excludes skipped ones.
     let mut sql = String::from("BEGIN TRANSACTION;\n");
+    let mut stmt = 1usize; // Statement 0 is BEGIN.
+    for s in &prep.lift_remove {
+        sql.push_str(s);
+        stmt += 1;
+    }
+    let mut delete_stmts = Vec::new();
+    for (i, (name, field, _)) in prep.replace.iter().enumerate() {
+        sql.push_str(&format!(
+            "DELETE `{name}` WHERE `{field}` IN $r{i} RETURN BEFORE;\n"
+        ));
+        delete_stmts.push(stmt);
+        stmt += 1;
+    }
+    let mut insert_stmts = Vec::new();
     for (i, (name, _)) in plan.tables.iter().enumerate() {
         sql.push_str(&format!("INSERT IGNORE INTO `{name}` $t{i} RETURN id;\n"));
+        insert_stmts.push(stmt);
+        stmt += 1;
+    }
+    for s in &prep.lift_define {
+        sql.push_str(s);
     }
     sql.push_str(&format!(
         "UPSERT {MARKER_TABLE}:{MARKER_ID} CONTENT $marker;\nCOMMIT TRANSACTION;\n"
@@ -465,29 +632,65 @@ pub async fn import_once(db: &Surreal<Db>, old_db_path: &Path) -> Result<ImportO
         "importedAt": crate::db::now_iso8601(),
         "rows": plan.rows,
         "newIds": plan.new_ids,
+        "replaced": prep.replaced_count,
+        "replacedFile": replaced_file.as_ref().map(|p| p.display().to_string()),
     });
     let table_count = plan.tables.len();
     let mut query = db.query(sql).bind(("marker", marker));
+    for (i, (_, _, keys)) in prep.replace.into_iter().enumerate() {
+        query = query.bind((format!("r{i}"), keys));
+    }
     for (i, (_, rows)) in plan.tables.into_iter().enumerate() {
         query = query.bind((format!("t{i}"), serde_json::Value::Array(rows)));
     }
     let mut response = query
         .await
-        .and_then(|r| r.check())
         .map_err(|e| format!("import into the new store failed: {e}"))?;
-    let mut inserted = 0usize;
-    // Statement 0 is BEGIN; the INSERTs are 1..=table_count.
-    for i in 1..=table_count {
-        let ids: Vec<serde_json::Value> = response
+    // Every statement of a failed transaction reports "not executed due to a failed
+    // transaction"; the lowest-numbered other error is the cause.
+    let mut errors: Vec<(usize, String)> = response
+        .take_errors()
+        .into_iter()
+        .map(|(i, e)| (i, e.to_string()))
+        .collect();
+    if !errors.is_empty() {
+        errors.sort();
+        let cause = errors
+            .iter()
+            .find(|(_, e)| !e.contains("failed transaction"))
+            .unwrap_or(&errors[0]);
+        return Err(format!(
+            "import into the new store failed (statement {}): {}",
+            cause.0, cause.1
+        ));
+    }
+    let mut count_rows = |i: usize| -> Result<usize, String> {
+        let rows: Vec<serde_json::Value> = response
             .take(i)
             .map_err(|e| format!("import result {i}: {e}"))?;
-        inserted += ids.iter().filter(|v| !v.is_null()).count();
+        Ok(rows.iter().filter(|v| !v.is_null()).count())
+    };
+    let mut replaced = 0usize;
+    for i in delete_stmts {
+        replaced += count_rows(i)?;
+    }
+    let mut inserted = 0usize;
+    for i in insert_stmts {
+        inserted += count_rows(i)?;
+    }
+    if replaced != prep.replaced_count {
+        safe_eprintln!(
+            "[db-import] replaced {replaced} rows, {} were saved beforehand",
+            prep.replaced_count
+        );
     }
 
     Ok(ImportOutcome::Imported(ImportReport {
         source: plan.source,
         rows: plan.rows,
         inserted,
+        replaced,
+        replaced_file,
         tables: table_count,
         final_export,
         final_flag: plan.final_flag,
@@ -640,7 +843,7 @@ mod tests {
         let db = open(&dir.join("bbarit.v4.db")).await;
         app_schema(&db).await;
         let started = std::time::Instant::now();
-        import_once(&db, &old_store).await.unwrap();
+        import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.unwrap();
         let took = started.elapsed();
         eprintln!("[db-import test] 16k rows imported in {} ms", took.as_millis());
         assert_eq!(count(&db, "skills_gallery").await, 16_000);
@@ -712,7 +915,7 @@ mod tests {
 
         let db = open(&dir.join("bbarit.v4.db")).await;
         app_schema(&db).await;
-        let r = imported(import_once(&db, &old_store).await.unwrap());
+        let r = imported(import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.unwrap());
         assert_eq!(r.source, export_dir_for(&old_store).join(JSON_FILE));
         assert_eq!(r.rows, 2 + 2 + 1 + 1 + 40 + 1);
         assert_eq!(r.inserted, r.rows);
@@ -763,7 +966,7 @@ mod tests {
             .check()
             .unwrap();
         assert_eq!(
-            import_once(&db, &old_store).await.unwrap(),
+            import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.unwrap(),
             ImportOutcome::AlreadyDone
         );
         let theme = select(&db, "SELECT `value` FROM kv_store:fixed_key").await;
@@ -781,13 +984,13 @@ mod tests {
         let dir = temp_dir("fresh");
         let db = open(&dir.join("bbarit.v4.db")).await;
         assert_eq!(
-            import_once(&db, &dir.join("bbarit.db")).await.unwrap(),
+            import_once(&db, &dir.join("bbarit.db"), &dir.join("bbarit.v4.db")).await.unwrap(),
             ImportOutcome::FreshInstall
         );
         let marker = select(&db, "SELECT source FROM bbarit_meta:db_import").await;
         assert_eq!(marker[0]["source"], "none");
         assert_eq!(
-            import_once(&db, &dir.join("bbarit.db")).await.unwrap(),
+            import_once(&db, &dir.join("bbarit.db"), &dir.join("bbarit.v4.db")).await.unwrap(),
             ImportOutcome::AlreadyDone
         );
         assert!(!dir.join("bbarit.db").exists());
@@ -805,7 +1008,7 @@ mod tests {
 
         let db = open(&dir.join("bbarit.v4.db")).await;
         app_schema(&db).await;
-        let r = imported(import_once(&db, &old_store).await.unwrap());
+        let r = imported(import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.unwrap());
         assert_eq!(r.source, export_dir_for(&old_store).join(PREV_JSON_FILE));
         assert_eq!(count(&db, "kv_store").await, 2);
         drop(db);
@@ -822,7 +1025,7 @@ mod tests {
 
         let db = open(&dir.join("bbarit.v4.db")).await;
         app_schema(&db).await;
-        assert!(import_once(&db, &old_store).await.is_err());
+        assert!(import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.is_err());
         assert!(!marker_exists(&db).await.unwrap());
         assert_eq!(count(&db, "kv_store").await, 0);
         drop(db);
@@ -878,7 +1081,7 @@ mod tests {
 
             let db = open(&dir.join("bbarit.v4.db")).await;
             app_schema(&db).await;
-            let r = imported(import_once(&db, &old_store).await.unwrap());
+            let r = imported(import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.unwrap());
             assert_eq!(r.final_export, expect_final, "{tag}");
             assert_eq!(r.final_flag, Some(true), "{tag}");
             assert_eq!(r.may_be_stale(), !expect_final, "{tag}");
@@ -904,7 +1107,7 @@ mod tests {
 
         let db = open(&dir.join("bbarit.v4.db")).await;
         app_schema(&db).await;
-        let r = imported(import_once(&db, &old_store).await.unwrap());
+        let r = imported(import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.unwrap());
         assert_eq!(r.source, export.join(PREV_JSON_FILE));
         assert!(!r.final_export);
         drop(db);
@@ -930,7 +1133,7 @@ mod tests {
 
             let db = open(&dir.join("bbarit.v4.db")).await;
             app_schema(&db).await;
-            let r = imported(import_once(&db, &old_store).await.unwrap());
+            let r = imported(import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.unwrap());
             assert_eq!(r.refused_newer.as_deref(), expect, "{refused_at}");
             assert_eq!(r.source, export_dir_for(&old_store).join(JSON_FILE));
             assert_eq!(count(&db, "kv_store").await, 2);
@@ -980,7 +1183,7 @@ mod tests {
 
             let db = open(&dir.join("bbarit.v4.db")).await;
             app_schema(&db).await;
-            let r = imported(import_once(&db, &old_store).await.unwrap());
+            let r = imported(import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.unwrap());
             assert_eq!(r.final_flag, flag);
             assert!(!r.final_export);
             assert!(r.may_be_stale());
@@ -999,48 +1202,249 @@ mod tests {
         }
     }
 
+    /// The files `<new store>.replaced-*.json` next to the new store.
+    fn replaced_files(dir: &Path) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let n = p.file_name().unwrap().to_string_lossy().to_string();
+                n.starts_with("bbarit.v4.db.replaced-") && n.ends_with(".json")
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
     /// Old store, no export: nothing moved, no marker, every start retries. When an export
-    /// appears later it is merged: rows the new store already has (same id or same unique
-    /// key) stay as they are and are not counted as inserted.
+    /// appears later it is merged: for kv_store / skills_my the export's row replaces the
+    /// store's row with the same key (saved to a file first); other tables keep the store's
+    /// row; rows only the store has stay.
     #[tokio::test]
     async fn no_export_retries_and_merges_a_later_export() {
         let dir = temp_dir("retry");
         let old_store = dir.join("bbarit.db");
+        let new_store = dir.join("bbarit.v4.db");
         std::fs::create_dir_all(&old_store).unwrap();
         std::fs::write(old_store.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
 
-        let db = open(&dir.join("bbarit.v4.db")).await;
+        let db = open(&new_store).await;
         app_schema(&db).await;
+        db.query(crate::skills_db::SCHEMA_SQL).await.unwrap().check().unwrap();
         for _ in 0..2 {
             assert_eq!(
-                import_once(&db, &old_store).await.unwrap(),
+                import_once(&db, &old_store, &new_store).await.unwrap(),
                 ImportOutcome::NotMovedYet
             );
             assert!(!marker_exists(&db).await.unwrap());
         }
-        // The user works meanwhile: one row shares an id, one shares only the unique key.
+        // The app runs meanwhile: one kv row shares the export's id and key, one only the
+        // key, one is new; skills_meta shares a unique key (that table keeps its row).
         db.query(
             "CREATE kv_store:fixed_key CONTENT { `key`: 'theme', `value`: 'light', updated_at: 'y' };
-             CREATE kv_store:newrow CONTENT { `key`: 'octo-terminal-projects', `value`: '[]', updated_at: 'y' };",
+             CREATE kv_store:newrow CONTENT { `key`: 'octo-terminal-projects', `value`: '[]', updated_at: 'y' };
+             CREATE kv_store CONTENT { `key`: 'only-new', `value`: 'kept', updated_at: 'y' };
+             CREATE skills_meta CONTENT { mkey: 'gallery_synced', mvalue: '2026-12-20' };",
         )
         .await
         .unwrap()
         .check()
         .unwrap();
+        assert!(replaced_files(&dir).is_empty());
 
         write_export(&old_store, JSON_FILE, &fixture_dump());
-        let r = imported(import_once(&db, &old_store).await.unwrap());
+        let r = imported(import_once(&db, &old_store, &new_store).await.unwrap());
         assert_eq!(r.rows, 47);
-        assert_eq!(r.inserted, 45, "both kv_store rows were skipped");
-        assert_eq!(count(&db, "kv_store").await, 2);
-        let theme = select(&db, "SELECT `value` FROM kv_store:fixed_key").await;
-        assert_eq!(theme[0]["value"], "light");
+        assert_eq!(r.replaced, 2, "both clashing kv_store rows were replaced");
+        assert_eq!(r.inserted, 46, "only the skills_meta row was skipped");
+        assert_eq!(count(&db, "kv_store").await, 3);
+        let theme = select(&db, "SELECT `value` FROM kv_store WHERE `key` = 'theme'").await;
+        assert_eq!(theme[0]["value"], "dark");
+        let projects =
+            select(&db, "SELECT `value` FROM kv_store WHERE `key` = 'octo-terminal-projects'").await;
+        assert_eq!(projects[0]["value"], r#"[{"id":"p1","name":"한글 프로젝트"}]"#);
+        let kept = select(&db, "SELECT `value` FROM kv_store WHERE `key` = 'only-new'").await;
+        assert_eq!(kept[0]["value"], "kept");
+        let meta = select(&db, "SELECT mvalue FROM skills_meta WHERE mkey = 'gallery_synced'").await;
+        assert_eq!(meta.len(), 1);
+        assert_eq!(meta[0]["mvalue"], "2026-12-20");
         assert_eq!(count(&db, "skills_gallery").await, 40);
-        assert!(marker_exists(&db).await.unwrap());
+
+        // The replaced rows were saved next to the new store first.
+        let files = replaced_files(&dir);
+        assert_eq!(files.len(), 1);
+        assert_eq!(r.replaced_file.as_deref(), Some(files[0].as_path()));
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
+        let mut values: Vec<&str> = saved["tables"]["kv_store"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["value"].as_str().unwrap())
+            .collect();
+        values.sort();
+        assert_eq!(values, ["[]", "light"]);
+        let marker = select(&db, "SELECT * FROM ONLY bbarit_meta:db_import").await;
+        assert_eq!(marker[0]["replaced"], 2);
+
         assert_eq!(
-            import_once(&db, &old_store).await.unwrap(),
+            import_once(&db, &old_store, &new_store).await.unwrap(),
             ImportOutcome::AlreadyDone
         );
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The frontend copies localStorage into kv_store (main.rs kv_migrate_from_localstorage,
+    /// same statement here) and skills land in skills_my while the backup was not imported.
+    /// Those copies are older than the backup: the backup's rows win.
+    #[tokio::test]
+    async fn localstorage_copies_made_before_the_backup_lose_to_it() {
+        let dir = temp_dir("lsmerge");
+        let old_store = dir.join("bbarit.db");
+        let new_store = dir.join("bbarit.v4.db");
+        std::fs::create_dir_all(&old_store).unwrap();
+        let db = open(&new_store).await;
+        db.query(crate::KV_SCHEMA_SQL).await.unwrap().check().unwrap();
+        db.query(crate::skills_db::SCHEMA_SQL).await.unwrap().check().unwrap();
+        assert_eq!(
+            import_once(&db, &old_store, &new_store).await.unwrap(),
+            ImportOutcome::NotMovedYet
+        );
+        for (key, value) in [("octo-terminal-projects", "[]"), ("theme", "stale-local")] {
+            db.query("CREATE `kv_store` CONTENT { `key`: $key, `value`: $value, updated_at: <string> time::now() }")
+                .bind(("key", key))
+                .bind(("value", value))
+                .await
+                .unwrap()
+                .check()
+                .unwrap();
+        }
+        db.query("CREATE skills_my CONTENT { skill_id: 'my-skill-1', payload: { name: 'stale' }, updated_at: time::now() }")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+
+        write_export(&old_store, JSON_FILE, &fixture_dump());
+        let r = imported(import_once(&db, &old_store, &new_store).await.unwrap());
+        assert_eq!(r.replaced, 3);
+        assert_eq!(r.inserted, r.rows);
+        assert_eq!(count(&db, "kv_store").await, 2);
+        let theme = select(&db, "SELECT `value` FROM kv_store WHERE `key` = 'theme'").await;
+        assert_eq!(theme[0]["value"], "dark");
+        let mine = select(&db, "SELECT payload FROM skills_my WHERE skill_id = 'my-skill-1'").await;
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0]["payload"]["name"], "Mine");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(r.replaced_file.unwrap()).unwrap()).unwrap();
+        assert_eq!(saved["tables"]["kv_store"].as_array().unwrap().len(), 2);
+        assert_eq!(saved["tables"]["skills_my"][0]["payload"]["name"], "stale");
+        // The unique key index still holds after the replace.
+        let dup = db
+            .query("CREATE kv_store CONTENT { `key`: 'theme', `value`: 'x', updated_at: 'y' }")
+            .await
+            .unwrap()
+            .check();
+        assert!(dup.is_err());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No file with the rows to replace, no import: no marker, the store's rows untouched.
+    #[tokio::test]
+    async fn replaced_rows_that_cannot_be_saved_stop_the_import() {
+        let dir = temp_dir("nosave");
+        let old_store = dir.join("bbarit.db");
+        let db = open(&dir.join("bbarit.v4.db")).await;
+        app_schema(&db).await;
+        db.query("CREATE kv_store CONTENT { `key`: 'theme', `value`: 'local', updated_at: 'y' }")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        write_export(&old_store, JSON_FILE, &fixture_dump());
+        // The replaced file goes next to this path, in a folder that does not exist.
+        let unwritable = dir.join("missing").join("bbarit.v4.db");
+        let err = import_once(&db, &old_store, &unwritable).await.unwrap_err();
+        assert!(err.contains("nothing imported"), "{err}");
+        assert!(!marker_exists(&db).await.unwrap());
+        assert_eq!(count(&db, "kv_store").await, 1);
+        assert_eq!(count(&db, "skills_gallery").await, 0);
+        let theme = select(&db, "SELECT `value` FROM kv_store WHERE `key` = 'theme'").await;
+        assert_eq!(theme[0]["value"], "local");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A retry runs after the first start's lazy schemas typed the SCHEMALESS tables; it
+    /// must still accept what the first import accepts (old snake_case skills_pack rows,
+    /// a learning row with a mistyped field), and leave the field definitions as they were.
+    #[tokio::test]
+    async fn a_retry_accepts_rows_the_lazy_schemas_would_refuse() {
+        let dir = temp_dir("lazy");
+        let old_store = dir.join("bbarit.db");
+        let new_store = dir.join("bbarit.v4.db");
+        std::fs::create_dir_all(&old_store).unwrap();
+        let mut dump = fixture_dump();
+        dump["tables"]["skills_pack"] = serde_json::json!([
+            { "id": "skills_pack:old", "pack_name": "legacy", "pack_version": "1",
+              "installed_skill_count": 2, "installed_at": "2026-01-01" }
+        ]);
+        dump["tables"]["learning_memory"] = serde_json::json!([
+            { "id": "learning_memory:m1", "memory_id": "m1", "work_dir": "/w", "content": "c",
+              "source": "s", "pinned": false, "created_at": "2026-01-01", "updated_at": 1 }
+        ]);
+        // signal is SCHEMAFULL in setup_schema (typed on the first import too): a full row.
+        dump["tables"]["signal"][0]["signal_type"] = serde_json::json!("ping");
+        dump["tables"]["signal"][0]["created_at"] = serde_json::json!("2026-12-01T00:00:00Z");
+
+        // First start (no export yet): every lazy schema is defined by the time of the retry.
+        let db = open(&new_store).await;
+        crate::db::setup_schema(&db).await.unwrap();
+        assert_eq!(
+            import_once(&db, &old_store, &new_store).await.unwrap(),
+            ImportOutcome::NotMovedYet
+        );
+        db.query(crate::KV_SCHEMA_SQL).await.unwrap().check().unwrap();
+        db.query(crate::skills_db::SCHEMA_SQL).await.unwrap().check().unwrap();
+        db.query(crate::learning_db::SCHEMA_SQL).await.unwrap().check().unwrap();
+        async fn info(db: &Surreal<Db>, t: &str) -> serde_json::Value {
+            take_info(db, &format!("INFO FOR TABLE {t}")).await.unwrap()
+        }
+        let tables = ["skills_pack", "kv_store", "learning_memory"];
+        let mut before = Vec::new();
+        for t in tables {
+            before.push(info(&db, t).await);
+        }
+        assert!(before[0]["fields"].get("packName").is_some());
+        // Without the lift the snake_case row is refused (what the retry used to hit).
+        let refused = db
+            .query("INSERT INTO skills_pack $r")
+            .bind(("r", dump["tables"]["skills_pack"].clone()))
+            .await
+            .unwrap()
+            .check();
+        assert!(refused.is_err());
+
+        write_export(&old_store, JSON_FILE, &dump);
+        let r = imported(import_once(&db, &old_store, &new_store).await.unwrap());
+        assert_eq!(r.inserted, r.rows);
+        let pack = select(&db, "SELECT pack_name FROM skills_pack:old").await;
+        assert_eq!(pack[0]["pack_name"], "legacy");
+        assert_eq!(count(&db, "learning_memory").await, 1);
+        assert_eq!(count(&db, "kv_store").await, 2);
+        // Field definitions and indexes are back, unchanged, and enforced for new writes.
+        for (t, b) in tables.iter().zip(&before) {
+            assert_eq!(&info(&db, t).await, b, "{t}");
+        }
+        let typed = db
+            .query("CREATE skills_pack CONTENT { pack_name: 'x' }")
+            .await
+            .unwrap()
+            .check();
+        assert!(typed.is_err(), "packName is typed again after the import");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1050,13 +1454,14 @@ mod tests {
         let dir = temp_dir("rollback");
         let old_store = dir.join("bbarit.db");
         let mut dump = fixture_dump();
-        // installedSkillCount is TYPE int: a string there fails the whole transaction.
-        dump["tables"]["skills_pack"][0]["installedSkillCount"] = serde_json::json!("seven");
+        // signal is SCHEMAFULL with `consumed` TYPE bool (typed on every import; SCHEMALESS
+        // tables are not, see the module notes): a string there fails the whole transaction.
+        dump["tables"]["signal"][0]["consumed"] = serde_json::json!("seven");
         write_export(&old_store, JSON_FILE, &dump);
 
         let db = open(&dir.join("bbarit.v4.db")).await;
         app_schema(&db).await;
-        assert!(import_once(&db, &old_store).await.is_err());
+        assert!(import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.is_err());
         assert!(!marker_exists(&db).await.unwrap());
         assert_eq!(count(&db, "kv_store").await, 0);
         assert_eq!(count(&db, "skills_gallery").await, 0);

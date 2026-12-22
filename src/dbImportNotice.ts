@@ -10,6 +10,10 @@ export interface DbImportStatus {
   source: string | null;
   rows: number;
   inserted: number;
+  /** kv_store / skills_my rows the backup's rows replaced (same key), saved first. */
+  replaced: number;
+  /** `<new store>.replaced-<UTC time>.json` holding those rows, or null. */
+  replacedFile: string | null;
   /** Final only when the 1.1.73 sidecar bbarit-dump.final names the dump's exportedAt. */
   finalExport: boolean;
   /** The dump's JSON `final` key, information only. */
