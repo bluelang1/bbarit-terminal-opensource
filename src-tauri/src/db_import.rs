@@ -1461,10 +1461,40 @@ mod tests {
 
         let db = open(&dir.join("bbarit.v4.db")).await;
         app_schema(&db).await;
+        async fn info(db: &Surreal<Db>, t: &str) -> serde_json::Value {
+            take_info(db, &format!("INFO FOR TABLE {t}")).await.unwrap()
+        }
+        let tables = ["kv_store", "skills_my", "skills_pack"];
+        let mut before = Vec::new();
+        for t in tables {
+            before.push(info(&db, t).await);
+        }
+        assert!(before[0]["fields"].get("value").is_some());
         assert!(import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.is_err());
         assert!(!marker_exists(&db).await.unwrap());
         assert_eq!(count(&db, "kv_store").await, 0);
         assert_eq!(count(&db, "skills_gallery").await, 0);
+        // The lift's REMOVE FIELD ran inside the failed transaction: definitions are back.
+        for (t, b) in tables.iter().zip(&before) {
+            assert_eq!(&info(&db, t).await, b, "{t} definitions after the failed import");
+        }
+        let typed = db
+            .query("CREATE kv_store CONTENT { key: 'k', value: 7, updated_at: 'x' }")
+            .await
+            .unwrap()
+            .check();
+        assert!(typed.is_err(), "kv_store.value is typed after the failed import");
+        db.query("CREATE kv_store CONTENT { key: 'dup', value: 'a', updated_at: 'x' }")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let dup = db
+            .query("CREATE kv_store CONTENT { key: 'dup', value: 'b', updated_at: 'x' }")
+            .await
+            .unwrap()
+            .check();
+        assert!(dup.is_err(), "the UNIQUE index on key still refuses a duplicate");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
