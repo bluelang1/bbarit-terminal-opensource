@@ -50,6 +50,43 @@ describe('dbImportNotice', () => {
     expect(dbImportNotice({ ...base, finalExport: true }, tEn, fmt)).toBeNull();
   });
 
+  it('tells when the backup replaced settings, even after a final import, naming the kept file', () => {
+    const file = '/home/u/.config/octo/bbarit.v4.db.replaced-20261201T000000Z.json';
+    const fin = dbImportNotice({ ...base, finalExport: true, replaced: 3, replacedFile: file }, tEn, fmt)!;
+    expect(fin.id).toBe('db-import-replaced');
+    expect(fin.title).toBe(en['db.import.replaced.title']);
+    expect(fin.desc).toContain('3 settings');
+    expect(fin.desc).toContain(file);
+    expect(fin.desc).not.toMatch(/\{\w+\}/);
+    const finKo = dbImportNotice(
+      { ...base, finalExport: true, replaced: 3, replacedFile: file },
+      (k) => ko[k],
+      fmt,
+    )!;
+    expect(finKo.desc).toContain('3개');
+    expect(finKo.desc).toContain(file);
+    // Replaced 0 with a final backup stays silent as before.
+    expect(dbImportNotice({ ...base, finalExport: true, replaced: 0, needsNotice: false }, tEn, fmt)).toBeNull();
+    expect(dbImportNotice({ ...base, finalExport: true, replaced: 0 }, tEn, fmt)).toBeNull();
+    // A stale import and a refused dump carry the replaced note too.
+    const stale = dbImportNotice({ ...base, replaced: 2, replacedFile: file }, tEn, fmt)!;
+    expect(stale.id).toBe('db-import-stale');
+    expect(stale.desc).toContain(file);
+    const refused = dbImportNotice(
+      { ...base, finalExport: true, refusedNewer: '2026-12-02T00:00:00Z', replaced: 2, replacedFile: file },
+      tEn,
+      fmt,
+    )!;
+    expect(refused.id).toBe('db-import-refused');
+    expect(refused.desc).toContain('bbarit-dump.refused.json');
+    expect(refused.desc).toContain(file);
+  });
+
+  it('warns that values changed before a later move are replaced', () => {
+    const notMoved = dbImportNotice({ ...base, kind: 'notMoved', exportedAt: null }, tEn, fmt)!;
+    expect(notMoved.desc).toContain("replaced by the backup's values");
+  });
+
   it('names the later change time when the old store changed after the backup', () => {
     const n = dbImportNotice({ ...base, oldStoreNewer: true }, tEn, fmt)!;
     expect(n.desc).toContain('2026-12-01T01:00:00Z');
@@ -76,7 +113,7 @@ describe('dbImportNotice', () => {
 
   it('has Korean text for every key, with the same placeholders', () => {
     const keys = Object.keys(en).filter((k) => k.startsWith('db.import.')) as (keyof typeof en)[];
-    expect(keys.length).toBe(12);
+    expect(keys.length).toBe(14);
     for (const k of keys) {
       const ph = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort();
       expect(ko[k], k).toBeTruthy();

@@ -539,7 +539,8 @@ fn import_status_from(
             s.old_store_modified_at = r.old_store_modified_at.clone();
             s.old_store_newer = r.old_store_newer;
             s.refused_newer = r.refused_newer.clone();
-            s.needs_notice = r.may_be_stale() || r.refused_newer.is_some();
+            // Rows the backup replaced are always told (the old values sit in replaced_file).
+            s.needs_notice = r.may_be_stale() || r.refused_newer.is_some() || r.replaced > 0;
         }
         Ok(ImportOutcome::NotMovedYet) => {
             s.kind = "notMoved";
@@ -1344,7 +1345,14 @@ mod tests {
         };
         assert!(!s(Ok(ImportOutcome::AlreadyDone), None).needs_notice);
         assert!(!s(Ok(ImportOutcome::FreshInstall), None).needs_notice);
-        assert!(!s(Ok(ImportOutcome::Imported(report(true, Some(true)))), None).needs_notice);
+        let mut final_clean = report(true, Some(true));
+        final_clean.replaced = 0;
+        final_clean.replaced_file = None;
+        assert!(!s(Ok(ImportOutcome::Imported(final_clean)), None).needs_notice);
+        // A final backup that replaced rows already in the new store is told.
+        let final_replaced = s(Ok(ImportOutcome::Imported(report(true, Some(true)))), None);
+        assert!(final_replaced.needs_notice);
+        assert_eq!(final_replaced.replaced, 1);
         // JSON says final but no matching sidecar: stale.
         assert!(s(Ok(ImportOutcome::Imported(report(false, Some(true)))), None).needs_notice);
         let stale = s(Ok(ImportOutcome::Imported(report(false, Some(false)))), None);
