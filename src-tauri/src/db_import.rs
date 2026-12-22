@@ -604,6 +604,9 @@ pub async fn import_once(
         sql.push_str(s);
         stmt += 1;
     }
+    // Rows are matched by key, not id. A store row with the export row's id but a different
+    // key would make INSERT IGNORE skip the export row; that cannot happen in practice
+    // (kv_store / skills_my ids are random), and a row deleted here is in the replaced file.
     let mut delete_stmts = Vec::new();
     for (i, (name, field, _)) in prep.replace.iter().enumerate() {
         sql.push_str(&format!(
