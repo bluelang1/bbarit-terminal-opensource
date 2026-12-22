@@ -643,9 +643,19 @@ pub async fn import_once(
     for (i, (_, rows)) in plan.tables.into_iter().enumerate() {
         query = query.bind((format!("t{i}"), serde_json::Value::Array(rows)));
     }
+    // The transaction did not land: remove the replaced-rows file this call just created
+    // (create_new, so it is ours), or every retry would leave another one behind.
+    let discard_replaced_file = |err: String| -> String {
+        if let Some(p) = &replaced_file {
+            if let Err(e) = std::fs::remove_file(p) {
+                safe_eprintln!("[db-import] could not remove {}: {e}", p.display());
+            }
+        }
+        err
+    };
     let mut response = query
         .await
-        .map_err(|e| format!("import into the new store failed: {e}"))?;
+        .map_err(|e| discard_replaced_file(format!("import into the new store failed: {e}")))?;
     // Every statement of a failed transaction reports "not executed due to a failed
     // transaction"; the lowest-numbered other error is the cause.
     let mut errors: Vec<(usize, String)> = response
@@ -659,10 +669,10 @@ pub async fn import_once(
             .iter()
             .find(|(_, e)| !e.contains("failed transaction"))
             .unwrap_or(&errors[0]);
-        return Err(format!(
+        return Err(discard_replaced_file(format!(
             "import into the new store failed (statement {}): {}",
             cause.0, cause.1
-        ));
+        )));
     }
     let mut count_rows = |i: usize| -> Result<usize, String> {
         let rows: Vec<serde_json::Value> = response
@@ -1495,6 +1505,49 @@ mod tests {
             .unwrap()
             .check();
         assert!(dup.is_err(), "the UNIQUE index on key still refuses a duplicate");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A failed transaction removes the replaced-rows file it wrote; retries leave none.
+    #[tokio::test]
+    async fn a_failed_import_leaves_no_replaced_rows_file() {
+        let dir = temp_dir("replaced-rollback");
+        let old_store = dir.join("bbarit.db");
+        let new_store = dir.join("bbarit.v4.db");
+        let mut dump = fixture_dump();
+        dump["tables"]["signal"][0]["consumed"] = serde_json::json!("seven");
+        write_export(&old_store, JSON_FILE, &dump);
+
+        let db = open(&new_store).await;
+        app_schema(&db).await;
+        // A row the backup would replace, so the file is written before the transaction.
+        db.query("CREATE kv_store CONTENT { key: 'theme', value: 'light', updated_at: 'y' }")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let replaced_files = || -> Vec<String> {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("bbarit.v4.db.replaced-"))
+                .collect()
+        };
+        for _ in 0..2 {
+            assert!(import_once(&db, &old_store, &new_store).await.is_err());
+            assert_eq!(replaced_files(), Vec::<String>::new());
+        }
+        let theme = select(&db, "SELECT `value` FROM kv_store WHERE `key` = 'theme'").await;
+        assert_eq!(theme[0]["value"], "light", "the row the backup would replace is kept");
+
+        // The same import without the bad row lands and keeps exactly one file.
+        dump["tables"]["signal"][0]["consumed"] = serde_json::json!(false);
+        write_export(&old_store, JSON_FILE, &dump);
+        let r = imported(import_once(&db, &old_store, &new_store).await.unwrap());
+        assert_eq!(r.replaced, 1);
+        assert_eq!(replaced_files().len(), 1);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
