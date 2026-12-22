@@ -351,7 +351,11 @@ continues, in order.
 - Children open in this tab's project and start at once in the background, even when the
   person is looking at another project. Never run `project switch` before `agent run`: from
   a tab it does not switch the screen anyway (only `--focus` does, and that interrupts the
-  person). `term read|write|close --id <id>` reach a child in any project.
+  person). `term read|write|close --id <id>` reach a child in any project. `term create`
+  from a tab always lands in this tab's own project (the reply carries `projectId`), and
+  `term use` changes the tab on screen only with `--focus`.
+- Quote the text you pass to `term write`: a bare `--focus`, `--caller`,
+  `--id` or `--force` word in it is taken as a flag and removed from what is typed.
 - Closing this tab drops the links; child tabs stay open for the user to read.
 - A plain shell tab receives no notes (they would run as commands); use `agent wait`.
 - A child without status reporting counts as done after 30 s of silence

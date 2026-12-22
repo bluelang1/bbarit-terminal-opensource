@@ -228,13 +228,15 @@ Options  --port <n>     target port (dev app auto-scan 9323–9422 / installed 9
 
 ■ Terminals
   term list                       terminals of the active project (inside a tab: that tab's project)
-  term create [cliType] [workDir] new terminal (shell|claude|codex|bbarit…); inside a tab: in that
-                                  tab's project, in the background unless --focus
-  term write <text…>              type into the active terminal + Enter
+  term create [cliType] [workDir] new terminal (shell|claude|codex|bbarit…); inside a tab: always in
+                                  that tab's project (reply has projectId), in the background
+                                  unless --focus
+  term write <text…>              type into the active terminal + Enter (quote the text: bare
+                                  --focus/--caller/--id/--force words are taken as flags)
   term write-raw <text…>          type without Enter
   term read [lines]               last N lines of the terminal buffer (default 80)
-  term use <terminalId>           make a tab current (another project is shown only with --focus
-                                  when run inside a tab)
+  term use <terminalId>           make a tab current (inside a tab: the shown tab or project
+                                  changes only with --focus)
   term close <terminalId>         close a terminal (any project)
   (target a specific terminal in any project: add --id <terminalId> to write/read/use/close)
 

@@ -71,10 +71,10 @@ npm run ctl -- project create ~/Documents/bbarit/web "Web"
 Switches the active project. Get ids from `project list`.
 
 Run inside a BBARIT tab (`BBARIT_TERMINAL_ID` set, sent as `caller`), `project switch`,
-`project create`, `term create` and `term use` never change the project on screen: they
-reply `ok` with `switched: false` and the note `not switched (pass --focus to bring it
-forward)`. Add `--focus` to bring it forward. From an outside shell (no tab id) they switch
-as before.
+`project create`, `term create` and `term use` never change the project or tab on screen:
+they reply `ok` with `switched: false` and the note `not switched (pass --focus to bring it
+forward)` (`term use` on a tab of the shown project too). Add `--focus` to bring it forward.
+From an outside shell (no tab id) they switch as before.
 
 ---
 
@@ -119,6 +119,8 @@ Creates a terminal. cliType: `shell` (default) `claude` `codex` `bbarit` `kimi` 
 npm run ctl -- term create shell
 npm run ctl -- term create bbarit ~/Documents/bbarit/web
 ```
+Run inside a BBARIT tab, the new tab always lands in that tab's own project (not the one on
+screen); the reply carries its `projectId`.
 
 #### `term write <text…>` / `term write-raw <text…>`
 Types into a terminal. `write` appends Enter; `write-raw` does not (its bytes go out as-is,
@@ -127,6 +129,8 @@ so an embedded `\r` still submits). Writes go through the app's input gate
 then fails with `user is typing`) and refuses while the agent waits for approval
 (`agent is waiting for input`) unless `--force` is given.
 Target a specific terminal with `--id <terminalId>` (default: active terminal).
+Quote the text: a bare `--focus`, `--caller`, `--id` or `--force` word in it is taken as a
+flag (with `--id`/`--caller`, the next word as its value) and removed from what is typed.
 ```bash
 npm run ctl -- term write "git status"
 npm run ctl -- term write --id 17834163… "npm test"
@@ -143,7 +147,8 @@ npm run ctl -- term read 200 --id 17834163…
 ```
 
 #### `term use <terminalId>` / `term close <terminalId>`
-Focus a terminal tab / close a terminal (no confirmation).
+Focus a terminal tab / close a terminal (no confirmation). Inside a BBARIT tab, `use` changes
+the shown tab only with `--focus`; a tab of another project becomes that project's current tab.
 
 `--id` (and the id of `use`/`close`) finds the terminal in every open project, not only
 the one on screen. Without `--id`, a command run inside a BBARIT tab works on that tab's
