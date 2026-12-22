@@ -13,9 +13,32 @@
 - 설정 창은 닫힐 때 `config.agent` 를 통째로 저장하므로 위 값들과 `telegramRemoteControl` 은
   `keepTelegramAccess` 로 지금 값을 지킨다. 2단계 화면은 이 값들을 `updateConfig` 로 바로 바꿔야 하고,
   원격 제어는 `App.tsx` 의 `agentSettings` 상태에도 함께 반영해야 한다.
+- **아래 "기존 사용자 이관" 과 다른 점**: 이관된 채팅은 개인·그룹 모두 "명령 허용" 이 꺼진 채로
+  들어간다. 예전에는 아무 채팅이나 `/project` 로 스스로 연결할 수 있었으므로, 연결돼 있다는 것이
+  사용자가 연결했다는 증거가 되지 못한다. 한 줄이라도 옮겨졌으면 `agent.telegramReviewMigratedChats` 를
+  켠다. 화면은 이 값이 `true` 일 때 "예전에 연결된 채팅을 가져왔습니다. 목록을 확인하고 믿는 채팅만
+  명령을 켜세요" 를 띄우고, 확인하면 `false` 로 바꾼다. 연결 모달에서 사람이 고른 개인 채팅은 원래
+  설계대로 명령이 켜진 채 들어간다.
+- 이관된 개인 채팅은 명령은 못 내려도 미러링은 받는다. 모르는 채팅이 섞여 있을 수 있으므로 화면은
+  확인 안내에 [연결 해제] 를 함께 보여 줘야 한다.
+- 이관은 메인 창에서, 릴리스 빌드에서, 프로젝트 목록을 DB 에서 제대로 읽었을 때만 한다
+  (`telegramMigrationDue`). 개발 빌드는 프로젝트 DB 는 따로 쓰고 `config.json` 은 같이 쓴다.
 - 이관된 그룹도 "그룹 채팅 허용" 이 꺼져 있는 동안에는(기본) 미러링을 받지 못한다.
-- 아래 3번 지적은 `remoteMirror.ts` 에만 맞다. 실제로 도는 텔레그램 화면 미러는 `XTerminal.tsx` 의
-  복사본이고 이미 가림을 거친다. `redactSecrets` 는 정해진 이름 7개와 `sk-…` 만 가린다
+- 에이전트의 `config.patch` 는 텔레그램 스위치와 위 표시를 모두 바꿀 수 없다. 설정 화면이 쓰는
+  `updateConfig` 는 막지 않는다.
+
+알려진 빈틈 (이 작업에서 고치지 않음, 별도 PR):
+
+- 로컬 브리지(`src-tauri/src/browser_bridge.rs`)의 `write_config`(MCP 도구 `octo_write_config`)는 허용
+  목록을 포함한 설정 파일 전체를 바꿀 수 있고, `kv_get` 은 봇 토큰 키도 돌려준다.
+- 같은 브리지의 `telegram_send_message`, `telegram_get_updates` 는 허용 목록을 거치지 않는다.
+- 브로커 하네스 창도 `gateway-ui-command` 를 받는다(`App.tsx`). 그 창이 열린 채 `config.patch` 나
+  페르소나 변경이 오면 그 창이 갖고 있던 예전 설정 전체를 파일에 다시 써서, 그 사이 바뀐 허용 목록을
+  되돌릴 수 있다.
+- 디스코드·슬랙은 연결된 채널만 읽지만, 그 채널에 있는 누구의 글인지는 확인하지 않는다.
+
+- 아래 3번 지적은 `remoteMirror.ts` 에만 맞았다. 실제로 도는 텔레그램 화면 미러는 `XTerminal.tsx` 에
+  있고 따로 가진 복사본으로 가렸다. 지금은 둘 다 `mirrorScreenText` 를 쓴다. `redactSecrets` 는 정해진 이름 7개와 `sk-…` 만 가린다
   (`*_TOKEN`·`*_KEY` 같은 패턴이 아니다).
 
 ## 왜 하는가

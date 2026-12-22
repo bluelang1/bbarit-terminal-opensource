@@ -64,6 +64,7 @@ import { codexLaunchCommand } from './terminal/codexSession';
 import { useTranslation } from './i18n';
 import 'xterm/css/xterm.css';
 import { enqueueSlackCommandFromKeystrokes } from './terminal/slackMirror';
+import { mirrorScreenText, redactSecrets } from './terminal/remoteMirror';
 import { type GridSize } from './terminal/ptySize';
 import { createResizeSequencer, waitForQuietWrites, browserTimers, type ResizeJob, type ResizeSequencer } from './terminal/resizeSequencer';
 import { clearPendingCommand, dropLastCommand, noteAgentStatus, setLastCommandHost, setLastCommandMode } from './terminal/lastCommand';
@@ -968,50 +969,6 @@ const capTail = (text: string, maxChars: number) => (
 const TELEGRAM_SCREEN_IDLE_FLUSH_MS = 1500;
 const TELEGRAM_SCREEN_MAX_WAIT_MS = 5000;
 
-const filterTelegramNoise = (text: string) => {
-  const lines = String(text || '').split('\n');
-  const kept: string[] = [];
-  let blankRun = 0;
-  for (const line of lines) {
-    const t = line.trim();
-    if (t === '(thinking)') continue;
-    if (!t) {
-      blankRun++;
-      if (blankRun > 1) continue;
-      kept.push('');
-      continue;
-    }
-    blankRun = 0;
-    kept.push(line);
-  }
-  return kept.join('\n');
-};
-
-const redactTelegramSecrets = (text: string) => {
-  // Prevent accidentally leaking common secrets when mirroring commands to Telegram.
-  // This is best-effort and intentionally conservative.
-  let out = text || '';
-
-  const keys = [
-    'OPENAI_API_KEY',
-    'CONTEXT7_API_KEY',
-    'TELEGRAM_BOT_TOKEN',
-    'TELEGRAM_TOKEN',
-    'TELEGRAM_CHAT_ID',
-  ];
-
-  for (const k of keys) {
-    // Matches: KEY=value, KEY="value", KEY='value' (with optional whitespace).
-    const re = new RegExp(`(${k}\\s*=\\s*)(\"[^\"]*\"|'[^']*'|[^\\s]+)`, 'gi');
-    out = out.replace(re, `$1***`);
-  }
-
-  // Generic OpenAI-style key prefix (sk-...). Avoid over-matching short strings.
-  out = out.replace(/sk-[A-Za-z0-9_-]{10,}/g, 'sk-***');
-
-  return out;
-};
-
 const telegramSendBestEffort = (text: string, botToken: string | undefined, chatId?: string) => {
   const t = (text || '').trim();
   if (!t) return;
@@ -1043,9 +1000,7 @@ const flushTelegramScreen = (terminalId: string) => {
   st.telegramScreenFirstDirtyAt = null;
   st.telegramScreenDirty = false;
 
-  const currentScreen = readTerminalScreen(st.term);
-  const cleaned = filterTelegramNoise(currentScreen);
-  const trimmed = capTail(cleaned.replace(/\n{3,}/g, '\n\n').trimEnd(), TELEGRAM_SCREEN_SNAPSHOT_MAX_CHARS);
+  const trimmed = mirrorScreenText(readTerminalScreen(st.term), TELEGRAM_SCREEN_SNAPSHOT_MAX_CHARS);
   if (!trimmed || trimmed === st.telegramScreenSnapshot) return;
 
   const prev = st.telegramScreenSnapshot || '';
@@ -1068,7 +1023,6 @@ const flushTelegramScreen = (terminalId: string) => {
   if (diffStart < 3 || newLines.length > currLines.length * 0.7) payload = trimmed;
   else payload = newText;
 
-  payload = redactTelegramSecrets(payload);
   if (!payload.trim()) return;
 
   const label = st.telegram?.label ? `[${st.telegram.label}] ` : '';
@@ -1135,7 +1089,7 @@ const enqueueTelegramCommandFromKeystrokes = (terminalId: string, data: string) 
     buf = '';
     state.telegramCmdBuffer = '';
     if (!cmd) return;
-    telegramSendBestEffort(`${label}$ ${redactTelegramSecrets(cmd)}`, state.telegram?.botToken, state.telegram?.chatId);
+    telegramSendBestEffort(`${label}$ ${redactSecrets(cmd)}`, state.telegram?.botToken, state.telegram?.chatId);
   };
 
   // Best-effort: we only track printable chars + backspace and flush on Enter.
@@ -1895,7 +1849,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     const cmd = (rawCommand || '').trim();
     if (!cmd) return;
     const label = telegram?.label ? `[${telegram.label}] ` : '';
-    telegramSendBestEffort(`${label}$ ${redactTelegramSecrets(cmd)}`, telegram.botToken, telegram.chatId);
+    telegramSendBestEffort(`${label}$ ${redactSecrets(cmd)}`, telegram.botToken, telegram.chatId);
   }, [telegram?.enabled, telegram?.mirrorCommands, telegram?.label, telegram?.chatId, telegram?.botToken]);
 
   // Track Cmd/Ctrl so terminal links only light up while the modifier is held.

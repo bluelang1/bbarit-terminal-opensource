@@ -103,7 +103,7 @@ export function missingPgFields(pg: BoardPgSettings): Array<'host' | 'database' 
  * `agent.telegram…`: who may control this computer from Telegram (src/terminal/telegramAccess.ts);
  * `telegramAccessMigrated` too, because clearing it would add linked chats to the list again.
  */
-export const PROTECTED_CONFIG_PATHS = ['agents.enabled', 'agents.leadPhrase', 'agents.budget', 'agents.board.mode', 'agents.board.backend', 'agents.board.postgres', 'agents.board.server', 'agents.board.hostName', 'agents.board.adoptAfterHours', 'agent.telegramAllowedChats', 'agent.telegramAllowGroups', 'agent.telegramRemoteControl', 'agent.telegramAccessMigrated'] as const;
+export const PROTECTED_CONFIG_PATHS = ['agents.enabled', 'agents.leadPhrase', 'agents.budget', 'agents.board.mode', 'agents.board.backend', 'agents.board.postgres', 'agents.board.server', 'agents.board.hostName', 'agents.board.adoptAfterHours', 'agent.telegramEnabled', 'agent.telegramMirrorCommands', 'agent.telegramMirrorOutput', 'agent.telegramRemoteControl', 'agent.telegramAllowedChats', 'agent.telegramAllowGroups', 'agent.telegramAccessMigrated', 'agent.telegramReviewMigratedChats', 'agent.telegramRemoteTurnedOff'] as const;
 
 function splitPath(path: string): string[] {
   return path.split('.').map((k) => k.trim()).filter((k) => k.length > 0);

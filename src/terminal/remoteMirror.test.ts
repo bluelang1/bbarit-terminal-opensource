@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Terminal } from 'xterm';
-import { flushRemoteScreen, setTerminalStatesGetter, type RemotePlatformConfig } from './remoteMirror';
+import { flushRemoteScreen, mirrorScreenText,setTerminalStatesGetter, type RemotePlatformConfig } from './remoteMirror';
 import type { TerminalState } from './terminalStates';
 
 const screen = (rows: string[]) => ({
@@ -17,6 +18,28 @@ function flush(stateKey: RemotePlatformConfig['stateKey'], rows: string[], maxCh
 }
 
 afterEach(() => setTerminalStatesGetter(() => new Map()));
+
+describe('mirrorScreenText (what XTerminal sends to Telegram)', () => {
+  it('hides every known name, Discord tokens included', () => {
+    expect(mirrorScreenText('(thinking)\nDISCORD_BOT_TOKEN=tok-of-t1\n\n\n\nDISCORD_TOKEN = "test"\nPORT=1\n\n'))
+      .toBe('DISCORD_BOT_TOKEN=***\n\nDISCORD_TOKEN = ***\nPORT=1');
+  });
+
+  it('hides a secret before cutting, so the cut cannot leave a bare value behind', () => {
+    // The last 20 characters start inside `tok-of-t1`; cutting first would drop the name and send the value.
+    const screen = `TELEGRAM_BOT_TOKEN=tok-of-t1\n${'x'.repeat(14)}`;
+    expect(screen.slice(-20)).toContain('of-t1');
+    const out = mirrorScreenText(screen, 20);
+    expect(out).toHaveLength(20);
+    expect(out).toBe(`N=***\n${'x'.repeat(14)}`);
+  });
+
+  it('XTerminal has no copy of its own', () => {
+    const source = readFileSync('src/XTerminal.tsx', 'utf8');
+    expect(source).toContain('const trimmed = mirrorScreenText(readTerminalScreen(st.term), TELEGRAM_SCREEN_SNAPSHOT_MAX_CHARS);');
+    expect(source).not.toMatch(/OPENAI_API_KEY|redactTelegramSecrets/);
+  });
+});
 
 describe('flushRemoteScreen hides secrets in the mirrored screen', () => {
   it.each(['telegram', 'discord', 'slack'] as const)('%s', (stateKey) => {

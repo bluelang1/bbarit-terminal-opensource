@@ -635,6 +635,7 @@ export function validateConfig(raw: unknown): OctoConfig {
       telegramAllowedChats: normalizeTelegramAllowedChats(agent.telegramAllowedChats),
       telegramAllowGroups: agent.telegramAllowGroups === true,
       telegramAccessMigrated: agent.telegramAccessMigrated === true,
+      telegramReviewMigratedChats: agent.telegramReviewMigratedChats === true,
       telegramRemoteTurnedOff: agent.telegramRemoteTurnedOff === true,
     },
     editor: deepMerge(input.editor ?? {}, DEFAULT_EDITOR_CONFIG),

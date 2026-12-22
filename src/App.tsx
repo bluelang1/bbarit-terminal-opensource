@@ -147,7 +147,7 @@ const TodoGanttPanel = React.lazy(() => import('./components/TodoGanttPanel'));
 // const ScrumModal = React.lazy(() => import('./components/ScrumModal'));
 // Scrum modal is now a separate window — launch is handled by ScrumPage.tsx
 import { aiChat, getAiTagProvider } from './notes/ollamaTagging';
-import { kvGet, kvSet, kvGetMany, kvSetMany, kvGetJSON, kvSetJSON } from './hooks/useKV';
+import { kvGet, kvSet, kvGetMany, kvSetMany, kvGetJSON, kvSetJSON, kvKeyDegraded } from './hooks/useKV';
 import { describePtyBackend, getPtyRecovery, holderIntroWanted, hostDebugBuild, isRestoredTerminal, loadPtyRecovery, onRecoveryWait, placeUnknownRecovered, recoveredPtyFor, withoutRecovered, type RecoveredPty } from './terminal/ptyRecovery';
 import { GITHUB_ACCOUNT_NONE, projectEditUpdates, projectGithubAccountFor } from './projectEdit';
 import {
@@ -210,7 +210,7 @@ import { backgroundHostTerminalIds, pruneBackgroundStart, startsInBackground } f
 import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, decideTerminalActivate, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './terminal/ctlFocus';
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
 import { isProtectedConfigPath, keepProtectedConfig, protectedConfigRefusal, readBoardModeSetting, redactProtectedConfig } from './terminal/agentBoardStorage';
-import { allowTelegramChat, migrateTelegramAccess, telegramCommandUpdates, telegramMirrorTarget, type TelegramIncoming } from './terminal/telegramAccess';
+import { allowTelegramChat, migrateTelegramAccess, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramIncoming } from './terminal/telegramAccess';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
@@ -1970,9 +1970,13 @@ function saveProjects(projects: Project[], activeId: string | null, agentLinks?:
   void kvSet(STORAGE_KEY, JSON.stringify(data));
 }
 
+/** The last loadProjects could not read the saved list (DB fallback or bad JSON): what it returned may not be the user's. */
+let projectsLoadDegraded = false;
+
 async function loadProjects(): Promise<{ projects: Project[]; activeProjectId: string | null; agentLinks?: unknown }> {
   try {
     const data = await kvGet(STORAGE_KEY);
+    projectsLoadDegraded = kvKeyDegraded(STORAGE_KEY);
     console.log('[loadProjects] kvGet result:', data ? `${data.length} chars` : 'NULL');
     if (!data) return { projects: [], activeProjectId: null };
     const parsed = JSON.parse(data);
@@ -2069,6 +2073,7 @@ async function loadProjects(): Promise<{ projects: Project[]; activeProjectId: s
     });
     return { projects, activeProjectId: parsed.activeProjectId || (projects[0]?.id || null), agentLinks: parsed.agentLinks };
   } catch {
+    projectsLoadDegraded = true;
     return { projects: [], activeProjectId: null };
   }
 }
@@ -10933,7 +10938,12 @@ Office project scaffold created by BBARIT Terminal.
 
   // Once, after the saved projects are in place: move the chats linked before the allowlist existed into it.
   useEffect(() => {
-    if (!projectsLoadedRef.current) return;
+    if (!telegramMigrationDue({
+      mainWindow: !isHarnessWindowRef.current,
+      projectsLoaded: projectsLoadedRef.current,
+      projectsDegraded: projectsLoadDegraded,
+      debugBuild: hostDebugBuild(getPtyRecovery(), import.meta.env.DEV),
+    })) return;
     const change = migrateTelegramAccess(getConfigSnapshot().agent, projects);
     if (!change) return;
     updateConfig((prev) => ({ ...prev, agent: { ...prev.agent, ...change } }));
@@ -10942,6 +10952,8 @@ Office project scaffold created by BBARIT Terminal.
 
   // Telegram remote control (polling)
   useEffect(() => {
+    // The Broker Harness window mounts this App too, with its own older copy of the config.
+    if (isHarnessWindowRef.current) return;
     if (!agentSettings.telegramEnabled) return;
     if (!agentSettings.telegramRemoteControl) return;
     // getUpdates is global per-bot. While the Telegram Link modal is open, pause remote control polling
@@ -11033,7 +11045,8 @@ Office project scaffold created by BBARIT Terminal.
 
         // Access check first (src/terminal/telegramAccess.ts): an update from a chat or sender that is
         // not allowed to command never reaches this loop, so it gets no reply either. The snapshot is
-        // read here, not from the effect, so removing a chat takes effect at once.
+        // this window's config: a change made in this window counts from the next poll result, one made
+        // in the config file or by another window only after a restart.
         for (const u of telegramCommandUpdates(getConfigSnapshot().agent, res?.updates)) {
           const raw = (u?.text || '').trim();
           if (!raw) continue;

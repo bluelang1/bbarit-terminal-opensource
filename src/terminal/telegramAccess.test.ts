@@ -1,12 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { isProtectedConfigPath, keepProtectedConfig } from './agentBoardStorage';
 import {
+  DEFAULT_TELEGRAM_ACCESS,
   allowTelegramChat,
   isAllowedSender,
   keepTelegramAccess,
   migrateTelegramAccess,
   normalizeTelegramAllowedChats,
   telegramCommandUpdates,
+  telegramMigrationDue,
   telegramMirrorTarget,
   type TelegramAllowedChat,
 } from './telegramAccess';
@@ -115,42 +118,71 @@ describe('allowTelegramChat (the connect-chat window)', () => {
 });
 
 describe('migrateTelegramAccess', () => {
-  const base = { telegramAllowedChats: [], telegramAllowGroups: false, telegramRemoteControl: false, telegramAccessMigrated: false, telegramRemoteTurnedOff: false };
+  const base = { ...DEFAULT_TELEGRAM_ACCESS, telegramRemoteControl: false };
   const projects = [
     { telegramChatId: '-22', terminals: [{ telegramChatId: '11' }, { telegramChatId: '' }, { telegramChatId: ' 11 ' }] },
     { terminals: [{ telegramChatId: '12' }, { telegramChatId: '@name' }] },
     {},
   ];
 
-  it('moves tab and project chats once; groups arrive without commands or senders', () => {
-    expect(migrateTelegramAccess(base, projects)).toEqual({
+  it('moves tab and project chats without commands (a stranger may have linked them) and asks for a review', () => {
+    const change = migrateTelegramAccess(base, projects);
+    expect(change).toEqual({
       telegramAccessMigrated: true,
+      telegramReviewMigratedChats: true,
       telegramAllowedChats: [
         { chatId: '-22', label: '', commands: false },
-        { chatId: '11', label: '', commands: true },
-        { chatId: '12', label: '', commands: true },
+        { chatId: '11', label: '', commands: false },
+        { chatId: '12', label: '', commands: false },
       ],
     });
+    expect(telegramCommandUpdates({ telegramAllowedChats: change!.telegramAllowedChats, telegramAllowGroups: true }, [{ chat_id: 11, from_id: 11, chat_type: 'private' }])).toEqual([]);
   });
 
-  it('does not touch remote control when it was off, turns it off and records it when it was on', () => {
+  it('nothing to move: no review; remote control is left alone when it was off', () => {
     expect(migrateTelegramAccess(base, [])).toEqual({ telegramAccessMigrated: true, telegramAllowedChats: [] });
-    expect(migrateTelegramAccess({ ...base, telegramRemoteControl: true }, projects))
-      .toMatchObject({ telegramRemoteControl: false, telegramRemoteTurnedOff: true, telegramAccessMigrated: true });
   });
 
-  it('runs only once and keeps rows that are already there', () => {
+  it('turning remote control off is recorded apart from the review', () => {
+    expect(migrateTelegramAccess({ ...base, telegramRemoteControl: true }, []))
+      .toEqual({ telegramAccessMigrated: true, telegramAllowedChats: [], telegramRemoteControl: false, telegramRemoteTurnedOff: true });
+    expect(migrateTelegramAccess({ ...base, telegramRemoteControl: true }, projects))
+      .toMatchObject({ telegramRemoteControl: false, telegramRemoteTurnedOff: true, telegramReviewMigratedChats: true });
+  });
+
+  it('runs only once and keeps rows the user already added', () => {
     expect(migrateTelegramAccess({ ...base, telegramAccessMigrated: true, telegramRemoteControl: true }, projects)).toBeNull();
-    const kept = priv({ commands: false, label: 'kept' });
-    expect(migrateTelegramAccess({ ...base, telegramAllowedChats: [kept] }, projects)?.telegramAllowedChats[0]).toEqual(kept);
+    const kept = priv({ label: 'kept' });
+    const only11 = [{ telegramChatId: '11' }];
+    expect(migrateTelegramAccess({ ...base, telegramAllowedChats: [kept] }, only11)).toEqual({ telegramAccessMigrated: true, telegramAllowedChats: [kept] });
+  });
+});
+
+describe('telegramMigrationDue', () => {
+  const ok = { mainWindow: true, projectsLoaded: true, projectsDegraded: false, debugBuild: false };
+  it('only in the main window of a release build, on a project list that was really read', () => {
+    expect(telegramMigrationDue(ok)).toBe(true);
+    expect(telegramMigrationDue({ ...ok, mainWindow: false })).toBe(false);
+    expect(telegramMigrationDue({ ...ok, projectsLoaded: false })).toBe(false);
+    expect(telegramMigrationDue({ ...ok, projectsDegraded: true })).toBe(false);
+    expect(telegramMigrationDue({ ...ok, debugBuild: true })).toBe(false);
   });
 });
 
 describe('keepTelegramAccess (Settings saves its own copy of agent settings on close)', () => {
   it('takes the access values from the current config, everything else from the panel', () => {
-    const current = { claudeModel: 'old', telegramAllowedChats: [priv()], telegramAllowGroups: false, telegramRemoteControl: false, telegramAccessMigrated: true, telegramRemoteTurnedOff: true };
-    const panel = { claudeModel: 'new', telegramAllowedChats: [], telegramAllowGroups: true, telegramRemoteControl: true, telegramAccessMigrated: false, telegramRemoteTurnedOff: false };
+    const current = { claudeModel: 'old', telegramAllowedChats: [priv()], telegramAllowGroups: false, telegramRemoteControl: false, telegramAccessMigrated: true, telegramReviewMigratedChats: true, telegramRemoteTurnedOff: true };
+    const panel = { claudeModel: 'new', telegramAllowedChats: [], telegramAllowGroups: true, telegramRemoteControl: true, telegramAccessMigrated: false, telegramReviewMigratedChats: false, telegramRemoteTurnedOff: false };
     expect(keepTelegramAccess(current, panel)).toEqual({ ...current, claudeModel: 'new' });
+  });
+});
+
+describe('agents cannot change any Telegram switch or notice through config.patch', () => {
+  it.each([
+    ...Object.keys(DEFAULT_TELEGRAM_ACCESS), 'telegramEnabled', 'telegramMirrorCommands', 'telegramMirrorOutput', 'telegramRemoteControl',
+  ])('agent.%s', (key) => {
+    expect(isProtectedConfigPath(`agent.${key}`)).toBe(true);
+    expect(keepProtectedConfig<unknown>({ agent: { [key]: 'saved' } }, { agent: { [key]: 'patched' } })).toEqual({ agent: { [key]: 'saved' } });
   });
 });
 

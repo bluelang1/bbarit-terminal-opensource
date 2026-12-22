@@ -26,6 +26,8 @@ export interface TelegramAccessConfig {
   telegramAllowGroups: boolean;
   /** The chats linked before the allowlist existed have been moved into it (runs once). */
   telegramAccessMigrated: boolean;
+  /** That move added chats (without commands); Settings asks the user to review them. */
+  telegramReviewMigratedChats: boolean;
   /** That move found remote control on and turned it off; Settings tells the user. */
   telegramRemoteTurnedOff: boolean;
 }
@@ -34,6 +36,7 @@ export const DEFAULT_TELEGRAM_ACCESS: TelegramAccessConfig = {
   telegramAllowedChats: [],
   telegramAllowGroups: false,
   telegramAccessMigrated: false,
+  telegramReviewMigratedChats: false,
   telegramRemoteTurnedOff: false,
 };
 
@@ -139,24 +142,46 @@ type LinkedProject = {
 };
 
 /**
+ * May this window move the linked chats now? The move is marked as done for good, so it must
+ * only see the user's real project list:
+ * - the Broker Harness window mounts the same App with its own, older copy of the config;
+ * - after a failed read of the saved projects the list may be empty or out of date;
+ * - a debug build has its own project database but shares config.json with the installed app,
+ *   so it would use up the installed app's move.
+ */
+export function telegramMigrationDue(at: {
+  mainWindow: boolean;
+  projectsLoaded: boolean;
+  projectsDegraded: boolean;
+  debugBuild: boolean;
+}): boolean {
+  return at.mainWindow && at.projectsLoaded && !at.projectsDegraded && !at.debugBuild;
+}
+
+/**
  * One-time move of the chats already linked to projects and tabs into the allowlist. Returns
- * the `config.agent` fields to change, or null when it already ran. If remote control was on,
- * it is turned off once so the user checks the list before turning it on again.
+ * the `config.agent` fields to change, or null when it already ran.
+ *
+ * Before the allowlist, any chat could link itself (`/project <name>` from the chat), so a link
+ * does not prove the user made it: every moved chat arrives without commands, and the user is
+ * asked to review the list. If remote control was on, it is turned off once for the same reason.
  */
 export function migrateTelegramAccess(
   agent: TelegramAccessConfig & { telegramRemoteControl: boolean },
   projects: readonly LinkedProject[],
 ): (Pick<TelegramAccessConfig, 'telegramAllowedChats' | 'telegramAccessMigrated'>
-  & Partial<Pick<typeof agent, 'telegramRemoteControl' | 'telegramRemoteTurnedOff'>>) | null {
+  & Partial<Pick<typeof agent, 'telegramRemoteControl' | 'telegramRemoteTurnedOff' | 'telegramReviewMigratedChats'>>) | null {
   if (agent.telegramAccessMigrated) return null;
-  let allowed = agent.telegramAllowedChats;
+  const before = agent.telegramAllowedChats;
+  let allowed = before;
   for (const project of projects) {
-    allowed = allowTelegramChat(allowed, project.telegramChatId);
-    for (const terminal of project.terminals ?? []) allowed = allowTelegramChat(allowed, terminal.telegramChatId);
+    for (const linked of [project, ...(project.terminals ?? [])]) allowed = allowTelegramChat(allowed, linked.telegramChatId);
   }
+  const moved = allowed.slice(before.length).map((row) => ({ ...row, commands: false }));
   return {
-    telegramAllowedChats: allowed,
+    telegramAllowedChats: [...before, ...moved],
     telegramAccessMigrated: true,
+    ...(moved.length > 0 ? { telegramReviewMigratedChats: true } : {}),
     ...(agent.telegramRemoteControl ? { telegramRemoteControl: false, telegramRemoteTurnedOff: true } : {}),
   };
 }
@@ -172,6 +197,7 @@ export function keepTelegramAccess<T extends TelegramAccessConfig & { telegramRe
     telegramAllowGroups: current.telegramAllowGroups,
     telegramRemoteControl: current.telegramRemoteControl,
     telegramAccessMigrated: current.telegramAccessMigrated,
+    telegramReviewMigratedChats: current.telegramReviewMigratedChats,
     telegramRemoteTurnedOff: current.telegramRemoteTurnedOff,
   };
 }
