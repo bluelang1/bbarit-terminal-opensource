@@ -2829,7 +2829,8 @@ export const fr: Record<TranslationKey, string> = {
   'settings.agent.telegram.enabled.desc': "Off: no terminal text is sent and no commands are received. The values below are kept.",
   'settings.agent.telegram.mirrorOutput.desc': "Sends the screen of tabs linked to a chat with the Telegram button. What is on screen goes through Telegram's servers. Only the values of a few well-known names (such as OPENAI_API_KEY=…, TELEGRAM_BOT_TOKEN=…) and sk-… style keys are hidden; everything else is sent as shown.",
   'settings.agent.telegram.mirrorCommands.desc': "Sends the commands typed in linked tabs to the chat. Only the same few secrets are hidden.",
-  'settings.agent.telegram.remoteControl.desc': "Types messages from chats with \"Allow commands\" on into the terminal. Messages sent while the app is closed or remote control is off are discarded.",
+  'settings.agent.telegram.remoteControl.desc': "Types messages from chats with \"Allow commands\" on into the terminal. Messages sent while the app is closed or remote control is off are discarded; those sent in the first seconds after it is turned on (up to about 30) may be too, without a reply.",
+  'settings.agent.telegram.receivingFailed': "Receiving is failing: {error}",
   'settings.agent.telegram.commandsOff': "This chat cannot send commands until you turn on \"Allow commands\".",
   'settings.agent.telegram.tokenNotSaved': "The token could not be saved. Try again.",
   'settings.agent.telegram.remoteNeedsChat': "Cannot be turned on: no chat may send commands. Turn on \"Allow commands\" for one under \"Allowed chats\" first (a group also needs \"Allow group chats\" and the people who may send).",
@@ -3309,6 +3310,7 @@ export const fr: Record<TranslationKey, string> = {
   'app.telegram.conflict409': "Conflit Telegram getUpdates (HTTP 409).\nUne autre application/serveur/processus consomme aussi getUpdates avec le même jeton de bot.\nSolution : gardez un seul consommateur pour ce jeton (fermez les autres instances Octo, serveurs de bot ou scripts de polling).\nSi ce jeton est aussi utilisé par d'autres services, créez un jeton de bot dédié à Octo.",
   'app.telegram.chatIdEmpty': "`chat_id` est vide. Utilisez d'abord Détecter, ou collez-le ci-dessus.",
   'app.telegram.chatIdInvalid': "`chat_id` must be a number (groups start with -). A name such as @name does not work. Use Detect to find the number.",
+  'app.telegram.chatCommandsOff': "Linked. Remote control is on, so this chat cannot send commands until you turn on \"Allow commands\" for it under Settings → Remote → Telegram.",
   'app.telegram.chatNeedsReview': "This chat was linked before. It stays off (nothing is sent, no commands) until you press \"Yes, this is my chat\" under Settings → Remote → Telegram → Allowed chats.",
   // i18n batch: orchestra
   'orch.feedSystem': "Système",

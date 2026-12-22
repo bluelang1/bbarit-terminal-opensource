@@ -35,7 +35,7 @@ const Probe = () => {
 };
 const handlers = { onSwitches: vi.fn(), onDetecting: vi.fn(), onToken: vi.fn(), onAgent: vi.fn(), onProject: vi.fn(), onClose: vi.fn() };
 
-async function open(agent: Partial<OctoConfig['agent']> = {}, tab: 'channels' | 'terminal' = 'channels', token = TOKEN) {
+async function open(agent: Partial<OctoConfig['agent']> = {}, tab: 'channels' | 'terminal' = 'channels', token = TOKEN, receiveError: string | null = null) {
   h.kv = token ? { 'octo-telegram-bot-token': token } : {};
   h.config = { ...DEFAULT_CONFIG, language: 'en', agent: { ...DEFAULT_CONFIG.agent, telegramAccessMigrated: true, ...agent } };
   render(
@@ -55,6 +55,7 @@ async function open(agent: Partial<OctoConfig['agent']> = {}, tab: 'channels' | 
         onTelegramBotTokenChange={handlers.onToken}
         onTelegramSwitchesChange={handlers.onSwitches}
         onTelegramDetecting={handlers.onDetecting}
+        telegramReceiveError={receiveError}
       />
     </ConfigProvider>,
   );
@@ -206,6 +207,22 @@ describe('dashboard', () => {
     expect(handlers.onDetecting).toHaveBeenLastCalledWith(false);
   });
 
+  it('says that receiving fails although the bot answers, and explains a 409', async () => {
+    const on = { telegramEnabled: true, telegramRemoteControl: true, telegramAllowedChats: [priv()] };
+    await open(on, 'channels', TOKEN, 'error sending request');
+    expect(tg().getByText(en['settings.common.connected'])).toBeTruthy();
+    expect(tg().getByText('Receiving is failing: error sending request')).toBeTruthy();
+    expect(tg().queryByRole('alert')).toBeNull();
+    // Not while remote control is off: nothing is being received then.
+    fireEvent.click(box(en['settings.agent.telegram.remoteControl']));
+    expect(screen.queryByTestId('telegram-receive-error')).toBeNull();
+    cleanup();
+
+    await open(on, 'channels', TOKEN, 'Telegram getUpdates failed: HTTP 409 Conflict');
+    expect(screen.getByTestId('telegram-receive-error').textContent).toContain('HTTP 409');
+    expect(tg().getByRole('alert').textContent).toBe(en['app.telegram.conflict409']);
+  });
+
   it('project default: only confirmed chats are offered, and one chat has one project', async () => {
     await open({ telegramAllowedChats: [priv(), priv({ chatId: '12', label: 'old', needsReview: true, commands: false })] });
     const select = tg().getByLabelText('beta') as HTMLSelectElement;
@@ -261,6 +278,48 @@ describe('bot token', () => {
     expect(tg().getByText(en['settings.agent.telegram.tokenNotSaved'])).toBeTruthy();
     expect(handlers.onToken).not.toHaveBeenCalled();
     expect(localStorage.getItem('octo-telegram-bot-token')).toBeNull();
+  });
+
+  describe('the database was unreachable when Settings opened', () => {
+    const KEY = 'octo-telegram-bot-token';
+    const openWithoutDatabase = async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const locked = () => { throw new Error('locked'); };
+      Object.assign(h.answers, { kv_get: locked, kv_set: locked, kv_delete: locked });
+      localStorage.setItem(KEY, TOKEN); // the only copy the app can see
+      await open(on, 'channels', '');
+      expect(screen.getByTestId('telegram-dashboard')).toBeTruthy();
+    };
+    const databaseIsBack = () => { h.answers = {}; };
+
+    it('a failed Replace keeps the old token, and trying again after it recovers works', async () => {
+      await openWithoutDatabase();
+      await press(en['settings.agent.telegram.replace']);
+      await enterToken(TOKEN_2);
+      expect(tg().getByText(en['settings.agent.telegram.tokenNotSaved'])).toBeTruthy();
+      expect(localStorage.getItem(KEY)).toBe(TOKEN);
+
+      databaseIsBack();
+      await enterToken(TOKEN_2);
+      expect(tg().queryByText(en['settings.agent.telegram.tokenNotSaved'])).toBeNull();
+      expect(handlers.onToken.mock.calls).toEqual([[TOKEN_2]]);
+      expect(h.kv[KEY]).toBe(TOKEN_2);
+      // The old token was not copied into the database on the way.
+      expect(calls('kv_set').map((c) => c[1]).filter((a) => a.key === KEY && a.value === TOKEN)).toEqual([]);
+    });
+
+    it('trying to clear it again after it recovers works', async () => {
+      await openWithoutDatabase();
+      await press(en['settings.agent.telegram.clear']);
+      expect(tg().getByText(en['settings.agent.telegram.tokenNotDeleted'])).toBeTruthy();
+
+      databaseIsBack();
+      h.kv[KEY] = TOKEN;
+      await press(en['settings.agent.telegram.clear']);
+      expect(h.kv[KEY]).toBeUndefined();
+      expect(localStorage.getItem(KEY)).toBeNull();
+      expect(screen.getByTestId('telegram-wizard')).toBeTruthy();
+    });
   });
 
   it('the first token does not start remote control left on in the config; a replacement keeps it', async () => {

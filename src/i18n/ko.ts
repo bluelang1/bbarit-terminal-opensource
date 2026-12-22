@@ -2887,7 +2887,8 @@ export const ko: Record<TranslationKey, string> = {
   'settings.agent.telegram.enabled.desc': "끄면 터미널 내용을 보내지 않고 명령도 받지 않습니다. 아래 값은 그대로 남습니다.",
   'settings.agent.telegram.mirrorOutput.desc': "텔레그램 버튼으로 채팅에 연결한 탭의 화면을 보냅니다. 화면에 보이는 내용이 텔레그램 서버를 거칩니다. 가려지는 것은 OPENAI_API_KEY=…, TELEGRAM_BOT_TOKEN=… 처럼 정해진 몇 가지 이름의 값과 sk-… 형태의 키뿐이고, 나머지는 보이는 그대로 나갑니다.",
   'settings.agent.telegram.mirrorCommands.desc': "연결한 탭에 입력한 명령을 채팅으로 보냅니다. 가려지는 것은 출력 미러링과 같습니다.",
-  'settings.agent.telegram.remoteControl.desc': "\"명령 허용\"이 켜진 채팅이 보낸 글을 터미널에 입력합니다. 앱이나 원격 제어가 꺼져 있던 동안 온 메시지는 버립니다.",
+  'settings.agent.telegram.remoteControl.desc': "\"명령 허용\"이 켜진 채팅이 보낸 글을 터미널에 입력합니다. 앱이나 원격 제어가 꺼져 있던 동안 온 메시지는 버리고, 켠 직후 몇 초(길면 30초쯤) 사이에 온 메시지도 답장 없이 버려질 수 있습니다.",
+  'settings.agent.telegram.receivingFailed': "메시지를 받지 못하고 있습니다: {error}",
   'settings.agent.telegram.commandsOff': "이 채팅은 \"명령 허용\"을 켜기 전까지 명령을 보낼 수 없습니다.",
   'settings.agent.telegram.tokenNotSaved': "토큰을 저장하지 못했습니다. 다시 시도하세요.",
   'settings.agent.telegram.remoteNeedsChat': "명령을 보낼 수 있는 채팅이 없어 켤 수 없습니다. 아래 \"허용된 채팅\"에서 \"명령 허용\"을 먼저 켜세요(그룹은 \"그룹 채팅 허용\"과 보낼 사람 지정도 필요합니다).",
@@ -3367,6 +3368,7 @@ export const ko: Record<TranslationKey, string> = {
   'app.telegram.conflict409': "Telegram getUpdates 충돌 (HTTP 409).\n같은 봇 토큰으로 다른 앱/서버/프로세스가 getUpdates를 사용 중입니다.\n해결: 이 토큰의 소비자를 하나만 유지하세요 (다른 Octo 인스턴스, 봇 서버, 폴링 스크립트 종료).\n이 토큰을 다른 서비스에서도 쓴다면 Octo 전용 봇 토큰을 만드세요.",
   'app.telegram.chatIdEmpty': "`chat_id`가 비어 있습니다. 먼저 감지를 사용하거나 위에 붙여넣으세요.",
   'app.telegram.chatIdInvalid': "`chat_id`는 숫자여야 합니다(그룹은 -로 시작). @name 같은 이름은 쓸 수 없습니다. 감지를 눌러 숫자를 찾으세요.",
+  'app.telegram.chatCommandsOff': "연결했습니다. 원격 제어가 켜져 있어서, 이 채팅은 설정 → 원격 → 텔레그램에서 \"명령 허용\"을 켜기 전까지 명령을 보낼 수 없습니다.",
   'app.telegram.chatNeedsReview': "예전에 연결된 채팅입니다. 설정 → 원격 → 텔레그램의 \"허용된 채팅\"에서 \"이 채팅 맞음\"을 누르기 전까지는 꺼져 있습니다(아무것도 보내지 않고 명령도 받지 않음).",
   // i18n batch: orchestra
   'orch.feedSystem': "시스템",

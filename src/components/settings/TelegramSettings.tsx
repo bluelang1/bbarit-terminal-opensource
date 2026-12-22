@@ -57,16 +57,25 @@ interface Stats {
 }
 const NO_STATS: Stats = { sent: 0, received: 0, lastMessageAt: null };
 
-/**
- * kvSet and kvDelete do not report a failed database write, so read the key back ('' = deleted).
- * Asks the database itself: kvGet would answer with the localStorage copy a failed kvSet leaves.
- */
-async function tokenIsStored(token: string): Promise<boolean> {
+/** Save the bot token ('' = delete it). Did the database really take it? */
+async function storeToken(token: string): Promise<boolean> {
+  const copy = localStorage.getItem(TOKEN_KEY);
+  localStorage.removeItem(TOKEN_KEY); // or the kvGet below may copy the old token into the database later
+  // After a failed read, writes of this key are blocked until a read succeeds.
+  await kvGet(TOKEN_KEY);
+  await (token ? kvSet(TOKEN_KEY, token) : kvDelete(TOKEN_KEY));
   try {
-    return ((await invoke<string | null>('kv_get', { key: TOKEN_KEY })) || '').trim() === token;
-  } catch {
-    return false;
+    // Neither reports a failed write. Ask the database itself: kvGet would answer with the copy a
+    // failed kvSet leaves in localStorage.
+    if (((await invoke<string | null>('kv_get', { key: TOKEN_KEY })) || '').trim() === token) return true;
+  } catch { /* not stored */ }
+  if (token) {
+    // That copy would turn up as the saved token at a later start; the one before it may be the
+    // only copy of the token in use.
+    if (copy === null) localStorage.removeItem(TOKEN_KEY);
+    else localStorage.setItem(TOKEN_KEY, copy);
   }
+  return false;
 }
 
 export interface TelegramSettingsProps {
@@ -84,6 +93,8 @@ export interface TelegramSettingsProps {
    * not run them afterwards. The end is reported even when Settings was closed in between.
    */
   onDetecting?: (active: boolean) => void;
+  /** Why remote control's last read failed (without the bot token); null = it works. */
+  receiveError?: string | null;
   onOpenUrl: (url: string) => void;
 }
 
@@ -252,6 +263,7 @@ export function TelegramSettings({
   onSwitchesChange,
   onShowButtonChange,
   onDetecting,
+  receiveError = null,
   onOpenUrl,
 }: TelegramSettingsProps) {
   const { config, updateConfig } = useConfig();
@@ -358,10 +370,7 @@ export function TelegramSettings({
       // Remote control left on in the config (reset database, config shared with another build) must
       // not start with the first token: it is turned on only through the confirmation below.
       if (!token) change((a) => setRemoteControl(a, false));
-      await kvSet(TOKEN_KEY, tok);
-      if (!(await tokenIsStored(tok))) {
-        // The copy kvSet fell back to would turn up as the saved token at a later start.
-        localStorage.removeItem(TOKEN_KEY);
+      if (!(await storeToken(tok))) {
         setTokenError(t('settings.agent.telegram.tokenNotSaved'));
         return;
       }
@@ -388,9 +397,7 @@ export function TelegramSettings({
     onTokenChange?.('');
     setAskRemote(false);
     setTokenError(null);
-    await kvDelete(TOKEN_KEY);
-    localStorage.removeItem(TOKEN_KEY); // kvDelete keeps this copy when the database refuses
-    if (!(await tokenIsStored(''))) {
+    if (!(await storeToken(''))) {
       setTokenError(t('settings.agent.telegram.tokenNotDeleted'));
       return;
     }
@@ -488,7 +495,9 @@ export function TelegramSettings({
     </div>
   );
   const tokenErrorLine = tokenError && <span className="setting-description" role="alert" style={{ color: DANGER }}>{tokenError}</span>;
-  const conflictNotice = conflict && (
+  // The bot itself can answer ("Connected") while remote control cannot read its messages.
+  const receiving = telegramEnabled && telegramRemoteControl ? receiveError : null;
+  const conflictNotice = (conflict || (receiving && isTelegramConflict(receiving))) && (
     <div className="tg-error-log" role="alert" style={{ whiteSpace: 'pre-line', marginBottom: 8 }}>{t('app.telegram.conflict409')}</div>
   );
   const testLine = testMessage && <div className="setting-description" role="status">{testMessage}</div>;
@@ -587,6 +596,11 @@ export function TelegramSettings({
               {t(connection === 'checking' ? 'settings.agent.telegram.pinging' : 'settings.agent.telegram.pingTest')}
             </button>
           </div>
+          {receiving && (
+            <div className="setting-description" role="status" data-testid="telegram-receive-error" style={{ color: DANGER }}>
+              {fillText(t('settings.agent.telegram.receivingFailed'), { error: receiving })}
+            </div>
+          )}
           <div className="tg-stats-row setting-description">
             {t('settings.agent.telegram.sent')} {stats.sent} · {t('settings.agent.telegram.received')} {stats.received}
             {stats.lastMessageAt && <> · {t('settings.agent.telegram.lastLabel')} {new Date(stats.lastMessageAt).toLocaleString()}</>}

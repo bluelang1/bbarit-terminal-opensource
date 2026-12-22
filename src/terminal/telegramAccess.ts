@@ -144,6 +144,12 @@ export function advanceTelegramCursor(cursor: TelegramCursor | null, token: stri
   return { token, offset: nextOffset };
 }
 
+/** How long remote control waits after this many failed reads in a row (offline, HTTP 409, …). */
+export function telegramRetryDelayMs(failures: number): number {
+  const steps = [0, 1_000, 2_000, 5_000, 15_000];
+  return steps[Math.min(failures, steps.length - 1)];
+}
+
 /** The chat a terminal mirrors to, or '' (nothing is sent) when that chat is not allowed. */
 export function telegramMirrorTarget(rules: Rules, chatId: string | null | undefined): string {
   return isAllowedSender(rules.telegramAllowedChats, rules.telegramAllowGroups, chatId, null, null).mirror ? idText(chatId) : '';
@@ -171,11 +177,14 @@ export function normalizeTelegramAllowedChats(raw: unknown): TelegramAllowedChat
  * not until that is allowed in Settings. A chat already listed keeps its row, `needsReview`
  * included: the connect-chat window opens filled in with the tab's old link, which a stranger may
  * have made, so saving it is not a confirmation.
+ *
+ * While remote control is on, a private chat arrives with commands off too: Detect lists whoever
+ * wrote to the bot, under a name they chose, and one wrong click would let them in at once.
  */
-export function allowTelegramChat(allowed: TelegramAllowedChat[], chatId: Id, label = ''): TelegramAllowedChat[] {
+export function allowTelegramChat(allowed: TelegramAllowedChat[], chatId: Id, label = '', remoteControl = false): TelegramAllowedChat[] {
   const id = idText(chatId);
   if (!id || allowed.some((c) => c.chatId === id)) return allowed;
-  return [...allowed, { chatId: id, label, commands: !isGroupId(id) }];
+  return [...allowed, { chatId: id, label, commands: !isGroupId(id) && !remoteControl }];
 }
 
 /**
@@ -188,19 +197,29 @@ export function saveTelegramLinkChat(
   allowed: TelegramAllowedChat[],
   chatId: Id,
   label: string,
-  from: { storedChatIds: readonly Id[]; pickedFromDetect: boolean },
+  from: { storedChatIds: readonly Id[]; pickedFromDetect: boolean; remoteControl: boolean },
 ): TelegramAllowedChat[] {
-  const next = allowTelegramChat(allowed, chatId, label);
+  const next = allowTelegramChat(allowed, chatId, label, from.remoteControl);
   if (next === allowed || from.pickedFromDetect) return next;
   const id = idText(chatId);
   if (!from.storedChatIds.some((stored) => idText(stored) === id)) return next;
   return [...allowed, { chatId: id, label, commands: false, needsReview: true }];
 }
 
-/** Is this chat listed but off until the user confirms it? */
-export function telegramChatNeedsReview(allowed: readonly TelegramAllowedChat[], chatId: Id): boolean {
+/**
+ * What the connect-chat window has to say after Save: the chat is off until the user confirms it,
+ * or it was added just now and may not send commands yet (remote control is on). null = nothing.
+ */
+export function telegramLinkNotice(
+  before: readonly TelegramAllowedChat[],
+  after: readonly TelegramAllowedChat[],
+  chatId: Id,
+): 'needsReview' | 'commandsOff' | null {
   const id = idText(chatId);
-  return !!id && allowed.some((c) => c.chatId === id && !!c.needsReview);
+  const row = id ? after.find((c) => c.chatId === id) : undefined;
+  if (!row) return null;
+  if (row.needsReview) return 'needsReview';
+  return !isGroupId(id) && !row.commands && !before.some((c) => c.chatId === id) ? 'commandsOff' : null;
 }
 
 type LinkedProject = {

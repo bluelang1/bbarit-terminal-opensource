@@ -12,7 +12,8 @@ import {
   saveTelegramLinkChat,
   advanceTelegramCursor,
   liveTelegramCursor,
-  telegramChatNeedsReview,
+  telegramLinkNotice,
+  telegramRetryDelayMs,
   telegramCommandUpdates,
   telegramMigrationDue,
   telegramMirrorTarget,
@@ -187,19 +188,32 @@ describe('migrateTelegramAccess', () => {
 });
 
 describe('saveTelegramLinkChat (Save in the connect-chat window)', () => {
-  const old = { storedChatIds: ['11', '-22'], pickedFromDetect: false };
+  const old = { storedChatIds: ['11', '-22'], pickedFromDetect: false, remoteControl: false };
 
   it('an old link that is not listed yet goes in unconfirmed: the window was filled in with it', () => {
     expect(saveTelegramLinkChat([], ' 11 ', 'x', old)).toEqual([{ chatId: '11', label: 'x', commands: false, needsReview: true }]);
     expect(saveTelegramLinkChat([], '-22', '', old)).toEqual([{ chatId: '-22', label: '', commands: false, needsReview: true }]);
-    expect(telegramChatNeedsReview(saveTelegramLinkChat([], '11', 'x', old), '11')).toBe(true);
+    expect(telegramLinkNotice([], saveTelegramLinkChat([], '11', 'x', old), '11')).toBe('needsReview');
+  });
+
+  it('while remote control is on, a new private chat gets commands off and the window says so', () => {
+    const on = { ...old, pickedFromDetect: true, remoteControl: true };
+    const added = saveTelegramLinkChat([], '33', 'me', on);
+    expect(added).toEqual([{ chatId: '33', label: 'me', commands: false }]);
+    expect(telegramLinkNotice([], added, ' 33 ')).toBe('commandsOff');
+    // Said once: the chat is listed now. An allowed one keeps its commands.
+    expect(telegramLinkNotice(added, saveTelegramLinkChat(added, '33', 'me', on), '33')).toBeNull();
+    expect(saveTelegramLinkChat([priv()], '11', 'x', on)).toEqual([priv()]);
+    // Nothing to say with remote control off, and never about a group (always off at first).
+    expect(telegramLinkNotice([], saveTelegramLinkChat([], '33', 'me', old), '33')).toBeNull();
+    expect(telegramLinkNotice([], saveTelegramLinkChat([], '-44', 'team', on), '-44')).toBeNull();
   });
 
   it('a different id, or one picked from Detect, is a new entry with the usual defaults', () => {
     expect(saveTelegramLinkChat([], '33', 'me', old)).toEqual([{ chatId: '33', label: 'me', commands: true }]);
     expect(saveTelegramLinkChat([], '-44', 'team', old)).toEqual([{ chatId: '-44', label: 'team', commands: false }]);
     expect(saveTelegramLinkChat([], '11', 'me', { ...old, pickedFromDetect: true })).toEqual([{ chatId: '11', label: 'me', commands: true }]);
-    expect(saveTelegramLinkChat([], '11', 'me', { storedChatIds: ['', undefined], pickedFromDetect: false })).toEqual([{ chatId: '11', label: 'me', commands: true }]);
+    expect(saveTelegramLinkChat([], '11', 'me', { ...old, storedChatIds: ['', undefined] })).toEqual([{ chatId: '11', label: 'me', commands: true }]);
   });
 
   it('a listed chat stays as it is, confirmed or not, even when picked from Detect', () => {
@@ -209,10 +223,10 @@ describe('saveTelegramLinkChat (Save in the connect-chat window)', () => {
       expect(saveTelegramLinkChat(confirmed, '11', 'x', { ...old, pickedFromDetect })).toBe(confirmed);
       expect(saveTelegramLinkChat(waiting, '11', 'x', { ...old, pickedFromDetect })).toBe(waiting);
     }
-    expect(telegramChatNeedsReview(confirmed, '11')).toBe(false);
-    expect(telegramChatNeedsReview(waiting, ' 11 ')).toBe(true);
-    expect(telegramChatNeedsReview(waiting, '33')).toBe(false);
-    expect(telegramChatNeedsReview(waiting, '')).toBe(false);
+    expect(telegramLinkNotice(confirmed, confirmed, '11')).toBeNull();
+    expect(telegramLinkNotice(waiting, waiting, ' 11 ')).toBe('needsReview');
+    expect(telegramLinkNotice(waiting, waiting, '33')).toBeNull();
+    expect(telegramLinkNotice(waiting, waiting, '')).toBeNull();
   });
 
   it('unlinking (an empty id) adds nothing', () => {
@@ -248,6 +262,10 @@ describe('telegramMigrationDue', () => {
     expect(telegramMigrationDue({ ...ok, projectsDegraded: true })).toBe(false);
     expect(telegramMigrationDue({ ...ok, debugBuild: true })).toBe(false);
   });
+});
+
+it('remote control waits longer after each failed read, up to 15 s, and not at all after a success', () => {
+  expect([0, 1, 2, 3, 4, 5, 500].map(telegramRetryDelayMs)).toEqual([0, 1_000, 2_000, 5_000, 15_000, 15_000, 15_000]);
 });
 
 describe('the remote control cursor (null = throw the waiting messages away first)', () => {
@@ -338,7 +356,7 @@ describe('App.tsx wiring', () => {
     // No cursor at app start: what was sent while the app was closed is thrown away too.
     expect(app).toContain('const telegramCursorRef = useRef<TelegramCursor | null>(null);');
     // A cursor exists only after the skip succeeded, and the read uses it.
-    const steps = ['if (!cursor) {', "'telegram_skip_pending_updates'", 'if (cancelled) return;', 'telegramCursorRef.current = cursor;', "'telegram_get_updates_any'", 'offset: cursor.offset,', 'if (cancelled || telegramCursorRef.current !== cursor) return;', 'telegramCommandUpdates('];
+    const steps = ['if (!cursor) {', "'telegram_skip_pending_updates'", 'if (cancelled) return;', 'telegramCursorRef.current = cursor;', "'telegram_get_updates_any'", 'offset: cursor.offset }','if (cancelled || telegramCursorRef.current !== cursor) return;', 'telegramCommandUpdates('];
     let at = poller.indexOf('try {');
     for (const step of steps) {
       const next = poller.indexOf(step, at);
@@ -347,6 +365,15 @@ describe('App.tsx wiring', () => {
     }
     // A replaced bot token: the new bot's old messages must not run either.
     expect(app).toMatch(/if \(next !== telegramBotTokenRef\.current\) telegramCursorRef\.current = null;\n\s*telegramBotTokenRef\.current = next;/);
+  });
+
+  it('the poller asks Telegram only through ask(), which keeps the error for Settings and delays the next try', () => {
+    const poller = app.slice(app.indexOf('// Telegram remote control (polling)'), app.indexOf('// Discord remote control (polling)'));
+    expect(poller.match(/\binvoke</g)).toHaveLength(1);
+    expect(poller).toMatch(/note\(null\);\n\s*return res;\n\s*\} catch \(err\) \{\n\s*note\(telegramErrorText\(err, telegramBotToken\)\);\n\s*throw err;/);
+    expect(poller).toContain('at: Date.now() + telegramRetryDelayMs(failures) };');
+    expect(poller.indexOf('Date.now() < telegramRetryRef.current.at) return;')).toBeLessThan(poller.indexOf('telegramPollInFlightRef.current = true;'));
+    expect(app).toContain('telegramReceiveError={telegramReceiveError}');
   });
 
   it('Detect in Settings pauses remote control and always gives the choice in the config back', () => {
@@ -375,6 +402,10 @@ describe('App.tsx wiring', () => {
     expect(save).toContain('saveTelegramLinkChat(');
     expect(save).not.toContain('allowTelegramChat(');
     expect(save).toContain("'app.telegram.chatNeedsReview'");
+    expect(save).toContain("'app.telegram.chatCommandsOff'");
+    expect(save).toContain('remoteControl: agent.telegramRemoteControl');
+    // The notice compares with the list as it was before this save.
+    expect(save.indexOf('telegramLinkNotice(')).toBeLessThan(save.indexOf('updateConfig('));
   });
 
   it('no terminal mirrors to a chat without the access check', () => {

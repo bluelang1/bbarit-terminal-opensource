@@ -107,20 +107,14 @@ export function addChatProblem(agent: Pick<TelegramAgent, 'telegramAllowGroups' 
 /**
  * Add a chat the user picked here. A group arrives with commands off; its sender is filled in only
  * when detection saw exactly one person, so nobody is let in by having written at the same time.
- * While remote control is on, a private chat arrives with commands off too: the detected list shows
- * whoever wrote to the bot, under a name they chose, and one wrong click would let them in at once.
  */
 export function addChat(agent: TelegramAgent, chat: { chatId: string; title?: string; senders?: readonly TelegramSender[] }): TelegramPatch {
   const chatId = chat.chatId.trim();
   if (addChatProblem(agent, chatId)) return {};
   const senders = isGroupChat(chatId) && chat.senders?.length === 1 ? [chat.senders[0].id] : null;
   return {
-    telegramAllowedChats: allowTelegramChat(agent.telegramAllowedChats, chatId, chat.title ?? '')
-      .map((row) => (row.chatId !== chatId ? row : {
-        ...row,
-        commands: row.commands && !agent.telegramRemoteControl,
-        ...(senders ? { allowedUserIds: senders } : {}),
-      })),
+    telegramAllowedChats: allowTelegramChat(agent.telegramAllowedChats, chatId, chat.title ?? '', agent.telegramRemoteControl)
+      .map((row) => (row.chatId === chatId && senders ? { ...row, allowedUserIds: senders } : row)),
   };
 }
 
