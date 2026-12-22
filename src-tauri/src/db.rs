@@ -875,8 +875,9 @@ mod tests {
     /// never a fresh install. A store with a backup wins over one without.
     #[test]
     fn old_stores_are_found_by_both_names_in_every_candidate_folder() {
-        let new = temp_store("find");
-        let root = new.parent().unwrap().parent().unwrap().to_path_buf();
+        // Both candidate folders live inside this test's own unique folder.
+        let root = temp_store("find").parent().unwrap().to_path_buf();
+        let new = root.join("local").join(DB_FILE_NAME);
         let other = root.join("roaming").join(DB_FILE_NAME);
         let others = vec![new.clone(), other.clone()];
         let here = new.parent().unwrap();
