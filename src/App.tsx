@@ -204,7 +204,7 @@ import { agentDepth, createAgentRunReservations, normalizeAgentLimits } from './
 import { buildAgentRelayLogEntry, type AgentRelayLogInput } from './terminal/agentRelayLog';
 import { verifyAgentCaller, type CallerDecision, type CallerKeyInfo } from './terminal/agentCaller';
 import { backgroundHostTerminalIds, pruneBackgroundStart, startsInBackground } from './terminal/backgroundStart';
-import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './terminal/ctlFocus';
+import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, decideTerminalActivate, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './terminal/ctlFocus';
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
 import { isProtectedConfigPath, keepProtectedConfig, protectedConfigRefusal, readBoardModeSetting, redactProtectedConfig } from './terminal/agentBoardStorage';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
@@ -8496,20 +8496,17 @@ Office project scaffold created by BBARIT Terminal.
         return { ok: true, terminalId, text: await readTerminalTail(terminalId, lines) };
       }
       case 'terminal.activate': {
-        const terminalId = String(request?.terminalId || '').trim();
-        if (!terminalId) return { ok: false, error: 'terminal not found' };
-        const target = resolveCtlTerminal(request, projects, activeProjectId);
-        if (!target.ok) return { ok: false, error: 'terminal not found' };
-        if (target.project.id === activeProjectId) {
-          updateActiveProject({ activeTerminalId: terminalId });
-          return { ok: true };
+        // Without focus (a tab caller, no --focus) the shown tab never changes; a tab in another
+        // project still becomes that project's current tab (src/terminal/ctlFocus.ts).
+        const decision = decideTerminalActivate(request, projects, activeProjectId);
+        if (!decision.ok) return decision;
+        const { projectId: targetProjectId, terminalId } = decision;
+        if (decision.setActiveTab) {
+          if (targetProjectId === activeProjectId) updateActiveProject({ activeTerminalId: terminalId });
+          else setProjects((prev) => prev.map((p) => (p.id === targetProjectId ? { ...p, activeTerminalId: terminalId } : p)));
         }
-        // A tab in another project: it becomes that project's current tab; the project itself
-        // is shown only when focus is allowed (no tab caller, or --focus).
-        setProjects((prev) => prev.map((p) => (p.id === target.project.id ? { ...p, activeTerminalId: terminalId } : p)));
-        if (!ctlMayFocus(request, projects)) return { ok: true, projectId: target.project.id, switched: false, note: NOT_FOCUSED_NOTE };
-        setActiveProjectId(target.project.id);
-        return { ok: true, projectId: target.project.id };
+        if (decision.showProject) setActiveProjectId(targetProjectId);
+        return decision.reply;
       }
       case 'terminal.close': {
         const terminalId = String(request?.terminalId || '').trim();

@@ -46,6 +46,36 @@ export function decideProjectSwitch(
   return { ok: true, projectId, switch: false, note: NOT_FOCUSED_NOTE };
 }
 
+/**
+ * `term use <id>`: what to change. Without focus a tab caller never changes what the owner
+ * sees: a tab in the shown project is left alone (ok, `switched: false`, note); a tab in
+ * another project becomes that project's current tab while the shown project stays. With focus
+ * (or no tab caller) the tab is brought forward as before.
+ */
+export function decideTerminalActivate(
+  request: { caller?: unknown; focus?: unknown; terminalId?: unknown } | null | undefined,
+  projects: ReadonlyArray<CtlProject>,
+  activeProjectId: string | null | undefined,
+):
+  | { ok: false; error: string }
+  | { ok: true; projectId: string; terminalId: string; setActiveTab: boolean; showProject: boolean; reply: Record<string, unknown> } {
+  const terminalId = typeof request?.terminalId === 'string' ? request.terminalId.trim() : '';
+  if (!terminalId) return { ok: false, error: 'terminal not found' };
+  const target = resolveCtlTerminal(request, projects, activeProjectId);
+  if (!target.ok) return { ok: false, error: 'terminal not found' };
+  const projectId = target.project.id;
+  const mayFocus = ctlMayFocus(request, projects);
+  const notFocused = { ok: true, projectId, switched: false, note: NOT_FOCUSED_NOTE };
+  if (projectId === activeProjectId) {
+    return mayFocus
+      ? { ok: true, projectId, terminalId, setActiveTab: true, showProject: false, reply: { ok: true } }
+      : { ok: true, projectId, terminalId, setActiveTab: false, showProject: false, reply: notFocused };
+  }
+  return mayFocus
+    ? { ok: true, projectId, terminalId, setActiveTab: true, showProject: true, reply: { ok: true, projectId } }
+    : { ok: true, projectId, terminalId, setActiveTab: true, showProject: false, reply: notFocused };
+}
+
 export type CtlTermTarget<P extends CtlProject> =
   | { ok: true; project: P; terminalId: string }
   | { ok: false; error: string };

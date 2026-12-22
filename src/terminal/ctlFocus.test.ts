@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ctlDefaultProject, ctlMayFocus, decideProjectSwitch, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './ctlFocus';
+import { ctlDefaultProject, ctlMayFocus, decideProjectSwitch, decideTerminalActivate, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './ctlFocus';
 
 const projects = [
   { id: 'A', activeTerminalId: 'a1', terminals: [{ id: 'a1' }, { id: 'a2' }] },
@@ -46,5 +46,32 @@ describe('term target from ctl', () => {
   it('without an id and without a tab caller: the shown project as before', () => {
     expect(resolveCtlTerminal({}, projects, 'A')).toMatchObject({ ok: true, terminalId: 'a1', project: { id: 'A' } });
     expect(resolveCtlTerminal({}, projects, null)).toEqual({ ok: false, error: 'no active project' });
+  });
+});
+
+describe('term use from ctl', () => {
+  const notFocused = { ok: true, projectId: 'A', switched: false, note: NOT_FOCUSED_NOTE };
+  it('a tab caller does not change the shown tab of the shown project', () => {
+    expect(decideTerminalActivate({ caller: 'a1', terminalId: 'a2' }, projects, 'A'))
+      .toEqual({ ok: true, projectId: 'A', terminalId: 'a2', setActiveTab: false, showProject: false, reply: notFocused });
+    // Also when the caller sits in another project.
+    expect(decideTerminalActivate({ caller: 'b1', terminalId: 'a2' }, projects, 'A'))
+      .toMatchObject({ setActiveTab: false, showProject: false, reply: notFocused });
+  });
+  it('with focus, or without a tab caller, the shown tab changes as before', () => {
+    expect(decideTerminalActivate({ caller: 'a1', terminalId: 'a2', focus: true }, projects, 'A'))
+      .toEqual({ ok: true, projectId: 'A', terminalId: 'a2', setActiveTab: true, showProject: false, reply: { ok: true } });
+    expect(decideTerminalActivate({ terminalId: 'a2' }, projects, 'A'))
+      .toMatchObject({ setActiveTab: true, showProject: false, reply: { ok: true } });
+  });
+  it('a tab in another project becomes its current tab; the project is shown only with focus', () => {
+    expect(decideTerminalActivate({ caller: 'a1', terminalId: 'child' }, projects, 'A'))
+      .toEqual({ ok: true, projectId: 'B', terminalId: 'child', setActiveTab: true, showProject: false, reply: { ok: true, projectId: 'B', switched: false, note: NOT_FOCUSED_NOTE } });
+    expect(decideTerminalActivate({ caller: 'a1', terminalId: 'child', focus: true }, projects, 'A'))
+      .toMatchObject({ setActiveTab: true, showProject: true, reply: { ok: true, projectId: 'B' } });
+  });
+  it('missing or unknown id is an error', () => {
+    expect(decideTerminalActivate({ caller: 'a1' }, projects, 'A')).toEqual({ ok: false, error: 'terminal not found' });
+    expect(decideTerminalActivate({ caller: 'a1', terminalId: 'gone' }, projects, 'A')).toEqual({ ok: false, error: 'terminal not found' });
   });
 });
