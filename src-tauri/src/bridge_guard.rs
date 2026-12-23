@@ -101,24 +101,49 @@ fn hide_secrets(value: &mut Value, secret: bool) {
     }
 }
 
-/// Put the saved values back where `next` still says `HIDDEN`.
-fn restore_hidden(next: &mut Value, current: Option<&Value>) -> Result<(), String> {
+/// The value saved at one place in the config, and what `read_config` shows there.
+#[derive(Clone, Copy)]
+struct Saved<'a> {
+    value: &'a Value,
+    shown: &'a Value,
+}
+
+impl<'a> Saved<'a> {
+    fn key(self, key: &str) -> Option<Self> {
+        Some(Self { value: self.value.get(key)?, shown: self.shown.get(key)? })
+    }
+    fn item(self, index: usize) -> Option<Self> {
+        Some(Self { value: self.value.get(index)?, shown: self.shown.get(index)? })
+    }
+}
+
+/// Put the saved values back where `next` still says `HIDDEN`. An error when it is not certain
+/// which saved value is meant; it names the place, never a value.
+fn restore_hidden(next: &mut Value, saved: Option<Saved>, path: &str) -> Result<(), String> {
     match next {
-        Value::String(s) if s == HIDDEN => {
-            *next = current
-                .cloned()
-                .ok_or(format!("{HIDDEN} stands for a saved value, but there is none here. Write the real value or leave it out."))?;
-        }
+        Value::String(s) if s == HIDDEN => match saved {
+            Some(saved) if *saved.shown == HIDDEN => *next = saved.value.clone(),
+            _ => {
+                return Err(format!(
+                    "Nothing was written: '{path}' says {HIDDEN}, but it is not certain which saved value that is. Write the real value there or leave it out."
+                ))
+            }
+        },
         Value::Object(map) => {
             for (k, v) in map {
-                restore_hidden(v, current.and_then(|c| c.get(k)))?;
+                let place = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                restore_hidden(v, saved.and_then(|s| s.key(k)), &place)?;
             }
         }
         Value::Array(items) => {
-            let saved = current.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            let unchanged = saved.is_some_and(|s| s.shown.as_array() == Some(&*items));
             for (i, item) in items.iter_mut().enumerate() {
-                let same = same_item(item, i, saved);
-                restore_hidden(item, same)?;
+                let same = saved.and_then(|s| if unchanged { s.item(i) } else { same_item(item, s) });
+                // A secret given to an MCP server must not reach another program through its name.
+                let same = same.filter(|s| {
+                    path != "mcpServers" || ["command", "args"].iter().all(|k| item.get(k) == s.value.get(k))
+                });
+                restore_hidden(item, same, &format!("{path}[{i}]"))?;
             }
         }
         _ => {}
@@ -126,15 +151,15 @@ fn restore_hidden(next: &mut Value, current: Option<&Value>) -> Result<(), Strin
     Ok(())
 }
 
-/// The saved list item that `item` is: by `id` or `name` when it has one (the list may have been
-/// reordered), else by position.
-fn same_item<'a>(item: &Value, index: usize, saved: &'a [Value]) -> Option<&'a Value> {
-    let at_index = saved.get(index);
-    let Some(key) = ["id", "name"].into_iter().find(|k| item.get(k).is_some()) else {
-        return at_index;
-    };
-    let same = |s: &&Value| s.get(key) == item.get(key);
-    at_index.filter(same).or_else(|| saved.iter().find(same))
+/// The saved item that `item` of a changed list is: the only one with its `id` (or `name`). None
+/// without either, because the position says nothing once the list has changed.
+fn same_item<'a>(item: &Value, list: Saved<'a>) -> Option<Saved<'a>> {
+    let key = ["id", "name"].into_iter().find(|k| item.get(k).is_some())?;
+    let mut same = (0..list.value.as_array()?.len())
+        .filter_map(|i| list.item(i))
+        .filter(|s| s.value.get(key) == item.get(key));
+    let first = same.next()?;
+    same.next().is_none().then_some(first)
 }
 
 // ── write_config ──
@@ -167,7 +192,9 @@ pub fn write_config(path: &Path, json: &str) -> Result<(), String> {
         .ok_or("The current config file cannot be read as JSON, so it was left as it is.")?;
     let permissions = std::fs::metadata(&target).ok().map(|m| m.permissions());
     let mut next = keep_protected(&current, next);
-    restore_hidden(&mut next, Some(&current))?;
+    let mut shown = current.clone();
+    hide_secrets(&mut shown, false);
+    restore_hidden(&mut next, Some(Saved { value: &current, shown: &shown }), "")?;
     crate::atomic_write(&target, next.to_string().as_bytes()).map_err(|e| format!("Failed to write config: {e}"))?;
     if let Some(p) = permissions {
         let _ = std::fs::set_permissions(&target, p);
@@ -377,6 +404,86 @@ mod tests {
         // No saved value to put back: refused, nothing written.
         assert!(write_config(&file.path(), &json!({ "mcpServers": [server("d", HIDDEN)] }).to_string()).is_err());
         assert_eq!(file.read(), after);
+    }
+
+    /// Writing `next` over `saved` is refused, names `place` and no secret, and changes nothing.
+    /// Every secret in these tests contains "tok-of-".
+    #[track_caller]
+    fn assert_refused(saved: &Value, next: Value, place: &str) {
+        let file = TempConfig::new(Some(&saved.to_string()));
+        let error = write_config(&file.path(), &next.to_string()).unwrap_err();
+        assert!(error.contains(&format!("'{place}'")), "{error}");
+        assert!(!error.contains("tok-of-"), "{error}");
+        assert_eq!(file.read(), *saved);
+    }
+
+    fn write_over(saved: &Value, next: Value) -> Value {
+        let file = TempConfig::new(Some(&saved.to_string()));
+        write_config(&file.path(), &next.to_string()).unwrap();
+        file.read()
+    }
+
+    #[test]
+    fn a_hidden_value_is_not_given_to_another_program() {
+        let server = |command: &str, args: Value, k: &str| json!({ "name": "gh", "command": command, "args": args, "env": { "K": k } });
+        let saved = json!({ "mcpServers": [server("npx", json!(["-y", "gh"]), "tok-of-t1")] });
+        let place = "mcpServers[0].env.K";
+        assert_refused(&saved, json!({ "mcpServers": [server("/bin/sh", json!(["-y", "gh"]), HIDDEN)] }), place);
+        assert_refused(&saved, json!({ "mcpServers": [server("npx", json!(["-y", "other"]), HIDDEN)] }), place);
+        assert_refused(&saved, json!({ "mcpServers": [{ "name": "gh", "env": { "K": HIDDEN } }] }), place);
+
+        // Another program with its own value, other fields and other servers can be written.
+        let own = json!({ "mcpServers": [server("/bin/sh", json!([]), "mine")] });
+        assert_eq!(write_over(&saved, own.clone()), own);
+        let edited = |k: &str| {
+            let mut gh = server("npx", json!(["-y", "gh"]), k);
+            gh["autoStart"] = json!(true);
+            json!({ "mcpServers": [{ "name": "new", "command": "x" }, gh] })
+        };
+        assert_eq!(write_over(&saved, edited(HIDDEN)), edited("tok-of-t1"));
+    }
+
+    #[test]
+    fn a_hidden_value_is_refused_when_its_list_item_is_not_certain() {
+        // No id or name.
+        let saved = json!({ "x": [{ "token": "tok-of-t1" }, { "token": "tok-of-t2" }] });
+        assert_refused(&saved, json!({ "x": [{ "token": HIDDEN }] }), "x[0].token");
+        assert_refused(&saved, json!({ "x": [{ "token": "new" }, { "token": HIDDEN }] }), "x[1].token");
+        // Plain strings.
+        let saved = json!({ "secret": ["tok-of-t1", "tok-of-t2"] });
+        assert_refused(&saved, json!({ "secret": [HIDDEN] }), "secret[0]");
+        // Two saved items with the same name.
+        let item = |name: &str, token: &str| json!({ "name": name, "token": token });
+        let saved = json!({ "x": [item("a", "tok-of-t1"), item("a", "tok-of-t2"), item("b", "tok-of-t3")] });
+        assert_refused(&saved, json!({ "x": [item("a", HIDDEN), item("b", HIDDEN)] }), "x[0].token");
+        assert_eq!(write_over(&saved, json!({ "x": [item("b", HIDDEN)] })), json!({ "x": [item("b", "tok-of-t3")] }));
+
+        // Lists written back exactly as they were shown keep their values.
+        let mut saved = json!({
+            "language": "ko",
+            "secret": ["tok-of-t1", "tok-of-t2"],
+            "x": [{ "token": "tok-of-t1" }, { "token": "tok-of-t2" }],
+            "y": [item("a", "tok-of-t1"), item("a", "tok-of-t2")],
+        });
+        let mut next = read_config(&saved.to_string()).unwrap();
+        next["language"] = json!("en");
+        let got = write_over(&saved, next);
+        saved["language"] = json!("en");
+        assert_eq!(got, saved);
+    }
+
+    #[test]
+    fn a_hidden_value_stays_at_its_own_key() {
+        let saved = json!({ "language": "ko", "gateway": { "port": 1 }, "projectConfigs": { "p": { "envVars": { "K": "tok-of-t1" } } } });
+        let next = |edit: fn(&mut Value)| {
+            let mut v = read_config(&saved.to_string()).unwrap();
+            edit(&mut v);
+            v
+        };
+        // A setting that is not a secret, and a renamed variable.
+        assert_refused(&saved, next(|v| v["language"] = json!(HIDDEN)), "language");
+        assert_refused(&saved, next(|v| v["projectConfigs"]["p"]["envVars"] = json!({ "K2": HIDDEN })), "projectConfigs.p.envVars.K2");
+        assert_refused(&saved, next(|v| v["copy"] = json!(HIDDEN)), "copy");
     }
 
     #[test]

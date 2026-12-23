@@ -7,7 +7,7 @@
 
 import { DEFAULT_WINDOW_PIN, readWindowPin, type WindowPinState } from '../window/windowPin';
 import { keepProtectedConfig } from '../terminal/agentBoardStorage';
-import { DEFAULT_AGENT_LIMITS,normalizeAgentLimits, type AgentLimits } from '../terminal/agentLimits';
+import { DEFAULT_AGENT_LIMITS, normalizeAgentLimits, type AgentLimits } from '../terminal/agentLimits';
 import { DEFAULT_AGENT_BOARD_CONFIG, normalizeAgentBoardConfig, type AgentBoardConfig } from '../terminal/agentTasks';
 import { DEFAULT_LEAD_PHRASE, agentTeamEnabled, readLeadPhrase } from '../terminal/agentTeamSwitch';
 import { DEFAULT_AGENT_BUDGETS, normalizeAgentBudgets, type AgentBudgets } from '../terminal/agentBudget';
