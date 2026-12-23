@@ -4,6 +4,14 @@ BBARIT Terminal is a desktop development environment with shell, filesystem, bro
 
 Keep development/debug bridges on a trusted local machine. Do not expose their ports through a reverse proxy, tunnel, or untrusted network. The loopback bridges (19980/19981 invoke and editor, the design server on 19985/19986) refuse requests whose `Host` is not loopback or whose `Origin` is not this app's own webview, so a page in a normal browser cannot drive them; native local clients send no `Origin` and are accepted without a token. The agent control WebSocket (`tauri-plugin-mcp-bridge`, 9223 release / 9323 debug) can run JavaScript in the app webview; the vendored copy under `src-tauri/vendor` refuses any upgrade that carries a browser `Origin` or a non-loopback `Host`, and `BBARIT_DISABLE_MCP_BRIDGE` turns it off entirely. A local development build is not a hosted multi-user service or a sandbox for untrusted code.
 
+The invoke bridge refuses a few things even to local clients (`src-tauri/src/bridge_guard.rs`), so that an agent talked into calling a tool cannot do them:
+
+- `write_config` keeps the current values of the settings listed in `src/terminal/protectedConfigPaths.json` (who may use Telegram, the agent team switch, team board storage).
+- The `kv_*` commands refuse keys that hold tokens, API keys, passwords, the prompt library or a tab's prompt history.
+- `telegram_send_message` sends only while Telegram is on and only to an allowed chat; `telegram_get_updates` is refused.
+
+This is not a boundary against a hostile program running as the same user. The bridge also writes files and runs shell commands, and any such program can edit `~/.config/octo/config.json` or read `~/.config/octo/.env` directly.
+
 The webview has a Content Security Policy (`src-tauri/tauri.conf.json`). It is deliberately loose: inline and eval scripts stay allowed because the app and its `srcdoc` previews need them, and `https:` script/style sources stay allowed because generated design HTML commonly loads CDN scripts and web fonts, and `srcdoc` frames inherit the parent policy. What it does block is plain-`http:` and `data:` scripts, plugins (`object-src`), and `<base>` hijacking. Tightening it further means serving previews from the local design server instead of `srcdoc`.
 
 Supply external service credentials locally. User configuration and agent sessions can contain credentials and private project information; do not commit local environment files, browser profiles, databases, signing material, logs, or `.octo-tmp` captures. The source exporter excludes these paths and scans known secret formats, but pattern checks cannot detect every secret.

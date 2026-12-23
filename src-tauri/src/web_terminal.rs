@@ -857,6 +857,10 @@ pub async fn handle_kv_get(
         token: q.token.clone(),
     };
     check_auth(&state, &tq, &headers)?;
+    // The web page reads only the project list; secrets stay on this computer.
+    if crate::bridge_guard::is_private_kv_key(&q.key) {
+        return Err(err_response::<()>("This key is not available here"));
+    }
 
     let db =
         crate::db::get_db().map_err(|_| err_response::<()>("SurrealDB not ready"))?;

@@ -7,6 +7,8 @@
  * Design: docs/superpowers/specs/2026-11-16-agent-team-board-v2-design.md
  */
 
+import protectedConfigPaths from './protectedConfigPaths.json';
+
 export type BoardMode = 'sqlite' | 'sync' | 'postgres';
 
 export const BOARD_MODES: readonly BoardMode[] = ['sqlite', 'sync', 'postgres'];
@@ -102,8 +104,10 @@ export function missingPgFields(pg: BoardPgSettings): Array<'host' | 'database' 
  * (src/terminal/agentTeamSwitch.ts, src/terminal/agentBudget.ts).
  * `agent.telegram…`: who may control this computer from Telegram (src/terminal/telegramAccess.ts);
  * `telegramAccessMigrated` too, because clearing it would add linked chats to the list again.
+ * The list is the JSON file: the local bridge's `write_config` compiles the same file in
+ * (src-tauri/src/bridge_guard.rs), so add a path there and both sides protect it.
  */
-export const PROTECTED_CONFIG_PATHS = ['agents.enabled', 'agents.leadPhrase', 'agents.budget', 'agents.board.mode', 'agents.board.backend', 'agents.board.postgres', 'agents.board.server', 'agents.board.hostName', 'agents.board.adoptAfterHours', 'agent.telegramEnabled', 'agent.telegramMirrorCommands', 'agent.telegramMirrorOutput', 'agent.telegramRemoteControl', 'agent.telegramAllowedChats', 'agent.telegramAllowGroups', 'agent.telegramAccessMigrated', 'agent.telegramReviewMigratedChats', 'agent.telegramRemoteTurnedOff'] as const;
+export const PROTECTED_CONFIG_PATHS: readonly string[] = protectedConfigPaths;
 
 function splitPath(path: string): string[] {
   return path.split('.').map((k) => k.trim()).filter((k) => k.length > 0);

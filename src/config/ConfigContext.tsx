@@ -10,6 +10,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   type OctoConfig,
   DEFAULT_CONFIG,
@@ -44,6 +45,11 @@ export const useConfig = () => useContext(ConfigContext);
  */
 let _configSnapshot: OctoConfig = DEFAULT_CONFIG;
 export function getConfigSnapshot(): OctoConfig { return _configSnapshot; }
+
+function isMainWindow(): boolean {
+  if (!isTauri()) return true;
+  try { return getCurrentWindow().label === 'main'; } catch { return true; }
+}
 
 export function ConfigProvider({ children }: { children: React.ReactNode }) {
   const [config, setConfig] = useState<OctoConfig>(DEFAULT_CONFIG);
@@ -129,6 +135,29 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
   const saveDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingConfigRef = useRef<OctoConfig | null>(null);
 
+  // Other windows (Broker Harness, chat, …) loaded the config when they opened and are not told
+  // about later changes, so writing their copy would undo what the main window saved since, such
+  // as the Telegram allowlist. They read the file again and apply only their own changes to it.
+  const pendingUpdatesRef = useRef<Array<(prev: OctoConfig) => OctoConfig>>([]);
+  const savingUpdatesRef = useRef<Promise<void>>(Promise.resolve());
+
+  const applyToFile = useCallback((update: (prev: OctoConfig) => OctoConfig) => {
+    pendingUpdatesRef.current.push(update);
+    savingUpdatesRef.current = savingUpdatesRef.current.then(async () => {
+      const updates = pendingUpdatesRef.current.splice(0);
+      if (updates.length === 0) return;
+      try {
+        const saved = validateConfig(JSON.parse(await invoke<string>('read_config')));
+        const next = updates.reduce((prev, apply) => apply(prev), saved);
+        await invoke('write_config', { json: JSON.stringify(next) });
+        // Changes made meanwhile are saved next; show them on top until then.
+        setConfig(pendingUpdatesRef.current.reduce((prev, apply) => apply(prev), next));
+      } catch (err) {
+        console.error('[Config] Failed to save config:', err);
+      }
+    });
+  }, []);
+
   const saveConfig = useCallback((newConfig: OctoConfig) => {
     if (!isTauri()) return;
     pendingConfigRef.current = newConfig;
@@ -164,20 +193,21 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const updateConfig = useCallback((updater: (prev: OctoConfig) => OctoConfig) => {
+    if (!isMainWindow()) {
+      setConfig(updater);
+      applyToFile(updater);
+      return;
+    }
     setConfig((prev) => {
       const next = updater(prev);
       saveConfig(next);
       return next;
     });
-  }, [saveConfig]);
+  }, [applyToFile, saveConfig]);
 
   const patchConfig = useCallback((patch: Partial<OctoConfig>) => {
-    setConfig((prev) => {
-      const next = { ...prev, ...patch };
-      saveConfig(next);
-      return next;
-    });
-  }, [saveConfig]);
+    updateConfig((prev) => ({ ...prev, ...patch }));
+  }, [updateConfig]);
 
   return (
     <ConfigContext.Provider value={{ config, updateConfig, patchConfig, configPath, ready }}>

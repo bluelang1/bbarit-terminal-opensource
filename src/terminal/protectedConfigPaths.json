@@ -1,0 +1,20 @@
+[
+  "agents.enabled",
+  "agents.leadPhrase",
+  "agents.budget",
+  "agents.board.mode",
+  "agents.board.backend",
+  "agents.board.postgres",
+  "agents.board.server",
+  "agents.board.hostName",
+  "agents.board.adoptAfterHours",
+  "agent.telegramEnabled",
+  "agent.telegramMirrorCommands",
+  "agent.telegramMirrorOutput",
+  "agent.telegramRemoteControl",
+  "agent.telegramAllowedChats",
+  "agent.telegramAllowGroups",
+  "agent.telegramAccessMigrated",
+  "agent.telegramReviewMigratedChats",
+  "agent.telegramRemoteTurnedOff"
+]

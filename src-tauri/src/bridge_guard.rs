@@ -1,0 +1,372 @@
+//! What the local bridge (`POST /api/invoke`, the MCP server's transport) refuses although it
+//! trusts local callers: changing the settings only the user may change, reading or replacing
+//! stored secrets and prompts, and using the Telegram bot outside its allowlist.
+//!
+//! This keeps an agent that was talked into calling a tool away from those settings. It is not a
+//! boundary against a hostile program of the same user: the bridge also runs shell commands and
+//! writes files, and such a program can edit config.json by itself (SECURITY.md).
+
+use serde_json::{Map, Value};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+/// Shared with `PROTECTED_CONFIG_PATHS` (src/terminal/agentBoardStorage.ts).
+const PROTECTED_CONFIG_PATHS_JSON: &str = include_str!("../../src/terminal/protectedConfigPaths.json");
+
+/// KV entries that are secrets or the user's own prompts. The app's windows read them through
+/// Tauri commands, never through the bridge.
+const PRIVATE_KV_KEYS: &[&str] = &[
+    "browser-aside-logins", // site passwords (src/pages/browser/AsideLoginsPane.tsx)
+    "octo-prompt-library",
+];
+const PRIVATE_KV_PREFIXES: &[&str] = &[
+    "octo-db-pw-", // database passwords
+    "octo-request-history:",
+];
+/// Bot tokens, GitHub/Linear tokens and AI keys; also covers one added later.
+const PRIVATE_KV_SUFFIXES: &[&str] = &["-token", "-api-key", "-secret", "-password"];
+
+pub fn is_private_kv_key(key: &str) -> bool {
+    PRIVATE_KV_KEYS.contains(&key)
+        || PRIVATE_KV_PREFIXES.iter().any(|p| key.starts_with(p))
+        || PRIVATE_KV_SUFFIXES.iter().any(|s| key.ends_with(s))
+}
+
+/// The error for a bridge command that is not run at all. There is no token that lifts this:
+/// `BBARIT_TERM_TOKEN` proves which tab is calling, and an agent in that tab has it too.
+pub fn refusal(command: &str, args: &Value) -> Option<String> {
+    let private: Option<&str> = match command {
+        "kv_get" | "kv_set" | "kv_delete" => args
+            .get("key")
+            .and_then(Value::as_str)
+            .filter(|k| is_private_kv_key(k)),
+        "kv_get_many" => args
+            .get("keys")
+            .and_then(Value::as_array)
+            .and_then(|keys| keys.iter().filter_map(Value::as_str).find(|k| is_private_kv_key(k))),
+        "kv_set_many" => args
+            .get("entries")
+            .and_then(Value::as_object)
+            .and_then(|e| e.keys().map(String::as_str).find(|k| is_private_kv_key(k))),
+        "telegram_get_updates" => {
+            return Some(
+                "Telegram messages are read only by the app itself; reading them here would take them away from it."
+                    .to_string(),
+            )
+        }
+        _ => None,
+    };
+    private.map(|key| format!("'{key}' holds a secret or the user's prompts and is not available over the local bridge."))
+}
+
+// ── write_config ──
+
+static CONFIG_WRITE: Mutex<()> = Mutex::new(());
+
+/// Held by every writer of config.json in this process, so the read-then-write below cannot
+/// bring back an allowlist the user has just changed.
+pub fn config_write_lock() -> MutexGuard<'static, ()> {
+    CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Replace the config file with `json`, except the protected settings: those keep the values the
+/// file has now (a missing one stays missing). Nothing is written when either side is not a JSON
+/// object, because then the values to keep are unknown.
+pub fn write_config(path: &Path, json: &str) -> Result<(), String> {
+    let next: Value = serde_json::from_str(json).map_err(|e| format!("The config is not valid JSON: {e}"))?;
+    if !next.is_object() {
+        return Err("The config must be a JSON object.".to_string());
+    }
+    let _guard = config_write_lock();
+    // Through a symlink to the real file, so the rename below does not replace the link.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let current = match std::fs::read_to_string(&target) {
+        Ok(text) => serde_json::from_str::<Value>(&text)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or("The current config file cannot be read as JSON, so it was left as it is.")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Object(Map::new()),
+        Err(e) => return Err(format!("Failed to read config: {e}")),
+    };
+    let permissions = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    let text = keep_protected(&current, next).to_string();
+    crate::atomic_write(&target, text.as_bytes()).map_err(|e| format!("Failed to write config: {e}"))?;
+    if let Some(p) = permissions {
+        let _ = std::fs::set_permissions(&target, p);
+    }
+    Ok(())
+}
+
+fn protected_paths() -> Vec<String> {
+    serde_json::from_str(PROTECTED_CONFIG_PATHS_JSON).expect("protectedConfigPaths.json is a list of paths")
+}
+
+/// `keepProtectedConfig` of src/terminal/agentBoardStorage.ts.
+fn keep_protected(current: &Value, mut next: Value) -> Value {
+    for path in protected_paths() {
+        let keys: Vec<&str> = path.split('.').collect();
+        let kept = keys.iter().try_fold(current, |v, k| v.get(k));
+        set_at(&mut next, &keys, kept);
+    }
+    next
+}
+
+/// Set the value at `keys`, or remove it for `None` (without creating its parents).
+fn set_at(value: &mut Value, keys: &[&str], new: Option<&Value>) {
+    let Some((head, rest)) = keys.split_first() else { return };
+    if !value.is_object() {
+        if new.is_none() {
+            return;
+        }
+        *value = Value::Object(Map::new());
+    }
+    let Some(map) = value.as_object_mut() else { return };
+    if !rest.is_empty() {
+        if new.is_some() || map.contains_key(*head) {
+            set_at(map.entry(*head).or_insert(Value::Null), rest, new);
+        }
+    } else if let Some(v) = new {
+        map.insert((*head).to_string(), v.clone());
+    } else {
+        map.remove(*head);
+    }
+}
+
+// ── telegram_send_message ──
+
+/// May the bridge send to this chat? The same rule as mirrored output (`telegramMirrorTarget`,
+/// src/terminal/telegramAccess.ts): the integration is on, the chat is listed and reviewed, and
+/// a group also needs groups to be allowed.
+pub fn telegram_send_allowed(config: &Value, chat_id: &str) -> bool {
+    let agent = &config["agent"];
+    let on = |key: &str| agent[key] == Value::Bool(true);
+    let digits = chat_id.strip_prefix('-').unwrap_or(chat_id);
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let row_id = |row: &Value| match &row["chatId"] {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let row = agent["telegramAllowedChats"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| row_id(r) == chat_id));
+    // Only a missing marker or an explicit `false` means reviewed.
+    let reviewed = row.is_some_and(|r| matches!(r.get("needsReview"), None | Some(Value::Bool(false))));
+    on("telegramEnabled") && reviewed && (!chat_id.starts_with('-') || on("telegramAllowGroups"))
+}
+
+/// Send to the bot's configured chat (`TELEGRAM_CHAT_ID`) when `telegram_send_allowed`.
+pub async fn telegram_send(text: String, reply_markup_json: Option<String>) -> Result<(), String> {
+    let chat_id = crate::get_telegram_chat_id()
+        .map(|c| c.trim().to_string())
+        .ok_or("Telegram chat id is not set.")?;
+    let config: Value = serde_json::from_str(&crate::read_config()?)
+        .map_err(|_| "The config file cannot be read as JSON.".to_string())?;
+    if !telegram_send_allowed(&config, &chat_id) {
+        return Err(
+            "Not sent: the Telegram integration is off, or this chat is not on the list of allowed chats. Only the user can change that, in the app."
+                .to_string(),
+        );
+    }
+    // The checked id is passed on, not read again. An empty token means the configured one.
+    crate::telegram_send_message_with_token(String::new(), chat_id, text, reply_markup_json)
+        .await
+        .map_err(|e| hide_bot_token(&e, crate::get_telegram_bot_token().as_deref()))
+}
+
+/// A failed request's error text holds the request URL, and Telegram URLs hold the bot token.
+fn hide_bot_token(error: &str, token: Option<&str>) -> String {
+    crate::agent_board::config::redact(error, &[token.unwrap_or_default().trim()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    /// A config file in its own temp folder, removed at the end.
+    struct TempConfig(PathBuf);
+
+    impl TempConfig {
+        fn new(content: Option<&str>) -> Self {
+            let dir = std::env::temp_dir().join(format!("bbarit-bridge-guard-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let me = Self(dir);
+            if let Some(c) = content {
+                std::fs::write(me.path(), c).unwrap();
+            }
+            me
+        }
+        fn path(&self) -> PathBuf {
+            self.0.join("config.json")
+        }
+        fn read(&self) -> Value {
+            serde_json::from_str(&std::fs::read_to_string(self.path()).unwrap()).unwrap()
+        }
+    }
+
+    impl Drop for TempConfig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn write_config_changes_the_rest_but_never_a_protected_setting() {
+        for path in protected_paths() {
+            let keys: Vec<&str> = path.split('.').collect();
+            let mut before = json!({ "language": "ko" });
+            set_at(&mut before, &keys, Some(&json!("mine")));
+            let mut after = json!({ "language": "en" });
+            set_at(&mut after, &keys, Some(&json!("theirs")));
+
+            // Set in the file: kept, whether the caller changes it, drops it or breaks its parent.
+            for next in [after.clone(), json!({ "language": "en" }), json!({ "language": "en", keys[0]: [] })] {
+                let file = TempConfig::new(Some(&before.to_string()));
+                write_config(&file.path(), &next.to_string()).unwrap();
+                let got = file.read();
+                assert_eq!(got["language"], "en", "{path}");
+                assert_eq!(keys.iter().try_fold(&got, |v, k| v.get(k)), Some(&json!("mine")), "{path}");
+            }
+            // Not set in the file: the caller cannot add it.
+            for current in [None, Some(r#"{"language":"ko"}"#)] {
+                let file = TempConfig::new(current);
+                write_config(&file.path(), &after.to_string()).unwrap();
+                assert_eq!(keys.iter().try_fold(&file.read(), |v, k| v.get(k)), None, "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn write_config_keeps_other_settings_next_to_protected_ones() {
+        let file = TempConfig::new(Some(r#"{"agent":{"claudeModel":"a","telegramAllowGroups":false}}"#));
+        write_config(&file.path(), r#"{"agent":{"claudeModel":"b","telegramAllowGroups":true},"x":1}"#).unwrap();
+        assert_eq!(file.read(), json!({ "agent": { "claudeModel": "b", "telegramAllowGroups": false }, "x": 1 }));
+        let names: Vec<_> = std::fs::read_dir(&file.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["config.json"], "no temp file is left behind");
+    }
+
+    #[test]
+    fn write_config_writes_nothing_when_it_cannot_tell_what_to_keep() {
+        let file = TempConfig::new(Some("{ broken"));
+        assert!(write_config(&file.path(), "{}").is_err());
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "{ broken");
+
+        let file = TempConfig::new(Some(r#"{"a":1}"#));
+        for bad in ["", "[]", "null", "{ broken"] {
+            assert!(write_config(&file.path(), bad).is_err(), "{bad}");
+        }
+        assert_eq!(file.read(), json!({ "a": 1 }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_config_keeps_the_file_mode_and_a_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let real = TempConfig::new(Some(r#"{"a":1}"#));
+        std::fs::set_permissions(real.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = TempConfig::new(None);
+        std::os::unix::fs::symlink(real.path(), link.path()).unwrap();
+        write_config(&link.path(), r#"{"a":2}"#).unwrap();
+        assert!(std::fs::symlink_metadata(link.path()).unwrap().file_type().is_symlink());
+        assert_eq!(real.read(), json!({ "a": 2 }));
+        assert_eq!(std::fs::metadata(real.path()).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn secrets_and_prompts_are_refused_by_every_kv_command() {
+        for key in [
+            "octo-telegram-bot-token",
+            "octo-discord-bot-token",
+            "octo-slack-bot-token",
+            "octo-github-token",
+            "octo-linear-api-token",
+            "octo-openai-api-key",
+            "octo-anthropic-api-key",
+            "octo-deepseek-api-key",
+            "octo-gemini-api-key",
+            "octo-atlascloud-api-key",
+            "octo-stt-openai-api-key",
+            "octo-db-pw-conn-1",
+            "browser-aside-logins",
+            "octo-prompt-library",
+            "octo-request-history:term-1",
+        ] {
+            for (command, args) in [
+                ("kv_get", json!({ "key": key })),
+                ("kv_set", json!({ "key": key, "value": "tok-of-t1" })),
+                ("kv_delete", json!({ "key": key })),
+                ("kv_get_many", json!({ "keys": ["octo-notes", key] })),
+                ("kv_set_many", json!({ "entries": { "octo-notes": "a", key: "tok-of-t1" } })),
+            ] {
+                let error = refusal(command, &args).unwrap_or_else(|| panic!("{command} {key}"));
+                assert!(!error.contains("tok-of-t1"), "the value is not repeated");
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_keys_and_other_commands_pass() {
+        for key in ["octo-terminal-projects", "octo-notes", "octo-ollama-url", "octo-slack-channel-id", "octo-keybinding-preset", ""] {
+            assert_eq!(refusal("kv_get", &json!({ "key": key })), None, "{key}");
+            assert_eq!(refusal("kv_get_many", &json!({ "keys": [key] })), None, "{key}");
+        }
+        assert_eq!(refusal("read_config", &json!({})), None);
+        assert_eq!(refusal("telegram_send_message", &json!({ "text": "hi" })), None);
+    }
+
+    #[test]
+    fn telegram_updates_are_never_read_over_the_bridge() {
+        assert!(refusal("telegram_get_updates", &json!({})).is_some());
+        assert!(refusal("telegram_get_updates", &json!({ "offset": 5 })).is_some());
+    }
+
+    #[test]
+    fn telegram_sends_only_to_a_listed_and_reviewed_chat() {
+        let config = |enabled: bool, groups: bool| {
+            json!({ "agent": {
+                "telegramEnabled": enabled,
+                "telegramAllowGroups": groups,
+                "telegramAllowedChats": [
+                    { "chatId": "11", "commands": false },
+                    { "chatId": "12", "needsReview": true },
+                    { "chatId": "13", "needsReview": false },
+                    { "chatId": "-22" },
+                ],
+            } })
+        };
+        let allowed = |c: &Value| -> Vec<&str> {
+            ["11", "12", "13", "-22", "99", "", "@name", "011"]
+                .into_iter()
+                .filter(|id| telegram_send_allowed(c, id))
+                .collect()
+        };
+        assert_eq!(allowed(&config(true, false)), ["11", "13"]);
+        assert_eq!(allowed(&config(true, true)), ["11", "13", "-22"]);
+        assert!(allowed(&config(false, true)).is_empty(), "the integration is off");
+        assert!(allowed(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn errors_do_not_carry_the_bot_token() {
+        let error = "error sending request for url (https://api.telegram.org/bottok-of-t1/sendMessage)";
+        let hidden = hide_bot_token(error, Some(" tok-of-t1 "));
+        assert!(!hidden.contains("tok-of-t1"), "{hidden}");
+        assert!(hidden.contains("sendMessage"));
+    }
+
+    /// The bridge has to go through this file, not straight to the Tauri commands.
+    #[test]
+    fn the_bridge_uses_the_guards() {
+        let bridge = include_str!("browser_bridge.rs");
+        assert!(bridge.contains("bridge_guard::refusal(&req.command, args)"));
+        assert!(bridge.contains("bridge_guard::write_config("));
+        assert!(bridge.contains("bridge_guard::telegram_send("));
+        for direct in ["crate::write_config(", "crate::telegram_send_message", "crate::telegram_get_updates"] {
+            assert!(!bridge.contains(direct), "{direct}");
+        }
+    }
+}

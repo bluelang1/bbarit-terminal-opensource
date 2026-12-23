@@ -32,6 +32,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
+use crate::bridge_guard;
 use crate::web_terminal::{self, NgrokState, WebTerminalState};
 
 /// Port for the local bridge HTTP server.
@@ -986,6 +987,10 @@ async fn handle_invoke(
     let args = &req.args;
     let app = &ctx.app_handle;
 
+    if let Some(error) = bridge_guard::refusal(&req.command, args) {
+        return err_json(error);
+    }
+
     match req.command.as_str() {
         // ── File Operations ──
         "read_directory" => {
@@ -1185,7 +1190,7 @@ async fn handle_invoke(
         }
         "write_config" => {
             let json = arg_str!(args, "json");
-            match crate::write_config(json) {
+            match crate::config_file_path().and_then(|path| bridge_guard::write_config(&path, &json)) {
                 Ok(()) => ok_json(serde_json::json!({"written": true})),
                 Err(e) => err_json(e),
             }
@@ -1347,15 +1352,8 @@ async fn handle_invoke(
         "telegram_send_message" => {
             let text = arg_str!(args, "text");
             let reply_markup_json = arg_str_opt!(args, "reply_markup_json");
-            match crate::telegram_send_message(text, reply_markup_json).await {
+            match bridge_guard::telegram_send(text, reply_markup_json).await {
                 Ok(()) => ok_json(serde_json::json!({"sent": true})),
-                Err(e) => err_json(e),
-            }
-        }
-        "telegram_get_updates" => {
-            let offset = args.get("offset").and_then(|v| v.as_i64());
-            match crate::telegram_get_updates(offset).await {
-                Ok(updates) => ok_json(serde_json::to_value(updates).unwrap_or_default()),
                 Err(e) => err_json(e),
             }
         }
@@ -1522,8 +1520,8 @@ async fn handle_list_commands() -> Json<serde_json::Value> {
             {"name": "run_cli_oneshot", "args": ["command", "work_dir?", "timeout_secs?"], "desc": "Run shell command and get output"},
             // Config
             {"name": "read_config", "args": [], "desc": "Read Octo config"},
-            {"name": "write_config", "args": ["json"], "desc": "Write Octo config"},
-            // KV
+            {"name": "write_config", "args": ["json"], "desc": "Write Octo config (Telegram access, agent team and team board settings keep their values)"},
+            // KV (keys holding secrets or the user's prompts are refused)
             {"name": "kv_get", "args": ["key"], "desc": "Get KV value"},
             {"name": "kv_set", "args": ["key", "value"], "desc": "Set KV value"},
             {"name": "kv_delete", "args": ["key"], "desc": "Delete KV key"},
@@ -1549,8 +1547,7 @@ async fn handle_list_commands() -> Json<serde_json::Value> {
             {"name": "pm2_list", "args": ["work_dir"], "desc": "List PM2 processes"},
             {"name": "pm2_action", "args": ["work_dir", "action", "app_name"], "desc": "PM2 start/stop/restart/delete"},
             // Messaging
-            {"name": "telegram_send_message", "args": ["text", "reply_markup_json?"], "desc": "Send Telegram message"},
-            {"name": "telegram_get_updates", "args": ["offset?"], "desc": "Get Telegram updates"},
+            {"name": "telegram_send_message", "args": ["text", "reply_markup_json?"], "desc": "Send Telegram message (allowed chats only)"},
             {"name": "discord_send_message", "args": ["bot_token", "channel_id", "text"], "desc": "Send Discord message"},
             {"name": "slack_send_message", "args": ["bot_token", "channel", "text"], "desc": "Send Slack message"},
             // Server

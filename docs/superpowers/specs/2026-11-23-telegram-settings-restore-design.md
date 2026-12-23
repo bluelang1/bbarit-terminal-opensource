@@ -35,12 +35,9 @@
 
 알려진 빈틈 (이 작업에서 고치지 않음, 별도 PR):
 
-- 로컬 브리지(`src-tauri/src/browser_bridge.rs`)의 `write_config`(MCP 도구 `octo_write_config`)는 허용
-  목록을 포함한 설정 파일 전체를 바꿀 수 있고, `kv_get` 은 봇 토큰 키도 돌려준다.
-- 같은 브리지의 `telegram_send_message`, `telegram_get_updates` 는 허용 목록을 거치지 않는다.
-- 브로커 하네스 창도 `gateway-ui-command` 를 받는다(`App.tsx`). 그 창이 열린 채 `config.patch` 나
-  페르소나 변경이 오면 그 창이 갖고 있던 예전 설정 전체를 파일에 다시 써서, 그 사이 바뀐 허용 목록을
-  되돌릴 수 있다.
+- 로컬 브리지의 `write_config`·KV·텔레그램 명령과 브로커 하네스 창의 설정 덮어쓰기는 고쳤다
+  (`src-tauri/src/bridge_guard.rs`, `src/config/ConfigContext.tsx`). 남은 한계: 브리지는 파일 쓰기와 셸
+  실행도 하므로, 같은 사용자로 도는 프로그램이 설정 파일을 직접 고치는 것은 막지 못한다(`SECURITY.md`).
 - 디스코드·슬랙은 연결된 채널만 읽지만, 그 채널에 있는 누구의 글인지는 확인하지 않는다.
 
 - 아래 3번 지적은 `remoteMirror.ts` 에만 맞았다. 실제로 도는 텔레그램 화면 미러는 `XTerminal.tsx` 에
