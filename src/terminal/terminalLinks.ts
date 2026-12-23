@@ -76,7 +76,7 @@ function findMatches(text: string): LinkMatch[] {
 }
 
 /** URLs and paths of the logical line that contains buffer row `lineNumber` (1-based), with their ranges. */
-function matchesOnLine(term: Terminal, lineNumber: number): Array<LinkMatch & { range: IBufferRange }> {
+function matchesOnLine(term: Terminal, lineNumber: number, urlsOnly = false): Array<LinkMatch & { range: IBufferRange }> {
   const buf = term.buffer.active;
   const row = lineNumber - 1;
   if (!buf.getLine(row)) return [];
@@ -110,7 +110,8 @@ function matchesOnLine(term: Terminal, lineNumber: number): Array<LinkMatch & { 
       x += width;
     }
   };
-  return findMatches(text).map((mt) => {
+  // Columns are worked out only for the matches that will be shown.
+  return findMatches(text).filter((mt) => !urlsOnly || mt.kind === 'url').map((mt) => {
     const from = columnsOf(mt.start);
     const to = columnsOf(mt.end - 1);
     return { ...mt, range: { start: { x: from.first, y: from.y }, end: { x: to.last, y: to.y } } };
@@ -119,14 +120,20 @@ function matchesOnLine(term: Terminal, lineNumber: number): Array<LinkMatch & { 
 
 /** Target of the OSC 8 hyperlink at a cell. xterm has no public API for it; null if its internals change. */
 function oscLinkAt(term: Terminal, cell: { x: number; y: number }): string | null {
-  const data = term.buffer.active.getLine(cell.y - 1)?.getCell(cell.x - 1) as unknown as
-    { hasExtendedAttrs?: () => number; extended?: { urlId?: number } } | undefined;
-  const id = data?.hasExtendedAttrs?.() ? data.extended?.urlId : 0;
-  if (!id) return null;
-  const service = (term as unknown as {
-    _core?: { _oscLinkService?: { getLinkData?: (id: number) => { uri?: string } | undefined } };
-  })._core?._oscLinkService;
-  return service?.getLinkData?.(id)?.uri ?? null;
+  // Private fields: a changed shape must end in the plain menu, never in a throwing mouse handler.
+  try {
+    const data = term.buffer.active.getLine(cell.y - 1)?.getCell(cell.x - 1) as unknown as
+      { hasExtendedAttrs?: () => number; extended?: { urlId?: number } } | undefined;
+    const id = data?.hasExtendedAttrs?.() ? data.extended?.urlId : 0;
+    if (!id) return null;
+    const service = (term as unknown as {
+      _core?: { _oscLinkService?: { getLinkData?: (id: number) => { uri?: string } | undefined } };
+    })._core?._oscLinkService;
+    const uri = service?.getLinkData?.(id)?.uri;
+    return typeof uri === 'string' ? uri : null;
+  } catch {
+    return null;
+  }
 }
 
 export type TerminalLinkHit =
@@ -156,7 +163,7 @@ export function createTerminalLinkProvider(term: Terminal, handlers: TerminalLin
     provideLinks(lineNumber, callback) {
       const modifierHeld = handlers.isModifierHeld();
       // URLs always surface; file paths only while the modifier is held.
-      const found = matchesOnLine(term, lineNumber).filter((mt) => mt.kind === 'url' || modifierHeld);
+      const found = matchesOnLine(term, lineNumber, !modifierHeld);
       if (!found.length) {
         callback(undefined);
         return;
