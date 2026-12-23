@@ -28,6 +28,8 @@ import {
   cancelPendingUnsent,
   setInputGateTailReader,
   UNSENT_SETTLE_MS,
+  AUTOMATIC_INPUT_MS,
+  takeAutomaticInput,
   type UnsentOutcome,
 } from './inputGate';
 import { BRACKETED_PASTE_END, BRACKETED_PASTE_START } from './pasteChunks';
@@ -59,6 +61,55 @@ beforeEach(() => {
 afterEach(() => {
   resetInputGate();
   vi.useRealTimers();
+});
+
+describe('recent automatic inputs', () => {
+  const send = async (text: string, opts: Parameters<typeof queueAutoInput>[2]) => {
+    const p = queueAutoInput(T, text, { submitDelayMs: 200, ...opts });
+    await vi.advanceTimersByTimeAsync(2000);
+    return p;
+  };
+
+  it('knows a text the app submitted, once, whatever its line breaks', async () => {
+    fakeTerminal({ state: 'idle' });
+    expect((await send('one\r\ntwo ', { source: 'telegram' })).ok).toBe(true);
+    expect(takeAutomaticInput('other', 'one\ntwo')).toBe(false);
+    expect(takeAutomaticInput(T, 'one')).toBe(false);
+    expect(takeAutomaticInput(T, ' one\ntwo')).toBe(true);
+    expect(takeAutomaticInput(T, 'one\ntwo')).toBe(false);
+    await send('a very long text', { source: 'ctl' });
+    expect(takeAutomaticInput(T, 'a very', true)).toBe(true);
+    await send('raw bytes\r', { source: 'ctl', submit: false });
+    expect(takeAutomaticInput(T, 'raw bytes')).toBe(true);
+  });
+
+  it('not what a person clicked, nor after 30 s, nor in a closed tab', async () => {
+    fakeTerminal({ state: 'idle' });
+    for (const source of ['button', 'hub', 'editor', 'kanban'] as const) {
+      await send('clicked', { source, force: true });
+      expect(takeAutomaticInput(T, 'clicked')).toBe(false);
+    }
+    await send('late', { source: 'ctl' });
+    await vi.advanceTimersByTimeAsync(AUTOMATIC_INPUT_MS);
+    expect(takeAutomaticInput(T, 'late')).toBe(false);
+    await send('closed', { source: 'ctl' });
+    disposeInputGate(T);
+    expect(takeAutomaticInput(T, 'closed')).toBe(false);
+  });
+
+  it('counts from the Enter, also when a dialog held it back', async () => {
+    const t = fakeTerminal({ state: 'idle' });
+    const p = queueAutoInput(T, 'held', { source: 'ctl', submitDelayMs: 200 });
+    await vi.advanceTimersByTimeAsync(100);
+    t.env.state = 'blocked';
+    await vi.advanceTimersByTimeAsync(AUTOMATIC_INPUT_MS * 2);
+    expect(await p).toMatchObject({ ok: false, unsent: true });
+    expect(takeAutomaticInput(T, 'held')).toBe(false);
+    t.env.state = 'idle';
+    await vi.advanceTimersByTimeAsync(UNSENT_SETTLE_MS + 5000);
+    expect(t.text()).toBe('held\r');
+    expect(takeAutomaticInput(T, 'held')).toBe(true);
+  });
 });
 
 describe('human input tracking', () => {

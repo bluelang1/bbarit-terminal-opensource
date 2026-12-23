@@ -613,13 +613,15 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
   - 문구: 설정 → 에이전트 → 에이전트 팀의 "리드 에이전트 문구"(`agents.leadPhrase`, 기본 "리드 에이전트로 진행해줘",
     한 줄 2~60자, 제어·서식 문자 금지 — `normalizeLeadPhrase`/Rust `normalize_lead_phrase` 같은 규칙, 틀린 저장값은 기본값).
     영어 "proceed as the lead agent" 는 늘 함께 받는다. `agents.enabled` 처럼 `config get|set` 으로 읽거나 바꾸지 못한다.
-  - 전달: 번들 `bbarit-session.json` 의 `UserPromptSubmit` 훅(`timeout: 1`)이 `$BBARIT_CLAUDE_HOOK` 옆
+  - 전달: 번들 `bbarit-session.json` 의 `UserPromptSubmit` 훅(`timeout: 2`)이 `$BBARIT_CLAUDE_HOOK` 옆
     `user-prompt-submit.sh` 를 돌린다(파일이 없는 예전 번들이면 아무것도 안 함). 스크립트는 stdin JSON 의 `prompt` 만 떼어
     JSON 공백 이스케이프(`\n` `\t` `\r`)·연속 공백을 하나로, ASCII 대문자를 소문자로 바꾼 뒤, `GET /api/agent-lead`
     (`with_local_guard` 안의 로컬 브리지, curl 0.7 s)가 돌려준 문구(한 줄에 하나, 같은 정규화 + `\`·`"` JSON 이스케이프,
     `lead_hook_phrases`)가 들어 있는지 본다. 스위치가 꺼져 있으면 브리지는 빈 본문을 주고, 앱이 꺼져 있으면 curl 이
     실패한다 — 둘 다 아무것도 붙이지 않는다. 맞으면 stdout 에 `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit",
-    "additionalContext":"BBARIT lead mode: …"}}` 한 줄. 모든 경로가 exit 0, 프롬프트는 브리지로 보내지도 기록하지도 않는다.
+    "additionalContext":"BBARIT lead mode: …"}}` 한 줄. 모든 경로가 exit 0. 이 요청에는 프롬프트를 싣지 않는다.
+    같은 스크립트가 "기록" 탭을 위해 프롬프트를 로컬 브리지(`POST /api/claude-prompt`)에 따로 보낸다. 그 밖의 곳이나
+    로그로는 보내지 않는다([CLAUDE_SESSION_HOOK.md](CLAUDE_SESSION_HOOK.md) "UserPromptSubmit").
     설정에서 문구를 바꾸면 다음 프롬프트부터 쓰인다(스킬을 다시 설치할 필요 없음). 형식 근거: Claude Code hooks 문서의
     UserPromptSubmit 절("`additionalContext` | String added to Claude's context alongside the submitted prompt",
     `hookSpecificOutput.hookEventName` 필수, 입력 필드 `prompt`, timeout 단위 초).
