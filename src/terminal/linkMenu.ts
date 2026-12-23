@@ -52,29 +52,6 @@ export function openTerminalUrl(raw: string): void {
   });
 }
 
-export interface HoveredLinkTracker {
-  enter: (url: string, range: IBufferRange) => void;
-  leave: (range: IBufferRange) => void;
-  /** The hovered URL if `cell` (1-based buffer position) is still inside it. */
-  at: (cell: { x: number; y: number } | null, cols: number) => string | null;
-}
-
-/**
- * Remembers the URL xterm reports as hovered. The range is kept and checked against
- * the pointer again on use: xterm does not send `leave` in every case where the text
- * moves away under a resting pointer (scrolling, switching to the alternate buffer).
- */
-export function createHoveredLinkTracker(): HoveredLinkTracker {
-  let current: { url: string; range: IBufferRange } | null = null;
-  return {
-    enter: (url, range) => { current = safeHttpUrl(url) ? { url, range } : null; },
-    leave: (range) => { if (current?.range === range) current = null; },
-    at: (cell, cols) => {
-      return current && cell && rangeContains(current.range, cell, cols) ? current.url : null;
-    },
-  };
-}
-
 /** Is a 1-based cell inside a range that may span wrapped rows? */
 export function rangeContains({ start, end }: IBufferRange, cell: { x: number; y: number }, cols: number): boolean {
   const pos = cell.y * cols + cell.x;
@@ -98,7 +75,6 @@ export function bufferCellAt(term: Terminal, e: Pick<MouseEvent, 'clientX' | 'cl
  */
 export function createOscLinkHandler(options: {
   isMac: boolean;
-  hovered: HoveredLinkTracker;
   openUrl: (url: string) => void;
 }): ILinkHandler {
   return {
@@ -106,8 +82,6 @@ export function createOscLinkHandler(options: {
     activate: (event, text) => {
       if (isLinkActivation(event, options.isMac) && safeHttpUrl(text)) options.openUrl(text);
     },
-    hover: (_event, text, range) => options.hovered.enter(text, range),
-    leave: (_event, _text, range) => options.hovered.leave(range),
   };
 }
 
@@ -116,7 +90,7 @@ export interface InstalledBrowser {
   name: string;
 }
 
-/** What the right-clicked text points at. `path` is absolute and exists. */
+/** What the right-clicked text points at. `url` is normalized; `path` is absolute and exists. */
 export type LinkMenuTarget =
   | { kind: 'url'; url: string }
   | { kind: 'file' | 'dir'; path: string; line?: number };
@@ -144,6 +118,37 @@ export function linkMenuItems(target: LinkMenuTarget, browsers: InstalledBrowser
     ...(editable ? [{ kind: 'edit' } as const] : []),
     { kind: 'copy-path' },
   ];
+}
+
+const HEADER_LENGTH = 160;
+
+function shortenMiddle(text: string, max: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  const head = Math.ceil((max - 1) / 2);
+  return `${chars.slice(0, head).join('')}…${chars.slice(chars.length - (max - 1 - head)).join('')}`;
+}
+
+/**
+ * The lines above the items that say where the link goes: the host or file name, then
+ * the address. The address may be shortened, but never its host or file name.
+ */
+export function linkMenuHeader(target: LinkMenuTarget): { name: string; address: string } {
+  if (target.kind === 'url') {
+    const url = new URL(target.url);
+    const login = url.username || url.password ? `${url.username}${url.password && ':'}${url.password}@` : '';
+    const origin = `${url.protocol}//${shortenMiddle(login, 20)}${url.host}`;
+    const rest = `${url.pathname}${url.search}${url.hash}`;
+    return { name: url.host, address: origin + shortenMiddle(rest, Math.max(40, HEADER_LENGTH - origin.length)) };
+  }
+  // Characters that change the writing direction could disguise a file name.
+  const path = target.path.replace(/[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '\ufffd');
+  const nameStart = Math.max(path.lastIndexOf('/'), /^[A-Za-z]:/.test(path) ? path.lastIndexOf('\\') : -1) + 1;
+  const name = path.slice(nameStart);
+  return {
+    name: name || path,
+    address: shortenMiddle(path.slice(0, nameStart), Math.max(40, HEADER_LENGTH - name.length)) + name,
+  };
 }
 
 export const MAX_TERMINAL_PATH_LENGTH = 4096;

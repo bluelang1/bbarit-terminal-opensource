@@ -8,11 +8,11 @@ import {
   MAX_LINK_URL_LENGTH,
   absoluteTerminalPath,
   bufferCellAt,
-  createHoveredLinkTracker,
   createOscLinkHandler,
   findPathTarget,
   isContextMenuPress,
   isLinkActivation,
+  linkMenuHeader,
   linkMenuItems,
   listInstalledBrowsers,
   openTerminalUrl,
@@ -20,7 +20,7 @@ import {
   orNullAfter,
   safeHttpUrl,
 } from './linkMenu';
-import { createTerminalLinkProvider, pathAtCell } from './terminalLinks';
+import { createTerminalLinkProvider, linkAtCell } from './terminalLinks';
 
 const mouse = (init: MouseEventInit = {}) => new MouseEvent('mouseup', init);
 const range = (x1: number, y1: number, x2: number, y2: number) => ({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 } });
@@ -73,8 +73,7 @@ describe('click rules', () => {
 describe('OSC 8 link handler', () => {
   const setup = () => {
     const openUrl = vi.fn();
-    const hovered = createHoveredLinkTracker();
-    return { openUrl, hovered, handler: createOscLinkHandler({ isMac: true, hovered, openUrl }) };
+    return { openUrl, handler: createOscLinkHandler({ isMac: true, openUrl }) };
   };
 
   it('needs the modifier, never asks, and leaves non-http protocols off', () => {
@@ -93,7 +92,7 @@ describe('OSC 8 link handler', () => {
   });
 
   it('is what xterm uses for a hyperlink printed by a program', async () => {
-    const { openUrl, hovered, handler } = setup();
+    const { openUrl, handler } = setup();
     const term = new Terminal({ cols: 40, rows: 4, allowProposedApi: true, linkHandler: handler });
     await new Promise<void>((done) => term.write('see \x1b]8;;https://example.com/real\x07docs\x1b]8;;\x07 now', done));
     // xterm registers its OSC 8 provider itself, ahead of ours.
@@ -102,57 +101,127 @@ describe('OSC 8 link handler', () => {
     const links = await new Promise<ILink[] | undefined>((done) => core.linkifier2._linkProviders[0].provideLinks(1, done));
     expect(links?.map((l) => [l.text, l.range])).toEqual([['https://example.com/real', range(5, 1, 8, 1)]]);
 
-    links![0].hover!(mouse(), links![0].text);
-    expect(hovered.at({ x: 6, y: 1 }, 40)).toBe('https://example.com/real');
     links![0].activate(mouse({ metaKey: true }), links![0].text);
     expect(openUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/real');
-    links![0].leave!(mouse(), links![0].text);
-    expect(hovered.at({ x: 6, y: 1 }, 40)).toBeNull();
     term.dispose();
   });
 });
 
-describe('hovered link', () => {
-  it('answers only inside the range, across wrapped rows', () => {
-    const t = createHoveredLinkTracker();
-    expect(t.at({ x: 1, y: 1 }, 20)).toBeNull();
-    t.enter('https://example.com/', range(15, 3, 4, 4));
-    expect(t.at({ x: 14, y: 3 }, 20)).toBeNull();
-    expect(t.at({ x: 15, y: 3 }, 20)).toBe('https://example.com/');
-    expect(t.at({ x: 1, y: 4 }, 20)).toBe('https://example.com/');
-    expect(t.at({ x: 5, y: 4 }, 20)).toBeNull();
-    // The text scrolled away under a resting pointer and xterm sent no leave.
-    expect(t.at({ x: 15, y: 9 }, 20)).toBeNull();
-    expect(t.at(null, 20)).toBeNull();
-  });
+describe('link at a cell', () => {
+  const open = async (text: string, cols = 60) => {
+    const term = new Terminal({ cols, rows: 6, allowProposedApi: true });
+    await new Promise<void>((done) => term.write(text, done));
+    return term;
+  };
+  const osc = (uri: string, text: string) => `\x1b]8;;${uri}\x07${text}\x1b]8;;\x07`;
 
-  it('ignores a late leave of the previous link and URLs that may not be opened', () => {
-    const t = createHoveredLinkTracker();
-    const first = range(1, 1, 5, 1);
-    t.enter('https://one.example/', first);
-    t.enter('https://two.example/', range(7, 1, 9, 1));
-    t.leave(first);
-    expect(t.at({ x: 8, y: 1 }, 20)).toBe('https://two.example/');
-    t.enter('file:///etc/passwd', range(7, 1, 9, 1));
-    expect(t.at({ x: 8, y: 1 }, 20)).toBeNull();
-  });
-
-  it('is fed by plain-text URLs but not by file paths', async () => {
-    const term = new Terminal({ cols: 60, rows: 4, allowProposedApi: true });
-    await new Promise<void>((done) => term.write('https://example.com/a ./src/App.tsx', done));
-    const hovered = createHoveredLinkTracker();
-    const provider = createTerminalLinkProvider(term, {
-      isModifierHeld: () => true, openUrl: () => {}, openPath: () => {}, hovered,
-    });
-    const links = await new Promise<ILink[] | undefined>((done) => provider.provideLinks(1, done));
-    expect(links).toHaveLength(2);
-    links![0].hover!(mouse(), links![0].text);
-    expect(hovered.at({ x: 3, y: 1 }, 60)).toBe('https://example.com/a');
-    links![0].leave!(mouse(), links![0].text);
-    links![1].hover!(mouse(), links![1].text);
-    expect(hovered.at({ x: 25, y: 1 }, 60)).toBeNull();
+  it('reads the target of a hyperlink, not its text, as often as asked', async () => {
+    // Fails if an xterm update moves the internals oscLinkAt reads.
+    const term = await open(`see ${osc('https://example.com/real', 'https://github.com/x')} now 링크 ${osc('http://b.example/', '문서')}`);
+    const real = { kind: 'url', url: 'https://example.com/real' };
+    expect(linkAtCell(term, { x: 4, y: 1 })).toBeNull();
+    expect(linkAtCell(term, { x: 5, y: 1 })).toEqual(real);
+    expect(linkAtCell(term, { x: 24, y: 1 })).toEqual(real);
+    expect(linkAtCell(term, { x: 24, y: 1 })).toEqual(real);
+    expect(linkAtCell(term, { x: 25, y: 1 })).toBeNull();
+    // Both halves of a wide character (columns 35-38).
+    for (const x of [35, 36, 37, 38]) expect(linkAtCell(term, { x, y: 1 })).toEqual({ kind: 'url', url: 'http://b.example/' });
+    expect(linkAtCell(term, null)).toBeNull();
     term.dispose();
   });
+
+  it('falls back to the text when the hyperlink is not http, like Cmd/Ctrl+click', async () => {
+    const term = await open(`${osc('file:///w/src/a.ts', 'src/a.ts')} ${osc('javascript:alert(1)', 'click')}`);
+    expect(linkAtCell(term, { x: 2, y: 1 })).toEqual({ kind: 'path', path: 'src/a.ts', line: undefined });
+    expect(linkAtCell(term, { x: 11, y: 1 })).toBeNull();
+    term.dispose();
+  });
+
+  it('finds plain-text URLs across wrapped rows, not file:// ones', async () => {
+    const term = await open('go https://example.com/a/b/c file:///etc/passwd', 20);
+    const url = { kind: 'url', url: 'https://example.com/a/b/c' };
+    expect(linkAtCell(term, { x: 3, y: 1 })).toBeNull();
+    expect(linkAtCell(term, { x: 4, y: 1 })).toEqual(url);
+    expect(linkAtCell(term, { x: 8, y: 2 })).toEqual(url);
+    expect(linkAtCell(term, { x: 9, y: 2 })).toBeNull();
+    expect(linkAtCell(term, { x: 12, y: 2 })).toBeNull();
+    term.dispose();
+  });
+
+  it('gives the address that will open: look-alike letters and direction marks are encoded', async () => {
+    const term = await open('https://\u0430pple.com/ https://a.example/\u202egpj.exe');
+    expect(linkAtCell(term, { x: 3, y: 1 })).toEqual({ kind: 'url', url: 'https://xn--pple-43d.com/' });
+    expect(linkAtCell(term, { x: 25, y: 1 })).toEqual({ kind: 'url', url: 'https://a.example/%E2%80%AEgpj.exe' });
+    term.dispose();
+  });
+
+  it('counts combined characters as the one column they take', async () => {
+    // e + U+0301 is two code units in one cell; before the path and inside it.
+    const term = await open('cafe\u0301 src/re\u0301sume.ts /tmp/e\u0301.md x');
+    expect(linkAtCell(term, { x: 5, y: 1 })).toBeNull();
+    const links = await new Promise<ILink[] | undefined>((done) => createTerminalLinkProvider(term, {
+      isModifierHeld: () => true, openUrl: () => {}, openPath: () => {},
+    }).provideLinks(1, done));
+    expect(links?.find((l) => l.text === '/tmp/e\u0301.md')?.range).toEqual(range(20, 1, 28, 1));
+    expect(linkAtCell(term, { x: 28, y: 1 })).toMatchObject({ kind: 'path', path: '/tmp/e\u0301.md' });
+    expect(linkAtCell(term, { x: 29, y: 1 })).toBeNull();
+    term.dispose();
+  });
+
+  it.each([
+    ['macOS', true, { metaKey: true }, true],
+    ['macOS', true, { ctrlKey: true }, false],
+    ['macOS', true, { metaKey: true, button: 2 }, false],
+    ['macOS', true, {}, false],
+    ['Windows', false, { ctrlKey: true }, true],
+    ['Windows', false, { ctrlKey: true, button: 2 }, false],
+    ['Windows', false, {}, false],
+  ] as const)('opens a path or URL on %s only with the modifier and the left button (%#)', async (_os, isMac, init, opens) => {
+    const term = await open('src/a.ts:3 https://example.com/');
+    const openPath = vi.fn();
+    const openUrl = vi.fn();
+    const links = await new Promise<ILink[] | undefined>((done) => createTerminalLinkProvider(term, {
+      isModifierHeld: () => true, isMac, openUrl, openPath,
+    }).provideLinks(1, done));
+    for (const l of links!) l.activate(mouse(init), l.text);
+    expect(openPath.mock.calls).toEqual(opens ? [['src/a.ts', 3]] : []);
+    expect(openUrl.mock.calls).toEqual(opens ? [['https://example.com/']] : []);
+    term.dispose();
+  });
+});
+
+describe('menu header', () => {
+  it('keeps the host whole and shortens the middle of the rest', () => {
+    expect(linkMenuHeader({ kind: 'url', url: 'https://example.com/a?b#c' }))
+      .toEqual({ name: 'example.com', address: 'https://example.com/a?b#c' });
+    const host = `${'sub.'.repeat(50)}evil.example`;
+    const long = linkMenuHeader({ kind: 'url', url: `https://${host}:8443/start${'x'.repeat(3000)}end` });
+    expect(long.name).toBe(`${host}:8443`);
+    expect(long.address).toMatch(new RegExp(`^https://${host}:8443/startx+…x+end$`));
+    expect(long.address.length).toBeLessThan(host.length + 60);
+  });
+
+  it('does not let a login part push the host away', () => {
+    const { name, address } = linkMenuHeader({ kind: 'url', url: `https://github.com${'%20'.repeat(500)}:pw@evil.example/x` });
+    expect(name).toBe('evil.example');
+    expect(address).toMatch(/^https:\/\/github\.com.*….*:pw@evil\.example\/x$/);
+    expect(address.length).toBeLessThan(60);
+  });
+
+  it('keeps the file name whole', () => {
+    expect(linkMenuHeader({ kind: 'file', path: '/w/src/App.tsx' })).toEqual({ name: 'App.tsx', address: '/w/src/App.tsx' });
+    expect(linkMenuHeader({ kind: 'file', path: 'C:\\w\\a.ts' })).toEqual({ name: 'a.ts', address: 'C:\\w\\a.ts' });
+    expect(linkMenuHeader({ kind: 'dir', path: '/' })).toEqual({ name: '/', address: '/' });
+    const file = `${'n'.repeat(200)}.ts`;
+    const { name, address } = linkMenuHeader({ kind: 'file', path: `/start/${'d/'.repeat(500)}${file}` });
+    expect(name).toBe(file);
+    expect(address).toMatch(/^\/start\/.*….*\/n+\.ts$/);
+    expect(address).toHaveLength(40 + file.length);
+    expect(linkMenuHeader({ kind: 'file', path: '/w/a\u202egpj.exe' }).name).toBe('a\ufffdgpj.exe');
+  });
+});
+
+describe('mouse position', () => {
 
   it('turns a mouse position into a buffer cell, scrollback included', () => {
     const screen = { getBoundingClientRect: () => ({ left: 100, top: 50, width: 800, height: 400 }) };
@@ -217,13 +286,12 @@ describe('paths', () => {
     const term = new Terminal({ cols: 20, rows: 6, allowProposedApi: true });
     // 파일(4 columns) + space: the path starts in column 6 and wraps to the next row.
     await new Promise<void>((done) => term.write('파일 src/terminal/App.tsx:42 https://a.b/c/d.ts', done));
-    const hit = { path: 'src/terminal/App.tsx', line: 42 };
-    expect(pathAtCell(term, { x: 5, y: 1 })).toBeNull();
-    expect(pathAtCell(term, { x: 6, y: 1 })).toEqual(hit);
-    expect(pathAtCell(term, { x: 8, y: 2 })).toEqual(hit);
-    expect(pathAtCell(term, { x: 9, y: 2 })).toBeNull();
-    expect(pathAtCell(term, { x: 18, y: 2 })).toBeNull(); // the URL is not a path
-    expect(pathAtCell(term, null)).toBeNull();
+    const hit = { kind: 'path', path: 'src/terminal/App.tsx', line: 42 };
+    expect(linkAtCell(term, { x: 5, y: 1 })).toBeNull();
+    expect(linkAtCell(term, { x: 6, y: 1 })).toEqual(hit);
+    expect(linkAtCell(term, { x: 8, y: 2 })).toEqual(hit);
+    expect(linkAtCell(term, { x: 9, y: 2 })).toBeNull();
+    expect(linkAtCell(term, { x: 18, y: 2 })?.kind).toBe('url'); // not the path-like tail of the URL
     // Hover still needs the modifier for paths, and uses the same columns.
     const provide = (held: boolean) => new Promise<ILink[] | undefined>((done) => createTerminalLinkProvider(term, {
       isModifierHeld: () => held, openUrl: () => {}, openPath: () => {},

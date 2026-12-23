@@ -1,5 +1,5 @@
 import type { Terminal, IBufferRange, ILink, ILinkProvider } from 'xterm';
-import { isLinkActivation, rangeContains, type HoveredLinkTracker } from './linkMenu';
+import { isLinkActivation, rangeContains, safeHttpUrl } from './linkMenu';
 
 // iTerm2-style Cmd/Ctrl+click link provider: detects URLs and local file paths
 // in terminal output. URLs are always underlined on hover so they're visibly
@@ -12,8 +12,6 @@ export interface TerminalLinkHandlers {
   openUrl: (url: string) => void;
   openPath: (path: string, line?: number) => void;
   isMac?: boolean;
-  /** Told which URL the pointer is on, for the right-click menu. */
-  hovered?: HoveredLinkTracker;
 }
 
 interface LinkMatch {
@@ -89,33 +87,68 @@ function matchesOnLine(term: Terminal, lineNumber: number): Array<LinkMatch & { 
   let endRow = row;
   while (buf.getLine(endRow + 1)?.isWrapped) endRow++;
   let text = '';
-  // Where each character of `text` is on screen. Not simply its index: Korean and
-  // other wide characters take two columns, combined ones several code units.
-  const cells: Array<{ x: number; y: number; width: number }> = [];
+  const rowOffsets: number[] = [];
   for (let r = startRow; r <= endRow; r++) {
-    const l = buf.getLine(r);
-    if (!l) break;
-    for (let x = 0; x < l.length; x++) {
-      const cell = l.getCell(x);
-      const width = cell?.getWidth() ?? 1;
-      if (width === 0) continue; // second half of a wide character
-      const chars = cell?.getChars() || ' ';
-      text += chars;
-      for (let i = 0; i < chars.length; i++) cells.push({ x: x + 1, y: r + 1, width });
-    }
+    rowOffsets.push(text.length);
+    text += buf.getLine(r)?.translateToString() ?? '';
   }
+  // Screen columns of the character at `idx`. Not simply its index: Korean and other
+  // wide characters take two columns, combined ones several code units. Long logical
+  // lines are common, so this walks one row per match end and reuses one cell object.
+  const reused = buf.getNullCell();
+  const columnsOf = (idx: number) => {
+    let r = rowOffsets.length - 1;
+    while (r > 0 && rowOffsets[r] > idx) r--;
+    const line = buf.getLine(startRow + r);
+    let at = rowOffsets[r];
+    let x = 0;
+    for (;;) {
+      const cell = line?.getCell(x, reused);
+      const width = cell?.getWidth() || 1;
+      at += cell?.getChars().length || 1;
+      if (at > idx || !cell) return { first: x + 1, last: x + width, y: startRow + r + 1 };
+      x += width;
+    }
+  };
   return findMatches(text).map((mt) => {
-    const first = cells[mt.start];
-    const last = cells[mt.end - 1];
-    return { ...mt, range: { start: { x: first.x, y: first.y }, end: { x: last.x + last.width - 1, y: last.y } } };
+    const from = columnsOf(mt.start);
+    const to = columnsOf(mt.end - 1);
+    return { ...mt, range: { start: { x: from.first, y: from.y }, end: { x: to.last, y: to.y } } };
   });
 }
 
-/** The path-like text at a 1-based buffer cell (no modifier needed). It may not exist. */
-export function pathAtCell(term: Terminal, cell: { x: number; y: number } | null): { path: string; line?: number } | null {
+/** Target of the OSC 8 hyperlink at a cell. xterm has no public API for it; null if its internals change. */
+function oscLinkAt(term: Terminal, cell: { x: number; y: number }): string | null {
+  const data = term.buffer.active.getLine(cell.y - 1)?.getCell(cell.x - 1) as unknown as
+    { hasExtendedAttrs?: () => number; extended?: { urlId?: number } } | undefined;
+  const id = data?.hasExtendedAttrs?.() ? data.extended?.urlId : 0;
+  if (!id) return null;
+  const service = (term as unknown as {
+    _core?: { _oscLinkService?: { getLinkData?: (id: number) => { uri?: string } | undefined } };
+  })._core?._oscLinkService;
+  return service?.getLinkData?.(id)?.uri ?? null;
+}
+
+export type TerminalLinkHit =
+  /** Normalized, so what the menu shows and copies is what opens. */
+  | { kind: 'url'; url: string }
+  /** As printed; it may not exist. */
+  | { kind: 'path'; path: string; line?: number };
+
+/**
+ * What the text at a 1-based buffer cell points at, read from the buffer at that moment
+ * (no hover or modifier needed). Same order as Cmd/Ctrl+click: OSC 8 target, then text.
+ */
+export function linkAtCell(term: Terminal, cell: { x: number; y: number } | null): TerminalLinkHit | null {
   if (!cell) return null;
-  const hit = matchesOnLine(term, cell.y).find((mt) => mt.kind === 'path' && rangeContains(mt.range, cell, term.cols));
-  return hit?.path ? { path: hit.path, line: hit.line } : null;
+  const oscUrl = safeHttpUrl(oscLinkAt(term, cell) ?? '');
+  if (oscUrl) return { kind: 'url', url: oscUrl };
+  const hit = matchesOnLine(term, cell.y).find((mt) => rangeContains(mt.range, cell, term.cols));
+  if (hit?.kind === 'url') {
+    const url = safeHttpUrl(hit.text);
+    return url ? { kind: 'url', url } : null;
+  }
+  return hit?.path ? { kind: 'path', path: hit.path, line: hit.line } : null;
 }
 
 export function createTerminalLinkProvider(term: Terminal, handlers: TerminalLinkHandlers): ILinkProvider {
@@ -137,14 +170,10 @@ export function createTerminalLinkProvider(term: Terminal, handlers: TerminalLin
           // modifier down, keeping plain hover/selection unobtrusive.
           decorations: { pointerCursor: modifierHeld, underline: true },
           activate: (event) => {
-            if (mt.kind === 'url') {
-              if (isLinkActivation(event, !!handlers.isMac)) handlers.openUrl(mt.text);
-            } else if (mt.path && (event.metaKey || event.ctrlKey)) {
-              handlers.openPath(mt.path, mt.line);
-            }
+            if (!isLinkActivation(event, !!handlers.isMac)) return;
+            if (mt.kind === 'url') handlers.openUrl(mt.text);
+            else if (mt.path) handlers.openPath(mt.path, mt.line);
           },
-          hover: () => { if (mt.kind === 'url') handlers.hovered?.enter(mt.text, range); },
-          leave: () => handlers.hovered?.leave(range),
         };
       });
       callback(links);
