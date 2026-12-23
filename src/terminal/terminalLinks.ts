@@ -1,5 +1,5 @@
-import type { Terminal, ILink, ILinkProvider } from 'xterm';
-import { isLinkActivation, type HoveredLinkTracker } from './linkMenu';
+import type { Terminal, IBufferRange, ILink, ILinkProvider } from 'xterm';
+import { isLinkActivation, rangeContains, type HoveredLinkTracker } from './linkMenu';
 
 // iTerm2-style Cmd/Ctrl+click link provider: detects URLs and local file paths
 // in terminal output. URLs are always underlined on hover so they're visibly
@@ -77,49 +77,59 @@ function findMatches(text: string): LinkMatch[] {
   return matches;
 }
 
+/** URLs and paths of the logical line that contains buffer row `lineNumber` (1-based), with their ranges. */
+function matchesOnLine(term: Terminal, lineNumber: number): Array<LinkMatch & { range: IBufferRange }> {
+  const buf = term.buffer.active;
+  const row = lineNumber - 1;
+  if (!buf.getLine(row)) return [];
+  // Terminal-width wraps split long paths/URLs across buffer rows; join the
+  // wrapped rows back into the logical line so a match can span the wrap.
+  let startRow = row;
+  while (startRow > 0 && buf.getLine(startRow)?.isWrapped) startRow--;
+  let endRow = row;
+  while (buf.getLine(endRow + 1)?.isWrapped) endRow++;
+  let text = '';
+  // Where each character of `text` is on screen. Not simply its index: Korean and
+  // other wide characters take two columns, combined ones several code units.
+  const cells: Array<{ x: number; y: number; width: number }> = [];
+  for (let r = startRow; r <= endRow; r++) {
+    const l = buf.getLine(r);
+    if (!l) break;
+    for (let x = 0; x < l.length; x++) {
+      const cell = l.getCell(x);
+      const width = cell?.getWidth() ?? 1;
+      if (width === 0) continue; // second half of a wide character
+      const chars = cell?.getChars() || ' ';
+      text += chars;
+      for (let i = 0; i < chars.length; i++) cells.push({ x: x + 1, y: r + 1, width });
+    }
+  }
+  return findMatches(text).map((mt) => {
+    const first = cells[mt.start];
+    const last = cells[mt.end - 1];
+    return { ...mt, range: { start: { x: first.x, y: first.y }, end: { x: last.x + last.width - 1, y: last.y } } };
+  });
+}
+
+/** The path-like text at a 1-based buffer cell (no modifier needed). It may not exist. */
+export function pathAtCell(term: Terminal, cell: { x: number; y: number } | null): { path: string; line?: number } | null {
+  if (!cell) return null;
+  const hit = matchesOnLine(term, cell.y).find((mt) => mt.kind === 'path' && rangeContains(mt.range, cell, term.cols));
+  return hit?.path ? { path: hit.path, line: hit.line } : null;
+}
+
 export function createTerminalLinkProvider(term: Terminal, handlers: TerminalLinkHandlers): ILinkProvider {
   return {
     provideLinks(lineNumber, callback) {
-      const buf = term.buffer.active;
-      const row = lineNumber - 1;
-      if (!buf.getLine(row)) {
-        callback(undefined);
-        return;
-      }
-      // Terminal-width wraps split long paths/URLs across buffer rows; join the
-      // wrapped rows back into the logical line so a match can span the wrap.
-      let startRow = row;
-      while (startRow > 0 && buf.getLine(startRow)?.isWrapped) startRow--;
-      let endRow = row;
-      while (buf.getLine(endRow + 1)?.isWrapped) endRow++;
-      let text = '';
-      const rowOffsets: number[] = [];
-      for (let r = startRow; r <= endRow; r++) {
-        rowOffsets.push(text.length);
-        const l = buf.getLine(r);
-        if (!l) break;
-        // Intermediate rows keep their full width so string indices stay aligned
-        // with buffer columns; only the final row is right-trimmed.
-        text += l.translateToString(r === endRow);
-      }
-      if (!text) {
-        callback(undefined);
-        return;
-      }
-      const posOf = (idx: number) => {
-        let r = rowOffsets.length - 1;
-        while (r > 0 && rowOffsets[r] > idx) r--;
-        return { x: idx - rowOffsets[r] + 1, y: startRow + r + 1 };
-      };
       const modifierHeld = handlers.isModifierHeld();
       // URLs always surface; file paths only while the modifier is held.
-      const found = findMatches(text).filter((mt) => mt.kind === 'url' || modifierHeld);
+      const found = matchesOnLine(term, lineNumber).filter((mt) => mt.kind === 'url' || modifierHeld);
       if (!found.length) {
         callback(undefined);
         return;
       }
       const links: ILink[] = found.map((mt) => {
-        const range = { start: posOf(mt.start), end: posOf(mt.end - 1) };
+        const { range } = mt;
         return {
           range,
           text: mt.text,

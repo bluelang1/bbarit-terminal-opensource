@@ -6,18 +6,21 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 
 import {
   MAX_LINK_URL_LENGTH,
+  absoluteTerminalPath,
   bufferCellAt,
   createHoveredLinkTracker,
   createOscLinkHandler,
+  findPathTarget,
   isContextMenuPress,
   isLinkActivation,
   linkMenuItems,
   listInstalledBrowsers,
   openTerminalUrl,
   openTerminalUrlInBrowser,
+  orNullAfter,
   safeHttpUrl,
 } from './linkMenu';
-import { createTerminalLinkProvider } from './terminalLinks';
+import { createTerminalLinkProvider, pathAtCell } from './terminalLinks';
 
 const mouse = (init: MouseEventInit = {}) => new MouseEvent('mouseup', init);
 const range = (x1: number, y1: number, x2: number, y2: number) => ({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 } });
@@ -163,14 +166,91 @@ describe('hovered link', () => {
   });
 });
 
+describe('paths', () => {
+  it('resolves against the tab folder and the home folder', () => {
+    const abs = (raw: string, workDir = '/w/proj/') => absoluteTerminalPath(raw, workDir, '/Users/me');
+    expect(abs('src/App.tsx')).toBe('/w/proj/src/App.tsx');
+    expect(abs('./src/../README.md')).toBe('/w/proj/README.md');
+    expect(abs('../other/')).toBe('/w/other');
+    expect(abs('/etc/hosts')).toBe('/etc/hosts');
+    expect(abs('/')).toBe('/');
+    expect(abs('~/notes/a.md')).toBe('/Users/me/notes/a.md');
+    expect(abs('.\\src\\a.ts', 'C:\\w')).toBe('C:\\w\\src\\a.ts');
+    expect(abs('C:\\w\\a.ts', 'C:\\w')).toBe('C:\\w\\a.ts');
+  });
+
+  it('refuses what cannot be a local absolute path', () => {
+    const abs = (raw: string, workDir = '/w', home = '/Users/me') => absoluteTerminalPath(raw, workDir, home);
+    expect(abs('')).toBeNull();
+    expect(abs('/etc/ho\nsts')).toBeNull();
+    expect(abs('/a\u001b[0m')).toBeNull();
+    expect(abs(`/${'x'.repeat(5000)}`)).toBeNull();
+    expect(abs('//server/share/a.txt')).toBeNull();
+    expect(abs('~other/a')).toBeNull();
+    expect(abs('~/a', '/w', '')).toBeNull();
+    expect(abs('src/a.ts', 'relative')).toBeNull();
+    expect(abs('/etc/hosts', 'ssh://me@host:22::/srv')).toBeNull();
+    expect(abs('/etc/hosts', '')).toBeNull();
+  });
+
+  it('makes a target only for a path that exists', async () => {
+    const kinds: Record<string, string> = { '/w/src/App.tsx': 'file', '/w/src': 'dir', '/Users/me/a.md': 'file' };
+    invoke.mockImplementation(async (cmd: string, args?: { path: string }) =>
+      cmd === 'get_home_dir' ? '/Users/me' : kinds[args!.path] ?? 'missing');
+    expect(await findPathTarget({ path: 'src/App.tsx', line: 42 }, '/w')).toEqual({ kind: 'file', path: '/w/src/App.tsx', line: 42 });
+    expect(await findPathTarget({ path: './src' }, '/w')).toMatchObject({ kind: 'dir', path: '/w/src' });
+    expect(await findPathTarget({ path: '~/a.md' }, '/w')).toMatchObject({ kind: 'file', path: '/Users/me/a.md' });
+    expect(await findPathTarget({ path: 'and/or.x' }, '/w')).toBeNull();
+    invoke.mockClear();
+    expect(await findPathTarget({ path: '/etc/hosts' }, 'ssh://me@host:22::/srv')).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    invoke.mockRejectedValue(new Error('no such command'));
+    expect(await findPathTarget({ path: '/etc/hosts' }, '/w')).toBeNull();
+  });
+
+  it('does not wait long for the answer', async () => {
+    expect(await orNullAfter(Promise.resolve('x'), 1000)).toBe('x');
+    expect(await orNullAfter(new Promise<string>(() => {}), 5)).toBeNull();
+  });
+
+  it('is found under the pointer without the modifier, at its real columns after wide characters', async () => {
+    const term = new Terminal({ cols: 20, rows: 6, allowProposedApi: true });
+    // 파일(4 columns) + space: the path starts in column 6 and wraps to the next row.
+    await new Promise<void>((done) => term.write('파일 src/terminal/App.tsx:42 https://a.b/c/d.ts', done));
+    const hit = { path: 'src/terminal/App.tsx', line: 42 };
+    expect(pathAtCell(term, { x: 5, y: 1 })).toBeNull();
+    expect(pathAtCell(term, { x: 6, y: 1 })).toEqual(hit);
+    expect(pathAtCell(term, { x: 8, y: 2 })).toEqual(hit);
+    expect(pathAtCell(term, { x: 9, y: 2 })).toBeNull();
+    expect(pathAtCell(term, { x: 18, y: 2 })).toBeNull(); // the URL is not a path
+    expect(pathAtCell(term, null)).toBeNull();
+    // Hover still needs the modifier for paths, and uses the same columns.
+    const provide = (held: boolean) => new Promise<ILink[] | undefined>((done) => createTerminalLinkProvider(term, {
+      isModifierHeld: () => held, openUrl: () => {}, openPath: () => {},
+    }).provideLinks(1, done));
+    expect((await provide(false))?.map((l) => l.text)).toEqual(['https://a.b/c/d.ts']);
+    expect((await provide(true))?.find((l) => l.text === 'src/terminal/App.tsx:42')?.range).toEqual(range(6, 1, 8, 2));
+    term.dispose();
+  });
+});
+
 describe('menu', () => {
   it('has one item per browser, and none without browsers', () => {
-    expect(linkMenuItems([]).map((i) => i.kind)).toEqual(['open', 'copy']);
+    const target = { kind: 'url', url: 'https://example.com/' } as const;
+    expect(linkMenuItems(target, []).map((i) => i.kind)).toEqual(['open', 'copy']);
     const chrome = { id: 'chrome', name: 'Google Chrome' };
     const whale = { id: 'whale', name: 'Naver Whale' };
-    expect(linkMenuItems([chrome, whale])).toEqual([
+    expect(linkMenuItems(target, [chrome, whale])).toEqual([
       { kind: 'open' }, { kind: 'browser', browser: chrome }, { kind: 'browser', browser: whale }, { kind: 'copy' },
     ]);
+  });
+
+  it('offers the editor for files it opens, not for folders or binary files', () => {
+    const chrome = [{ id: 'chrome', name: 'Google Chrome' }];
+    const kinds = (kind: 'file' | 'dir', path: string) => linkMenuItems({ kind, path }, chrome).map((i) => i.kind);
+    expect(kinds('file', '/w/src/App.tsx')).toEqual(['reveal', 'edit', 'copy-path']);
+    expect(kinds('file', '/w/shot.png')).toEqual(['reveal', 'copy-path']);
+    expect(kinds('dir', '/w/src')).toEqual(['reveal', 'copy-path']);
   });
 
   it('shows no browsers when the lookup fails', async () => {

@@ -49,6 +49,7 @@ mod webview_browser;
 #[allow(dead_code)]
 mod semble;
 mod skills_db;
+mod terminal_path;
 mod video_edit;
 mod web_terminal;
 mod window_pin;
@@ -11295,6 +11296,7 @@ fn main() {
             pet::weather::pet_weather_city_search,
             open_in_browser::list_installed_browsers,
             open_in_browser::open_url_in_browser,
+            terminal_path::terminal_path_kind,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

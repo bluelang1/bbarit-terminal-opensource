@@ -19,19 +19,23 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 // 신형 @xterm/addon-webgl(0.19)은 구형 코어 내부 API 부재로 TypeError → DOM 렌더러 폴백(2026-07 실측).
 import { WebglAddon } from 'xterm-addon-webgl';
 import { SearchAddon, type ISearchResultChangeEvent } from '@xterm/addon-search';
-import { createTerminalLinkProvider } from './terminal/terminalLinks';
+import { createTerminalLinkProvider, pathAtCell } from './terminal/terminalLinks';
 import {
   bufferCellAt,
   createHoveredLinkTracker,
   createOscLinkHandler,
+  findPathTarget,
   isContextMenuPress,
   linkMenuItems,
   listInstalledBrowsers,
   openTerminalUrl,
   openTerminalUrlInBrowser,
+  orNullAfter,
+  revealTerminalPath,
   type HoveredLinkTracker,
   type InstalledBrowser,
   type LinkMenuItem,
+  type LinkMenuTarget,
 } from './terminal/linkMenu';
 import { decodeOsc52Payload } from './terminal/osc52';
 import { createSelectionCopyState, type SelectionCopyState } from './terminal/selectionCopy';
@@ -6519,17 +6523,39 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   };
 
   // 우클릭 컨텍스트 메뉴 상태
-  // link: the URL that was under the pointer, if any (adds the link items on top).
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; link: string | null } | null>(null);
+  // link: the URL or existing path that was under the pointer, if any (adds its items on top).
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; link: LinkMenuTarget | null } | null>(null);
   const [browsers, setBrowsers] = useState<InstalledBrowser[]>([]);
+  const ctxMenuRequestRef = useRef(0);
   linkMenuOpenRef.current = !!ctxMenu?.link;
 
-  const ctxLinkAction = useCallback((item: LinkMenuItem, link: string) => {
-    if (item.kind === 'open') openTerminalUrl(link);
-    else if (item.kind === 'browser') void openTerminalUrlInBrowser(link, item.browser.id);
-    else void writeClipboardTextSafe(link);
+  const ctxLinkAction = (item: LinkMenuItem, link: LinkMenuTarget) => {
+    if (link.kind === 'url') {
+      if (item.kind === 'open') openTerminalUrl(link.url);
+      else if (item.kind === 'browser') void openTerminalUrlInBrowser(link.url, item.browser.id);
+      else void writeClipboardTextSafe(link.url);
+    } else if (item.kind === 'reveal') {
+      revealTerminalPath(link.path);
+    } else if (item.kind === 'edit') {
+      window.dispatchEvent(new CustomEvent('octo-open-terminal-path', {
+        detail: { path: link.path, line: link.line, workDir },
+      }));
+    } else {
+      void writeClipboardTextSafe(link.path);
+    }
     setCtxMenu(null);
-  }, [writeClipboardTextSafe]);
+  };
+
+  const ctxLinkLabel = (item: LinkMenuItem): string => {
+    switch (item.kind) {
+      case 'open': return t('terminal.linkOpen');
+      case 'browser': return t('terminal.linkOpenIn').replace('{browser}', item.browser.name);
+      case 'copy': return t('terminal.linkCopy');
+      case 'reveal': return t(isMacOrIos() ? 'terminal.pathShowInFinder' : isWindows() ? 'terminal.pathShowInExplorer' : 'terminal.pathShowInFileManager');
+      case 'edit': return t('terminal.pathOpenInEditor');
+      case 'copy-path': return t('terminal.pathCopy');
+    }
+  };
 
   const ctxCopy = useCallback(() => {
     const term = termRef.current;
@@ -6692,15 +6718,38 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         lastTerminalSelectionRef.current = sel;
         void writeClipboardTextSafe(sel);
       }
-      const link = linkUnderPointer(terminalId, e);
-      // Looked up on every use so a newly installed browser shows; the previous
-      // list is on screen meanwhile.
-      if (link) void listInstalledBrowsers().then(setBrowsers);
-      setCtxMenu({ x: e.clientX, y: e.clientY, link });
+      const at = { x: e.clientX, y: e.clientY };
+      const request = ++ctxMenuRequestRef.current;
+      const url = linkUnderPointer(terminalId, e);
+      if (url) {
+        // Looked up on every use so a newly installed browser shows; the previous
+        // list is on screen meanwhile.
+        void listInstalledBrowsers().then(setBrowsers);
+        setCtxMenu({ ...at, link: { kind: 'url', url } });
+        return;
+      }
+      const path = term ? pathAtCell(term, bufferCellAt(term, e)) : null;
+      if (!path) {
+        setCtxMenu({ ...at, link: null });
+        return;
+      }
+      // Paths are guessed from the text, so ask whether it exists before showing the
+      // menu (adding items later would move the others under the pointer).
+      setCtxMenu(null);
+      void orNullAfter(findPathTarget(path, workDir), 250).then((link) => {
+        if (request === ctxMenuRequestRef.current) setCtxMenu({ ...at, link });
+      });
     };
+    // A press elsewhere cancels a menu that is still waiting for that answer.
+    const cancelPending = () => { ctxMenuRequestRef.current += 1; };
     wrap.addEventListener('contextmenu', handler, true);
-    return () => wrap.removeEventListener('contextmenu', handler, true);
-  }, [terminalId, writeClipboardTextSafe]);
+    document.addEventListener('mousedown', cancelPending, true);
+    return () => {
+      cancelPending();
+      wrap.removeEventListener('contextmenu', handler, true);
+      document.removeEventListener('mousedown', cancelPending, true);
+    };
+  }, [terminalId, workDir, writeClipboardTextSafe]);
 
   // Known before the first right-click, so the menu does not grow under the pointer.
   useEffect(() => { void listInstalledBrowsers().then(setBrowsers); }, []);
@@ -7356,7 +7405,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         >
           {ctxMenu.link && (
             <>
-              {linkMenuItems(browsers).map((item) => (
+              {linkMenuItems(ctxMenu.link, browsers).map((item) => (
                 <button
                   key={item.kind === 'browser' ? item.browser.id : item.kind}
                   style={{
@@ -7369,11 +7418,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
                   onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
                   onClick={() => ctxLinkAction(item, ctxMenu.link!)}
                   // The visible text of a hyperlink can differ from where it goes.
-                  title={ctxMenu.link!}
+                  title={ctxMenu.link!.kind === 'url' ? ctxMenu.link!.url : ctxMenu.link!.path}
                 >
-                  {item.kind === 'open' ? t('terminal.linkOpen')
-                    : item.kind === 'copy' ? t('terminal.linkCopy')
-                      : t('terminal.linkOpenIn').replace('{browser}', item.browser.name)}
+                  {ctxLinkLabel(item)}
                 </button>
               ))}
               <div style={{ height: 1, margin: '4px 0', background: `${style?.accent || '#89b4fa'}33` }} />

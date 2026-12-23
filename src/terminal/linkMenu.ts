@@ -1,11 +1,15 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { IBufferRange, ILinkHandler, Terminal } from 'xterm';
+import { isLocalWorkDir } from './claudeSessionDir';
+import { resolveTerminalClickPath } from './openTerminalPath';
 
-// Opening URLs printed in a terminal: validation, the Cmd/Ctrl+click rule, the
-// link under the pointer (for the right-click menu) and the menu's items. The URL
-// is program output, so everything that opens one goes through `safeHttpUrl`.
+// Opening URLs and paths printed in a terminal: validation, the Cmd/Ctrl+click rule,
+// the link under the pointer (for the right-click menu) and the menu's items. Both are
+// program output: URLs go through `safeHttpUrl`, paths through `absoluteTerminalPath`
+// and an existence check in Rust.
 
 export const MAX_LINK_URL_LENGTH = 8192;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
 
 /**
  * The normalized form of an http/https URL, or null when it must not be opened.
@@ -14,7 +18,7 @@ export const MAX_LINK_URL_LENGTH = 8192;
 export function safeHttpUrl(raw: string): string | null {
   if (!raw || raw.length > MAX_LINK_URL_LENGTH) return null;
   // `new URL` silently drops tabs and newlines, so look for control characters first.
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(raw)) return null;
+  if (CONTROL_CHARS.test(raw)) return null;
   if (!/^https?:\/\//i.test(raw)) return null;
   try {
     const url = new URL(raw);
@@ -66,12 +70,15 @@ export function createHoveredLinkTracker(): HoveredLinkTracker {
     enter: (url, range) => { current = safeHttpUrl(url) ? { url, range } : null; },
     leave: (range) => { if (current?.range === range) current = null; },
     at: (cell, cols) => {
-      if (!current || !cell) return null;
-      const { start, end } = current.range;
-      const pos = cell.y * cols + cell.x;
-      return start.y * cols + start.x <= pos && pos <= end.y * cols + end.x ? current.url : null;
+      return current && cell && rangeContains(current.range, cell, cols) ? current.url : null;
     },
   };
+}
+
+/** Is a 1-based cell inside a range that may span wrapped rows? */
+export function rangeContains({ start, end }: IBufferRange, cell: { x: number; y: number }, cols: number): boolean {
+  const pos = cell.y * cols + cell.x;
+  return start.y * cols + start.x <= pos && pos <= end.y * cols + end.x;
 }
 
 /** 1-based buffer cell under a mouse event, or null outside the text area. */
@@ -109,17 +116,90 @@ export interface InstalledBrowser {
   name: string;
 }
 
+/** What the right-clicked text points at. `path` is absolute and exists. */
+export type LinkMenuTarget =
+  | { kind: 'url'; url: string }
+  | { kind: 'file' | 'dir'; path: string; line?: number };
+
 export type LinkMenuItem =
   | { kind: 'open' }
   | { kind: 'browser'; browser: InstalledBrowser }
-  | { kind: 'copy' };
+  | { kind: 'copy' }
+  | { kind: 'reveal' }
+  | { kind: 'edit' }
+  | { kind: 'copy-path' };
 
-export function linkMenuItems(browsers: InstalledBrowser[]): LinkMenuItem[] {
+export function linkMenuItems(target: LinkMenuTarget, browsers: InstalledBrowser[]): LinkMenuItem[] {
+  if (target.kind === 'url') {
+    return [
+      { kind: 'open' },
+      ...browsers.map((browser): LinkMenuItem => ({ kind: 'browser', browser })),
+      { kind: 'copy' },
+    ];
+  }
+  // Images, archives and the like are not opened in the editor (openTerminalPath.ts).
+  const editable = target.kind === 'file' && !resolveTerminalClickPath(target.path)?.osOpen;
   return [
-    { kind: 'open' },
-    ...browsers.map((browser): LinkMenuItem => ({ kind: 'browser', browser })),
-    { kind: 'copy' },
+    { kind: 'reveal' },
+    ...(editable ? [{ kind: 'edit' } as const] : []),
+    { kind: 'copy-path' },
   ];
+}
+
+export const MAX_TERMINAL_PATH_LENGTH = 4096;
+
+/**
+ * The absolute form of a path printed in a terminal, or null when it cannot be one.
+ * Relative paths resolve against the tab's folder, as Cmd/Ctrl+click does.
+ */
+export function absoluteTerminalPath(raw: string, workDir: string, home: string): string | null {
+  // In an SSH tab the text names a file on the other computer.
+  if (!isLocalWorkDir(workDir)) return null;
+  if (!raw || raw.length > MAX_TERMINAL_PATH_LENGTH || CONTROL_CHARS.test(raw)) return null;
+  let full = resolveTerminalClickPath(raw, workDir)?.path ?? '';
+  if (full.startsWith('~')) {
+    if (!home || !/^~[\\/]/.test(full)) return null;
+    full = home.replace(/[\\/]+$/, '') + full.slice(1);
+  }
+  // Two leading slashes name another computer on Windows; only looking would connect to it.
+  if (/^[\\/]{2}/.test(full)) return null;
+  const root = /^(?:[A-Za-z]:)?[\\/]/.exec(full)?.[0];
+  if (!root) return null;
+  const separator = full.includes('\\') && !full.startsWith('/') ? '\\' : '/';
+  const parts: string[] = [];
+  for (const part of full.slice(root.length).split(separator === '\\' ? /[\\/]/ : '/')) {
+    if (part === '..') parts.pop();
+    else if (part && part !== '.') parts.push(part);
+  }
+  const path = root + parts.join(separator);
+  return path.length <= MAX_TERMINAL_PATH_LENGTH ? path : null;
+}
+
+/** Menu target for a path-like text, or null when no such file or folder exists here. */
+export async function findPathTarget(
+  hit: { path: string; line?: number },
+  workDir: string,
+): Promise<LinkMenuTarget | null> {
+  try {
+    const home = hit.path.startsWith('~') ? await invoke<string>('get_home_dir') : '';
+    const path = absoluteTerminalPath(hit.path, workDir, home);
+    if (!path) return null;
+    const kind = await invoke<string>('terminal_path_kind', { path });
+    return kind === 'file' || kind === 'dir' ? { kind, path, line: hit.line } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `promise`, or null when it takes longer than `ms` (for example a sleeping network disk). */
+export function orNullAfter<T>(promise: Promise<T | null>, ms: number): Promise<T | null> {
+  return Promise.race([promise, new Promise<null>((resolve) => { setTimeout(() => resolve(null), ms); })]);
+}
+
+export function revealTerminalPath(path: string): void {
+  invoke('reveal_in_explorer', { path }).catch((error) => {
+    console.warn('[terminal] could not show the path in the file manager', error);
+  });
 }
 
 /** Installed browsers (macOS only; empty elsewhere and when the lookup fails). */
