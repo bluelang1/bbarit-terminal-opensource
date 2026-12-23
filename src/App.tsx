@@ -25223,6 +25223,7 @@ Office project scaffold created by BBARIT Terminal.
                 queuePromptLibraryCommand(termId, text);
               }}
               projectPath={activeProject?.workDir}
+              projectName={activeProject?.displayName || activeProject?.name}
               terminalId={activeProject?.activeTerminalId}
               historyBlock={historyBlockOf(activeProject?.activeTerminalId)}
               onSendHistory={(text) => {

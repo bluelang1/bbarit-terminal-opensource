@@ -14,6 +14,10 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 - When text that an agent sent into a Claude tab with `agent run` or `agent send` was submitted but no work started within 8 seconds, `agent status` and `agent list` (and the table `agent wait` prints at the end) now show `idle (not-started?)` (`submitNotStarted` with `--json`). `agent send` checks for up to 10 seconds (it returns as soon as work starts) that an idle Claude tab starts working, and if it does not, adds a warning and `notStarted` (`--no-wait-start` skips the check). `agent wait` and `agent run` without `--bg` warn once, right away, when they see such a tab while waiting. So a tab stuck with the text still in its input box is easy to spot.
 - The prompt panel on the right has a new History tab. For the tab in view, if it is a Claude tab opened by the app, it lists the prompts exactly as Claude Code received them (recalled and completed ones included), newest first, with the time (the same text sent twice is two rows); click a row to send that text again (only while Claude is running and not waiting for an answer). A prompt is marked "auto" when the app sent the same text within the previous 30 seconds, for example from a scheduled job or `bbarit-ctl` (one that Claude picks up later may show as yours). Up to 200 per tab are kept in the app's database on this computer and deleted when you close the tab. Prompts are stored as sent, nothing is redacted, so a password or key pasted into a prompt is stored too. Shell commands, other agents and a Claude started by hand in a shell are not kept.
 
+### Changed
+
+- The project tab of the prompt panel shows the project's name instead of its work folder's name, so it is clear which project the tab belongs to when the two differ.
+
 ### Security
 
 - Auto-update now refuses a downloaded file whose signature names a different version than the one announced. An old build re-uploaded as a "new version" can no longer roll the app back. The protection applies to updates made after this version is installed.

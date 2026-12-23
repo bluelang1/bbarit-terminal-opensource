@@ -160,6 +160,18 @@ describe('PromptLibraryPanel History tab', () => {
     expect(tab('history')).toBeNull();
   });
 
+  it('labels the project tab with the project name, or the folder name without one', () => {
+    const ui = (name?: string) => <PromptLibraryPanel isOpen onClose={() => {}} onSend={() => {}} projectPath="/w/app" projectName={name} />;
+    const { rerender } = render(ui('My project'));
+    expect(tab('project')?.textContent).toBe('My project');
+    expect(tab('project')?.getAttribute('title')).toBe('promptLib.tabTip.project');
+    expect(tab('all')?.getAttribute('title')).toBe('promptLib.tabTip.all');
+    rerender(ui('  '));
+    expect(tab('project')?.textContent).toBe('app');
+    rerender(ui());
+    expect(tab('project')?.textContent).toBe('app');
+  });
+
   it('remembers the History tab but falls back where there is none', () => {
     expect(parsePromptPanelTab('history')).toBe('history');
     expect(visiblePromptPanelTab('history', true, true)).toBe('history');

@@ -128,7 +128,7 @@ describe('PromptLibraryPanel approval requests tab', () => {
     expect(onOpen).not.toHaveBeenCalled();
     expect(onHandled).toHaveBeenCalledTimes(1);
     expect(vi.mocked(kvSet)).toHaveBeenCalledWith('octo-prompt-panel-tab', 'approvals');
-    expect(tabButton().getAttribute('title')).toBe('promptLib.approvals.tab (⌘+Shift+K)');
+    expect(tabButton().getAttribute('title')).toBe('promptLib.tabTip.approvals (⌘+Shift+K)');
     // The saved-tab read that lands later does not move the user off the shortcut's tab.
     expect(screen.getByRole('listbox')).toBeTruthy();
   });

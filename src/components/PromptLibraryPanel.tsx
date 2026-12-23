@@ -39,6 +39,8 @@ interface PromptLibraryPanelProps {
   onClose: () => void;
   onSend: (text: string) => void;
   projectPath?: string;
+  /** The project's name: the label of the project tab (falls back to the folder name). */
+  projectName?: string;
   /** The terminal in view (where onSend goes). Its request history is the History tab. */
   terminalId?: string;
   /** History rows are prompts for a running agent: why they cannot be sent now, null = they can. */
@@ -105,7 +107,7 @@ function getPathLabel(path?: string): string {
 }
 
 export function PromptLibraryPanel({
-  isOpen, onClose, onSend, projectPath, terminalId, historyBlock = 'not-running', onSendHistory, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest,
+  isOpen, onClose, onSend, projectPath, projectName, terminalId, historyBlock = 'not-running', onSendHistory, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest,
   approvalsFocusRequest = 0, onApprovalsFocusHandled, approvalsShortcut, onShownTabChange,
 }: PromptLibraryPanelProps) {
   const { t, locale } = useTranslation();
@@ -354,7 +356,7 @@ export function PromptLibraryPanel({
                   data-prompt-tab={scope}
                   ref={scope === 'approvals' ? approvalsTabRef : undefined}
                   aria-pressed={active}
-                  title={scope === 'approvals' && approvalsShortcut ? `${t('promptLib.approvals.tab')} (${approvalsShortcut})` : undefined}
+                  title={scope === 'approvals' && approvalsShortcut ? `${t('promptLib.tabTip.approvals')} (${approvalsShortcut})` : t(`promptLib.tabTip.${scope}`)}
                   onClick={() => selectTab(scope)}
                   style={{
                     background: active ? 'rgba(255,255,255,0.15)' : 'none',
@@ -363,7 +365,7 @@ export function PromptLibraryPanel({
                     fontSize: 10, fontWeight: active ? 600 : 400, whiteSpace: 'nowrap',
                   }}
                 >
-                  {scope === 'project' ? getPathLabel(projectPath) : scope === 'all' ? t('settings.common.all') : scope === 'history' ? t('promptLib.history.tab') : t('promptLib.approvals.tab')}
+                  {scope === 'project' ? (projectName?.trim() || getPathLabel(projectPath)) : scope === 'all' ? t('settings.common.all') : scope === 'history' ? t('promptLib.history.tab') : t('promptLib.approvals.tab')}
                   {count > 0 && (
                     <span style={{ marginLeft: 4, padding: '0 4px', borderRadius: 6, background: '#f59e0b', color: '#000', fontWeight: 700 }}>{count}</span>
                   )}
@@ -418,7 +420,7 @@ export function PromptLibraryPanel({
                     fontSize: 9, color: 'rgba(255,255,255,0.35)', marginBottom: 2,
                     whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                   }}>
-                    {getPathLabel(entry.projectPath)}
+                    {entry.projectPath === projectPath && projectName?.trim() ? projectName.trim() : getPathLabel(entry.projectPath)}
                   </div>
                 )}
                 <div style={{
