@@ -6,8 +6,9 @@ Keep development/debug bridges on a trusted local machine. Do not expose their p
 
 The invoke bridge refuses a few things even to local clients (`src-tauri/src/bridge_guard.rs`), so that an agent talked into calling a tool cannot do them:
 
-- `write_config` keeps the current values of the settings listed in `src/terminal/protectedConfigPaths.json` (who may use Telegram, the agent team switch, team board storage).
-- The `kv_*` commands refuse keys that hold tokens, API keys, passwords, the prompt library or a tab's prompt history.
+- `write_config` keeps the current values of the settings listed in `src/terminal/protectedConfigPaths.json` (Telegram, Discord and Slack access and mirroring, the secretary password, the agent team switch, team board storage), and writes nothing when there is no readable config file. When the app rebuilds a missing config from its older saved settings, these start from their defaults.
+- `read_config` shows `[hidden]` instead of environment variable values (`env`, `envVars`) and of any value whose name ends in password, token, secret or a kind of key (API, access, private). Secrets written elsewhere, such as in an MCP server's `args`, are not found.
+- The `kv_*` commands refuse keys that hold tokens, API keys, passwords, the prompt library, a tab's prompt history or the older agent settings. Other saved text, such as agent chats, scheduled jobs and memos, stays readable.
 - `telegram_send_message` sends only while Telegram is on and only to an allowed chat; `telegram_get_updates` is refused.
 
 This is not a boundary against a hostile program running as the same user. The bridge also writes files and runs shell commands, and any such program can edit `~/.config/octo/config.json` or read `~/.config/octo/.env` directly.

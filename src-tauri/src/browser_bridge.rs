@@ -1183,8 +1183,8 @@ async fn handle_invoke(
 
         // ── Config ──
         "read_config" => {
-            match crate::read_config() {
-                Ok(c) => ok_json(serde_json::from_str(&c).unwrap_or(serde_json::Value::String(c))),
+            match crate::read_config().and_then(|text| bridge_guard::read_config(&text)) {
+                Ok(config) => ok_json(config),
                 Err(e) => err_json(e),
             }
         }
@@ -1519,9 +1519,9 @@ async fn handle_list_commands() -> Json<serde_json::Value> {
             {"name": "get_pty_cwd", "args": ["terminal_id"], "desc": "Get PTY working directory"},
             {"name": "run_cli_oneshot", "args": ["command", "work_dir?", "timeout_secs?"], "desc": "Run shell command and get output"},
             // Config
-            {"name": "read_config", "args": [], "desc": "Read Octo config"},
-            {"name": "write_config", "args": ["json"], "desc": "Write Octo config (Telegram access, agent team and team board settings keep their values)"},
-            // KV (keys holding secrets or the user's prompts are refused)
+            {"name": "read_config", "args": [], "desc": "Read Octo config (secrets read as [hidden])"},
+            {"name": "write_config", "args": ["json"], "desc": "Write Octo config ([hidden] keeps the saved value; settings only the user may change keep theirs)"},
+            // KV (some keys are refused: bridge_guard.rs)
             {"name": "kv_get", "args": ["key"], "desc": "Get KV value"},
             {"name": "kv_set", "args": ["key", "value"], "desc": "Set KV value"},
             {"name": "kv_delete", "args": ["key"], "desc": "Delete KV key"},

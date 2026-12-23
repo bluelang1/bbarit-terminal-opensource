@@ -119,6 +119,23 @@ describe('agents cannot read or flip the agent team switch (agents.enabled)', ()
     expect(redactProtectedConfig(before, '')).toEqual({ agent: { claudeModel: 'a' } });
   });
 
+  it('agents cannot turn on Discord or Slack, or read or change the secretary password', () => {
+    for (const [service, label] of [['discord', 'Discord'], ['slack', 'Slack']]) {
+      for (const key of ['Enabled', 'RemoteControl', 'MirrorCommands', 'MirrorOutput']) {
+        expect(isProtectedConfigPath(`agent.${service}${key}`)).toBe(true);
+        expect(protectedConfigRefusal(`agent.${service}${key}`)).toContain(`from ${label},`);
+      }
+    }
+    expect(isProtectedConfigPath('gateway.password')).toBe(true);
+    expect(isProtectedConfigPath('gateway.port')).toBe(false);
+    expect(protectedConfigRefusal('gateway.password')).toMatch(/secretary access password/);
+    const saved = { gateway: { port: 1, password: 'test' } };
+    expect(redactProtectedConfig(saved, '')).toEqual({ gateway: { port: 1 } });
+    for (const gateway of [{ port: 2 }, { port: 2, password: '' }]) {
+      expect(keepProtectedConfig<unknown>(saved, { gateway })).toEqual({ gateway: { port: 2, password: 'test' } });
+    }
+  });
+
   it('a patch of agents or the root keeps the switch as it was', () => {
     expect(keepProtectedConfig(config, { agents: { enabled: true, maxChildren: 9, board: { leaseSeconds: 300 } } }).agents)
       .toEqual({ enabled: false, maxChildren: 9, board: { leaseSeconds: 300, hostName: 'mac' } });

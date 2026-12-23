@@ -7,11 +7,13 @@ const h = vi.hoisted(() => ({
   file: {} as Record<string, any>,
   writes: [] as Array<Record<string, any>>,
   failRead: false,
+  kv: {} as Record<string, string>,
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
   isTauri: () => true,
   invoke: async (command: string, args?: { json: string }) => {
+    if (command === 'kv_get_many') return h.kv;
     if (command === 'read_config') {
       if (h.failRead) return '{ broken';
       return JSON.stringify(h.file);
@@ -26,7 +28,9 @@ vi.mock('@tauri-apps/api/core', () => ({
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: h.label }) }));
 
+import { PROTECTED_CONFIG_PATHS } from '../terminal/agentBoardStorage';
 import { ConfigProvider, getConfigSnapshot, useConfig } from './ConfigContext';
+import { validateConfig } from './schema';
 
 let api: ReturnType<typeof useConfig>;
 function Probe() {
@@ -49,8 +53,33 @@ beforeEach(() => {
   h.file = { version: 2, language: 'en', agent: { telegramAllowedChats: chats('11', '12') } };
   h.writes = [];
   h.failRead = false;
+  h.kv = {};
 });
 afterEach(() => cleanup());
+
+describe('starting without a usable config file (old settings are read from the KV store)', () => {
+  // Another program can write that store, so it may hold anything.
+  const at = (config: unknown, path: string) => path.split('.').reduce<any>((v, k) => v?.[k], config);
+  const protectedAgentKeys = PROTECTED_CONFIG_PATHS.filter((p) => p.startsWith('agent.')).map((p) => p.slice('agent.'.length));
+  const planted = {
+    ...Object.fromEntries(protectedAgentKeys.map((k) => [k, k === 'telegramAllowedChats' ? chats('99') : 'planted'])),
+    claudeModel: 'opus',
+  };
+
+  it.each(['empty', 'broken'])('takes ordinary old settings but no protected one (%s file)', async (kind) => {
+    h.file = {};
+    h.failRead = kind === 'broken';
+    h.kv = { 'octo-agent-settings': JSON.stringify(planted) };
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await open('main');
+    error.mockRestore();
+    const defaults = validateConfig({});
+    for (const config of kind === 'broken' ? [getConfigSnapshot()] : [getConfigSnapshot(), h.file]) {
+      expect(at(config, 'agent.claudeModel')).toBe('opus');
+      for (const path of PROTECTED_CONFIG_PATHS) expect(at(config, path), path).toEqual(at(defaults, path));
+    }
+  });
+});
 
 describe('saving the config from a window that is not the main one', () => {
   it('keeps what the main window saved since this window opened', async () => {

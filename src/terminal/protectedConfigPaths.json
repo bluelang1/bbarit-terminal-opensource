@@ -16,5 +16,14 @@
   "agent.telegramAllowGroups",
   "agent.telegramAccessMigrated",
   "agent.telegramReviewMigratedChats",
-  "agent.telegramRemoteTurnedOff"
+  "agent.telegramRemoteTurnedOff",
+  "agent.discordEnabled",
+  "agent.discordMirrorCommands",
+  "agent.discordMirrorOutput",
+  "agent.discordRemoteControl",
+  "agent.slackEnabled",
+  "agent.slackMirrorCommands",
+  "agent.slackMirrorOutput",
+  "agent.slackRemoteControl",
+  "gateway.password"
 ]

@@ -1,6 +1,8 @@
 //! What the local bridge (`POST /api/invoke`, the MCP server's transport) refuses although it
 //! trusts local callers: changing the settings only the user may change, reading or replacing
-//! stored secrets and prompts, and using the Telegram bot outside its allowlist.
+//! saved secrets, the prompt library and a tab's prompt history, and using the Telegram bot
+//! outside its allowlist. Other saved text (agent chats, scheduled jobs, memos, notes) stays
+//! readable.
 //!
 //! This keeps an agent that was talked into calling a tool away from those settings. It is not a
 //! boundary against a hostile program of the same user: the bridge also runs shell commands and
@@ -13,11 +15,14 @@ use std::sync::{Mutex, MutexGuard};
 /// Shared with `PROTECTED_CONFIG_PATHS` (src/terminal/agentBoardStorage.ts).
 const PROTECTED_CONFIG_PATHS_JSON: &str = include_str!("../../src/terminal/protectedConfigPaths.json");
 
-/// KV entries that are secrets or the user's own prompts. The app's windows read them through
-/// Tauri commands, never through the bridge.
+/// KV entries that are secrets, the prompt library or prompt history. The app's windows read
+/// them through Tauri commands, never through the bridge.
 const PRIVATE_KV_KEYS: &[&str] = &[
     "browser-aside-logins", // site passwords (src/pages/browser/AsideLoginsPane.tsx)
     "octo-prompt-library",
+    // Old settings. The only key that `migrateFromLocalStorage` (src/config/schema.ts) reads into
+    // `agent`, `agents` or `gateway`, where the protected settings are.
+    "octo-agent-settings",
 ];
 const PRIVATE_KV_PREFIXES: &[&str] = &[
     "octo-db-pw-", // database passwords
@@ -56,22 +61,97 @@ pub fn refusal(command: &str, args: &Value) -> Option<String> {
         }
         _ => None,
     };
-    private.map(|key| format!("'{key}' holds a secret or the user's prompts and is not available over the local bridge."))
+    private.map(|key| {
+        format!("'{key}' is not available over the local bridge: it is kept for the app itself (saved secrets, the prompt library, prompt history and old settings).")
+    })
+}
+
+// ── read_config ──
+
+/// Shown instead of a secret by `read_config`. `write_config` turns it back into the saved value,
+/// so a caller can read the config, change something else and write it all back.
+const HIDDEN: &str = "[hidden]";
+
+/// Every value under these keys is hidden (`mcpServers[].env`, `projectConfigs.*.envVars`).
+const ENV_KEYS: &[&str] = &["env", "envVars"];
+/// Endings of a key whose value is hidden, compared without case, `-` and `_`:
+/// `gateway.password`, and secrets a user or a later version keeps in the file.
+const SECRET_KEY_ENDINGS: &[&str] = &["password", "passwd", "token", "secret", "apikey", "accesskey", "privatekey"];
+
+fn is_secret_config_key(key: &str) -> bool {
+    let plain: String = key.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    ENV_KEYS.contains(&key) || SECRET_KEY_ENDINGS.iter().any(|e| plain.ends_with(e))
+}
+
+/// The config file's content without its secrets. A file that is not JSON is an error, not raw
+/// text: its secrets could not be found.
+pub fn read_config(text: &str) -> Result<Value, String> {
+    let mut config = serde_json::from_str(text).map_err(|_| "The config file cannot be read as JSON.".to_string())?;
+    hide_secrets(&mut config, false);
+    Ok(config)
+}
+
+fn hide_secrets(value: &mut Value, secret: bool) {
+    match value {
+        Value::Object(map) => map.iter_mut().for_each(|(k, v)| hide_secrets(v, secret || is_secret_config_key(k))),
+        Value::Array(items) => items.iter_mut().for_each(|v| hide_secrets(v, secret)),
+        Value::String(s) if s.is_empty() => {}
+        Value::String(_) | Value::Number(_) if secret => *value = HIDDEN.into(),
+        _ => {}
+    }
+}
+
+/// Put the saved values back where `next` still says `HIDDEN`.
+fn restore_hidden(next: &mut Value, current: Option<&Value>) -> Result<(), String> {
+    match next {
+        Value::String(s) if s == HIDDEN => {
+            *next = current
+                .cloned()
+                .ok_or(format!("{HIDDEN} stands for a saved value, but there is none here. Write the real value or leave it out."))?;
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                restore_hidden(v, current.and_then(|c| c.get(k)))?;
+            }
+        }
+        Value::Array(items) => {
+            let saved = current.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            for (i, item) in items.iter_mut().enumerate() {
+                let same = same_item(item, i, saved);
+                restore_hidden(item, same)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The saved list item that `item` is: by `id` or `name` when it has one (the list may have been
+/// reordered), else by position.
+fn same_item<'a>(item: &Value, index: usize, saved: &'a [Value]) -> Option<&'a Value> {
+    let at_index = saved.get(index);
+    let Some(key) = ["id", "name"].into_iter().find(|k| item.get(k).is_some()) else {
+        return at_index;
+    };
+    let same = |s: &&Value| s.get(key) == item.get(key);
+    at_index.filter(same).or_else(|| saved.iter().find(same))
 }
 
 // ── write_config ──
 
 static CONFIG_WRITE: Mutex<()> = Mutex::new(());
 
-/// Held by every writer of config.json in this process, so the read-then-write below cannot
-/// bring back an allowlist the user has just changed.
+/// Held by the two `write_config`s (the app's Tauri command and the one below), so the
+/// read-then-write below cannot bring back an allowlist the user has just changed. The generic file
+/// commands do not take it, such as the copy made by Settings → Data import; a file that is
+/// missing or half written at that moment makes the write below fail.
 pub fn config_write_lock() -> MutexGuard<'static, ()> {
     CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Replace the config file with `json`, except the protected settings: those keep the values the
-/// file has now (a missing one stays missing). Nothing is written when either side is not a JSON
-/// object, because then the values to keep are unknown.
+/// file has now (a missing one stays missing). Nothing is written when there is no file or either
+/// side is not a JSON object, because then the values to keep are unknown.
 pub fn write_config(path: &Path, json: &str) -> Result<(), String> {
     let next: Value = serde_json::from_str(json).map_err(|e| format!("The config is not valid JSON: {e}"))?;
     if !next.is_object() {
@@ -79,18 +159,16 @@ pub fn write_config(path: &Path, json: &str) -> Result<(), String> {
     }
     let _guard = config_write_lock();
     // Through a symlink to the real file, so the rename below does not replace the link.
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let current = match std::fs::read_to_string(&target) {
-        Ok(text) => serde_json::from_str::<Value>(&text)
-            .ok()
-            .filter(Value::is_object)
-            .ok_or("The current config file cannot be read as JSON, so it was left as it is.")?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Object(Map::new()),
-        Err(e) => return Err(format!("Failed to read config: {e}")),
-    };
+    let target = std::fs::canonicalize(path).map_err(|e| format!("There is no config file to change: {e}"))?;
+    let text = std::fs::read_to_string(&target).map_err(|e| format!("Failed to read config: {e}"))?;
+    let current = serde_json::from_str::<Value>(&text)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or("The current config file cannot be read as JSON, so it was left as it is.")?;
     let permissions = std::fs::metadata(&target).ok().map(|m| m.permissions());
-    let text = keep_protected(&current, next).to_string();
-    crate::atomic_write(&target, text.as_bytes()).map_err(|e| format!("Failed to write config: {e}"))?;
+    let mut next = keep_protected(&current, next);
+    restore_hidden(&mut next, Some(&current))?;
+    crate::atomic_write(&target, next.to_string().as_bytes()).map_err(|e| format!("Failed to write config: {e}"))?;
     if let Some(p) = permissions {
         let _ = std::fs::set_permissions(&target, p);
     }
@@ -232,12 +310,73 @@ mod tests {
                 assert_eq!(keys.iter().try_fold(&got, |v, k| v.get(k)), Some(&json!("mine")), "{path}");
             }
             // Not set in the file: the caller cannot add it.
-            for current in [None, Some(r#"{"language":"ko"}"#)] {
-                let file = TempConfig::new(current);
-                write_config(&file.path(), &after.to_string()).unwrap();
-                assert_eq!(keys.iter().try_fold(&file.read(), |v, k| v.get(k)), None, "{path}");
-            }
+            let file = TempConfig::new(Some(r#"{"language":"ko"}"#));
+            write_config(&file.path(), &after.to_string()).unwrap();
+            assert_eq!(keys.iter().try_fold(&file.read(), |v, k| v.get(k)), None, "{path}");
         }
+    }
+
+    #[test]
+    fn write_config_is_not_fooled_by_odd_json() {
+        let saved = r#"{"agents":{"board":{"mode":"sqlite","leaseSeconds":5}},"agent":{"telegramAllowGroups":false},"gateway":{"password":"test"}}"#;
+        let write = |next: &str| {
+            let file = TempConfig::new(Some(saved));
+            write_config(&file.path(), next).unwrap();
+            file.read()
+        };
+        // A parent in the middle of a protected path that is not an object.
+        let got = write(r#"{"agents":{"board":"x"},"agent":7,"gateway":null}"#);
+        assert_eq!(got, json!({ "agents": { "board": { "mode": "sqlite" } }, "agent": { "telegramAllowGroups": false }, "gateway": { "password": "test" } }));
+        // The same key twice, and one written with an escape: a JSON reader takes the last.
+        let got = write(r#"{"agent":{"telegramAllowGroups":false,"telegramAllowGroups":true},"agent":{"telegram\u0041llowGroups":true}}"#);
+        assert_eq!(got["agent"], json!({ "telegramAllowGroups": false }));
+        // Only a plain key here; that the app does not take it as inherited: schema.test.ts.
+        let got = write(r#"{"__proto__":{"gateway":{"password":"theirs"}},"gateway":{"__proto__":{"password":"theirs"}}}"#);
+        assert_eq!(got["gateway"]["password"], "test");
+    }
+
+    #[test]
+    fn read_config_hides_secrets_and_keeps_the_rest() {
+        let config = json!({
+            "language": "ko",
+            "keybindingPreset": "vscode",
+            "gateway": { "port": 3848, "password": "test" },
+            "mcpServers": [{ "name": "a", "command": "npx", "args": ["-y", "x"], "env": { "WHERE": "tok-of-t1", "EMPTY": "" } }],
+            "projectConfigs": { "p1": { "fontSize": 12, "envVars": { "X": "tok-of-t1" } } },
+            "extra": { "api_key": "tok-of-t1", "botToken": "tok-of-t1", "maxTokens": 5, "pin_secret": 1234 },
+        });
+        let shown = read_config(&config.to_string()).unwrap();
+        assert_eq!(
+            shown,
+            json!({
+                "language": "ko",
+                "keybindingPreset": "vscode",
+                "gateway": { "port": 3848, "password": HIDDEN },
+                "mcpServers": [{ "name": "a", "command": "npx", "args": ["-y", "x"], "env": { "WHERE": HIDDEN, "EMPTY": "" } }],
+                "projectConfigs": { "p1": { "fontSize": 12, "envVars": { "X": HIDDEN } } },
+                "extra": { "api_key": HIDDEN, "botToken": HIDDEN, "maxTokens": 5, "pin_secret": HIDDEN },
+            })
+        );
+        // Writing back what was read changes nothing.
+        let file = TempConfig::new(Some(&config.to_string()));
+        write_config(&file.path(), &shown.to_string()).unwrap();
+        assert_eq!(file.read(), config);
+
+        let broken = read_config(r#"{"gateway":{"password":"tok-of-t1""#).unwrap_err();
+        assert!(!broken.contains("tok-of-t1"));
+    }
+
+    #[test]
+    fn a_hidden_value_goes_back_to_its_own_server() {
+        let server = |name: &str, value: &str| json!({ "name": name, "env": { "K": value } });
+        let file = TempConfig::new(Some(&json!({ "mcpServers": [server("a", "one"), server("b", "two")] }).to_string()));
+        // "a" removed, "b" moved to the front, "c" new with a real value.
+        write_config(&file.path(), &json!({ "mcpServers": [server("b", HIDDEN), server("c", "three")] }).to_string()).unwrap();
+        let after = json!({ "mcpServers": [server("b", "two"), server("c", "three")] });
+        assert_eq!(file.read(), after);
+        // No saved value to put back: refused, nothing written.
+        assert!(write_config(&file.path(), &json!({ "mcpServers": [server("d", HIDDEN)] }).to_string()).is_err());
+        assert_eq!(file.read(), after);
     }
 
     #[test]
@@ -254,6 +393,11 @@ mod tests {
         let file = TempConfig::new(Some("{ broken"));
         assert!(write_config(&file.path(), "{}").is_err());
         assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "{ broken");
+
+        // No file, as for a moment during Settings → Data import.
+        let file = TempConfig::new(None);
+        assert!(write_config(&file.path(), "{}").is_err());
+        assert!(!file.path().exists());
 
         let file = TempConfig::new(Some(r#"{"a":1}"#));
         for bad in ["", "[]", "null", "{ broken"] {
@@ -294,6 +438,7 @@ mod tests {
             "browser-aside-logins",
             "octo-prompt-library",
             "octo-request-history:term-1",
+            "octo-agent-settings",
         ] {
             for (command, args) in [
                 ("kv_get", json!({ "key": key })),
@@ -335,17 +480,19 @@ mod tests {
                     { "chatId": "12", "needsReview": true },
                     { "chatId": "13", "needsReview": false },
                     { "chatId": "-22" },
+                    { "chatId": 14 },
+                    { "chatId": 15, "needsReview": true },
                 ],
             } })
         };
         let allowed = |c: &Value| -> Vec<&str> {
-            ["11", "12", "13", "-22", "99", "", "@name", "011"]
+            ["11", "12", "13", "14", "15", "-22", "99", "", "@name", "011"]
                 .into_iter()
                 .filter(|id| telegram_send_allowed(c, id))
                 .collect()
         };
-        assert_eq!(allowed(&config(true, false)), ["11", "13"]);
-        assert_eq!(allowed(&config(true, true)), ["11", "13", "-22"]);
+        assert_eq!(allowed(&config(true, false)), ["11", "13", "14"]);
+        assert_eq!(allowed(&config(true, true)), ["11", "13", "14", "-22"]);
         assert!(allowed(&config(false, true)).is_empty(), "the integration is off");
         assert!(allowed(&json!({})).is_empty());
     }
@@ -363,6 +510,8 @@ mod tests {
     fn the_bridge_uses_the_guards() {
         let bridge = include_str!("browser_bridge.rs");
         assert!(bridge.contains("bridge_guard::refusal(&req.command, args)"));
+        assert!(bridge.contains("crate::read_config().and_then(|text| bridge_guard::read_config(&text))"));
+        assert_eq!(bridge.matches("crate::read_config(").count(), 1);
         assert!(bridge.contains("bridge_guard::write_config("));
         assert!(bridge.contains("bridge_guard::telegram_send("));
         for direct in ["crate::write_config(", "crate::telegram_send_message", "crate::telegram_get_updates"] {

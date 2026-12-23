@@ -245,7 +245,7 @@ const TOOLS = [
   // ─── KV Store ───
   {
     name: 'octo_kv_get',
-    description: 'Get a value from the KV store. Keys holding secrets (tokens, API keys, passwords) or the user\'s prompts are refused.',
+    description: 'Get a value from the KV store. Keys holding secrets (tokens, API keys, passwords), the prompt library or a tab\'s prompt history are refused.',
     inputSchema: {
       type: 'object',
       properties: { key: { type: 'string', description: 'Key name' } },
@@ -336,12 +336,12 @@ const TOOLS = [
   // ─── Config ───
   {
     name: 'octo_read_config',
-    description: 'Read the Octo Terminal configuration.',
+    description: 'Read the Octo Terminal configuration. Passwords, tokens, API keys and environment variable values read as "[hidden]".',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'octo_write_config',
-    description: 'Write Octo Terminal configuration. Telegram access, agent team and team board settings keep their current values: only the user can change them, in the app.',
+    description: 'Write Octo Terminal configuration. A value left as "[hidden]" keeps what is saved. Telegram, Discord and Slack access, the secretary password, and the agent team and team board settings always keep their current values: only the user can change them.',
     inputSchema: {
       type: 'object',
       properties: { json: { type: 'string', description: 'JSON config string' } },

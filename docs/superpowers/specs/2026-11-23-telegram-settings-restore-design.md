@@ -36,7 +36,9 @@
 알려진 빈틈 (이 작업에서 고치지 않음, 별도 PR):
 
 - 로컬 브리지의 `write_config`·KV·텔레그램 명령과 브로커 하네스 창의 설정 덮어쓰기는 고쳤다
-  (`src-tauri/src/bridge_guard.rs`, `src/config/ConfigContext.tsx`). 남은 한계: 브리지는 파일 쓰기와 셸
+  (`src-tauri/src/bridge_guard.rs`, `src/config/ConfigContext.tsx`). 설정 파일이 없거나 비었을 때 예전
+  저장값(`octo-agent-settings`)으로 다시 만들 때도 보호하는 값은 기본값에서 시작한다. 디스코드·슬랙의
+  켜기·미러링·원격 제어와 비서 비밀번호도 보호 목록에 넣었다. 남은 한계: 브리지는 파일 쓰기와 셸
   실행도 하므로, 같은 사용자로 도는 프로그램이 설정 파일을 직접 고치는 것은 막지 못한다(`SECURITY.md`).
 - 디스코드·슬랙은 연결된 채널만 읽지만, 그 채널에 있는 누구의 글인지는 확인하지 않는다.
 
