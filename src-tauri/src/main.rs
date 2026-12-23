@@ -37,6 +37,7 @@ mod integrations;
 mod lan_discovery;
 mod learning_db;
 mod note_ops;
+mod open_in_browser;
 mod pet;
 mod pty_backend;
 #[cfg(unix)]
@@ -11292,6 +11293,8 @@ fn main() {
             pet::weather::pet_location,
             pet::weather::pet_weather_now,
             pet::weather::pet_weather_city_search,
+            open_in_browser::list_installed_browsers,
+            open_in_browser::open_url_in_browser,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

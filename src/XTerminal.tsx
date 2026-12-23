@@ -20,6 +20,19 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebglAddon } from 'xterm-addon-webgl';
 import { SearchAddon, type ISearchResultChangeEvent } from '@xterm/addon-search';
 import { createTerminalLinkProvider } from './terminal/terminalLinks';
+import {
+  bufferCellAt,
+  createHoveredLinkTracker,
+  createOscLinkHandler,
+  isContextMenuPress,
+  linkMenuItems,
+  listInstalledBrowsers,
+  openTerminalUrl,
+  openTerminalUrlInBrowser,
+  type HoveredLinkTracker,
+  type InstalledBrowser,
+  type LinkMenuItem,
+} from './terminal/linkMenu';
 import { decodeOsc52Payload } from './terminal/osc52';
 import { createSelectionCopyState, type SelectionCopyState } from './terminal/selectionCopy';
 import { writePasteChunked } from './terminal/pasteChunks';
@@ -371,6 +384,7 @@ interface TerminalState {
   webglAddon: DisposableAddon | null;
   unicode11Addon: DisposableAddon | null;
   webLinksAddon: DisposableAddon | null;
+  hoveredLink?: HoveredLinkTracker;  // URL under the pointer; lives as long as `term`
   terminalElement: HTMLDivElement | null;  // fixed DOM element where xterm is rendered
   readLoopActive: boolean;
   writeToPty: ((data: string) => void) | null;
@@ -426,6 +440,13 @@ interface TerminalState {
   lastCommandExitCode?: number | null;
 }
 const terminalStates = new Map<string, TerminalState>();
+
+/** The http/https URL under a mouse event, or null. */
+function linkUnderPointer(terminalId: string, e: MouseEvent): string | null {
+  const state = terminalStates.get(terminalId);
+  if (!state?.term || !state.hoveredLink) return null;
+  return state.hoveredLink.at(bufferCellAt(state.term, e), state.term.cols);
+}
 
 // ── OSC 7501 ─────────────────────────────────────────────────────
 // 마운트별 알림 처리기. terminalStates 항목은 생성 effect 가 나중에 만들므로 따로 둔다.
@@ -1462,6 +1483,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   const writerRegisteredRef = useRef(false);
   // Cmd (macOS) / Ctrl (other) held — gates iTerm2-style clickable links.
   const cmdHeldRef = useRef(false);
+  const linkMenuOpenRef = useRef(false); // right-click menu on a link is open: Escape belongs to it
   // IME input bar is useful for shells, but it fights with interactive TUIs (Claude/Codex) that already
   // render their own input UI inside the terminal. In those cases, we force "direct" mode.
   const requestedImeInput = inputMode === 'ime';
@@ -3141,7 +3163,10 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       mount.appendChild(terminalElement);
 
       const isWindows = navigator.platform?.startsWith('Win') || navigator.userAgent.includes('Windows');
+      const hoveredLink = createHoveredLinkTracker();
       term = new Terminal({
+        // OSC 8 hyperlinks (Claude Code's URLs): same Cmd/Ctrl+click as plain-text URLs.
+        linkHandler: createOscLinkHandler({ isMac: isMacOrIos(), hovered: hoveredLink, openUrl: openTerminalUrl }),
         cols: 80,
         rows: 24,
         fontSize: fontSize,
@@ -3199,12 +3224,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       // slot so existing cleanup tears it down.
       const webLinksAddon = term.registerLinkProvider(createTerminalLinkProvider(term, {
         isModifierHeld: () => cmdHeldRef.current,
-        openUrl: (uri) => {
-          // window.open is blocked in WebView, so route through the Tauri shell plugin.
-          invoke('plugin:shell|open', { path: uri }).catch(() => {
-            window.open(uri, '_blank');
-          });
-        },
+        isMac: isMacOrIos(),
+        hovered: hoveredLink,
+        openUrl: openTerminalUrl,
         openPath: (path, line) => {
           window.dispatchEvent(new CustomEvent('octo-open-terminal-path', {
             detail: { path, line, workDir },
@@ -3245,7 +3267,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       searchAddonRef.current = searchAddon;
 
       // Save to global state (including terminalElement and all addon refs for cleanup)
-      terminalStates.set(terminalId, { ptyCreated: false, term, fitAddon, searchAddon, webglAddon: null, unicode11Addon, webLinksAddon, terminalElement, readLoopActive: true, writeToPty: null, inputMode, shellType: effectiveShellType, inputDisposable: null });
+      terminalStates.set(terminalId, { ptyCreated: false, term, fitAddon, searchAddon, webglAddon: null, unicode11Addon, webLinksAddon, hoveredLink, terminalElement, readLoopActive: true, writeToPty: null, inputMode, shellType: effectiveShellType, inputDisposable: null });
     }
 
     // Ensure newer state fields exist on reused terminals.
@@ -4523,6 +4545,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     // Clipboard shortcuts - handle at window level
     const handleWindowKeyDown = (e: KeyboardEvent) => {
       if (isHintModeActive()) return; // hint mode owns the keyboard (src/hints)
+      if (e.key === 'Escape' && linkMenuOpenRef.current) return; // closes the link menu instead
       if (!isActive) return;
       const wrap = terminalWrapRef.current;
       const target = e.target as HTMLElement | null;
@@ -4807,6 +4830,13 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       if (e.shiftKey) return;
       const { protocol, encoding } = getMouseProtocol();
       if (!protocol || protocol === 'NONE') return;
+      // On a link this press opens our link menu, so the program must not see it
+      // (neither from us nor from xterm's own listener on this element).
+      if (isContextMenuPress(e, isMacOrIos()) && linkUnderPointer(terminalId, e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const pos = getCellPos(e);
       if (!pos) return;
 
@@ -6187,6 +6217,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
 
       // ESC 키는 바로 전송
       if (e.key === 'Escape' && writeToPtyRef.current) {
+        if (linkMenuOpenRef.current) return; // closes the link menu instead
         e.preventDefault();
         writeHumanToPty('\x1b');
         return;
@@ -6488,7 +6519,17 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   };
 
   // 우클릭 컨텍스트 메뉴 상태
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  // link: the URL that was under the pointer, if any (adds the link items on top).
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; link: string | null } | null>(null);
+  const [browsers, setBrowsers] = useState<InstalledBrowser[]>([]);
+  linkMenuOpenRef.current = !!ctxMenu?.link;
+
+  const ctxLinkAction = useCallback((item: LinkMenuItem, link: string) => {
+    if (item.kind === 'open') openTerminalUrl(link);
+    else if (item.kind === 'browser') void openTerminalUrlInBrowser(link, item.browser.id);
+    else void writeClipboardTextSafe(link);
+    setCtxMenu(null);
+  }, [writeClipboardTextSafe]);
 
   const ctxCopy = useCallback(() => {
     const term = termRef.current;
@@ -6651,11 +6692,32 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         lastTerminalSelectionRef.current = sel;
         void writeClipboardTextSafe(sel);
       }
-      setCtxMenu({ x: e.clientX, y: e.clientY });
+      const link = linkUnderPointer(terminalId, e);
+      // Looked up on every use so a newly installed browser shows; the previous
+      // list is on screen meanwhile.
+      if (link) void listInstalledBrowsers().then(setBrowsers);
+      setCtxMenu({ x: e.clientX, y: e.clientY, link });
     };
     wrap.addEventListener('contextmenu', handler, true);
     return () => wrap.removeEventListener('contextmenu', handler, true);
-  }, [writeClipboardTextSafe]);
+  }, [terminalId, writeClipboardTextSafe]);
+
+  // Known before the first right-click, so the menu does not grow under the pointer.
+  useEffect(() => { void listInstalledBrowsers().then(setBrowsers); }, []);
+
+  // Escape closes the link menu and is not passed on to the program in the terminal.
+  useEffect(() => {
+    if (!ctxMenu?.link) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (isHintModeActive()) return; // hint mode owns the keyboard (src/hints)
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setCtxMenu(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [ctxMenu]);
 
   // 컨텍스트 메뉴 외부 클릭 닫기
   useEffect(() => {
@@ -7276,6 +7338,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       {/* 터미널 우클릭 컨텍스트 메뉴 */}
       {ctxMenu && (
         <ClampedMenu
+          // A new key re-measures the menu when the browser items arrive.
+          key={ctxMenu.link ? `link-${browsers.length}` : 'plain'}
           className="terminal-ctx-menu"
           x={ctxMenu.x}
           y={ctxMenu.y}
@@ -7290,6 +7354,31 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           }}
           onMouseDown={(e) => e.stopPropagation()}
         >
+          {ctxMenu.link && (
+            <>
+              {linkMenuItems(browsers).map((item) => (
+                <button
+                  key={item.kind === 'browser' ? item.browser.id : item.kind}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 8, width: '100%',
+                    padding: '6px 14px', border: 'none', background: 'transparent',
+                    color: style?.text || '#cdd6f4', fontSize: 13, cursor: 'pointer',
+                    fontFamily: 'inherit', whiteSpace: 'nowrap',
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.background = `${style?.accent || '#89b4fa'}22`; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+                  onClick={() => ctxLinkAction(item, ctxMenu.link!)}
+                  // The visible text of a hyperlink can differ from where it goes.
+                  title={ctxMenu.link!}
+                >
+                  {item.kind === 'open' ? t('terminal.linkOpen')
+                    : item.kind === 'copy' ? t('terminal.linkCopy')
+                      : t('terminal.linkOpenIn').replace('{browser}', item.browser.name)}
+                </button>
+              ))}
+              <div style={{ height: 1, margin: '4px 0', background: `${style?.accent || '#89b4fa'}33` }} />
+            </>
+          )}
           <button
             style={{
               display: 'flex', alignItems: 'center', gap: 8, width: '100%',

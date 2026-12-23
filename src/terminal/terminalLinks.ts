@@ -1,14 +1,19 @@
 import type { Terminal, ILink, ILinkProvider } from 'xterm';
+import { isLinkActivation, type HoveredLinkTracker } from './linkMenu';
 
 // iTerm2-style Cmd/Ctrl+click link provider: detects URLs and local file paths
 // in terminal output. URLs are always underlined on hover so they're visibly
 // links; file paths only surface while the modifier is held (they over-match).
 // Opening still requires Cmd/Ctrl+click, so plain clicks keep selecting text.
+// OSC 8 hyperlinks are xterm's own provider; see createOscLinkHandler (linkMenu.ts).
 
 export interface TerminalLinkHandlers {
   isModifierHeld: () => boolean;
   openUrl: (url: string) => void;
   openPath: (path: string, line?: number) => void;
+  isMac?: boolean;
+  /** Told which URL the pointer is on, for the right-click menu. */
+  hovered?: HoveredLinkTracker;
 }
 
 interface LinkMatch {
@@ -113,18 +118,25 @@ export function createTerminalLinkProvider(term: Terminal, handlers: TerminalLin
         callback(undefined);
         return;
       }
-      const links: ILink[] = found.map((mt) => ({
-        range: { start: posOf(mt.start), end: posOf(mt.end - 1) },
-        text: mt.text,
-        // Underline so it reads as a link; the finger cursor only appears with the
-        // modifier down, keeping plain hover/selection unobtrusive.
-        decorations: { pointerCursor: modifierHeld, underline: true },
-        activate: (event) => {
-          if (!(event.metaKey || event.ctrlKey)) return;
-          if (mt.kind === 'url') handlers.openUrl(mt.text);
-          else if (mt.path) handlers.openPath(mt.path, mt.line);
-        },
-      }));
+      const links: ILink[] = found.map((mt) => {
+        const range = { start: posOf(mt.start), end: posOf(mt.end - 1) };
+        return {
+          range,
+          text: mt.text,
+          // Underline so it reads as a link; the finger cursor only appears with the
+          // modifier down, keeping plain hover/selection unobtrusive.
+          decorations: { pointerCursor: modifierHeld, underline: true },
+          activate: (event) => {
+            if (mt.kind === 'url') {
+              if (isLinkActivation(event, !!handlers.isMac)) handlers.openUrl(mt.text);
+            } else if (mt.path && (event.metaKey || event.ctrlKey)) {
+              handlers.openPath(mt.path, mt.line);
+            }
+          },
+          hover: () => { if (mt.kind === 'url') handlers.hovered?.enter(mt.text, range); },
+          leave: () => handlers.hovered?.leave(range),
+        };
+      });
       callback(links);
     },
   };

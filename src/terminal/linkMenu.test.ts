@@ -1,0 +1,198 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Terminal, type ILink } from 'xterm';
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', () => ({ invoke }));
+
+import {
+  MAX_LINK_URL_LENGTH,
+  bufferCellAt,
+  createHoveredLinkTracker,
+  createOscLinkHandler,
+  isContextMenuPress,
+  isLinkActivation,
+  linkMenuItems,
+  listInstalledBrowsers,
+  openTerminalUrl,
+  openTerminalUrlInBrowser,
+  safeHttpUrl,
+} from './linkMenu';
+import { createTerminalLinkProvider } from './terminalLinks';
+
+const mouse = (init: MouseEventInit = {}) => new MouseEvent('mouseup', init);
+const range = (x1: number, y1: number, x2: number, y2: number) => ({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 } });
+
+beforeEach(() => { invoke.mockReset().mockResolvedValue(undefined); });
+afterEach(() => { vi.restoreAllMocks(); });
+
+describe('safeHttpUrl', () => {
+  it('accepts http and https', () => {
+    expect(safeHttpUrl('https://example.com/a?b=1#c')).toBe('https://example.com/a?b=1#c');
+    expect(safeHttpUrl('HTTP://Example.com')).toBe('http://example.com/');
+    expect(safeHttpUrl('http://localhost:3000/x')).toBe('http://localhost:3000/x');
+  });
+
+  it.each([
+    '', 'javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,x', 'ssh://host/', '-a', '--args',
+    '-https://example.com', ' https://example.com', 'https:example.com', 'https://', '/etc/passwd',
+    'https://a.b/\n', 'https://a.b/\tc', 'java\nscript:alert(1)', 'https://a.b/\u001b[0m', 'https://a.b/\u009b', 'https://a.b/\0',
+  ])('refuses %j', (bad) => {
+    expect(safeHttpUrl(bad)).toBeNull();
+  });
+
+  it('refuses over-long URLs, also when only the encoded form is too long', () => {
+    const base = 'https://a.b/';
+    const longest = base + 'x'.repeat(MAX_LINK_URL_LENGTH - base.length);
+    expect(safeHttpUrl(longest)).toBe(longest);
+    expect(safeHttpUrl(`${longest}x`)).toBeNull();
+    expect(safeHttpUrl(base + '가'.repeat(2000))).toBeNull();
+  });
+});
+
+describe('click rules', () => {
+  it('opens on Cmd/Ctrl + left click only; Ctrl+click on macOS is a right-click', () => {
+    expect(isLinkActivation(mouse(), false)).toBe(false);
+    expect(isLinkActivation(mouse(), true)).toBe(false);
+    expect(isLinkActivation(mouse({ metaKey: true }), true)).toBe(true);
+    expect(isLinkActivation(mouse({ ctrlKey: true }), false)).toBe(true);
+    expect(isLinkActivation(mouse({ ctrlKey: true }), true)).toBe(false);
+    expect(isLinkActivation(mouse({ metaKey: true, button: 2 }), true)).toBe(false);
+  });
+
+  it('knows which presses bring up the context menu', () => {
+    expect(isContextMenuPress(mouse({ button: 2 }), false)).toBe(true);
+    expect(isContextMenuPress(mouse({ ctrlKey: true }), true)).toBe(true);
+    expect(isContextMenuPress(mouse({ ctrlKey: true }), false)).toBe(false);
+    expect(isContextMenuPress(mouse(), true)).toBe(false);
+  });
+});
+
+describe('OSC 8 link handler', () => {
+  const setup = () => {
+    const openUrl = vi.fn();
+    const hovered = createHoveredLinkTracker();
+    return { openUrl, hovered, handler: createOscLinkHandler({ isMac: true, hovered, openUrl }) };
+  };
+
+  it('needs the modifier, never asks, and leaves non-http protocols off', () => {
+    const { openUrl, handler } = setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const r = range(1, 1, 5, 1);
+    handler.activate(mouse(), 'https://example.com/', r);
+    expect(openUrl).not.toHaveBeenCalled();
+    handler.activate(mouse({ metaKey: true }), 'https://example.com/', r);
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/');
+    handler.activate(mouse({ metaKey: true }), 'file:///etc/passwd', r);
+    handler.activate(mouse({ metaKey: true }), 'javascript:alert(1)', r);
+    expect(openUrl).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(handler.allowNonHttpProtocols).toBe(false);
+  });
+
+  it('is what xterm uses for a hyperlink printed by a program', async () => {
+    const { openUrl, hovered, handler } = setup();
+    const term = new Terminal({ cols: 40, rows: 4, allowProposedApi: true, linkHandler: handler });
+    await new Promise<void>((done) => term.write('see \x1b]8;;https://example.com/real\x07docs\x1b]8;;\x07 now', done));
+    // xterm registers its OSC 8 provider itself, ahead of ours.
+    type Provider = { provideLinks: (y: number, cb: (links?: ILink[]) => void) => void };
+    const core = (term as unknown as { _core: { linkifier2: { _linkProviders: Provider[] } } })._core;
+    const links = await new Promise<ILink[] | undefined>((done) => core.linkifier2._linkProviders[0].provideLinks(1, done));
+    expect(links?.map((l) => [l.text, l.range])).toEqual([['https://example.com/real', range(5, 1, 8, 1)]]);
+
+    links![0].hover!(mouse(), links![0].text);
+    expect(hovered.at({ x: 6, y: 1 }, 40)).toBe('https://example.com/real');
+    links![0].activate(mouse({ metaKey: true }), links![0].text);
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/real');
+    links![0].leave!(mouse(), links![0].text);
+    expect(hovered.at({ x: 6, y: 1 }, 40)).toBeNull();
+    term.dispose();
+  });
+});
+
+describe('hovered link', () => {
+  it('answers only inside the range, across wrapped rows', () => {
+    const t = createHoveredLinkTracker();
+    expect(t.at({ x: 1, y: 1 }, 20)).toBeNull();
+    t.enter('https://example.com/', range(15, 3, 4, 4));
+    expect(t.at({ x: 14, y: 3 }, 20)).toBeNull();
+    expect(t.at({ x: 15, y: 3 }, 20)).toBe('https://example.com/');
+    expect(t.at({ x: 1, y: 4 }, 20)).toBe('https://example.com/');
+    expect(t.at({ x: 5, y: 4 }, 20)).toBeNull();
+    // The text scrolled away under a resting pointer and xterm sent no leave.
+    expect(t.at({ x: 15, y: 9 }, 20)).toBeNull();
+    expect(t.at(null, 20)).toBeNull();
+  });
+
+  it('ignores a late leave of the previous link and URLs that may not be opened', () => {
+    const t = createHoveredLinkTracker();
+    const first = range(1, 1, 5, 1);
+    t.enter('https://one.example/', first);
+    t.enter('https://two.example/', range(7, 1, 9, 1));
+    t.leave(first);
+    expect(t.at({ x: 8, y: 1 }, 20)).toBe('https://two.example/');
+    t.enter('file:///etc/passwd', range(7, 1, 9, 1));
+    expect(t.at({ x: 8, y: 1 }, 20)).toBeNull();
+  });
+
+  it('is fed by plain-text URLs but not by file paths', async () => {
+    const term = new Terminal({ cols: 60, rows: 4, allowProposedApi: true });
+    await new Promise<void>((done) => term.write('https://example.com/a ./src/App.tsx', done));
+    const hovered = createHoveredLinkTracker();
+    const provider = createTerminalLinkProvider(term, {
+      isModifierHeld: () => true, openUrl: () => {}, openPath: () => {}, hovered,
+    });
+    const links = await new Promise<ILink[] | undefined>((done) => provider.provideLinks(1, done));
+    expect(links).toHaveLength(2);
+    links![0].hover!(mouse(), links![0].text);
+    expect(hovered.at({ x: 3, y: 1 }, 60)).toBe('https://example.com/a');
+    links![0].leave!(mouse(), links![0].text);
+    links![1].hover!(mouse(), links![1].text);
+    expect(hovered.at({ x: 25, y: 1 }, 60)).toBeNull();
+    term.dispose();
+  });
+
+  it('turns a mouse position into a buffer cell, scrollback included', () => {
+    const screen = { getBoundingClientRect: () => ({ left: 100, top: 50, width: 800, height: 400 }) };
+    const term = {
+      cols: 80, rows: 20, buffer: { active: { viewportY: 7 } }, element: { querySelector: () => screen },
+    } as unknown as Terminal;
+    expect(bufferCellAt(term, { clientX: 100, clientY: 50 })).toEqual({ x: 1, y: 8 });
+    expect(bufferCellAt(term, { clientX: 899, clientY: 449 })).toEqual({ x: 80, y: 27 });
+    expect(bufferCellAt(term, { clientX: 905, clientY: 60 })).toBeNull();
+    expect(bufferCellAt(term, { clientX: 110, clientY: 40 })).toBeNull();
+  });
+});
+
+describe('menu', () => {
+  it('has one item per browser, and none without browsers', () => {
+    expect(linkMenuItems([]).map((i) => i.kind)).toEqual(['open', 'copy']);
+    const chrome = { id: 'chrome', name: 'Google Chrome' };
+    const whale = { id: 'whale', name: 'Naver Whale' };
+    expect(linkMenuItems([chrome, whale])).toEqual([
+      { kind: 'open' }, { kind: 'browser', browser: chrome }, { kind: 'browser', browser: whale }, { kind: 'copy' },
+    ]);
+  });
+
+  it('shows no browsers when the lookup fails', async () => {
+    invoke.mockRejectedValueOnce(new Error('no such command'));
+    expect(await listInstalledBrowsers()).toEqual([]);
+  });
+
+  it('opens only http/https, in the default or the chosen browser', async () => {
+    openTerminalUrl('https://example.com/a');
+    expect(invoke).toHaveBeenLastCalledWith('plugin:shell|open', { path: 'https://example.com/a' });
+    await openTerminalUrlInBrowser('https://example.com/a', 'whale');
+    expect(invoke).toHaveBeenLastCalledWith('open_url_in_browser', { browserId: 'whale', url: 'https://example.com/a' });
+    invoke.mockClear();
+    openTerminalUrl('file:///etc/passwd');
+    await openTerminalUrlInBrowser('javascript:alert(1)', 'whale');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the default browser when the chosen one cannot open it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    invoke.mockRejectedValueOnce('Unable to find application');
+    await openTerminalUrlInBrowser('https://example.com/a', 'arc');
+    expect(invoke).toHaveBeenLastCalledWith('plugin:shell|open', { path: 'https://example.com/a' });
+  });
+});
