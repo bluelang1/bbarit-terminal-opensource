@@ -84,7 +84,9 @@ import { enqueueSlackCommandFromKeystrokes } from './terminal/slackMirror';
 import { mirrorScreenText, redactSecrets } from './terminal/remoteMirror';
 import { type GridSize } from './terminal/ptySize';
 import { createResizeSequencer, waitForQuietWrites, browserTimers, type ResizeJob, type ResizeSequencer } from './terminal/resizeSequencer';
-import { clearPendingCommand, dropLastCommand, noteAgentStatus, setLastCommandHost, setLastCommandMode } from './terminal/lastCommand';
+import { clearPendingCommand, dropLastCommand, isAgentTab, noteAgentStatus, pendingInputOf, setLastCommandHost, setLastCommandMode } from './terminal/lastCommand';
+import { cursorLineText, rememberCursorLine } from './terminal/bufferLine';
+import { createLibraryCapture, ECHO_WAIT_MS, visibleCommand } from './terminal/libraryCapture';
 import { dropRequestHistory } from './terminal/requestHistory';
 import { applyLaunchDecision, claudeLaunchDecision, noteModelLimitStatus, registerModelLimitTab, setModelLimitHost } from './terminal/modelLimitRuntime';
 import type { LaunchDecision } from './terminal/modelLimitFallback';
@@ -586,24 +588,8 @@ setModelLimitHost({
   },
 });
 
-// Logical line under the cursor (wrapped rows joined). Read when Enter is typed, before the shell
-// answers, so the last-command tracker can drop lines the terminal never echoed (passwords).
-const cursorLineText = (term: Terminal | null | undefined): string | null => {
-  try {
-    const buf = term?.buffer?.active;
-    if (!buf) return null;
-    const y = buf.baseY + buf.cursorY;
-    let start = y;
-    while (start > 0 && y - start < 64 && buf.getLine(start)?.isWrapped) start--;
-    let end = y;
-    while (end - y < 64 && buf.getLine(end + 1)?.isWrapped) end++;
-    let text = '';
-    for (let i = start; i <= end; i++) text += buf.getLine(i)?.translateToString(i === end) ?? '';
-    return text;
-  } catch { return null; }
-};
-
 // 마지막 명령 추적(terminal/lastCommand.ts)이 셸 줄의 에코와 전체 화면 프로그램을 확인한다.
+// The cursor line is read when Enter is typed, before the shell answers.
 setLastCommandHost({
   cursorLineText: (terminalId) => cursorLineText(terminalStates.get(terminalId)?.term),
   isAlternateBuffer: (terminalId) => isAltBuffer(terminalStates.get(terminalId)?.term),
@@ -1895,8 +1881,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
 
   // Line buffer for skill detection in CLI terminals (claude/codex/kimi)
   const lineBufferRef = useRef('');
-  // Shell line buffer for auto-saving prompts to library
-  const shellLineBufferRef = useRef('');
+  // Line typed so far, for auto-saving prompts to the library
+  const libraryCaptureRef = useRef(createLibraryCapture());
 
   // Bumped to cancel a running "clear all input" loop (new click or any input).
   const clearAllRunRef = useRef(0);
@@ -1978,43 +1964,39 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
 
     // ── Auto-save shell commands to Prompt Library ──
     {
-      const hasNewline = /[\r\n]/.test(data);
-      if (!hasNewline) {
-        if (data === '\x7f' || data === '\b') {
-          shellLineBufferRef.current = shellLineBufferRef.current.slice(0, -1);
-        } else if (data === '\x15' || data === '\x03') {
-          shellLineBufferRef.current = '';
-        } else if (data.length > 0 && data.charCodeAt(0) >= 32) {
-          shellLineBufferRef.current += data;
-        }
-      } else {
-        // data may contain text + newline (e.g. "hello\r" from IME)
-        const parts = data.split(/[\r\n]/);
-        if (parts[0]) shellLineBufferRef.current += parts[0];
-        let cmd = shellLineBufferRef.current.trim();
-        shellLineBufferRef.current = '';
-        // Fallback: 버퍼가 비면 xterm 화면에서 현재 라인 읽기
-        if (!cmd) {
-          const term = termRef.current;
-          if (term) {
-            const bufY = term.buffer.active.baseY + term.buffer.active.cursorY;
-            const row = term.buffer.active.getLine(bufY);
-            if (row) {
-              const raw = row.translateToString(true).trim();
-              // 프롬프트 기호 제거 ($ % > 등)
-              const m = raw.match(/(?:[%$>›❯]\s*)(.+)/);
-              if (m) cmd = m[1].trim();
-            }
+      // What may be kept is decided in terminal/libraryCapture.ts (never a password answer).
+      const term = termRef.current;
+      const status = terminalStates.get(terminalId)?.programStatus;
+      const agentExited = !!status?.reported && !agentProgramRunning(status);
+      const line = libraryCaptureRef.current.feed(data, () => ({
+        agent: isAgentTab(terminalId) && !agentExited,
+        alternateBuffer: isAltBuffer(term),
+        get row() { return cursorLineText(term); },
+        get pending() { return pendingInputOf(terminalId); },
+      }));
+      if (line) {
+        const keep = (cmd: string) => {
+          // Capture the submitted prompt for the task-complete toast.
+          taskPromptRef.current = cmd;
+          if (cmd.length >= 2) {
+            onCommandRef.current?.(cmd); // title a broker harness by its last command
           }
-        }
-        // Capture the submitted prompt + start time for the task-complete toast.
-        taskPromptRef.current = cmd;
-        taskStartedAtRef.current = Date.now();
-        if (cmd.length >= 2) {
-          onCommandRef.current?.(cmd); // title a broker harness by its last command
-        }
-        if (cmd.length >= 3) {
-          void savePromptToLibrary(cmd, workDir);
+          if (cmd.length >= 3) {
+            void savePromptToLibrary(cmd, workDir);
+          }
+        };
+        const startedAt = Date.now();
+        taskStartedAtRef.current = startedAt;
+        keep(line.cmd);
+        const { checkLater } = line;
+        if (checkLater) {
+          const readLine = rememberCursorLine(term);
+          window.setTimeout(() => {
+            const cmd = visibleCommand(checkLater, readLine());
+            if (!cmd) return;
+            if (taskStartedAtRef.current === startedAt) keep(cmd);
+            else if (cmd.length >= 3) void savePromptToLibrary(cmd, workDir); // a newer line was sent
+          }, ECHO_WAIT_MS);
         }
       }
     }
@@ -2457,7 +2439,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     setIsComposing(false);
     pendingSendOnCompositionEndRef.current = false;
     lineBufferRef.current = '';
-    shellLineBufferRef.current = '';
+    libraryCaptureRef.current.clear();
     if (inputRef.current) inputRef.current.value = '';
     if (imeBridgeRef.current) imeBridgeRef.current.value = '';
     imeBridgeComposingRef.current = false;

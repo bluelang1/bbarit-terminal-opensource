@@ -48,9 +48,9 @@ export function setLastCommandHost(next: LastCommandHost | null) {
 const MAX_PENDING = 4000;
 /** 에코가 아직 도착하지 않았을 수 있는 마지막 키 수. */
 const ECHO_LAG = 3;
-const SECRET_PROMPT = /password|passphrase|암호|비밀번호/i;
+export const SECRET_PROMPT = /password|passphrase|암호|비밀번호/i;
 
-const squash = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ');
+export const squash = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ');
 
 /**
  * 친 글이 커서 줄에 찍혔는지. Enter 직전에는 마지막 몇 키의 에코가 아직 오지 않았을 수 있어,
@@ -321,6 +321,18 @@ export function hasPendingInput(terminalId: string): boolean {
   const p = pendings.get(terminalId);
   return !!p && (p.chars.some((ch) => ch.trim() !== '') || p.unknown);
 }
+
+/**
+ * What is waiting in this tab's line, read only (prompt library, terminal/libraryCapture.ts).
+ * `unknown`: history recall or Tab completion changed the line, so `text` is not what it holds.
+ */
+export function pendingInputOf(terminalId: string): { text: string; unknown: boolean } {
+  const p = pendings.get(terminalId);
+  return { text: p ? p.chars.join('') : '', unknown: !!p?.unknown };
+}
+
+/** The tab runs an agent TUI: opened as one, or its program reports OSC 7501. */
+export const isAgentTab = (terminalId: string): boolean => isAgent(terminalId);
 
 /** 입력 지우기 버튼 등 — 대기 중인 글을 버린다. */
 export function clearPendingCommand(terminalId: string) {
