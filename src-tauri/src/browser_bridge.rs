@@ -5,14 +5,15 @@
 //!   - POST /api/invoke      — generic command dispatch for MCP clients
 //!   - POST /api/claude-session — Claude Code SessionStart hook report (docs/CLAUDE_SESSION_HOOK.md)
 //!   - POST /api/claude-limit — Claude Code StopFailure rate-limit report (docs/MODEL_LIMIT_FALLBACK.md)
+//!   - POST /api/claude-prompt — Claude Code UserPromptSubmit report (docs/CLAUDE_SESSION_HOOK.md)
 //!   - GET  /api/commands    — list available commands
 //!   - GET  /web             — embedded xterm.js web terminal UI
 //!   - WS   /ws/terminal/{id} — PTY I/O
 //!   - POST /api/ngrok/*     — ngrok tunnel control
 
 use axum::{
-    body::Body,
-    extract::State as AxumState,
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, State as AxumState},
     http::{
         header::{HOST, ORIGIN},
         HeaderMap, Request, StatusCode,
@@ -94,6 +95,10 @@ pub async fn start_browser_bridge(
         .route("/editor", post(handle_editor))
         .route("/api/claude-session", post(handle_claude_session))
         .route("/api/claude-limit", post(handle_claude_limit))
+        .route(
+            "/api/claude-prompt",
+            post(handle_claude_prompt).layer(DefaultBodyLimit::max(CLAUDE_PROMPT_BODY_MAX)),
+        )
         .route("/api/agent-lead", get(handle_agent_lead))
         .with_state(bridge_ctx.clone())
         // POST /gateway/ui — the agent's app_control tool drives the app UI. It
@@ -495,7 +500,7 @@ async fn handle_claude_session(
 
 // GET /api/agent-lead — the bundled UserPromptSubmit hook (claude-hooks/user-prompt-submit.sh)
 // reads the lead phrases here (text/plain, one per line; empty while the agent team is off).
-// The hook never sends the prompt; matching happens in the hook. docs/AGENT_RELAY.md "Lead mode".
+// This request never carries the prompt; matching happens in the hook. docs/AGENT_RELAY.md "Lead mode".
 async fn handle_agent_lead() -> (StatusCode, [(axum::http::header::HeaderName, &'static str); 1], String) {
     let cfg = crate::read_octo_config_json();
     let body = crate::agent_board::lead_hook_phrases(cfg.as_ref()).join("\n");
@@ -670,6 +675,176 @@ mod claude_limit_tests {
             parse_claude_limit_report(&json!({ "terminalId": "t", "error": "rate_limit", "message": "x".repeat(513) })),
             Err("message is invalid")
         );
+    }
+}
+
+// ── Claude prompt hook ──
+//
+// The bundled UserPromptSubmit hook (resources/claude-hooks/user-prompt-submit.sh) POSTs
+// `{ terminalId, token, hook }`, where `hook` is Claude Code's own hook JSON untouched. The
+// prompt goes to the History tab (src/terminal/claudePromptReport.ts) and nowhere else: it is
+// never logged and never part of an answer. Unlike the session report this stores what somebody
+// typed, so the tab must prove itself with its BBARIT_TERM_TOKEN (agent_caller.rs).
+// docs/CLAUDE_SESSION_HOOK.md
+
+pub const CLAUDE_PROMPT_EVENT: &str = "claude-prompt-reported";
+/// Characters of a prompt passed on; the History tab marks a longer one as cut.
+/// Same as MAX_PROMPT_TEXT in src/terminal/requestHistory.ts.
+const CLAUDE_PROMPT_MAX_CHARS: usize = 20_000;
+/// JSON may spend 12 bytes on one character (`\ud83d\ude00`), so 20,000 characters need up to
+/// 240 KB. The rest of the 1 MB lets a longer prompt still arrive and be recorded as cut.
+const CLAUDE_PROMPT_BODY_MAX: usize = 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaudePromptBody {
+    terminal_id: String,
+    token: String,
+    hook: ClaudePromptHook,
+}
+
+#[derive(Deserialize)]
+struct ClaudePromptHook {
+    prompt: String,
+    /// Set in subagents; only the tab's own prompts are recorded.
+    agent_id: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudePromptReport {
+    pub terminal_id: String,
+    pub prompt: String,
+    pub truncated: bool,
+}
+
+/// Errors are fixed texts: serde's own messages can quote the body, which holds the prompt.
+fn accept_claude_prompt(
+    body: &[u8],
+    verify: impl Fn(&str, &str) -> bool,
+) -> Result<ClaudePromptReport, (StatusCode, &'static str)> {
+    if body.len() > CLAUDE_PROMPT_BODY_MAX {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "body is too large"));
+    }
+    let body: ClaudePromptBody =
+        serde_json::from_slice(body).map_err(|_| (StatusCode::BAD_REQUEST, "body is invalid"))?;
+    if body.terminal_id.is_empty()
+        || body.terminal_id.len() > 128
+        || body.terminal_id.chars().any(char::is_control)
+    {
+        return Err((StatusCode::BAD_REQUEST, "terminalId is invalid"));
+    }
+    if !verify(&body.terminal_id, &body.token) {
+        return Err((StatusCode::FORBIDDEN, "tab not verified"));
+    }
+    if body.hook.agent_id.is_some() {
+        return Err((StatusCode::BAD_REQUEST, "subagent prompts are not recorded"));
+    }
+    let prompt = body.hook.prompt.trim();
+    if prompt.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "prompt is empty"));
+    }
+    let cut = prompt.char_indices().nth(CLAUDE_PROMPT_MAX_CHARS).map(|(i, _)| i);
+    Ok(ClaudePromptReport {
+        terminal_id: body.terminal_id,
+        prompt: prompt[..cut.unwrap_or(prompt.len())].to_string(),
+        truncated: cut.is_some(),
+    })
+}
+
+async fn handle_claude_prompt(
+    AxumState(ctx): AxumState<BridgeCtx>,
+    body: Bytes,
+) -> (StatusCode, Json<serde_json::Value>) {
+    // The first token check of an app run may read the key file: not on the async worker.
+    let accepted = tokio::task::spawn_blocking(move || {
+        accept_claude_prompt(&body, |id, token| {
+            crate::agent_caller::agent_caller_verify(id.to_string(), token.to_string())
+        })
+    })
+    .await
+    .unwrap_or(Err((StatusCode::INTERNAL_SERVER_ERROR, "could not check the report")));
+    let (status, error) = match accepted {
+        Ok(report) => match ctx.app_handle.emit(CLAUDE_PROMPT_EVENT, &report) {
+            Ok(()) => return (StatusCode::OK, Json(serde_json::json!({ "ok": true }))),
+            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "could not pass the report on"),
+        },
+        Err(refused) => refused,
+    };
+    (status, Json(serde_json::json!({ "ok": false, "error": error })))
+}
+
+#[cfg(test)]
+mod claude_prompt_tests {
+    use super::*;
+    use crate::agent_caller::{token_for, verify_token};
+    use serde_json::json;
+
+    const KEY: [u8; 32] = [7u8; 32];
+
+    fn accept(body: &serde_json::Value) -> Result<ClaudePromptReport, (StatusCode, &'static str)> {
+        accept_claude_prompt(body.to_string().as_bytes(), |id, token| verify_token(&KEY, id, token))
+    }
+
+    fn body(prompt: &str) -> serde_json::Value {
+        json!({
+            "terminalId": "t1",
+            "token": token_for(&KEY, "t1"),
+            "hook": { "session_id": "s", "cwd": "/p", "hook_event_name": "UserPromptSubmit", "prompt": prompt },
+        })
+    }
+
+    #[test]
+    fn passes_the_exact_prompt_on_in_camel_case() {
+        let text = "줄 1\n\t\"quoted\" \\n C:\\dir 😀";
+        let r = accept(&body(&format!("  {text}\n"))).unwrap();
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            json!({ "terminalId": "t1", "prompt": text, "truncated": false })
+        );
+    }
+
+    #[test]
+    fn refuses_a_tab_that_cannot_prove_itself() {
+        let refused = Err((StatusCode::FORBIDDEN, "tab not verified"));
+        let mut other = body("x");
+        other["terminalId"] = json!("t2"); // t1's token
+        assert_eq!(accept(&other), refused);
+        let mut empty = body("x");
+        empty["token"] = json!("");
+        assert_eq!(accept(&empty), refused);
+    }
+
+    #[test]
+    fn cuts_a_long_prompt_and_refuses_a_huge_body() {
+        let r = accept(&body(&"😀".repeat(CLAUDE_PROMPT_MAX_CHARS))).unwrap();
+        assert!(!r.truncated);
+        let r = accept(&body(&"가".repeat(CLAUDE_PROMPT_MAX_CHARS + 1))).unwrap();
+        assert!(r.truncated);
+        assert_eq!(r.prompt, "가".repeat(CLAUDE_PROMPT_MAX_CHARS));
+        // The longest whole prompt fits even when every character is a \uXXXX\uXXXX pair.
+        assert!(CLAUDE_PROMPT_MAX_CHARS * 12 + 4096 < CLAUDE_PROMPT_BODY_MAX);
+        assert_eq!(
+            accept(&body(&"x".repeat(CLAUDE_PROMPT_BODY_MAX))),
+            Err((StatusCode::PAYLOAD_TOO_LARGE, "body is too large"))
+        );
+    }
+
+    #[test]
+    fn refuses_bad_bodies_without_quoting_them() {
+        let invalid = Err((StatusCode::BAD_REQUEST, "body is invalid"));
+        assert_eq!(accept_claude_prompt(b"not json", |_, _| true), invalid);
+        let mut number = body("x");
+        number["hook"]["prompt"] = json!(5);
+        assert_eq!(accept(&number), invalid);
+        assert_eq!(accept(&json!({ "terminalId": "t1", "token": "x" })), invalid);
+        assert_eq!(accept(&body(" \n ")), Err((StatusCode::BAD_REQUEST, "prompt is empty")));
+        let mut id = body("x");
+        id["terminalId"] = json!("a\u{7}b");
+        assert_eq!(accept(&id), Err((StatusCode::BAD_REQUEST, "terminalId is invalid")));
+        let mut subagent = body("x");
+        subagent["hook"]["agent_id"] = json!("a1");
+        assert_eq!(accept(&subagent), Err((StatusCode::BAD_REQUEST, "subagent prompts are not recorded")));
     }
 }
 
