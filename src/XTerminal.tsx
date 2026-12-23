@@ -80,13 +80,13 @@ import { runClearAllInput, usesSingleLineClear } from './terminal/clearInputAll'
 import { codexLaunchCommand } from './terminal/codexSession';
 import { useTranslation } from './i18n';
 import 'xterm/css/xterm.css';
-import { enqueueSlackCommandFromKeystrokes } from './terminal/slackMirror';
+import { enqueueSlackCommand } from './terminal/slackMirror';
 import { mirrorScreenText, redactSecrets } from './terminal/remoteMirror';
 import { type GridSize } from './terminal/ptySize';
 import { createResizeSequencer, waitForQuietWrites, browserTimers, type ResizeJob, type ResizeSequencer } from './terminal/resizeSequencer';
 import { clearPendingCommand, dropLastCommand, isAgentTab, noteAgentStatus, pendingInputOf, setLastCommandHost, setLastCommandMode } from './terminal/lastCommand';
-import { cursorLineText, rememberCursorLine } from './terminal/bufferLine';
-import { createLibraryCapture, ECHO_WAIT_MS, visibleCommand } from './terminal/libraryCapture';
+import { cursorLineText, screenText, whenEchoed } from './terminal/bufferLine';
+import { createLibraryCapture, type CapturedLine, type CaptureScreen } from './terminal/libraryCapture';
 import { dropRequestHistory } from './terminal/requestHistory';
 import { applyLaunchDecision, claudeLaunchDecision, noteModelLimitStatus, registerModelLimitTab, setModelLimitHost } from './terminal/modelLimitRuntime';
 import type { LaunchDecision } from './terminal/modelLimitFallback';
@@ -406,7 +406,6 @@ interface TerminalState {
     chatId?: string;
     botToken?: string;
   };
-  telegramCmdBuffer?: string;
   telegramOutBuffer?: string;
   telegramOutFlushTimer?: number | null;
   telegramScreenSnapshot?: string;
@@ -593,6 +592,7 @@ setModelLimitHost({
 setLastCommandHost({
   cursorLineText: (terminalId) => cursorLineText(terminalStates.get(terminalId)?.term),
   isAlternateBuffer: (terminalId) => isAltBuffer(terminalStates.get(terminalId)?.term),
+  screenText: (terminalId) => screenText(terminalStates.get(terminalId)?.term),
 });
 
 // dev 전용 노출 — dev:screen js로 스크롤 핀 등 터미널 상태를 실측하기 위함
@@ -1081,46 +1081,36 @@ const enqueueTelegramOutput = (terminalId: string, chunk: string) => {
   state.telegramScreenTimer = window.setTimeout(() => flushTelegramScreen(terminalId), waitMs);
 };
 
-const enqueueTelegramCommandFromKeystrokes = (terminalId: string, data: string) => {
+/** Sends a submitted command to the linked chats. Only text the terminal showed may get here. */
+const mirrorCommandToChats = (terminalId: string, command: string) => {
+  enqueueSlackCommand(terminalId, command);
+  const telegram = terminalStates.get(terminalId)?.telegram;
+  if (!telegram?.enabled || !telegram.mirrorCommands) return;
+  const cmd = command.trim().slice(-TELEGRAM_COMMAND_BUFFER_MAX_CHARS);
+  if (!cmd) return;
+  const label = telegram.label ? `[${telegram.label}] ` : '';
+  telegramSendBestEffort(`${label}$ ${redactSecrets(cmd)}`, telegram.botToken, telegram.chatId);
+};
+
+/** What the tab shows now, for the capture rule (terminal/libraryCapture.ts). */
+const captureScreenOf = (terminalId: string): CaptureScreen => {
   const state = terminalStates.get(terminalId);
-  if (!state?.telegram?.enabled || !state.telegram.mirrorCommands) return;
-
-  const label = state.telegram?.label ? `[${state.telegram.label}] ` : '';
-  let buf = state.telegramCmdBuffer || '';
-
-  const flush = () => {
-    const cmd = (buf || '').trim();
-    buf = '';
-    state.telegramCmdBuffer = '';
-    if (!cmd) return;
-    telegramSendBestEffort(`${label}$ ${redactSecrets(cmd)}`, state.telegram?.botToken, state.telegram?.chatId);
+  const term = state?.term;
+  const status = state?.programStatus;
+  const agentExited = !!status?.reported && !agentProgramRunning(status);
+  return {
+    agent: isAgentTab(terminalId) && !agentExited,
+    alternateBuffer: isAltBuffer(term),
+    get row() { return cursorLineText(term); },
+    get screen() { return screenText(term); },
+    get pending() { return pendingInputOf(terminalId); },
   };
+};
 
-  // Best-effort: we only track printable chars + backspace and flush on Enter.
-  // This won't perfectly match complex line editing, but is good enough for "what was executed".
-  for (let i = 0; i < data.length; i++) {
-    const ch = data[i];
-    if (ch === '\r' || ch === '\n') {
-      flush();
-      continue;
-    }
-    if (ch === '\u007f' || ch === '\b') {
-      buf = buf.slice(0, Math.max(0, buf.length - 1));
-      continue;
-    }
-    if (ch === '\x1b') {
-      // Ignore escape sequences (arrows, etc.)
-      continue;
-    }
-    const code = ch.charCodeAt(0);
-    if (code < 0x20) continue; // other control chars
-    buf += ch;
-    if (buf.length > TELEGRAM_COMMAND_BUFFER_MAX_CHARS) {
-      buf = buf.slice(-TELEGRAM_COMMAND_BUFFER_MAX_CHARS);
-    }
-  }
-
-  state.telegramCmdBuffer = buf;
+/** Calls `keep` with the submitted line, now or once its text shows up; never if it does not. */
+const whenLineShown = (terminalId: string, line: CapturedLine, keep: (cmd: string) => void) => {
+  if (line.cmd) keep(line.cmd);
+  else if (line.recheck) whenEchoed(terminalStates.get(terminalId)?.term, line.recheck, keep);
 };
 
 // xterm selects whole cells, so a drag past the text grabs the trailing space
@@ -1850,13 +1840,12 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     return '';
   }, []);
 
-  const maybeMirrorCommandToTelegram = useCallback((rawCommand: string) => {
-    if (!telegram?.enabled || !telegram.mirrorCommands) return;
-    const cmd = (rawCommand || '').trim();
-    if (!cmd) return;
-    const label = telegram?.label ? `[${telegram.label}] ` : '';
-    telegramSendBestEffort(`${label}$ ${redactSecrets(cmd)}`, telegram.botToken, telegram.chatId);
-  }, [telegram?.enabled, telegram?.mirrorCommands, telegram?.label, telegram?.chatId, telegram?.botToken]);
+  // Input bar: call right before the line is written to the PTY. The bar shows what is typed even
+  // when the terminal waits at a no-echo prompt, so the line is sent only once the terminal shows it.
+  const mirrorInputBarLine = useCallback((value: string) => {
+    const line = createLibraryCapture().feed(`${value}\r`, () => captureScreenOf(terminalId));
+    if (line && !line.untyped) whenLineShown(terminalId, line, (cmd) => mirrorCommandToChats(terminalId, cmd));
+  }, [terminalId]);
 
   // Track Cmd/Ctrl so terminal links only light up while the modifier is held.
   useEffect(() => {
@@ -1965,39 +1954,20 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     // ── Auto-save shell commands to Prompt Library ──
     {
       // What may be kept is decided in terminal/libraryCapture.ts (never a password answer).
-      const term = termRef.current;
-      const status = terminalStates.get(terminalId)?.programStatus;
-      const agentExited = !!status?.reported && !agentProgramRunning(status);
-      const line = libraryCaptureRef.current.feed(data, () => ({
-        agent: isAgentTab(terminalId) && !agentExited,
-        alternateBuffer: isAltBuffer(term),
-        get row() { return cursorLineText(term); },
-        get pending() { return pendingInputOf(terminalId); },
-      }));
+      const line = libraryCaptureRef.current.feed(data, () => captureScreenOf(terminalId));
       if (line) {
-        const keep = (cmd: string) => {
-          // Capture the submitted prompt for the task-complete toast.
-          taskPromptRef.current = cmd;
-          if (cmd.length >= 2) {
-            onCommandRef.current?.(cmd); // title a broker harness by its last command
-          }
-          if (cmd.length >= 3) {
-            void savePromptToLibrary(cmd, workDir);
-          }
-        };
+        // Capture the submitted prompt + start time for the task-complete toast.
         const startedAt = Date.now();
+        taskPromptRef.current = '';
         taskStartedAtRef.current = startedAt;
-        keep(line.cmd);
-        const { checkLater } = line;
-        if (checkLater) {
-          const readLine = rememberCursorLine(term);
-          window.setTimeout(() => {
-            const cmd = visibleCommand(checkLater, readLine());
-            if (!cmd) return;
-            if (taskStartedAtRef.current === startedAt) keep(cmd);
-            else if (cmd.length >= 3) void savePromptToLibrary(cmd, workDir); // a newer line was sent
-          }, ECHO_WAIT_MS);
-        }
+        whenLineShown(terminalId, line, (cmd) => {
+          if (taskStartedAtRef.current === startedAt) { // no newer line was sent meanwhile
+            taskPromptRef.current = cmd;
+            if (cmd.length >= 2) onCommandRef.current?.(cmd); // title a broker harness by its last command
+          }
+          if (cmd.length >= 3) void savePromptToLibrary(cmd, workDir);
+          if (!line.untyped) mirrorCommandToChats(terminalId, cmd);
+        });
       }
     }
 
@@ -2018,8 +1988,6 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     }
     // 사람 입력 시각 기록 + 자동 입력 중이면 보류(Ctrl-C 제외) — terminal/inputGate.ts
     if (st?.writeToPty) writeHumanInput(terminalId, data, st.writeToPty);
-    enqueueTelegramCommandFromKeystrokes(terminalId, data);
-    enqueueSlackCommandFromKeystrokes(terminalId, data);
   }, [terminalId, skills, onRunSkill, cliType, workDir]);
 
   // IME 입력 막대·붙여넣기 이벤트 경로의 사람 입력(sendToPty 를 거치지 않는 곳).
@@ -3259,7 +3227,6 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       ensured.inputMode = inputMode;
       ensured.readLoopActive = true;  // Reset read loop flag on terminal reuse
       if (ensured.inputDisposable === undefined) ensured.inputDisposable = null;
-      if (ensured.telegramCmdBuffer === undefined) ensured.telegramCmdBuffer = '';
       if (ensured.ptyDataUnlisten === undefined) ensured.ptyDataUnlisten = null;
       if (ensured.ptyExitUnlisten === undefined) ensured.ptyExitUnlisten = null;
       if (ensured.usesEventTransport === undefined) ensured.usesEventTransport = false;
@@ -6260,12 +6227,12 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           return;
         }
       }
-      maybeMirrorCommandToTelegram(v);
       setInputValue('');
       void (async () => {
         const handled = await tryRunOctoCommand(v);
-        if (handled) return;
+        if (handled) { mirrorCommandToChats(terminalId, v); return; } // the app's own `:` command
         if (writeToPtyRef.current) {
+          mirrorInputBarLine(v);
           writeHumanToPty(v + '\x0d');
         }
       })();
@@ -6331,7 +6298,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       if (kind !== 'enter') {
         const pending = e.currentTarget.value;
         if (pending) {
-          maybeMirrorCommandToTelegram(pending);
+          mirrorInputBarLine(pending);
           writeToPty?.(pending);
           setInputValue('');
         }
@@ -7516,12 +7483,12 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
                 return;
               }
             }
-            maybeMirrorCommandToTelegram(value);
             setInputValue('');
             void (async () => {
               const handled = await tryRunOctoCommand(value);
-              if (handled) return;
+              if (handled) { mirrorCommandToChats(terminalId, value); return; }
               if (writeToPtyRef.current) {
+                mirrorInputBarLine(value);
                 writeHumanToPty(value + '\x0d');
               }
             })();

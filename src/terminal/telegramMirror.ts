@@ -12,7 +12,7 @@ import {
   readTerminalScreen as readScreen,
   flushRemoteScreen,
   enqueueRemoteOutput,
-  enqueueRemoteCommandFromKeystrokes,
+  enqueueRemoteCommand,
   type RemotePlatformConfig,
 } from './remoteMirror';
 
@@ -44,5 +44,5 @@ export const flushTelegramScreen = (terminalId: string) =>
 export const enqueueTelegramOutput = (terminalId: string, chunk: string) =>
   enqueueRemoteOutput(terminalId, chunk, telegramConfig);
 
-export const enqueueTelegramCommandFromKeystrokes = (terminalId: string, data: string) =>
-  enqueueRemoteCommandFromKeystrokes(terminalId, data, telegramConfig);
+export const enqueueTelegramCommand = (terminalId: string, data: string) =>
+  enqueueRemoteCommand(terminalId, data, telegramConfig);

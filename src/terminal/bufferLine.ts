@@ -22,18 +22,45 @@ export function cursorLineText(term: Terminal | null | undefined): string | null
   } catch { return null; }
 }
 
+/** The rows on screen now (the bottom of the buffer, also while scrolled up), or null. */
+export function screenText(term: Terminal | null | undefined): string | null {
+  try {
+    const buf = term?.buffer?.active;
+    if (!term || !buf) return null;
+    const rows: string[] = [];
+    for (let i = buf.baseY; i < buf.baseY + term.rows; i++) rows.push(buf.getLine(i)?.translateToString(true) ?? '');
+    return rows.join('\n');
+  } catch { return null; }
+}
+
+/** When to look again, counted from Enter: a shell echoes at once, a busy agent draws late. */
+export const ECHO_CHECKS_MS = [400, 1500, 4000];
+
 /**
- * Remembers the line the cursor is on now and returns a reader for it, for use after more output
- * moved the cursor on. The reader gives null once that line is gone (cleared or scrolled out).
- * Normal buffer only.
+ * Text was just sent whose echo is not on screen yet. Looks again a few times and calls `keep`
+ * once `check` accepts what is there; never when it does not show up. `line` is the line the cursor
+ * is on now, wherever the cursor went since, or null once it is gone (cleared or scrolled out).
  */
-export function rememberCursorLine(term: Terminal | null | undefined): () => string | null {
+export function whenEchoed(
+  term: Terminal | null | undefined,
+  check: (later: { line: string | null; screen: string | null }) => string,
+  keep: (text: string) => void,
+): void {
   let marker: ReturnType<Terminal['registerMarker']> | undefined;
   try { marker = term?.registerMarker(0); } catch { /* disposed terminal */ }
-  return () => {
+  const line = () => {
     try {
       if (!term || !marker || marker.isDisposed || marker.line < 0) return null;
       return logicalLineText(term.buffer.normal, marker.line);
-    } catch { return null; } finally { marker?.dispose(); }
+    } catch { return null; }
   };
+  const look = (n: number) => {
+    setTimeout(() => {
+      const text = check({ line: line(), screen: screenText(term) });
+      if (!text && n + 1 < ECHO_CHECKS_MS.length) { look(n + 1); return; }
+      marker?.dispose();
+      if (text) keep(text);
+    }, ECHO_CHECKS_MS[n] - (ECHO_CHECKS_MS[n - 1] ?? 0));
+  };
+  look(0);
 }

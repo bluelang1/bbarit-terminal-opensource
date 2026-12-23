@@ -253,7 +253,12 @@ Build/test gotchas:
 - Last command (src/terminal/lastCommand.ts): shells commit on Enter only if the line was
   echoed on the cursor row (password prompts are not); agent tabs commit when OSC 7501
   reports work starting, since Enter is a newline there. Only human input and clicked
-  buttons are fed; nothing is recorded inside the alternate buffer of a shell tab.
+  buttons are fed; nothing is recorded inside the alternate buffer of a shell tab. An agent
+  tab with no live 7501 report (not reported yet, or the agent quit to the shell) commits on
+  plain Enter, but only text visible on screen and not typed at a password prompt.
+- Never store or forward typed text without the echo check (src/terminal/echoCheck.ts): the
+  prompt library, task toast and chat mirrors all take the line that libraryCapture.ts
+  accepts; text not on screen at Enter is looked at again for 4 s (`whenEchoed`).
 - A covered or hidden dev app window stops animation frames, so xterm rows look blank
   while the buffer is full; check `document.visibilityState` before calling it a bug.
   Scripted typing goes through `writeHumanInput` (xterm has disableStdin set).

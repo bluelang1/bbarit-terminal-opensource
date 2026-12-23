@@ -20,13 +20,17 @@
 // (ESC CR)도 다른 Enter 변형처럼 줄바꿈이다. 커밋되지 않은 글은 Ctrl+C·Ctrl+U·Esc·입력 지우기
 // 버튼과 승인 대기(blocked)에서 벗어날 때만 버린다. 작업 중에 미리 쳐 둔 글은 입력창에 남아
 // 있으므로 idle/done 전환에서 버리지 않는다. 7501 을 아직 보고하지 않은 에이전트 탭은 일반
-// Enter 에서 커밋한다(7501 없는 CLI 의 기본 제출 키). 대기 글은 MAX_PENDING 글자에서 멈춘다.
+// Enter 에서 커밋한다(7501 없는 CLI 의 기본 제출 키). 이때 에이전트가 이미 셸로 나갔을 수 있으므로,
+// 친 글이 화면 어디에도 없거나 비밀번호를 묻는 줄이면 버린다(echoCheck.ts). 대기 글은 MAX_PENDING 글자에서 멈춘다.
 //
 // 한국어 IME: XTerminal 의 IME 브리지는 조합 중에는 아무것도 보내지 않고 compositionend 마다
 // 확정된 글자(NFC)만 한 번 보낸다. 그래서 여기서는 확정 글자만 보이고, Backspace 는 코드포인트
 // 하나(완성형 음절 하나)를 지운다.
 
+import { asksForPassword, isEchoedOnRow, SECRET_PROMPT, visibleOnScreen } from './echoCheck';
 import type { AgentTabState } from './programStatus';
+
+export { isEchoedOnRow };
 
 export type LastCommandMode = 'shell' | 'agent';
 
@@ -36,6 +40,8 @@ export interface LastCommandHost {
   cursorLineText?: (terminalId: string) => string | null;
   /** 전체 화면 프로그램이 대체 버퍼를 쓰는 중인지. */
   isAlternateBuffer?: (terminalId: string) => boolean;
+  /** All rows on screen, null when unknown (agent tabs that do not report OSC 7501). */
+  screenText?: (terminalId: string) => string | null;
 }
 
 let host: LastCommandHost | null = null;
@@ -46,23 +52,18 @@ export function setLastCommandHost(next: LastCommandHost | null) {
 
 /** 대기 글 상한(코드포인트). 넘으면 앞부분만 남기고 더 붙이지 않는다. */
 const MAX_PENDING = 4000;
-/** 에코가 아직 도착하지 않았을 수 있는 마지막 키 수. */
-const ECHO_LAG = 3;
-export const SECRET_PROMPT = /password|passphrase|암호|비밀번호/i;
-
-export const squash = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ');
-
 /**
- * 친 글이 커서 줄에 찍혔는지. Enter 직전에는 마지막 몇 키의 에코가 아직 오지 않았을 수 있어,
- * 앞쪽 max(3, 길이-3) 글자(3 글자 이하면 전부)가 커서 줄에 그대로 있으면 에코된 것으로 본다.
- * 공백은 한 칸으로 접어 비교한다.
+ * An agent tab whose program does not report OSC 7501 now may be a shell the agent quit to, so a
+ * line that is nowhere on screen (a no-echo prompt) or answers a password prompt is not a command.
  */
-export function isEchoedOnRow(text: string, row: string): boolean {
-  const t = Array.from(squash(text).trim());
-  if (t.length === 0) return true;
-  const need = t.length <= ECHO_LAG ? t.length : Math.max(ECHO_LAG, t.length - ECHO_LAG);
-  return squash(row).includes(t.slice(0, need).join('').trimEnd());
-}
+const agentLineVisible = (id: string, raw: string): boolean => {
+  const row = host?.cursorLineText?.(id);
+  if (row != null && asksForPassword(raw, row)) return false;
+  const screen = host?.screenText?.(id);
+  if (screen == null) return true;
+  const first = raw.trim().split('\n')[0];
+  return !first || visibleOnScreen(first, screen, first !== raw.trim());
+};
 
 /** 셸 줄이 실제로 화면에 찍힌 명령인지(비밀번호 프롬프트가 아니고 에코됐는지). */
 const shellLineVisible = (id: string, raw: string): boolean => {
@@ -130,6 +131,7 @@ const commit = (id: string, p: Pending): boolean => {
   const raw = p.chars.join('').normalize('NFC');
   resetPending(p);
   if (!unknown && !isAgent(id) && !shellLineVisible(id, raw)) return false;
+  if (!unknown && isAgent(id) && !agentStates.has(id) && !agentLineVisible(id, raw)) return false;
   let cmd: string;
   if (isAgent(id)) {
     cmd = raw.replace(/\s+/g, ' ').trim();
