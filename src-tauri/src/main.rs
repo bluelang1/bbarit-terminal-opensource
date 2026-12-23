@@ -20,6 +20,7 @@ mod agent_board;
 mod agent_caller;
 mod agent_gateway;
 mod agent_relay_log;
+mod bridge_guard;
 mod browser_bridge;
 mod bundled_skills;
 mod chrome_import;
@@ -6626,6 +6627,7 @@ fn read_config() -> Result<String, String> {
 #[tauri::command]
 fn write_config(json: String) -> Result<(), String> {
     let path = config_file_path()?;
+    let _guard = bridge_guard::config_write_lock();
     std::fs::write(&path, json.as_bytes()).map_err(|e| format!("Failed to write config: {e}"))
 }
 

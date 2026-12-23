@@ -245,7 +245,7 @@ const TOOLS = [
   // ─── KV Store ───
   {
     name: 'octo_kv_get',
-    description: 'Get a value from the KV store.',
+    description: 'Get a value from the KV store. Keys holding secrets (tokens, API keys, passwords), the prompt library or a tab\'s prompt history are refused.',
     inputSchema: {
       type: 'object',
       properties: { key: { type: 'string', description: 'Key name' } },
@@ -336,12 +336,12 @@ const TOOLS = [
   // ─── Config ───
   {
     name: 'octo_read_config',
-    description: 'Read the Octo Terminal configuration.',
+    description: 'Read the Octo Terminal configuration. Passwords, tokens, API keys and environment variable values read as "[hidden]".',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'octo_write_config',
-    description: 'Write Octo Terminal configuration.',
+    description: 'Write Octo Terminal configuration. A value left as "[hidden]" keeps what is saved. Telegram, Discord and Slack access, the secretary password, and the agent team and team board settings always keep their current values: only the user can change them.',
     inputSchema: {
       type: 'object',
       properties: { json: { type: 'string', description: 'JSON config string' } },
@@ -368,19 +368,11 @@ const TOOLS = [
   // ─── Messaging ───
   {
     name: 'octo_telegram_send',
-    description: 'Send a Telegram message via configured bot.',
+    description: 'Send a Telegram message via configured bot. Only works when the user turned Telegram on and allowed the chat in the app.',
     inputSchema: {
       type: 'object',
       properties: { text: { type: 'string', description: 'Message text' } },
       required: ['text'],
-    },
-  },
-  {
-    name: 'octo_telegram_updates',
-    description: 'Get Telegram bot updates.',
-    inputSchema: {
-      type: 'object',
-      properties: { offset: { type: 'number', description: 'Update offset' } },
     },
   },
   {
@@ -488,7 +480,6 @@ const TOOL_MAP = {
   octo_write_config: (a) => invokeOcto('write_config', a),
   octo_http_request: (a) => invokeOcto('http_request', a),
   octo_telegram_send: (a) => invokeOcto('telegram_send_message', { text: a.text }),
-  octo_telegram_updates: (a) => invokeOcto('telegram_get_updates', a),
   octo_discord_send: (a) => invokeOcto('discord_send_message', a),
   octo_slack_send: (a) => invokeOcto('slack_send_message', a),
   octo_process_stats: () => invokeOcto('get_process_stats'),

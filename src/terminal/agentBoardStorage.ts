@@ -7,6 +7,8 @@
  * Design: docs/superpowers/specs/2026-11-16-agent-team-board-v2-design.md
  */
 
+import protectedConfigPaths from './protectedConfigPaths.json';
+
 export type BoardMode = 'sqlite' | 'sync' | 'postgres';
 
 export const BOARD_MODES: readonly BoardMode[] = ['sqlite', 'sync', 'postgres'];
@@ -102,8 +104,12 @@ export function missingPgFields(pg: BoardPgSettings): Array<'host' | 'database' 
  * (src/terminal/agentTeamSwitch.ts, src/terminal/agentBudget.ts).
  * `agent.telegram…`: who may control this computer from Telegram (src/terminal/telegramAccess.ts);
  * `telegramAccessMigrated` too, because clearing it would add linked chats to the list again.
+ * `agent.discord…` / `agent.slack…`: the same for those channels, and what is copied to them.
+ * `gateway.password`: the secretary's access password.
+ * The list is the JSON file: the local bridge's `write_config` compiles the same file in
+ * (src-tauri/src/bridge_guard.rs), so add a path there and both sides protect it.
  */
-export const PROTECTED_CONFIG_PATHS = ['agents.enabled', 'agents.leadPhrase', 'agents.budget', 'agents.board.mode', 'agents.board.backend', 'agents.board.postgres', 'agents.board.server', 'agents.board.hostName', 'agents.board.adoptAfterHours', 'agent.telegramEnabled', 'agent.telegramMirrorCommands', 'agent.telegramMirrorOutput', 'agent.telegramRemoteControl', 'agent.telegramAllowedChats', 'agent.telegramAllowGroups', 'agent.telegramAccessMigrated', 'agent.telegramReviewMigratedChats', 'agent.telegramRemoteTurnedOff'] as const;
+export const PROTECTED_CONFIG_PATHS: readonly string[] = protectedConfigPaths;
 
 function splitPath(path: string): string[] {
   return path.split('.').map((k) => k.trim()).filter((k) => k.length > 0);
@@ -119,10 +125,14 @@ export function isProtectedConfigPath(path: string): boolean {
   return PROTECTED_CONFIG_PATHS.some((prot) => isPrefix(prot.split('.'), p));
 }
 
-/** `config.patch`'s refusal for a protected path (only Settings changes these). */
+/** `config.patch`'s refusal for a protected path (only the user changes these). */
 export function protectedConfigRefusal(path: string): string {
   const p = splitPath(path);
-  if (p[0] === 'agent') return 'who may control this computer from Telegram can only be changed by the user in the app';
+  if (p[0] === 'gateway') return 'the secretary access password can only be changed by the user in Settings';
+  if (p[0] === 'agent') {
+    const service = p[1]?.startsWith('discord') ? 'Discord' : p[1]?.startsWith('slack') ? 'Slack' : 'Telegram';
+    return `who may control this computer from ${service}, and what is sent there, can only be changed by the user, not by an agent`;
+  }
   if (isPrefix(['agents', 'budget'], p)) return 'the agent wrap-up budget can only be changed in Settings → Agent team';
   return isPrefix(['agents', 'enabled'], p) || isPrefix(['agents', 'leadPhrase'], p)
     ? 'the agent team switch and the lead agent phrase can only be changed in Settings → Agent team'

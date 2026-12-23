@@ -857,6 +857,10 @@ pub async fn handle_kv_get(
         token: q.token.clone(),
     };
     check_auth(&state, &tq, &headers)?;
+    // The web page reads only the project list; secrets stay on this computer.
+    if crate::bridge_guard::is_private_kv_key(&q.key) {
+        return Err(err_response::<()>("This key is not available here"));
+    }
 
     let db =
         crate::db::get_db().map_err(|_| err_response::<()>("SurrealDB not ready"))?;
@@ -1255,3 +1259,28 @@ async fn fetch_ngrok_url() -> Option<String> {
     None
 }
 // rebuild trigger 2
+
+#[cfg(test)]
+mod kv_tests {
+    use super::*;
+
+    /// The error of `GET /api/kv`, None when it answered.
+    async fn error(key: &str, token: &str) -> Option<(StatusCode, String)> {
+        let state = Arc::new(WebTerminalState::new("tok-of-t1".to_string()));
+        let query = KvQuery { key: key.to_string(), token: Some(token.to_string()) };
+        let (status, body) = handle_kv_get(AxumState(state), Query(query), axum::http::HeaderMap::new()).await.err()?;
+        Some((status, body.0.error.unwrap_or_default()))
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_page_cannot_read_secrets() {
+        let refused = Some((StatusCode::BAD_REQUEST, "This key is not available here".to_string()));
+        for key in ["octo-telegram-bot-token", "octo-db-pw-1", "octo-request-history:t1", "octo-agent-settings"] {
+            assert_eq!(error(key, "tok-of-t1").await, refused, "{key}");
+        }
+        // The key the page needs gets past the check (there may be no database in this test).
+        assert_ne!(error("octo-terminal-projects", "tok-of-t1").await, refused);
+        // The sign-in is still checked first.
+        assert_eq!(error("octo-telegram-bot-token", "wrong").await.map(|e| e.0), Some(StatusCode::UNAUTHORIZED));
+    }
+}
