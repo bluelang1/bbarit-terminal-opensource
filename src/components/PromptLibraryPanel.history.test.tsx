@@ -18,6 +18,7 @@ import { dropRequestHistory, recordHostPrompt, requestHistoryKey } from '../term
 import { historyResendBlock, unopenedTerminalIds, type HistoryResendBlock } from '../terminal/requestHistoryRules';
 import { readFileSync } from 'node:fs';
 import { PromptLibraryPanel } from './PromptLibraryPanel';
+import { requestSender, requestStamp, zoneCode } from './RequestHistoryList';
 
 let seq = 0;
 let T = '';
@@ -99,10 +100,13 @@ describe('PromptLibraryPanel History tab', () => {
     await act(async () => {});
     fireEvent.click(tab('history')!);
     await act(async () => {});
+    const zone = zoneCode(Date.now());
+    const tail = zone ? ` (${zone})` : '';
     expect(rows().map(r => r.textContent)).toEqual([
-      '14:07promptLib.history.meline 1\nline 2',
-      '09:05promptLib.history.meolder',
+      `promptLib.history.me2026-01-02 14:07:00${tail}line 1\nline 2`,
+      `promptLib.history.me2026-01-02 09:05:00${tail}older`,
     ]);
+    expect(requestStamp(new Date(2026, 11, 3, 4, 5, 6).getTime())).toBe(`2026-12-03 04:05:06${tail}`);
     vi.mocked(kvSet).mockClear();
     fireEvent.click(rows()[0]);
     await act(async () => {});
@@ -131,6 +135,12 @@ describe('PromptLibraryPanel History tab', () => {
     await act(async () => {});
     fireEvent.click(tab('history')!);
     expect(rows().map((r) => r.textContent?.includes('promptLib.history.automatic'))).toEqual([false, true]);
+    // Me, auto and somebody else each get their own badge.
+    expect(rows().map((r) => r.querySelector('[data-request-sender]')?.getAttribute('data-request-sender'))).toEqual(['me', 'auto']);
+    expect(rows()[1].textContent).not.toContain('promptLib.history.me');
+    const guest = { id: 'g1', name: 'Dana', kind: 'guest' as const };
+    expect(requestSender({ author: guest })).toBe('other');
+    expect(requestSender({ author: guest, automatic: true })).toBe('auto');
     fireEvent.click(rows()[1]);
     expect(onSend.mock.calls).toEqual([['nightly check']]);
   });
@@ -154,7 +164,7 @@ describe('PromptLibraryPanel History tab', () => {
     view(saved);
     await act(async () => {});
     expect(rows()).toHaveLength(1);
-    expect(rows()[0].textContent).toContain('Janefrom last week');
+    expect(rows()[0].textContent).toMatch(/^Jane.*from last week$/);
     expect(vi.mocked(kvGet).mock.calls.filter(([k]) => k === requestHistoryKey(saved))).toHaveLength(1);
     act(() => dropRequestHistory(saved));
     expect(tab('history')).toBeNull();

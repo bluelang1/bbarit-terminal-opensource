@@ -398,7 +398,7 @@ export function PromptLibraryPanel({
           />
         )}
         {showHistory && (
-          <RequestHistoryList items={history} onSend={text => onSendHistory?.(text)} block={historyBlock} meLabel={t('promptLib.history.me')} locale={locale} />
+          <RequestHistoryList items={history} onSend={text => onSendHistory?.(text)} block={historyBlock} meLabel={t('promptLib.history.me')} />
         )}
         {showLibrary && filtered.map(entry => (
           <div
