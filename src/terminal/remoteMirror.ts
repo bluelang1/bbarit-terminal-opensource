@@ -117,7 +117,6 @@ type ScreenStateFields = {
   dirty: boolean | undefined;
   firstDirtyAt: number | null | undefined;
   lastSent: string | undefined;
-  cmdBuffer: string | undefined;
 };
 
 function getScreenState(st: TerminalState, key: PlatformKey): ScreenStateFields {
@@ -128,7 +127,6 @@ function getScreenState(st: TerminalState, key: PlatformKey): ScreenStateFields 
       dirty: st.telegramScreenDirty,
       firstDirtyAt: st.telegramScreenFirstDirtyAt,
       lastSent: st.telegramLastSent,
-      cmdBuffer: st.telegramCmdBuffer,
     };
   }
   if (key === 'slack') {
@@ -138,7 +136,6 @@ function getScreenState(st: TerminalState, key: PlatformKey): ScreenStateFields 
       dirty: st.slackScreenDirty,
       firstDirtyAt: st.slackScreenFirstDirtyAt,
       lastSent: st.slackLastSent,
-      cmdBuffer: st.slackCmdBuffer,
     };
   }
   return {
@@ -147,7 +144,6 @@ function getScreenState(st: TerminalState, key: PlatformKey): ScreenStateFields 
     dirty: st.discordScreenDirty,
     firstDirtyAt: st.discordScreenFirstDirtyAt,
     lastSent: st.discordLastSent,
-    cmdBuffer: st.discordCmdBuffer,
   };
 }
 

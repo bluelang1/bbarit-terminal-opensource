@@ -374,10 +374,10 @@ export function flushHeld(terminalId: string): void {
  * 기록도 보류도 하지 않는다. Ctrl-C 는 바로 보내고, 보류한 키를 버리며, 남은 자동 Enter 를
  * 취소한다(사용자가 멈추려는 것이다).
  */
-export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyWriter): void {
+export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyWriter, tap?: LineTap): void {
   if (!data) return;
   // 사람 입력은 쓰이는 순서대로(보류 후 flush 포함) 마지막 명령 추적에도 넣는다.
-  const write = trackedWriter(terminalId, writeRaw);
+  const write = trackedWriter(terminalId, writeRaw, tap);
   if (isNonTypingInput(data)) { write(data); return; }
   noteHumanInput(terminalId);
   const g = gates.get(terminalId);
@@ -397,11 +397,14 @@ export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyW
   write(data);
 }
 
-function trackedWriter(terminalId: string, write: PtyWriter): PtyWriter {
+/** Called with the line as it is right before the input reaches the PTY (libraryCapture.ts). */
+export type LineTap = Parameters<typeof feedTerminalInput>[2];
+
+function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap): PtyWriter {
   return (data) => {
     // 질의 응답·마우스·포커스 보고는 사람이 친 글이 아니다(마지막 명령에 섞이지 않게).
     if (isNonTypingInput(data)) { write(data); return; }
-    feedTerminalInput(terminalId, data);
+    feedTerminalInput(terminalId, data, tap);
     write(data);
   };
 }

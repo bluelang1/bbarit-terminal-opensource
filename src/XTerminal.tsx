@@ -40,7 +40,7 @@ import {
 import { decodeOsc52Payload } from './terminal/osc52';
 import { createSelectionCopyState, type SelectionCopyState } from './terminal/selectionCopy';
 import { writePasteChunked } from './terminal/pasteChunks';
-import { disposeInputGate, setInputGateHost, writeHumanInput } from './terminal/inputGate';
+import { disposeInputGate, setInputGateHost, writeHumanInput, type LineTap } from './terminal/inputGate';
 import {
   agentProgramRunning,
   createProgramStatusStore,
@@ -84,9 +84,9 @@ import { enqueueSlackCommand } from './terminal/slackMirror';
 import { mirrorScreenText, redactSecrets } from './terminal/remoteMirror';
 import { type GridSize } from './terminal/ptySize';
 import { createResizeSequencer, waitForQuietWrites, browserTimers, type ResizeJob, type ResizeSequencer } from './terminal/resizeSequencer';
-import { clearPendingCommand, dropLastCommand, isAgentTab, noteAgentStatus, pendingInputOf, setLastCommandHost, setLastCommandMode } from './terminal/lastCommand';
-import { cursorLineText, screenText, whenEchoed } from './terminal/bufferLine';
-import { createLibraryCapture, type CapturedLine, type CaptureScreen } from './terminal/libraryCapture';
+import { clearPendingCommand, dropLastCommand, noteAgentStatus, setLastCommandHost, setLastCommandMode } from './terminal/lastCommand';
+import { createLineCapture } from './terminal/libraryCapture';
+import { dropLineWatch } from './terminal/lineWatch';
 import { dropRequestHistory } from './terminal/requestHistory';
 import { applyLaunchDecision, claudeLaunchDecision, noteModelLimitStatus, registerModelLimitTab, setModelLimitHost } from './terminal/modelLimitRuntime';
 import type { LaunchDecision } from './terminal/modelLimitFallback';
@@ -588,11 +588,12 @@ setModelLimitHost({
 });
 
 // 마지막 명령 추적(terminal/lastCommand.ts)이 셸 줄의 에코와 전체 화면 프로그램을 확인한다.
-// The cursor line is read when Enter is typed, before the shell answers.
 setLastCommandHost({
-  cursorLineText: (terminalId) => cursorLineText(terminalStates.get(terminalId)?.term),
-  isAlternateBuffer: (terminalId) => isAltBuffer(terminalStates.get(terminalId)?.term),
-  screenText: (terminalId) => screenText(terminalStates.get(terminalId)?.term),
+  term: (terminalId) => terminalStates.get(terminalId)?.term,
+  agentExited: (terminalId) => {
+    const status = terminalStates.get(terminalId)?.programStatus;
+    return !!status?.reported && !agentProgramRunning(status);
+  },
 });
 
 // dev 전용 노출 — dev:screen js로 스크롤 핀 등 터미널 상태를 실측하기 위함
@@ -1092,25 +1093,9 @@ const mirrorCommandToChats = (terminalId: string, command: string) => {
   telegramSendBestEffort(`${label}$ ${redactSecrets(cmd)}`, telegram.botToken, telegram.chatId);
 };
 
-/** What the tab shows now, for the capture rule (terminal/libraryCapture.ts). */
-const captureScreenOf = (terminalId: string): CaptureScreen => {
-  const state = terminalStates.get(terminalId);
-  const term = state?.term;
-  const status = state?.programStatus;
-  const agentExited = !!status?.reported && !agentProgramRunning(status);
-  return {
-    agent: isAgentTab(terminalId) && !agentExited,
-    alternateBuffer: isAltBuffer(term),
-    get row() { return cursorLineText(term); },
-    get screen() { return screenText(term); },
-    get pending() { return pendingInputOf(terminalId); },
-  };
-};
-
-/** Calls `keep` with the submitted line, now or once its text shows up; never if it does not. */
-const whenLineShown = (terminalId: string, line: CapturedLine, keep: (cmd: string) => void) => {
-  if (line.cmd) keep(line.cmd);
-  else if (line.recheck) whenEchoed(terminalStates.get(terminalId)?.term, line.recheck, keep);
+/** The app's own input bar commands (tryRunOctoCommand). Other text after a colon may be a secret. */
+const mirrorOctoCommand = (terminalId: string, input: string) => {
+  if (/^:(?:help|http|ollama|gemini|minimax)(?:\s|$)/i.test(input.trim())) mirrorCommandToChats(terminalId, input);
 };
 
 // xterm selects whole cells, so a drag past the text grabs the trailing space
@@ -1263,6 +1248,7 @@ export { _stopReadLoop as stopReadLoop };
 // Fully dispose terminal (free memory)
 const disposeTerminalRuntime = (terminalId: string, closePty: boolean) => {
   if (closePty) disposeInputGate(terminalId);
+  dropLineWatch(terminalId); // its xterm goes away, so do the echo checks that read it
   if (closePty) dropLastCommand(terminalId);
   if (closePty) dropRequestHistory(terminalId);
   if (closePty) clearAwaitingRestart(terminalId);
@@ -1840,13 +1826,6 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     return '';
   }, []);
 
-  // Input bar: call right before the line is written to the PTY. The bar shows what is typed even
-  // when the terminal waits at a no-echo prompt, so the line is sent only once the terminal shows it.
-  const mirrorInputBarLine = useCallback((value: string) => {
-    const line = createLibraryCapture().feed(`${value}\r`, () => captureScreenOf(terminalId));
-    if (line && !line.untyped) whenLineShown(terminalId, line, (cmd) => mirrorCommandToChats(terminalId, cmd));
-  }, [terminalId]);
-
   // Track Cmd/Ctrl so terminal links only light up while the modifier is held.
   useEffect(() => {
     // A change repaints the link under the pointer, which xterm would not look at again
@@ -1871,7 +1850,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   // Line buffer for skill detection in CLI terminals (claude/codex/kimi)
   const lineBufferRef = useRef('');
   // Line typed so far, for auto-saving prompts to the library
-  const libraryCaptureRef = useRef(createLibraryCapture());
+  const lineCaptureRef = useRef(createLineCapture());
 
   // Bumped to cancel a running "clear all input" loop (new click or any input).
   const clearAllRunRef = useRef(0);
@@ -1944,6 +1923,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           if (skill) {
             const st = terminalStates.get(terminalId);
             st?.writeToPty?.('\x15');
+            lineCaptureRef.current.clear(); // the skill's name is not the start of the next line
             onRunSkill(skill);
             return;
           }
@@ -1952,24 +1932,15 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     }
 
     // ── Auto-save shell commands to Prompt Library ──
-    {
-      // What may be kept is decided in terminal/libraryCapture.ts (never a password answer).
-      const line = libraryCaptureRef.current.feed(data, () => captureScreenOf(terminalId));
-      if (line) {
-        // Capture the submitted prompt + start time for the task-complete toast.
-        const startedAt = Date.now();
-        taskPromptRef.current = '';
-        taskStartedAtRef.current = startedAt;
-        whenLineShown(terminalId, line, (cmd) => {
-          if (taskStartedAtRef.current === startedAt) { // no newer line was sent meanwhile
-            taskPromptRef.current = cmd;
-            if (cmd.length >= 2) onCommandRef.current?.(cmd); // title a broker harness by its last command
-          }
-          if (cmd.length >= 3) void savePromptToLibrary(cmd, workDir);
-          if (!line.untyped) mirrorCommandToChats(terminalId, cmd);
-        });
-      }
-    }
+    // What may be kept is decided in terminal/libraryCapture.ts (only lines the terminal showed).
+    const captureLine: LineTap = (line) => lineCaptureRef.current.feed(terminalId, data, line, {
+      // The submitted prompt + start time for the task-complete toast.
+      submitted: () => { taskPromptRef.current = ''; taskStartedAtRef.current = Date.now(); },
+      toast: (cmd) => { taskPromptRef.current = cmd; },
+      title: (cmd) => onCommandRef.current?.(cmd), // title a broker harness by its last command
+      library: (cmd) => { void savePromptToLibrary(cmd, workDir); },
+      mirror: (cmd) => mirrorCommandToChats(terminalId, cmd),
+    });
 
     const st = terminalStates.get(terminalId);
     // 사용자가 입력하면 항상 뷰포트를 맨 아래로 내려 현재 입력 위치를 따라가게 유지
@@ -1987,13 +1958,22 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       }, 150);
     }
     // 사람 입력 시각 기록 + 자동 입력 중이면 보류(Ctrl-C 제외) — terminal/inputGate.ts
-    if (st?.writeToPty) writeHumanInput(terminalId, data, st.writeToPty);
+    if (st?.writeToPty) writeHumanInput(terminalId, data, st.writeToPty, captureLine);
   }, [terminalId, skills, onRunSkill, cliType, workDir]);
 
   // IME 입력 막대·붙여넣기 이벤트 경로의 사람 입력(sendToPty 를 거치지 않는 곳).
   const writeHumanToPty = useCallback((data: string) => {
     const w = writeToPtyRef.current;
     if (w) writeHumanInput(terminalId, data, w);
+  }, [terminalId]);
+
+  // Input bar: the bar shows what is typed even when the terminal waits at a no-echo prompt, so the
+  // line goes to the linked chats only once the terminal shows it.
+  const writeInputBarLine = useCallback((value: string, enter: '\x0d' | '' = '\x0d') => {
+    const w = writeToPtyRef.current;
+    if (!w) return;
+    writeHumanInput(terminalId, value + enter, w, (line) => createLineCapture()
+      .feed(terminalId, `${value}\x0d`, line, { mirror: (cmd) => mirrorCommandToChats(terminalId, cmd) }));
   }, [terminalId]);
 
   // Native OS file drop routed from App.tsx (getCurrentWebview().onDragDropEvent).
@@ -2407,7 +2387,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     setIsComposing(false);
     pendingSendOnCompositionEndRef.current = false;
     lineBufferRef.current = '';
-    libraryCaptureRef.current.clear();
+    lineCaptureRef.current.clear();
     if (inputRef.current) inputRef.current.value = '';
     if (imeBridgeRef.current) imeBridgeRef.current.value = '';
     imeBridgeComposingRef.current = false;
@@ -6230,11 +6210,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       setInputValue('');
       void (async () => {
         const handled = await tryRunOctoCommand(v);
-        if (handled) { mirrorCommandToChats(terminalId, v); return; } // the app's own `:` command
-        if (writeToPtyRef.current) {
-          mirrorInputBarLine(v);
-          writeHumanToPty(v + '\x0d');
-        }
+        if (handled) { mirrorOctoCommand(terminalId, v); return; }
+        writeInputBarLine(v);
       })();
     };
 
@@ -6298,8 +6275,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       if (kind !== 'enter') {
         const pending = e.currentTarget.value;
         if (pending) {
-          mirrorInputBarLine(pending);
-          writeToPty?.(pending);
+          writeInputBarLine(pending, '');
           setInputValue('');
         }
         writeToPty?.(ENTER_BYTES[kind]);
@@ -7486,11 +7462,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
             setInputValue('');
             void (async () => {
               const handled = await tryRunOctoCommand(value);
-              if (handled) { mirrorCommandToChats(terminalId, value); return; }
-              if (writeToPtyRef.current) {
-                mirrorInputBarLine(value);
-                writeHumanToPty(value + '\x0d');
-              }
+              if (handled) { mirrorOctoCommand(terminalId, value); return; }
+              writeInputBarLine(value);
             })();
           }}
           autoFocus

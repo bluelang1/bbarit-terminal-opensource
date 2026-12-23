@@ -6,7 +6,6 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   flushRemoteScreen,
   enqueueRemoteOutput,
-  enqueueRemoteCommand,
   type RemotePlatformConfig,
 } from './remoteMirror';
 import { kvGet } from '../hooks/useKV';
@@ -34,6 +33,3 @@ export const flushDiscordScreen = (terminalId: string) =>
 
 export const enqueueDiscordOutput = (terminalId: string, chunk: string) =>
   enqueueRemoteOutput(terminalId, chunk, discordConfig);
-
-export const enqueueDiscordCommand = (terminalId: string, data: string) =>
-  enqueueRemoteCommand(terminalId, data, discordConfig);

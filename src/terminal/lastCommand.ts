@@ -7,10 +7,9 @@
 // (Shift/Cmd+Enter, `ESC[13;<mod>u`)는 셸이 실행하지 않으므로 커밋하지 않는다. 히스토리 호출
 // (↑/↓)과 Tab 완성은 줄 내용을 알 수 없게 만들어, 그 줄은 아무것도 기록하지 않는다(틀린 명령보다
 // 빈 표시가 낫다). bracketed paste 안의 줄바꿈은 줄 안에 남아 "첫 줄 …"로 보인다.
-// 에코 확인(호스트가 커서 줄을 줄 때): Enter 를 PTY 에 쓰기 직전에 커서가 있는 논리 줄(줄바꿈으로
-// 접힌 행 포함)을 읽어, 친 글이 화면에 찍히지 않았으면(비밀번호 입력처럼 에코가 꺼진 줄) 버리고
-// 이전 명령을 유지한다 — isEchoedOnRow 규칙. 커서 줄이 password/passphrase/암호/비밀번호 를
-// 담고 있어도 버린다. 대체 버퍼(vim·less·htop 같은 전체 화면 프로그램)가 켜져 있는 동안의
+// 에코 확인(호스트가 있을 때, lineWatch.ts·echoCheck.ts): 줄의 첫 키를 쓰기 전에 커서 줄을 적어 두고,
+// Enter 때 그 줄이 친 글만큼 정확히 늘어났는지 본다. 늘어나지 않았으면(비밀번호 입력처럼 에코가
+// 꺼진 줄) 버리고 이전 명령을 유지한다. 에코가 오는 중이면 최대 4초 동안 다시 본다. 대체 버퍼(vim·less·htop 같은 전체 화면 프로그램)가 켜져 있는 동안의
 // 키 입력은 명령이 아니므로 기록하지 않고 대기 글을 버린다.
 //
 // 에이전트 탭(cliType 이 셸이 아니거나 OSC 7501 을 보고한 탭): 어떤 Enter 변형이 제출인지는
@@ -21,27 +20,26 @@
 // 버튼과 승인 대기(blocked)에서 벗어날 때만 버린다. 작업 중에 미리 쳐 둔 글은 입력창에 남아
 // 있으므로 idle/done 전환에서 버리지 않는다. 7501 을 아직 보고하지 않은 에이전트 탭은 일반
 // Enter 에서 커밋한다(7501 없는 CLI 의 기본 제출 키). 이때 에이전트가 이미 셸로 나갔을 수 있으므로,
-// 친 글이 화면 어디에도 없거나 비밀번호를 묻는 줄이면 버린다(echoCheck.ts). 대기 글은 MAX_PENDING 글자에서 멈춘다.
+// 셸 탭과 같은 에코 확인을 거친다(에이전트가 늦게 그리면 최대 4초 뒤에 커밋). 대기 글은
+// MAX_PENDING 글자에서 멈춘다.
 //
 // 한국어 IME: XTerminal 의 IME 브리지는 조합 중에는 아무것도 보내지 않고 compositionend 마다
 // 확정된 글자(NFC)만 한 번 보낸다. 그래서 여기서는 확정 글자만 보이고, Backspace 는 코드포인트
 // 하나(완성형 음절 하나)를 지운다.
 
-import { asksForPassword, isEchoedOnRow, SECRET_PROMPT, visibleOnScreen } from './echoCheck';
+import type { Terminal } from 'xterm';
+import type { LineInput } from './libraryCapture';
+import { beforeInput, dropLineWatch, endLine, whenShown } from './lineWatch';
 import type { AgentTabState } from './programStatus';
-
-export { isEchoedOnRow };
 
 export type LastCommandMode = 'shell' | 'agent';
 
 /** XTerminal 이 주는 화면 상태. 없으면 에코 확인·대체 버퍼 무시를 하지 않는다. */
 export interface LastCommandHost {
-  /** 커서가 있는 논리 줄(접힌 행을 이어 붙인 것). 모르면 null. */
-  cursorLineText?: (terminalId: string) => string | null;
-  /** 전체 화면 프로그램이 대체 버퍼를 쓰는 중인지. */
-  isAlternateBuffer?: (terminalId: string) => boolean;
-  /** All rows on screen, null when unknown (agent tabs that do not report OSC 7501). */
-  screenText?: (terminalId: string) => string | null;
+  /** The tab's xterm. While it is missing no line counts as shown. */
+  term: (terminalId: string) => Terminal | null | undefined;
+  /** The tab's agent reported its exit (OSC 7501 clear): the tab is a shell now. */
+  agentExited?: (terminalId: string) => boolean;
 }
 
 let host: LastCommandHost | null = null;
@@ -52,26 +50,9 @@ export function setLastCommandHost(next: LastCommandHost | null) {
 
 /** 대기 글 상한(코드포인트). 넘으면 앞부분만 남기고 더 붙이지 않는다. */
 const MAX_PENDING = 4000;
-/**
- * An agent tab whose program does not report OSC 7501 now may be a shell the agent quit to, so a
- * line that is nowhere on screen (a no-echo prompt) or answers a password prompt is not a command.
- */
-const agentLineVisible = (id: string, raw: string): boolean => {
-  const row = host?.cursorLineText?.(id);
-  if (row != null && asksForPassword(raw, row)) return false;
-  const screen = host?.screenText?.(id);
-  if (screen == null) return true;
-  const first = raw.trim().split('\n')[0];
-  return !first || visibleOnScreen(first, screen, first !== raw.trim());
-};
 
-/** 셸 줄이 실제로 화면에 찍힌 명령인지(비밀번호 프롬프트가 아니고 에코됐는지). */
-const shellLineVisible = (id: string, raw: string): boolean => {
-  const row = host?.cursorLineText?.(id);
-  if (row == null) return true;
-  if (SECRET_PROMPT.test(row)) return false;
-  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
-  return isEchoedOnRow(lines[lines.length - 1] || '', row);
+const inAlternateBuffer = (id: string): boolean => {
+  try { return host?.term(id)?.buffer.active.type === 'alternate'; } catch { return false; }
 };
 
 /** 셸 탭에서 `/` 뒤 첫 토큰에 `/` 가 더 없으면 슬래시 명령, `!` 로 시작하면 셸 명령. */
@@ -83,6 +64,8 @@ interface Pending {
   /** 히스토리 호출·Tab 완성처럼 줄 내용을 알 수 없게 된 상태. */
   unknown: boolean;
   inPaste: boolean;
+  /** Part of the line came in the write being fed now, so its echo cannot be on screen yet. */
+  inWrite: boolean;
 }
 
 const pendings = new Map<string, Pending>();
@@ -106,7 +89,7 @@ export function subscribeCommittedCommands(fn: (terminalId: string, cmd: string)
 const pendingOf = (id: string): Pending => {
   let p = pendings.get(id);
   if (!p) {
-    p = { chars: [], cursor: 0, unknown: false, inPaste: false };
+    p = { chars: [], cursor: 0, unknown: false, inPaste: false, inWrite: false };
     pendings.set(id, p);
   }
   return p;
@@ -127,24 +110,35 @@ const notify = () => {
 
 /** 대기 중인 글을 커밋한다. 바뀌었으면 true. */
 const commit = (id: string, p: Pending): boolean => {
-  const unknown = p.unknown;
+  const { unknown, inWrite } = p;
   const raw = p.chars.join('').normalize('NFC');
+  const cursor = p.chars.slice(0, p.cursor).join('').normalize('NFC').length;
   resetPending(p);
-  if (!unknown && !isAgent(id) && !shellLineVisible(id, raw)) return false;
-  if (!unknown && isAgent(id) && !agentStates.has(id) && !agentLineVisible(id, raw)) return false;
   let cmd: string;
+  let text = raw;
   if (isAgent(id)) {
     cmd = raw.replace(/\s+/g, ' ').trim();
   } else {
     const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
     cmd = lines.length > 1 ? `${lines[0]} …` : (lines[0] || '');
+    if (lines.length > 1) text = lines[0];
   }
   if (unknown) {
     if (!lastCommands.has(id)) return false;
     lastCommands.delete(id);
     return true;
   }
-  if (cmd && isAgent(id)) commitListeners.forEach((fn) => { try { fn(id, cmd); } catch { /* listener errors stay out of input */ } });
+  // A live 7501 report vouches for the agent; every other line must have been shown.
+  if (!cmd || !host || agentStates.has(id)) return record(id, cmd);
+  whenShown(id, [{ text, cursor: text === raw ? cursor : undefined, oneWrite: inWrite, agent: isAgent(id) && !host.agentExited?.(id) }], () => {
+    if (record(id, cmd)) notify();
+  });
+  return false;
+};
+
+/** Makes `cmd` the last command. True when that changes what is shown. */
+const record = (id: string, cmd: string): boolean => {
+  if (cmd && isAgent(id))commitListeners.forEach((fn) => { try { fn(id, cmd); } catch { /* listener errors stay out of input */ } });
   if (!cmd || lastCommands.get(id) === cmd) return false;
   lastCommands.set(id, cmd);
   return true;
@@ -154,6 +148,7 @@ const insert = (p: Pending, ch: string) => {
   if (p.chars.length >= MAX_PENDING) return;
   p.chars.splice(p.cursor, 0, ch);
   p.cursor++;
+  p.inWrite = true;
 };
 
 const deleteBefore = (p: Pending, n = 1) => {
@@ -178,6 +173,13 @@ const wordEndAfter = (p: Pending): number => {
 
 /** Enter 변형 하나. CSI-u 이면 `csiU`. 커밋했으면 true. */
 const enter = (id: string, p: Pending, csiU: boolean): boolean => {
+  const changed = enterKey(id, p, csiU);
+  // The next key starts a new line, except inside a paste and for keys a shell does not run.
+  if (!p.inPaste && (isAgent(id) || !csiU)) endLine(id);
+  return changed;
+};
+
+const enterKey = (id: string, p: Pending, csiU: boolean): boolean => {
   if (isAgent(id)) {
     const text = p.chars.join('').trimStart();
     if (isInstantCommand(text)) return commit(id, p);
@@ -191,16 +193,28 @@ const enter = (id: string, p: Pending, csiU: boolean): boolean => {
   return commit(id, p);
 };
 
-/** 사람 입력 또는 사용자가 누른 버튼 입력을 PTY 에 쓰는 순서대로 넣는다. */
-export function feedTerminalInput(terminalId: string, data: string) {
+/**
+ * 사람 입력 또는 사용자가 누른 버튼 입력을 PTY 에 쓰는 순서대로 넣는다. `tap` sees the line as it is
+ * before this input (prompt library and chat mirrors, terminal/libraryCapture.ts).
+ */
+export function feedTerminalInput(terminalId: string, data: string, tap?: (line: LineInput) => void) {
   const p = pendingOf(terminalId);
   const agent = isAgent(terminalId);
-  if (!agent && host?.isAlternateBuffer?.(terminalId)) {
+  const alternateBuffer = inAlternateBuffer(terminalId);
+  const text = p.chars.join('');
+  const cursor = p.chars.slice(0, p.cursor).join('').length;
+  if (host) beforeInput(terminalId, host.term(terminalId), p.unknown || cursor < text.length ? null : text);
+  try {
+    tap?.({ agent: agent && !host?.agentExited?.(terminalId), alternateBuffer, text, cursor, unknown: p.unknown });
+  } catch { /* an error there must not stop the input */ }
+  if (!agent && alternateBuffer) {
     // vim·less·htop 같은 전체 화면 프로그램의 키는 셸 명령이 아니다.
     resetPending(p);
     p.inPaste = false;
+    endLine(terminalId);
     return;
   }
+  p.inWrite = false;
   let changed = false;
   const chars = Array.from(data);
   for (let i = 0; i < chars.length; i++) {
@@ -272,9 +286,9 @@ export function feedTerminalInput(terminalId: string, data: string) {
     }
     switch (ch) {
       case '\x7f': case '\b': deleteBefore(p); continue;
-      case '\x03': resetPending(p); continue; // Ctrl+C
+      case '\x03': resetPending(p); endLine(terminalId); continue; // Ctrl+C
       case '\x15': // Ctrl+U: 셸은 줄 앞까지, 에이전트는 입력 전체를 버린 것으로 본다.
-        if (agent) resetPending(p); else deleteBefore(p, p.cursor);
+        if (agent) { resetPending(p); endLine(terminalId); } else deleteBefore(p, p.cursor);
         continue;
       case '\x17': deleteBefore(p, p.cursor - wordStartBefore(p)); continue; // Ctrl+W
       case '\x0b': p.chars.splice(p.cursor); continue; // Ctrl+K
@@ -324,22 +338,11 @@ export function hasPendingInput(terminalId: string): boolean {
   return !!p && (p.chars.some((ch) => ch.trim() !== '') || p.unknown);
 }
 
-/**
- * What is waiting in this tab's line, read only (prompt library, terminal/libraryCapture.ts).
- * `unknown`: history recall or Tab completion changed the line, so `text` is not what it holds.
- */
-export function pendingInputOf(terminalId: string): { text: string; unknown: boolean } {
-  const p = pendings.get(terminalId);
-  return { text: p ? p.chars.join('') : '', unknown: !!p?.unknown };
-}
-
-/** The tab runs an agent TUI: opened as one, or its program reports OSC 7501. */
-export const isAgentTab = (terminalId: string): boolean => isAgent(terminalId);
-
 /** 입력 지우기 버튼 등 — 대기 중인 글을 버린다. */
 export function clearPendingCommand(terminalId: string) {
   const p = pendings.get(terminalId);
   if (p) resetPending(p);
+  endLine(terminalId);
 }
 
 export function lastCommandOf(terminalId: string): string {
@@ -356,6 +359,7 @@ export function lastCommandsVersion(): number {
 }
 
 export function dropLastCommand(terminalId: string) {
+  dropLineWatch(terminalId);
   pendings.delete(terminalId);
   modes.delete(terminalId);
   agentStates.delete(terminalId);

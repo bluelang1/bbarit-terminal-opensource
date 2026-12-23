@@ -1,114 +1,94 @@
-// Decides which submitted line XTerminal may keep or forward: the prompt library (stored until the
-// user deletes it), the task-complete toast, the harness tab title and the chat mirrors. One rule
-// for all of them: text the terminal never showed is dropped (echoCheck.ts).
+// Turns what a person types in a tab into submitted lines and hands each one to everything that
+// keeps or forwards it: the prompt library (stored until the user deletes it), the task-complete
+// toast, the harness tab title and the chat mirrors. Nothing gets a line the terminal did not show
+// (lineWatch.ts, echoCheck.ts); the last command (lastCommand.ts) asks the same question.
 //
-// Shell tabs: the text must be on the cursor's line, and keys typed into a full-screen program are
-// ignored. Agent tabs: the text must be anywhere on the screen, now or a moment after Enter,
-// because an agent draws its input box where it wants and sometimes late. That also covers an
-// agent tab whose agent has quit to the shell without telling us. In both, a row that asks for a
-// password keeps nothing.
+// Shell tabs: keys typed into a full-screen program are ignored. A recalled or completed command
+// is read from the line itself.
 
-import { asksForPassword, visibleCommand, visibleOnScreen } from './echoCheck';
+import { recalledLine, whenShown, type SubmittedLine } from './lineWatch';
 
-export interface CaptureScreen {
+/** The state of the line before an input is written (from feedTerminalInput). */
+export interface LineInput {
   /** An agent TUI runs in the tab (not a tab whose agent reported its exit to the shell). */
   agent: boolean;
   alternateBuffer: boolean;
-  /** Logical line under the cursor; null when it cannot be read. */
-  row: string | null;
-  /** All rows on screen; null when they cannot be read. */
-  screen: string | null;
-  /** lastCommand's view of the line: follows cursor edits and pastes that skip sendToPty. */
-  pending: { text: string; unknown: boolean };
+  /** The line as the last-command tracker has it: follows cursor edits and menu pastes. */
+  text: string;
+  cursor: number;
+  /** A recall or completion changed the line; `text` is not what it holds. */
+  unknown: boolean;
 }
 
-/** What the terminal shows some time after Enter. `line` is the line the text was written on. */
-export interface LaterScreen {
-  line: string | null;
-  screen: string | null;
-}
-
-export interface CapturedLine {
-  /** The line to keep, or '' for nothing (yet, when `recheck` is set). */
-  cmd: string;
-  /** The line was recalled or pasted from a menu, not typed. */
-  untyped?: boolean;
-  /** The text was not on screen yet: ask again later with what is there by then. */
-  recheck?: (later: LaterScreen) => string;
+export interface LineSinks {
+  /** Enter was pressed. The toast text and tab title follow only for the newest line. */
+  submitted?: () => void;
+  toast?: (cmd: string) => void;
+  title?: (cmd: string) => void;
+  library?: (cmd: string) => void;
+  /** Linked chats. Gets typed lines only, not recalled ones or menu pastes. */
+  mirror?: (cmd: string) => void;
 }
 
 /** Keys that fill the line from elsewhere: ↑/↓, Ctrl+P/N/R, Tab. */
 // eslint-disable-next-line no-control-regex
 const RECALL_KEY = /^(?:\x1b\[(?:1;\d+)?[AB]|\x1bO[AB]|[\x10\x0e\x12\t])$/;
-const MENU_ROW = /^\d+[.)]\s/;
 
-/** The command on a row after its prompt sign, for lines whose text only the screen knows. */
-function rowCommand(row: string | null): string {
-  if (row == null || asksForPassword('', row)) return '';
-  // 프롬프트 기호 제거 ($ % > 등)
-  const cmd = row.trim().match(/(?:[%$>›❯]\s*)(.+)/)?.[1].trim() ?? '';
-  return MENU_ROW.test(cmd) ? '' : cmd;
-}
-
-export function createLibraryCapture() {
+export function createLineCapture() {
   let buffer = '';
   let recalled = false;
+  let newest = 0;
   const clear = () => { buffer = ''; recalled = false; };
-
-  const judge = (typed: string, sameWrite: boolean, multiline: boolean, fromElsewhere: boolean, now: CaptureScreen): CapturedLine => {
-    const { agent, row, pending } = now;
-    // Exact after cursor edits. A newline in it means a paste of several lines, or a prompt an
-    // agent tab already submitted.
-    const edited = pending.unknown || pending.text.includes('\n') ? '' : pending.text.trim();
-    if (!typed) {
-      if (fromElsewhere) return { cmd: rowCommand(row), untyped: true };
-      if (!agent) return { cmd: visibleCommand(edited, row), untyped: true };
-      return { cmd: row != null && !asksForPassword(edited, row) && visibleOnScreen(edited, now.screen) ? edited : '', untyped: true };
-    }
-    if (agent) {
-      if (row != null && asksForPassword(typed, row)) return { cmd: '' };
-      const recheck = ({ screen }: Pick<LaterScreen, 'screen'>) => (
-        visibleOnScreen(typed, screen, multiline) ? typed : visibleOnScreen(edited, screen) ? edited : ''
-      );
-      const cmd = recheck(now);
-      return cmd ? { cmd } : { cmd, recheck };
-    }
-    // Text and Enter in one write: its echo cannot be here yet.
-    if (sameWrite) return { cmd: '', recheck: ({ line }) => visibleCommand(typed, line) };
-    // A recalled or completed line holds more than the keys typed; the row has all of it. Those
-    // keys must be on it, or the row is only the prompt of a no-echo question.
-    const start = Array.from(typed).slice(0, 3).join('');
-    const whole = fromElsewhere && visibleCommand(start, row) ? rowCommand(row) : '';
-    if (whole) return { cmd: whole };
-    // Keys typed in order match the row as they are; after ← or Ctrl+W only the tracked line does.
-    const inOrder = !!row?.includes(typed);
-    return { cmd: (!inOrder && visibleCommand(edited, row)) || visibleCommand(typed, row) };
-  };
 
   return {
     /** The input line was cleared by a button. */
     clear,
-    /** One write on its way to the PTY, before it is written. A result means Enter was in it. */
-    feed(data: string, readScreen: () => CaptureScreen): CapturedLine | null {
+    /** One write on its way to the PTY, called before it is written. */
+    feed(terminalId: string, data: string, input: LineInput, sinks: LineSinks): void {
       const submits = /[\r\n]/.test(data);
-      const now = readScreen();
-      if (now.alternateBuffer && !now.agent) {
-        clear();
-        return submits ? { cmd: '' } : null;
-      }
-      if (!submits) {
+      const { agent } = input;
+      if (!submits && !(input.alternateBuffer && !agent)) {
         if (data === '\x7f' || data === '\b') buffer = buffer.slice(0, -1);
         else if (data === '\x15' || data === '\x03') clear();
         else if (RECALL_KEY.test(data)) recalled = true;
         else if (data.length > 0 && data.charCodeAt(0) >= 32) buffer += data;
-        return null;
+        return;
       }
-      // Text and newline can share a write (a pasted line, a dropped image path).
+      // Text and newline can share a write (a pasted line, the input bar, a dropped image path).
       const lines = data.split(/[\r\n]/);
-      const typed = (buffer + lines[0]).trim();
-      const fromElsewhere = recalled;
+      const typed = buffer + lines[0];
+      const fromElsewhere = recalled || input.unknown;
       clear();
-      return judge(typed, !!lines[0], lines.slice(1).some((l) => l.trim()), fromElsewhere, now);
+      if (!submits) return;
+      const line = ++newest;
+      sinks.submitted?.();
+      if (input.alternateBuffer && !agent) return;
+
+      const untyped = !typed.trim();
+      const keep = (text: string) => {
+        const cmd = text.trim();
+        if (!cmd) return;
+        if (line === newest) {
+          sinks.toast?.(cmd);
+          if (cmd.length >= 2) sinks.title?.(cmd);
+        }
+        if (cmd.length >= 3) sinks.library?.(cmd);
+        if (!untyped) sinks.mirror?.(cmd);
+      };
+      if (fromElsewhere && (untyped || !agent)) {
+        keep(lines[0] ? '' : recalledLine(terminalId, agent));
+        return;
+      }
+
+      const common = { agent, oneWrite: !!lines[0], multiline: lines.slice(1).some((l) => l.trim()) };
+      const checks: SubmittedLine[] = [];
+      // Exact after cursor edits. With a newline in it, it is a paste of several lines or holds
+      // prompts an agent tab already submitted.
+      if (!input.unknown && !input.text.includes('\n') && (!lines[0] || input.cursor === input.text.length)) {
+        checks.push({ ...common, text: input.text + lines[0], cursor: input.cursor + lines[0].length });
+      }
+      if (agent) checks.push({ ...common, text: typed });
+      whenShown(terminalId, checks, keep);
     },
   };
 }

@@ -1,242 +1,388 @@
-import { readFileSync } from 'node:fs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Terminal } from 'xterm';
-import { cursorLineText, ECHO_CHECKS_MS, screenText, whenEchoed } from './bufferLine';
-import { dropLastCommand, feedTerminalInput, lastCommandOf, noteAgentStatus, pendingInputOf, setLastCommandHost, setLastCommandMode } from './lastCommand';
-import { createLibraryCapture, type CapturedLine, type CaptureScreen } from './libraryCapture';
+import { resetInputGate, writeHumanInput } from './inputGate';
+import { dropLastCommand, lastCommandOf, noteAgentStatus, setLastCommandHost, setLastCommandMode, subscribeCommittedCommands } from './lastCommand';
+import { createLineCapture } from './libraryCapture';
+import { ECHO_CHECKS_MS } from './lineWatch';
 import { enqueueRemoteCommand, setTerminalStatesGetter } from './remoteMirror';
 import type { TerminalState } from './terminalStates';
 
 const T = 'lib';
-afterEach(() => { dropLastCommand(T); setLastCommandHost(null); setTerminalStatesGetter(() => new Map()); vi.useRealTimers(); });
+const ALL = ECHO_CHECKS_MS[ECHO_CHECKS_MS.length - 1] + 100;
+const terms: Terminal[] = [];
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => {
+  dropLastCommand(T);
+  setLastCommandHost(null);
+  resetInputGate();
+  setTerminalStatesGetter(() => new Map());
+  for (const t of terms.splice(0)) t.dispose();
+  vi.useRealTimers();
+});
 
 /**
- * A tab with a fake screen: `above` is what is over the cursor row. `send` goes the way of
- * sendToPty (library, then the last-command tracker, then the PTY echo); `other` is writeHumanToPty
- * (menu paste, native paste event), which the library never sees.
+ * A tab with a real xterm buffer and the app's own input path (writeHumanInput → last command and
+ * line capture → sinks). Only the program behind the PTY is played: `out` prints, `keys` types with
+ * echo, `hidden` without.
  */
-function tab(opts: { row?: string; above?: string; agent?: boolean; alt?: boolean } = {}) {
-  const lib = createLibraryCapture();
-  const st = { row: opts.row ?? '~ % ', above: opts.above ?? '', agent: !!opts.agent, alternateBuffer: !!opts.alt, echo: true };
-  const saved: string[] = [];
-  const mirrored: string[] = [];
-  const waiting: CapturedLine[] = [];
-  const screen = () => `${st.above}\n${st.row}`;
-  setLastCommandMode(T, st.agent ? 'agent' : 'shell');
-  setLastCommandHost({ cursorLineText: () => st.row, isAlternateBuffer: () => st.alternateBuffer, screenText: screen });
-  const keep = (line: CapturedLine, cmd: string) => {
-    if (!cmd) return;
-    saved.push(cmd);
-    if (!line.untyped) mirrored.push(cmd);
+function tab(prompt = '~ % ', opts: { agent?: boolean; cols?: number; rows?: number; scrollback?: number } = {}) {
+  const term = new Terminal({ cols: opts.cols ?? 80, rows: opts.rows ?? 12, scrollback: opts.scrollback ?? 100, allowProposedApi: true });
+  terms.push(term);
+  const core = (term as unknown as { _core: { writeSync: (d: string) => void } })._core;
+  const out = (data: string) => core.writeSync(data);
+  const state = { exited: false };
+  setLastCommandMode(T, opts.agent ? 'agent' : 'shell');
+  setLastCommandHost({ term: () => term, agentExited: () => state.exited });
+  const seen = { library: [] as string[], toast: [] as string[], title: [] as string[], mirror: [] as string[] };
+  const sinks = {
+    library: (c: string) => { seen.library.push(c); },
+    toast: (c: string) => { seen.toast.push(c); },
+    title: (c: string) => { seen.title.push(c); },
+    mirror: (c: string) => { seen.mirror.push(c); },
   };
-  const echo = (data: string) => { if (st.echo && data >= ' ') st.row += data.split(/[\r\n]/)[0]; };
-  const send = (data: string) => {
-    const got = lib.feed(data, (): CaptureScreen => ({
-      agent: st.agent, alternateBuffer: st.alternateBuffer, row: st.row, screen: screen(), pending: pendingInputOf(T),
-    }));
-    if (got) keep(got, got.cmd);
-    if (got?.recheck) waiting.push(got);
-    feedTerminalInput(T, data);
-    echo(data);
-  };
+  const capture = createLineCapture();
+  /** One write through sendToPty. */
+  const send = (data: string) => writeHumanInput(T, data, () => {}, (line) => capture.feed(T, data, line, sinks));
+  out(prompt);
   return {
-    st, saved, mirrored, send,
-    type: (text: string) => { for (const ch of Array.from(text)) send(ch); },
-    other: (data: string) => { feedTerminalInput(T, data); echo(data); },
-    /** Time passes: lines whose text was not on screen at Enter are looked at again. */
-    settle: (line = st.row) => { for (const w of waiting.splice(0)) keep(w, w.recheck!({ line, screen: screen() })); },
+    term, out, send, seen, state,
+    keys: (text: string) => { for (const ch of Array.from(text)) { send(ch); out(ch); } },
+    hidden: (text: string) => { for (const ch of Array.from(text)) send(ch); },
+    /** The input bar: the whole line and Enter in one write; only the chat mirror listens. */
+    bar: (value: string) => writeHumanInput(T, `${value}\r`, () => {}, (line) => createLineCapture()
+      .feed(T, `${value}\r`, line, { mirror: sinks.mirror })),
+    /** Menu paste and the native paste event: nothing but the last command sees it. */
+    menuPaste: (text: string) => writeHumanInput(T, text, () => {}),
+    wait: (ms = ALL) => { vi.advanceTimersByTime(ms); },
+    all: () => [...seen.library, ...seen.toast, ...seen.title, ...seen.mirror, lastCommandOf(T)].filter(Boolean),
   };
 }
 
-describe('captured line: what must not be kept or sent', () => {
-  it.each(['Password:', '[sudo] password for me: ', "Enter passphrase for key '/k': ", 'Token: ', '암호: '])(
-    'drops text typed or pasted at a no-echo prompt (%s)', (row) => {
-      for (const agent of [false, true]) {
-        const t = tab({ row, agent, above: '~ % deploy --prod' });
-        t.st.echo = false;
-        t.type('test-secret'); t.send('\r'); t.settle();
-        t.send('\x1b[200~'); t.send('tok-of-t1'); t.send('\x1b[201~'); t.send('\r'); t.settle();
-        t.send('tok-of-t1\r'); t.settle();
-        t.send('비밀'); t.send('글자'); t.send('\r'); t.settle();
-        t.other('tok-of-t1'); t.send('\r'); t.settle();
-        expect(t.saved).toEqual([]);
-        expect(t.mirrored).toEqual([]);
-      }
-    });
+/** Every way to enter `secret` at a no-echo prompt must leave every sink empty. */
+const WAYS: Array<[string, (t: ReturnType<typeof tab>, secret: string) => void]> = [
+  ['typed', (t, s) => { t.hidden(s); t.send('\r'); }],
+  ['pasted', (t, s) => { t.send('\x1b[200~'); t.send(s); t.send('\x1b[201~'); t.send('\r'); }],
+  ['pasted with its newline', (t, s) => { t.send(`${s}\r`); }],
+  ['input bar', (t, s) => { t.bar(s); }],
+  ['menu paste', (t, s) => { t.menuPaste(s); t.send('\r'); }],
+  ['IME commits', (t, s) => { t.send(s.slice(0, 2)); t.send(s.slice(2)); t.send('\r'); }],
+  ['after ↑', (t, s) => { t.send('\x1b[A'); t.hidden(s); t.send('\r'); }],
+  ['before Tab', (t, s) => { t.hidden(s); t.send('\t'); t.send('\r'); }],
+  ['edited with ←', (t, s) => { t.hidden(s); t.send('\x1b[D'); t.send('\x1b[D'); t.send('\r'); }],
+  ['after Home', (t, s) => { t.hidden(s); t.send('\x01'); t.send('\r'); }],
+];
 
-  it('drops a secret at a no-echo prompt after ↑, Tab or cursor keys too', () => {
-    for (const row of ['Token: ', 'Token > ']) {
-      for (const key of ['\x1b[A', '\t', '\x1b[D']) {
-        const t = tab({ row });
-        t.st.echo = false;
-        t.type('tok-of-t1'); t.send(key); t.send('\r'); t.settle();
-        expect(t.saved).toEqual([]);
-      }
-    }
-  });
-
-  it('drops a password that also appears in its own prompt, or that the prompt echoes', () => {
-    const t = tab({ row: '[sudo] password for me: ' });
-    t.st.echo = false;
-    t.type('sudo'); t.send('\r');
-    t.st.row = 'Enter token: ';
-    t.type('token'); t.send('\r');
-    t.st.row = 'Password: ';
-    t.st.echo = true;
-    t.type('test'); t.send('\r');
-    expect(t.saved).toEqual([]);
-  });
-
-  it('drops keys typed in a full-screen program of a shell tab, and does not mix them into the next command', () => {
-    const t = tab({ row: '5 > hello', alt: true });
-    t.type('ihello :wq'); t.send('\r');
-    t.send('\r');
-    t.type('q');
-    t.st.alternateBuffer = false;
-    t.st.row = '~ % ';
-    t.type('npm test'); t.send('\r');
-    expect(t.saved).toEqual(['npm test']);
-  });
-
-  it('does not take a row the user did not type: a plain Enter, a menu choice, a password question', () => {
-    const t = tab({ row: '100% done, press Enter to continue' });
-    t.send('\r');
-    const a = tab({ row: '❯ 1. Yes', agent: true });
-    a.send('\r');
-    a.send('\x1b[B'); a.st.row = '❯ 2. No'; a.send('\r');
-    a.send('\x1b[A'); a.st.row = '> Password:'; a.send('\r');
-    expect([...t.saved, ...a.saved]).toEqual([]);
-  });
-
-  it('keeps nothing when the screen cannot be read', () => {
-    const lib = createLibraryCapture();
-    const blind = (): CaptureScreen => ({ agent: false, alternateBuffer: false, row: null, screen: null, pending: { text: '', unknown: false } });
-    lib.feed('npm test', blind);
-    expect(lib.feed('\r', blind)?.cmd).toBe('');
-    lib.feed('\x1b[A', blind);
-    expect(lib.feed('\r', blind)?.cmd).toBe('');
-  });
-});
-
-describe('captured line: what is still kept', () => {
-  it('ordinary shell commands, typed, pasted or committed by the IME', () => {
-    const t = tab();
-    t.type('npm tesx'); t.send('\x7f'); t.st.row = '~ % npm tes'; t.type('t'); t.send('\r');
-    t.st.row = '~ % ';
-    t.send('\x1b[200~'); t.send('git status'); t.send('\x1b[201~'); t.send('\r');
-    t.st.row = '~ % ';
-    t.send('echo '); t.send('안'); t.send('녕'); t.send('\r');
-    expect(t.saved).toEqual(['npm test', 'git status', 'echo 안녕']);
-    expect(t.mirrored).toEqual(t.saved);
-  });
-
-  it('commands that mention a password, or run in a folder or on a host named like one', () => {
-    for (const [row, cmd] of [
-      ['~ % ', 'cat password.txt'], ['~ % ', 'echo 암호'], ['~ % ', 'echo "new password:"'],
-      ['~/password-app % ', 'npm test'], ['me@host:~/password$ ', 'ls -la'],
-    ]) {
-      const t = tab({ row });
-      t.type(cmd); t.send('\r');
-      expect(t.saved).toEqual([cmd]);
-    }
-  });
-
-  it('a command whose last keys are not on screen yet, or that was pasted with its newline', () => {
-    const t = tab();
-    t.type('npm run dev');
-    t.st.row = '~ % npm run d';
-    t.send('\r');
-    expect(t.saved).toEqual(['npm run dev']);
-    t.st.row = '~ % ';
-    t.send('ls -la\r');
-    expect(t.saved).toHaveLength(1);
-    t.settle('~ % ls -la');
-    expect(t.saved).toEqual(['npm run dev', 'ls -la']);
-  });
-
-  it('a shell line edited with the arrows or Ctrl+W, as it stands on the row', () => {
-    const t = tab({ row: '➜ ' });
-    t.type('git stats'); t.send('\x1b[D'); t.type('u'); t.st.row = '➜ git status'; t.send('\r');
-    t.st.row = '➜ ';
-    t.type('npm run tset'); t.send('\x17'); t.st.row = '➜ npm run '; t.type('test'); t.send('\r');
-    expect(t.saved).toEqual(['git status', 'npm run test']);
-  });
-
-  it('a recalled or completed command, whole, and one pasted from the menu; none of them goes to a chat', () => {
-    const t = tab();
-    t.send('\x1b[A'); t.st.row = '~ % git log'; t.send('\r');
-    t.st.row = '~ % ';
-    t.other('make all'); t.send('\r');
-    expect(t.saved).toEqual(['git log', 'make all']);
-    expect(t.mirrored).toEqual([]);
-    t.st.row = '~ % ';
-    t.type('cd Doc'); t.send('\t'); t.st.row = '~ % cd Documents/'; t.send('\r');
-    expect(t.saved[2]).toBe('cd Documents/');
-  });
-
-  it('prompts recalled with ↑ in an agent tab', () => {
-    const t = tab({ row: '❯ ', agent: true });
-    t.send('\x1b[A'); t.st.row = '❯ fix the login page'; t.send('\r');
-    t.st.row = '❯ ';
-    t.send('\x12'); t.st.row = '❯ write the tests'; t.send('\r');
-    expect(t.saved).toEqual(['fix the login page', 'write the tests']);
-    expect(t.mirrored).toEqual([]);
-  });
-
-  it('prompts typed in agent tabs, wherever and whenever the agent draws them', () => {
-    const t = tab({ row: '? for shortcuts', agent: true, alt: true });
-    t.st.echo = false;
-    // Wrapped in a box, the cursor parked elsewhere.
-    t.st.above = '│ ❯ open the settings page and │\n│   then tell me what it says  │';
-    t.type('open the settings page and then tell me what it says'); t.send('\r');
-    // The end of the user's own sentence looks like a question.
-    t.st.above = '❯ look at the form and';
-    t.st.row = '  then tell me the password:';
-    t.type('look at the form and then tell me the password:'); t.send('\r');
-    expect(t.saved).toHaveLength(2);
-    // A busy agent draws it after Enter.
-    t.st.above = 'Working…'; t.st.row = '';
-    t.type('also run lint'); t.send('\r');
-    expect(t.saved).toHaveLength(2);
-    t.st.above = '> also run lint';
-    t.settle();
-    // Pastes the agent shows only as a placeholder.
-    t.send(`${'long text '.repeat(40)}`); t.send('\r');
-    t.send('first line\rsecond line');
-    t.st.above = '❯ [Pasted text #1 +1 lines]';
-    t.settle();
-    expect(t.saved.slice(2)).toEqual(['also run lint', 'long text '.repeat(40).trim(), 'first line']);
-    expect(t.mirrored).toEqual(t.saved);
-  });
-});
-
-describe('last command in an agent tab whose agent has quit to the shell', () => {
-  it.each(['Password:', 'Token: '])('does not record what is typed at a no-echo prompt (%s)', (row) => {
-    for (const reported of [true, false]) {
+describe.each([['shell tab', false], ['agent tab without a report', true]])('secrets at a no-echo prompt: %s', (_name, agent) => {
+  it.each([
+    ['Password:', 'test'],
+    ['[sudo] password for me: ', 'me'],
+    ['[sudo] Passwort für admin: ', 'admin123'],
+    ['[sudo] Mot de passe de marie : ', 'marie1'],
+    ['[sudo] Mot de passe de marie : ', 'pass12'],
+    ['[sudo] admin のパスワード: ', 'admin123'],
+    ['Token: ', 'Tokyo1'],
+    ['Token: ', 'Token'],
+    ['Enter value for deploy', 'deploy'], // no known word, no separator, equal to the prompt's end
+    ['unlock > ', 'unlock'],
+    ['Code (main) ', 'main'],
+    ['암호: ', '암호123'],
+  ])('%s', (prompt, secret) => {
+    for (const [, enter] of WAYS) {
       dropLastCommand(T);
-      const t = tab({ row: '~ % ', agent: true });
-      if (reported) { noteAgentStatus(T, 'idle'); noteAgentStatus(T, 'idle', { cleared: true }); }
-      t.type('sudo ls'); t.send('\r');
-      expect(lastCommandOf(T)).toBe('sudo ls');
-      t.st.row = row;
-      t.st.echo = false;
-      t.type('test-secret'); t.send('\r');
-      expect(lastCommandOf(T)).toBe('sudo ls');
+      const t = tab(`~ % npm run test\r\n1,234 passed 1.123\r\n2026-11-02 hunter2\r\n${prompt}`, { agent });
+      enter(t, secret);
+      t.out('\r\nok\r\n~ % ');
+      t.wait();
+      expect(t.all()).toEqual([]);
     }
   });
 
-  it('still commits on the working report without looking at the screen', () => {
-    const t = tab({ row: '', agent: true });
-    t.st.echo = false;
+  it.each([
+    ['123456', '1,234 files, 1.123 s'], ['202611', '2026-11-02 done'], ['test1', 'npm run test1x'],
+    ['hunter2-pr', 'hunter2'], ['deploy99', 'Starting deployment'], ['deploy', 'Starting deploy'],
+    ['admin', 'Welcome admin'], ['main', 'on branch main, clean'],
+  ])('%s, when "%s" is on screen before, while typing and after', (secret, noise) => {
+    for (const [, enter] of WAYS) {
+      dropLastCommand(T);
+      const t = tab(`${noise}\r\nEnter it: `, { agent });
+      t.send(secret[0]);
+      t.out(`\r\n${noise}\r\nEnter it: `);
+      t.send('\x03');
+      enter(t, secret);
+      t.out(`\r\n${noise}\r\n`);
+      t.wait(ECHO_CHECKS_MS[0] + 1);
+      t.out(`${noise}\r\n~ % `);
+      t.wait();
+      expect(t.all()).toEqual([]);
+    }
+  });
+
+  it('a secret that stands in the right prompt', () => {
+    const t = tab('', { agent });
+    t.out('Code: \x1b[30Gadmin\x1b[7G');
+    t.send('admin\r'); t.wait();
+    t.hidden('admin'); t.send('\x01'); t.send('\r'); t.wait();
+    expect(t.all()).toEqual([]);
+  });
+
+  it('a secret typed before its prompt is drawn', () => {
+    const t = tab('', { agent });
+    t.hidden('to');
+    t.out('Enter token');
+    t.hidden('ken');
+    t.send('\r'); t.wait();
+    expect(t.all()).toEqual([]);
+  });
+
+  it('a secret followed within 4 s by a similar command', () => {
+    const t = tab('Enter it: ', { agent });
+    t.hidden('deploy'); t.send('\r');
+    t.out('\r\n~ % ');
+    t.keys('deploy --prod'); t.send('\r'); t.out('\r\n~ % ');
+    t.wait();
+    expect(t.seen.library).toEqual(['deploy --prod']);
+    expect(t.seen.mirror).toEqual(['deploy --prod']);
+    expect(lastCommandOf(T)).toBe('deploy --prod');
+  });
+
+  it('a 220-character secret under an old paste label', () => {
+    const t = tab('[Pasted text #1 +3 lines]\r\nEnter it: ', { agent });
+    t.send('k'.repeat(220)); t.send('\r'); t.wait();
+    t.send(`${'k'.repeat(220)}\rsecond`); t.wait();
+    expect(t.all()).toEqual([]);
+  });
+
+  it('a password that a prompt shows, or shows as stars', () => {
+    const t = tab('Passwort: ', { agent });
+    t.keys('test'); t.send('\r'); t.wait();
+    t.out('\r\nEnter it: ');
+    for (const ch of 'secret') { t.send(ch); t.out('*'); }
+    t.send('\r'); t.wait();
+    expect(t.all()).toEqual([]);
+  });
+
+  it('nothing is kept without a terminal to look at', () => {
+    const t = tab('~ % ', { agent });
+    setLastCommandHost({ term: () => null });
+    t.keys('test'); t.send('\r'); t.wait();
+    expect(t.all()).toEqual([]);
+  });
+});
+
+describe('secrets after the agent quit to the shell', () => {
+  it.each([[true], [false]])('7501 clear reported: %s', (reported) => {
+    const t = tab('› ', { agent: true });
+    if (reported) { noteAgentStatus(T, 'idle'); noteAgentStatus(T, 'idle', { cleared: true }); t.state.exited = true; }
+    t.out('\r\n~ % ');
+    t.keys('sudo ls'); t.send('\r');
+    expect(lastCommandOf(T)).toBe('sudo ls');
+    t.out('\r\n[sudo] Passwort für admin: ');
+    t.hidden('admin123'); t.send('\r'); t.out('\r\nadmin123x\r\n'); t.wait();
+    expect(t.seen.library).toEqual(['sudo ls']);
+    expect(t.seen.mirror).toEqual(['sudo ls']);
+    expect(lastCommandOf(T)).toBe('sudo ls');
+  });
+});
+
+describe('shell lines that are kept', () => {
+  it.each(['npm test', 'cat password.txt', 'echo "new password:"', 'echo 안녕 | wc', 'ls', 'x'.repeat(200)])('%s', (cmd) => {
+    const t = tab('~/token-app % ', { cols: 40 });
+    t.keys(cmd); t.send('\r');
+    expect(t.seen.mirror).toEqual([cmd]);
+    expect(t.seen.toast).toEqual([cmd]);
+    expect(t.seen.title).toEqual([cmd]);
+    expect(t.seen.library).toEqual(cmd.length >= 3 ? [cmd] : []);
+    expect(lastCommandOf(T)).toBe(cmd);
+  });
+
+  it('pasted, pasted with its newline, from the input bar, IME syllables', () => {
+    const t = tab();
+    t.send('\x1b[200~'); t.send('git status'); t.out('git status'); t.send('\x1b[201~'); t.send('\r');
+    t.out('\r\n~ % ');
+    t.send('ls -la\r'); t.out('ls -la\r\ntotal 0\r\n~ % '); t.wait();
+    t.bar('make all'); t.out('make all\r\n~ % '); t.wait();
+    for (const s of ['echo ', '안', '녕']) { t.send(s); t.out(s); }
+    t.send('\r');
+    expect(t.seen.library).toEqual(['git status', 'ls -la', 'echo 안녕']);
+    expect(t.seen.mirror).toEqual(['git status', 'ls -la', 'make all', 'echo 안녕']);
+    expect(lastCommandOf(T)).toBe('echo 안녕');
+  });
+
+  it('only the first line of a multi-line paste', () => {
+    const t = tab();
+    t.send('\x1b[200~'); t.send('echo a\recho b'); t.out('echo a\r\necho b'); t.send('\x1b[201~'); t.send('\r');
+    t.wait();
+    expect(t.seen.mirror).toEqual(['echo a']);
+    expect(lastCommandOf(T)).toBe('echo a …');
+  });
+
+  it('slow echo: the rest of the line arrives after Enter', () => {
+    const t = tab();
+    t.hidden('git status'); t.out('git st'); t.send('\r');
+    expect(t.all()).toEqual([]);
+    t.out('atus\r\nclean\r\n~ % '); t.wait();
+    t.hidden('gst'); t.out('gs'); t.send('\r'); t.out('t\r\n~ % '); t.wait();
+    expect(t.seen.library).toEqual(['git status', 'gst']);
+    expect(lastCommandOf(T)).toBe('gst');
+  });
+
+  it('a right prompt or suggestion that ends in ? or :', () => {
+    const t = tab('~ % \x1b[30Gmain ?\x1b[5G');
+    t.keys('npm test'); t.send('\r');
+    t.out('\r\n~ % ');
+    t.keys('git log'); t.out(' --grep why?\x1b[12G'); t.send('\r');
+    expect(t.seen.library).toEqual(['npm test', 'git log']);
+    // One write: the right prompt is still there after Enter.
+    t.out('\r\n~ % \x1b[30Gmain ?\x1b[5G');
+    t.send('ls -la\r'); t.out('ls -la\r\n~ % '); t.wait();
+    expect(lastCommandOf(T)).toBe('ls -la');
+  });
+
+  it('typed while the prompt is still being drawn', () => {
+    const t = tab('');
+    t.keys('gi');
+    t.out('\r~ % gi');
+    t.keys('t log'); t.send('\r');
+    expect(t.seen.library).toEqual(['git log']);
+  });
+
+  it('edited with the arrows or Ctrl+W: the line as it stands', () => {
+    const t = tab('➜ ');
+    t.keys('git stats'); t.send('\x1b[D'); t.out('\b'); t.send('u'); t.out('us\b'); t.send('\r');
+    t.out('\r\n➜ ');
+    t.keys('npm run tset'); t.send('\x17'); t.out('\b\b\b\b\x1b[K'); t.keys('test'); t.send('\r');
+    expect(t.seen.library).toEqual(['git status', 'npm run test']);
+    expect(lastCommandOf(T)).toBe('npm run test');
+  });
+
+  it('recalled, completed and menu-pasted commands; the ones nobody typed do not go to a chat', () => {
+    const t = tab('➜ ');
+    t.send('\x1b[A'); t.out('git log'); t.send('\r'); t.out('\r\n➜ ');
+    t.menuPaste('make all'); t.out('make all'); t.send('\r'); t.out('\r\n➜ ');
+    expect(t.seen.mirror).toEqual([]);
+    t.keys('cd Doc'); t.send('\t'); t.out('uments/'); t.send('\r');
+    expect(t.seen.library).toEqual(['git log', 'make all', 'cd Documents/']);
+    expect(t.seen.mirror).toEqual(['cd Documents/']);
+  });
+
+  it('nothing on a plain Enter, nothing from a full-screen program', () => {
+    const t = tab('100% done, press Enter > now');
+    t.send('\r');
+    t.out('\x1b[?1049h');
+    t.keys('ihello :wq'); t.send('\r'); t.keys('q');
+    t.out('\x1b[?1049l\r\n~ % ');
+    expect(t.all()).toEqual([]);
+    t.keys('npm test'); t.send('\r');
+    expect(t.seen.library).toEqual(['npm test']);
+    expect(lastCommandOf(T)).toBe('npm test');
+  });
+});
+
+describe('agent prompts that are kept', () => {
+  const box = (text: string) => `\x1b[2J\x1b[H╭${'─'.repeat(38)}╮\r\n${text}\r\n╰${'─'.repeat(38)}╯\r\n? for shortcuts`;
+
+  it('a long prompt the agent wraps itself, with the cursor parked elsewhere', () => {
+    const t = tab(box('│ ❯ '), { agent: true, cols: 40 });
+    const text = 'open the settings page | then tell me what it says about the password:';
+    t.hidden(text);
+    t.out(box('│ ❯ open the settings page | then tell │\r\n│   me what it says about the password: │'));
+    t.send('\r');
+    expect(t.seen.library).toEqual([text]);
+    expect(t.seen.mirror).toEqual([text]);
+    expect(lastCommandOf(T)).toBe(text);
+  });
+
+  it('a prompt a busy agent draws late, typed or from the input bar, last command and listeners included', () => {
+    const t = tab('Working…\r\n', { agent: true });
+    const committed: string[] = [];
+    const stop = subscribeCommittedCommands((_id, cmd) => { committed.push(cmd); });
+    t.hidden('also run lint'); t.send('\r');
+    t.wait(1000);
+    expect(t.all()).toEqual([]);
+    t.out('› also run lint\r\n'); t.wait();
+    expect(t.seen.library).toEqual(['also run lint']);
+    expect(lastCommandOf(T)).toBe('also run lint');
+    t.bar('and the tests'); t.out('› and the tests\r\n'); t.wait();
+    expect(t.seen.mirror).toEqual(['also run lint', 'and the tests']);
+    expect(lastCommandOf(T)).toBe('and the tests');
+    expect(committed).toEqual(['also run lint', 'and the tests']);
+    stop();
+  });
+
+  it('the last look comes with the next line, and an older line does not replace the newer toast', () => {
+    const t = tab('Working…\r\n', { agent: true });
+    t.hidden('first one'); t.send('\r');
+    t.out('› first one\r\n');
+    t.send('n');
+    expect(t.seen.library).toEqual(['first one']);
+    t.hidden('ever drawn'); t.send('\r');
+    t.send('x');
+    t.out('› never drawn\r\n'); t.wait();
+    expect(t.seen.library).toEqual(['first one']);
+  });
+
+  it('the same prompt again, a paste shown as a new label, an image path', () => {
+    const t = tab('› go on\r\n', { agent: true });
+    t.hidden('go on'); t.out('› go on\r\n'); t.send('\r');
+    const long = 'long text '.repeat(40).trim();
+    t.send(long); t.out('› [Pasted Content 400 chars]\r\n'); t.send('\r');
+    t.send("'/tmp/a b.png'\r"); t.out('› [Image #1]\r\n'); t.wait();
+    expect(t.seen.library).toEqual(['go on', long, "'/tmp/a b.png'"]);
+  });
+
+  it('a prompt recalled with ↑, but no menu row, question or unchanged row', () => {
+    const t = tab('❯ ', { agent: true });
+    t.send('\x1b[A'); t.out('fix the login page'); t.send('\r');
+    t.out('\r\n│ ❯ ');
+    t.send('\x1b[A'); t.out('\r│ > write the tests │'); t.send('\r');
+    expect(t.seen.library).toEqual(['fix the login page', 'write the tests']);
+    for (const row of ['❯ 2. No', '> Password:']) { t.out('\r\n'); t.send('\x1b[B'); t.out(row); t.send('\r'); }
+    t.out('\r\n❯ old row'); t.send('\x1b[A'); t.send('\r');
+    t.wait();
+    expect(t.seen.library).toHaveLength(2);
+    expect(t.seen.mirror).toEqual([]);
+  });
+
+  it('a live 7501 report commits the last command without looking at the screen, also in the alternate buffer', () => {
+    const t = tab('\x1b[?1049h', { agent: true });
     noteAgentStatus(T, 'idle');
-    t.type('hello there'); t.send('\r');
+    t.hidden('hello there'); t.send('\r');
     noteAgentStatus(T, 'working');
     expect(lastCommandOf(T)).toBe('hello there');
+    t.out('❯ hello there\r\n'); t.wait();
+    expect(t.seen.library).toEqual(['hello there']);
   });
 });
 
-describe('chat mirrors', () => {
-  it('enqueueRemoteCommand sends one command, redacted, only when mirroring is on', () => {
+describe('waiting for an echo', () => {
+  it('stops when the tab closes', () => {
+    const t = tab('Working…\r\n', { agent: true });
+    t.hidden('also run lint'); t.send('\r');
+    dropLastCommand(T);
+    expect(vi.getTimerCount()).toBe(0);
+    t.out('› also run lint\r\n'); t.wait();
+    expect(t.all()).toEqual([]);
+  });
+
+  it('gives up when the line scrolled out of the buffer', () => {
+    const t = tab('~ % ', { rows: 3, scrollback: 0 });
+    t.send('ls -la\r'); t.out('\r\n1\r\n2\r\n3\r\n~ % ls -la'); t.wait();
+    expect(t.all()).toEqual([]);
+  });
+
+  it('works for keys held back during an automatic write', () => {
+    const t = tab();
+    const held: Array<() => void> = [];
+    const send = (data: string) => held.push(() => t.send(data));
+    send('p'); send('w'); send('d'); send('\r');
+    for (const [i, go] of held.entries()) { go(); if (i < 3) t.out('pwd'[i]); }
+    expect(t.seen.library).toEqual(['pwd']);
+  });
+});
+
+describe('enqueueRemoteCommand', () => {
+  it('sends one command, known token names hidden, only when mirroring is on', () => {
     const sent: string[] = [];
     const link = { enabled: true, mirrorCommands: true, mirrorOutput: false, label: 'web', channelId: 'c1' };
     setTerminalStatesGetter(() => new Map([[T, { slack: link } as unknown as TerminalState]]));
@@ -247,50 +393,4 @@ describe('chat mirrors', () => {
     enqueueRemoteCommand(T, 'ls', config);
     expect(sent).toEqual(['[web] $ export DISCORD_BOT_TOKEN=***']);
   });
-
-  it('XTerminal sends no raw keystrokes: only accepted lines and handled `:` commands', () => {
-    const source = readFileSync('src/XTerminal.tsx', 'utf8');
-    expect(source).not.toMatch(/FromKeystrokes|maybeMirrorCommandToTelegram/);
-    expect(source.match(/^.*mirrorCommandToChats\(.*$/gm)?.map((l) => l.trim())).toEqual([
-      'if (line && !line.untyped) whenLineShown(terminalId, line, (cmd) => mirrorCommandToChats(terminalId, cmd));',
-      'if (!line.untyped) mirrorCommandToChats(terminalId, cmd);',
-      'if (handled) { mirrorCommandToChats(terminalId, v); return; } // the app\'s own `:` command',
-      'if (handled) { mirrorCommandToChats(terminalId, value); return; }',
-    ]);
-  });
-});
-
-describe('whenEchoed (real xterm buffer)', () => {
-  const write = (term: Terminal, data: string) => new Promise<void>((done) => { term.write(data, done); });
-  const LAST = ECHO_CHECKS_MS[ECHO_CHECKS_MS.length - 1];
-  const wait = (ms: number) => new Promise((done) => { setTimeout(done, ms); });
-
-  it('reads the line the text was pasted on after the cursor moved on, wrapped rows included', async () => {
-    const term = new Terminal({ cols: 20, rows: 4, allowProposedApi: true });
-    await write(term, 'x\r\n~ % ');
-    const seen: Array<string | null> = [];
-    const kept: string[] = [];
-    whenEchoed(term, ({ line }) => { seen.push(line); return line?.includes('five') ? 'ok' : ''; }, (text) => kept.push(text));
-    await write(term, 'echo one two three four five\r\nout\r\n~ % ');
-    expect(cursorLineText(term)?.trim()).toBe('~ %');
-    expect(screenText(term)?.split('\n')).toHaveLength(4);
-    await wait(ECHO_CHECKS_MS[0] + 100);
-    expect(seen).toEqual(['~ % echo one two three four five']);
-    expect(kept).toEqual(['ok']);
-    term.dispose();
-  });
-
-  it('never keeps text that does not show up, and gives null once the line is gone', async () => {
-    const term = new Terminal({ cols: 40, rows: 3, scrollback: 0, allowProposedApi: true });
-    await write(term, 'Token: ');
-    const seen: Array<string | undefined> = [];
-    const kept: string[] = [];
-    whenEchoed(term, ({ line }) => { seen.push(line?.trim()); return ''; }, (text) => kept.push(text));
-    await wait(ECHO_CHECKS_MS[0] + 100);
-    await write(term, '\r\n1\r\n2\r\n3\r\n4');
-    await wait(LAST - ECHO_CHECKS_MS[0]);
-    expect(seen).toEqual(['Token:', undefined, undefined]);
-    expect(kept).toEqual([]);
-    term.dispose();
-  }, 10000);
 });
