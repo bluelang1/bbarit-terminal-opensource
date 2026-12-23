@@ -19,7 +19,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 // 신형 @xterm/addon-webgl(0.19)은 구형 코어 내부 API 부재로 TypeError → DOM 렌더러 폴백(2026-07 실측).
 import { WebglAddon } from 'xterm-addon-webgl';
 import { SearchAddon, type ISearchResultChangeEvent } from '@xterm/addon-search';
-import { createTerminalLinkProvider, linkAtCell } from './terminal/terminalLinks';
+import { createTerminalLinkProvider, linkAtCell, linkModifierChanged } from './terminal/terminalLinks';
 import { useTerminalMenu } from './terminal/useTerminalMenu';
 import {
   bufferCellAt,
@@ -1874,8 +1874,15 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
 
   // Track Cmd/Ctrl so terminal links only light up while the modifier is held.
   useEffect(() => {
-    const sync = (e: KeyboardEvent) => { cmdHeldRef.current = e.metaKey || e.ctrlKey; };
-    const clear = () => { cmdHeldRef.current = false; };
+    // A change repaints the link under the pointer, which xterm would not look at again
+    // until the pointer moved to another cell.
+    const set = (held: boolean) => {
+      if (cmdHeldRef.current === held) return;
+      cmdHeldRef.current = held;
+      linkModifierChanged(termRef.current, held);
+    };
+    const sync = (e: KeyboardEvent) => set(e.metaKey || e.ctrlKey);
+    const clear = () => set(false);
     window.addEventListener('keydown', sync, true);
     window.addEventListener('keyup', sync, true);
     window.addEventListener('blur', clear);

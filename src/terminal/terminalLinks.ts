@@ -76,7 +76,7 @@ function findMatches(text: string): LinkMatch[] {
 }
 
 /** URLs and paths of the logical line that contains buffer row `lineNumber` (1-based), with their ranges. */
-function matchesOnLine(term: Terminal, lineNumber: number, urlsOnly = false): Array<LinkMatch & { range: IBufferRange }> {
+function matchesOnLine(term: Terminal, lineNumber: number): Array<LinkMatch & { range: IBufferRange }> {
   const buf = term.buffer.active;
   const row = lineNumber - 1;
   if (!buf.getLine(row)) return [];
@@ -110,8 +110,7 @@ function matchesOnLine(term: Terminal, lineNumber: number, urlsOnly = false): Ar
       x += width;
     }
   };
-  // Columns are worked out only for the matches that will be shown.
-  return findMatches(text).filter((mt) => !urlsOnly || mt.kind === 'url').map((mt) => {
+  return findMatches(text).map((mt) => {
     const from = columnsOf(mt.start);
     const to = columnsOf(mt.end - 1);
     return { ...mt, range: { start: { x: from.first, y: from.y }, end: { x: to.last, y: to.y } } };
@@ -158,30 +157,58 @@ export function linkAtCell(term: Terminal, cell: { x: number; y: number } | null
   return hit?.path ? { kind: 'path', path: hit.path, line: hit.line } : null;
 }
 
+const providers = new WeakMap<Terminal, { modifierChanged: (held: boolean) => void }>();
+
+/** Cmd/Ctrl went down or up: repaint the link under the pointer of that terminal at once. */
+export function linkModifierChanged(term: Terminal | null | undefined, held: boolean): void {
+  if (term) providers.get(term)?.modifierChanged(held);
+}
+
+/** How a link looks: URLs are always underlined, paths only with the modifier; the finger needs it for both. */
+export function linkLook(kind: LinkMatch['kind'], modifierHeld: boolean): { pointerCursor: boolean; underline: boolean } {
+  return { pointerCursor: modifierHeld, underline: kind === 'url' || modifierHeld };
+}
+
 export function createTerminalLinkProvider(term: Terminal, handlers: TerminalLinkHandlers): ILinkProvider {
+  // xterm asks for links only when the pointer reaches another cell and keeps the answer for
+  // the line, so the modifier state at that moment would stick: pressing Cmd over a path did
+  // nothing until the pointer left and came back. Paths are therefore always given (looking
+  // like plain text without the modifier) and the hovered link is repainted on a key change.
+  const hovered = new Map<ILink, LinkMatch['kind']>();
+  providers.set(term, { modifierChanged: (held) => hovered.forEach((kind, link) => paint(link, kind, held)) });
+  const paint = (link: ILink, kind: LinkMatch['kind'], held: boolean) => {
+    const look = linkLook(kind, held);
+    if (!link.decorations) return;
+    link.decorations.pointerCursor = look.pointerCursor;
+    link.decorations.underline = look.underline;
+  };
   return {
     provideLinks(lineNumber, callback) {
       const modifierHeld = handlers.isModifierHeld();
-      // URLs always surface; file paths only while the modifier is held.
-      const found = matchesOnLine(term, lineNumber, !modifierHeld);
+      const found = matchesOnLine(term, lineNumber);
       if (!found.length) {
         callback(undefined);
         return;
       }
       const links: ILink[] = found.map((mt) => {
-        const { range } = mt;
-        return {
-          range,
+        const link: ILink = {
+          range: mt.range,
           text: mt.text,
-          // Underline so it reads as a link; the finger cursor only appears with the
-          // modifier down, keeping plain hover/selection unobtrusive.
-          decorations: { pointerCursor: modifierHeld, underline: true },
+          decorations: linkLook(mt.kind, modifierHeld),
           activate: (event) => {
             if (!isLinkActivation(event, !!handlers.isMac)) return;
             if (mt.kind === 'url') handlers.openUrl(mt.text);
             else if (mt.path) handlers.openPath(mt.path, mt.line);
           },
+          hover: () => {
+            hovered.set(link, mt.kind);
+            // The look was fixed when the line was scanned; xterm starts watching the
+            // decorations right after this callback, so bring them up to date then.
+            queueMicrotask(() => { if (hovered.has(link)) paint(link, mt.kind, handlers.isModifierHeld()); });
+          },
+          leave: () => { hovered.delete(link); },
         };
+        return link;
       });
       callback(links);
     },

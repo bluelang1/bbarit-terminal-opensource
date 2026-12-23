@@ -20,7 +20,7 @@ import {
   orNullAfter,
   safeHttpUrl,
 } from './linkMenu';
-import { createTerminalLinkProvider, linkAtCell } from './terminalLinks';
+import { createTerminalLinkProvider, linkAtCell, linkModifierChanged } from './terminalLinks';
 
 const mouse = (init: MouseEventInit = {}) => new MouseEvent('mouseup', init);
 const range = (x1: number, y1: number, x2: number, y2: number) => ({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 } });
@@ -292,12 +292,37 @@ describe('paths', () => {
     expect(linkAtCell(term, { x: 8, y: 2 })).toEqual(hit);
     expect(linkAtCell(term, { x: 9, y: 2 })).toBeNull();
     expect(linkAtCell(term, { x: 18, y: 2 })?.kind).toBe('url'); // not the path-like tail of the URL
-    // Hover still needs the modifier for paths, and uses the same columns.
-    const provide = (held: boolean) => new Promise<ILink[] | undefined>((done) => createTerminalLinkProvider(term, {
+    // Hover uses the same columns. A path is always given, but looks like plain text
+    // until the modifier is held.
+    let held = false;
+    const links = await new Promise<ILink[] | undefined>((done) => createTerminalLinkProvider(term, {
       isModifierHeld: () => held, openUrl: () => {}, openPath: () => {},
     }).provideLinks(1, done));
-    expect((await provide(false))?.map((l) => l.text)).toEqual(['https://a.b/c/d.ts']);
-    expect((await provide(true))?.find((l) => l.text === 'src/terminal/App.tsx:42')?.range).toEqual(range(6, 1, 8, 2));
+    const path = links?.find((l) => l.text === 'src/terminal/App.tsx:42');
+    const url = links?.find((l) => l.text === 'https://a.b/c/d.ts');
+    expect(path?.range).toEqual(range(6, 1, 8, 2));
+    expect(path?.decorations).toEqual({ pointerCursor: false, underline: false });
+    expect(url?.decorations).toEqual({ pointerCursor: false, underline: true });
+
+    // Pressing the modifier with the pointer already on the link repaints it at once
+    // (xterm does not ask for links again until the pointer reaches another cell).
+    const over = new MouseEvent('mousemove');
+    path?.hover?.(over, path.text);
+    held = true;
+    linkModifierChanged(term, true);
+    expect(path?.decorations).toEqual({ pointerCursor: true, underline: true });
+    expect(url?.decorations).toEqual({ pointerCursor: false, underline: true }); // not under the pointer
+    linkModifierChanged(term, false);
+    expect(path?.decorations).toEqual({ pointerCursor: false, underline: false });
+    // Moving on to a link scanned earlier brings its look up to date.
+    held = true;
+    path?.leave?.(over, path.text);
+    url?.hover?.(over, url.text);
+    await Promise.resolve();
+    expect(url?.decorations).toEqual({ pointerCursor: true, underline: true });
+    // A link the pointer left is not touched any more.
+    linkModifierChanged(term, false);
+    expect(path?.decorations).toEqual({ pointerCursor: false, underline: false });
     term.dispose();
   });
 });

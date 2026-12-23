@@ -22,6 +22,7 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 ### Fixed
 
 - Cmd+click (Ctrl+click on Windows and Linux) on a link printed by Claude only showed a warning window, and nothing opened after OK. The link now opens in the default browser right away, without the warning. On macOS, Ctrl+click on a web link or path only shows the menu, like a right-click. The clickable area of a link or path is also no longer shifted to the left when Korean or other wide characters come before it on the line.
+- Pressing Cmd (Ctrl on Windows and Linux) while the pointer already rests on a link or a file path in a terminal now shows the underline and the hand pointer at once. Before, the pointer had to leave the link and come back.
 
 ### Security
 
