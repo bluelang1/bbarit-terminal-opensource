@@ -356,7 +356,7 @@ export function PromptLibraryPanel({
                   data-prompt-tab={scope}
                   ref={scope === 'approvals' ? approvalsTabRef : undefined}
                   aria-pressed={active}
-                  title={scope === 'approvals' && approvalsShortcut ? `${t('promptLib.tabTip.approvals')} (${approvalsShortcut})` : t(`promptLib.tabTip.${scope}`)}
+                  title={scope === 'approvals' ? (approvalsShortcut ? `${t('promptLib.approvals.tab')} (${approvalsShortcut})` : undefined) : t(`promptLib.tabTip.${scope}`)}
                   onClick={() => selectTab(scope)}
                   style={{
                     background: active ? 'rgba(255,255,255,0.15)' : 'none',
