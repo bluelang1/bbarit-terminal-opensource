@@ -30,6 +30,7 @@ import { codexConfigWithTrust } from './devreview/codexTrust';
 import { deriveBrokerHarnessName, lifecycleFromBrokerStatus, normalizeBrokerSessionRecords, selectPreferredBrokerHarnessId, selectRestorableBrokerSessions, statusAfterDeveloperCommand, type BrokerHarnessLifecycle, type BrokerSessionRecord } from './devreview/brokerSessionStore';
 import { BrokerHarnessModal, type BrokerHarness } from './components/BrokerHarnessModal';
 import { SettingsPanel, getAgentSettings, getEditorSettings, getTerminalSettings, getNoteTemplates, type EditorSettings, type TerminalSettings } from './components/SettingsPanel';
+import { OPEN_FOLDER_FAILED_EVENT } from './components/openFolderPath';
 import { RELEASE_REPO_MAC, RELEASE_REPO_WIN } from './config/endpoints';
 
 import { CommandPaletteLite, type PaletteCommand } from './components/CommandPaletteLite';
@@ -210,7 +211,8 @@ import { verifyAgentCaller, type CallerDecision, type CallerKeyInfo } from './te
 import { backgroundHostTerminalIds, pruneBackgroundStart, startsInBackground } from './terminal/backgroundStart';
 import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, decideTerminalActivate, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './terminal/ctlFocus';
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
-import { isProtectedConfigPath, keepProtectedConfig, protectedConfigRefusal, readBoardModeSetting, redactProtectedConfig } from './terminal/agentBoardStorage';
+import { isProtectedConfigPath, protectedConfigRefusal, readBoardModeSetting } from './terminal/agentBoardStorage';
+import { applyConfigPatch, readConfigForAgent } from './config/configSecrets';
 import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
 import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type SlackGetMessagesOutput } from './terminal/chatAccess';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
@@ -8289,8 +8291,6 @@ Office project scaffold created by BBARIT Terminal.
       }
       return null;
     };
-    const getByPath = (obj: any, path: string): any =>
-      path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
     const setByPath = (obj: any, path: string, value: any): any => {
       const keys = path.split('.');
       const next = { ...obj };
@@ -8477,17 +8477,14 @@ Office project scaffold created by BBARIT Terminal.
         return result.ok ? { ok: true } : { ok: false, error: result.error || 'send failed' };
       }
       case 'config.get': {
-        const path = request?.path ? String(request.path) : '';
-        const snap = getConfigSnapshot();
-        // Team board storage (usage type, connection) is Settings-only (agentBoardStorage.ts).
-        return { ok: true, value: redactProtectedConfig(path ? getByPath(snap, path) : snap, path) };
+        // Without the Settings-only values, and with secrets shown as [hidden].
+        return { ok: true, value: readConfigForAgent(getConfigSnapshot(), request?.path ? String(request.path) : '') };
       }
       case 'config.patch': {
         const path = String(request?.path || '').trim();
         if (!path) return { ok: false, error: 'path required' };
         if (isProtectedConfigPath(path)) return { ok: false, error: protectedConfigRefusal(path) };
-        updateConfig((prev) => keepProtectedConfig(prev, setByPath(prev, path, request?.value)));
-        return { ok: true };
+        return await applyConfigPatch(updateConfig, path, request?.value);
       }
       case 'image.generate': {
         const prompt = String(request?.prompt || '').trim();
@@ -13072,14 +13069,16 @@ Office project scaffold created by BBARIT Terminal.
       await invoke('reveal_in_explorer', { path: target });
     } catch (err) {
       console.error('[FileTree] Failed to open folder in system file manager:', err);
-      // Fallback to shell plugin
-      try {
-        await invoke('plugin:shell|open', { path: target });
-      } catch (fallbackErr) {
-        console.error('[FileTree] Fallback also failed:', fallbackErr);
-      }
+      showTabLimitToast(`Failed to open: ${basenameFsPath(target)} — ${String(err).slice(0, 120)}`);
     }
-  }, [normalizeFsPath]);
+  }, [normalizeFsPath, basenameFsPath, showTabLimitToast]);
+
+  // Settings has no toast of its own (src/components/openFolderPath.ts).
+  useEffect(() => {
+    const onFailed = (ev: Event) => showTabLimitToast(String((ev as CustomEvent).detail));
+    window.addEventListener(OPEN_FOLDER_FAILED_EVENT, onFailed);
+    return () => window.removeEventListener(OPEN_FOLDER_FAILED_EVENT, onFailed);
+  }, [showTabLimitToast]);
 
   const revealActiveFileLocation = useCallback(() => {
     const filePath = String(activeFilePath || '').trim();
@@ -25713,7 +25712,7 @@ Office project scaffold created by BBARIT Terminal.
       </div>
 
       {tabLimitNotice && (
-        <div className="tab-limit-toast" onClick={() => setTabLimitNotice(null)} title={t('app.clickToClose' as any)}>
+        <div className={`tab-limit-toast${showGlobalSettings ? ' over-settings' : ''}`} onClick={() => setTabLimitNotice(null)} title={t('app.clickToClose' as any)}>
           {tabLimitNotice}
         </div>
       )}

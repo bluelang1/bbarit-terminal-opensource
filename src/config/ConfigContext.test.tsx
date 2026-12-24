@@ -30,6 +30,7 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: h.l
 
 import { PROTECTED_CONFIG_PATHS } from '../terminal/agentBoardStorage';
 import { ConfigProvider, getConfigSnapshot, useConfig } from './ConfigContext';
+import { applyConfigPatch } from './configSecrets';
 import { validateConfig } from './schema';
 
 let api: ReturnType<typeof useConfig>;
@@ -113,6 +114,21 @@ describe('saving the config from the main window', () => {
     await waitFor(() => expect(h.writes).toHaveLength(1));
     expect(h.file.agent.bbaritPersona).toBe('p2');
     expect(chatIds(h.file)).toEqual(['11', '12']);
+  });
+
+  it('config.patch gets its answer from the update itself', async () => {
+    await open('main');
+    let replies: Array<Promise<unknown>> = [];
+    // Awaited outside act, which renders (and so runs the queued updater) only when it ends.
+    act(() => {
+      replies = [
+        applyConfigPatch(api.updateConfig, 'language', 'ko'),
+        applyConfigPatch(api.updateConfig, 'language', '[hidden]'),
+      ];
+    });
+    expect(await Promise.all(replies)).toEqual([{ ok: true }, { ok: false, error: expect.stringContaining("'language' says [hidden]") }]);
+    expect(getConfigSnapshot().language).toBe('ko');
+    await waitFor(() => expect(h.file.language).toBe('ko'));
   });
 });
 

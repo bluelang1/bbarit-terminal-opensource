@@ -601,6 +601,8 @@ npm run ctl -- thread open
 
 #### `config get [path]` / `config set <path> <json>`
 Read/write app config by dot path. Values are parsed as JSON (fallback: string).
+Passwords, tokens, API keys and environment variable values read as `[hidden]`; writing `[hidden]`
+back keeps the saved value, and is refused when it is not certain which value that is.
 ```bash
 npm run ctl -- config get                          # whole snapshot
 npm run ctl -- config get agent.bbaritPersona

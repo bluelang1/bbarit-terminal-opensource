@@ -103,6 +103,11 @@ jobs:
     name: Rust (agent tests, host check)
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # No debug info in dev/test builds, to shrink this job's cache (4.4 GB of the repository's
+      # 10 GB limit; past the limit GitHub evicts others, such as the macOS release cache).
+      # The same tests run and debug assertions stay on; only backtraces lose line numbers.
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install Tauri 2 Linux prerequisites
