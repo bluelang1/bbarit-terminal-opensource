@@ -3587,7 +3587,7 @@ export const ko: Record<TranslationKey, string> = {
   'guide.step.share-tab.body': "에이전트가 실행 중인 탭을 오른쪽 클릭하고 '이 탭 공유…'를 고르세요. 손님 이름을 적으면 링크와 토큰이 나오고, 손님에게 보내면 브라우저에서 볼 수 있어요. 손님은 보기만 하고 입력하거나 승인할 수 없어요. 대신 공유하기 전에 나온 출력까지 화면에 있는 것을 모두 보고, 비밀번호나 토큰도 가려지지 않아요. 끝내려면 터미널 아래 막대나 같은 오른쪽 클릭 메뉴에서 '공유 끝내기'를 누르거나 탭을 닫으세요. 에이전트가 실행 중이라고 알려 주는 탭만 공유할 수 있고(Claude Code 2.1.295 이상), 인터넷으로 공유하려면 cloudflared가 필요해요.",
   'guide.step.share-tab.caption': "에이전트 탭이나 터미널 제목 줄을 오른쪽 클릭하세요",
   'guide.step.share-tab.missing': "프로젝트를 열고 AI 터미널을 만든 다음 그 탭을 오른쪽 클릭하세요.",
-  'guide.step.pet.title':'데스크톱 펫',
+  'guide.step.pet.title': '데스크톱 펫',
   'guide.step.pet.body': '창을 최소화하거나 닫으면 작은 문어가 바탕화면을 돌아다니며 AI 탭 상태를 알려 줘요. 두 번 누르면 앱이 다시 열립니다. ‘직접 해보기’로 펫의 모든 모습을 둘러보세요.',
   'guide.step.pet.caption': '도움말 → 캐릭터 둘러보기',
   'guide.step.pet.missing': '도움말 → 캐릭터 둘러보기에서 볼 수 있어요.',
