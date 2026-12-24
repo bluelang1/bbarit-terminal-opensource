@@ -4,7 +4,7 @@ import { setAgentPresenceHost } from '../../terminal/agentPresence';
 import { COLLAB_BAR_HEIGHT, CollabBar } from './CollabBar';
 import { createFakeShareApi, fakeInvite, fakeShare, type FakeOptions } from './fakeShareApi';
 import type { ShareHostView } from './shareApi';
-import { ShareMark, useShareMarkText } from './ShareMark';
+import { ShareMark, useShareRowTitle } from './ShareMark';
 import { createShareStore } from './shareStore';
 import { SHARE_STRINGS } from './strings';
 
@@ -111,10 +111,31 @@ describe('CollabBar', () => {
 });
 
 describe('ShareMark', () => {
+  let renders = 0;
   function Tab({ store }: { store: ReturnType<typeof createShareStore> }) {
-    const text = useShareMarkText('t1', 'en', store);
-    return <div data-testid="tab" title={['Claude', text].filter(Boolean).join('\n')}><ShareMark terminalId="t1" language="en" ownTitle={false} store={store} /></div>;
+    renders += 1;
+    const title = useShareRowTitle('en', store);
+    return (
+      <>
+        <div data-testid="tab" title={title('t1', 'Claude')}><ShareMark terminalId="t1" language="en" ownTitle={false} store={store} /></div>
+        <div data-testid="other" title={title('t2', 'Codex')}><ShareMark terminalId="t2" language="en" ownTitle={false} store={store} /></div>
+      </>
+    );
   }
+
+  it('renders the list of rows again only when a text changes', async () => {
+    const api = createFakeShareApi({ shares: [fakeShare({ invites: guests })] });
+    const store = createShareStore(api);
+    render(<Tab store={store} />);
+    await act(async () => {});
+    expect(screen.getByTestId('other').title).toBe('Codex');
+    const before = renders;
+    act(() => api.setView({ shares: [fakeShare({ invites: guests })], unsaved: true }));
+    expect(renders).toBe(before);
+    act(() => api.setView({ shares: [fakeShare({ state: 'lost' })] }));
+    expect(renders).toBe(before + 1);
+    expect(screen.getByTestId('tab').title).toBe('Claude\nSharing: connection lost');
+  });
 
   it('follows the share, with its own title or inside that of the tab', async () => {
     const api = createFakeShareApi({ shares: [fakeShare({ invites: guests })] });

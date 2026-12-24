@@ -1,4 +1,5 @@
 // The small mark beside the name of a shared tab.
+import { useSyncExternalStore } from 'react';
 import type { SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
 import { fill, useShareStrings, type ShareStrings } from './strings';
@@ -10,9 +11,17 @@ function shareMarkText(share: SharedTab | undefined, s: ShareStrings): string {
   return `${s.stateLive} · ${fill(s.barCount, { connected: share.guests, invited: activeInvites(share).length })}`;
 }
 
-/** What the mark says, for a tab that puts it into its own title. Empty when not shared. */
-export function useShareMarkText(terminalId: string, language: string, store: ShareStore = shareStore): string {
-  return shareMarkText(useShareForTerminal(terminalId, store), useShareStrings(language));
+/**
+ * Titles for rows that show a mark: the tab's name, and below it what the mark says. One hook for
+ * all rows of a list; the caller renders again only when one of these texts changes.
+ */
+export function useShareRowTitle(language: string, store: ShareStore = shareStore): (terminalId: string, name: string) => string {
+  const s = useShareStrings(language);
+  useSyncExternalStore(
+    store.subscribe,
+    () => JSON.stringify(store.getSnapshot().shares.map((share) => [share.terminalId, shareMarkText(share, s)])),
+  );
+  return (terminalId, name) => [name, shareMarkText(store.shareForTerminal(terminalId), s)].filter(Boolean).join('\n');
 }
 
 export interface ShareMarkProps {
@@ -21,7 +30,7 @@ export interface ShareMarkProps {
   language: string;
   /**
    * false inside an element that has a title of its own: two nested titles show two tooltips, so
-   * the parent adds useShareMarkText to its title instead.
+   * the parent takes its title from useShareRowTitle instead.
    */
   ownTitle?: boolean;
   store?: ShareStore;
