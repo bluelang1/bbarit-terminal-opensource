@@ -6692,8 +6692,6 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       style={{
         width: '100%',
         height: '100%',
-        // Gives way to the row below it (SharedTerminalBar) instead of pushing it out of the pane.
-        minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
         background: style?.bg || '#1e1e2e',

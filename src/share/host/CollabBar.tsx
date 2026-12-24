@@ -1,6 +1,6 @@
 // The thin bar under a shared terminal: who can watch, and the buttons to change that. Its height
 // is fixed (COLLAB_BAR_HEIGHT), so the terminal above can be sized without measuring it.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { errorText, fill, noticeText, useShareStrings, type GuestNotice, type ShareStrings } from './strings';
 import type { SharedTab } from './shareApi';
@@ -49,6 +49,15 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
   const [confirming, setConfirming] = useState(false);
   const action = useShareAction();
   const barRef = useRef<HTMLDivElement | null>(null);
+  // The terminal above gives way to this row instead of pushing it out of the pane. A class and not
+  // `:has(+ .share-bar)`: the WebView of the oldest macOS we support (10.15) may not know `:has`.
+  // Before paint, and gone with the bar, so a terminal without one keeps its layout.
+  useLayoutEffect(() => {
+    const terminal = barRef.current?.previousElementSibling;
+    if (!terminal?.matches('[data-terminal-scope]')) return undefined;
+    terminal.classList.add('has-share-bar');
+    return () => terminal.classList.remove('has-share-bar');
+  }, []);
   const showRef = useRef(showNotice);
   showRef.current = showNotice;
   useEffect(

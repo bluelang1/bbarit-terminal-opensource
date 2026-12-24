@@ -123,6 +123,19 @@ describe('bar and status bar', () => {
     expect(slot.innerHTML).toBe('');
   });
 
+  it('marks the terminal above it, and only while the bar is there', async () => {
+    const { api, store } = await setup();
+    render(['t1', 't3'].map((id) => (
+      <div key={id}><div data-terminal-scope data-testid={`terminal-${id}`} /><SharedTerminalBar terminalId={id} store={store} /></div>
+    )));
+    const classes = () => ['t1', 't3'].map((id) => screen.getByTestId(`terminal-${id}`).className);
+    expect(classes()).toEqual(['', '']);
+    act(() => api.setView({ shares: [fakeShare({ invites: guests })] }));
+    expect(classes()).toEqual(['has-share-bar', '']);
+    act(() => api.setView({ shares: [] }));
+    expect(classes()).toEqual(['', '']);
+  });
+
   it('shows the status item while a share is live and opens its dialog', async () => {
     const { api } = await setup({ shares: [fakeShare({ invites: guests, state: 'paused' })] });
     const item = () => document.querySelector<HTMLButtonElement>('[data-share-status]');

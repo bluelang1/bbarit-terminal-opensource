@@ -151,6 +151,8 @@
 .light-theme .share-host-confirm .confirm-cancel { background: var(--bg-color); }
 
 /* ── Bar under the terminal; its height is COLLAB_BAR_HEIGHT ── */
+/* Set by the bar on the terminal above it (CollabBar.tsx). */
+[data-terminal-scope].has-share-bar { min-height: 0; }
 .share-bar {
   box-sizing: border-box;
   display: flex;
