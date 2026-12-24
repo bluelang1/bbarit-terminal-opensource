@@ -11,6 +11,7 @@ use super::host::{
     ShareHost,
 };
 use super::foreground::TabShells;
+use super::network::{private_addresses, PrivateAddress};
 use super::registry::{Registry, MAX_NAME_CHARS};
 use super::source::PtyScreens;
 use super::store::KvStore;
@@ -167,6 +168,12 @@ pub fn share_set_host_name(host: Host<'_>, name: String) -> Result<(), ShareErro
 #[tauri::command]
 pub async fn share_tunnel_check(host: Host<'_>) -> Result<TunnelCheck, ShareError> {
     Ok(host.check_tunnel().await)
+}
+
+/// The addresses a share with `reach: "private"` can use now, VPNs first.
+#[tauri::command(async)]
+pub fn share_private_addresses() -> Vec<PrivateAddress> {
+    private_addresses()
 }
 
 /// Empty means a shell, which the host refuses with a better message.
