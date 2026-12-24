@@ -77,6 +77,16 @@ Build/test gotchas:
   only warns; GitHub creates the tag when the draft is published). Never push
   the tag by hand: Actions caches are scoped per ref, so a tag-ref run never
   restores the Rust cache (~35 min cold); the first main run is cold too.
+- fork-release.yml creates the draft before the build and only uploads at the end
+  (`--clobber`). A re-run or second dispatch reuses a draft of the same commit and stops
+  on a draft of another commit (delete it first) or a published release. Publish only
+  after the run is green: until then the draft has no `latest.json`. Do not merge
+  `.github/workflows` changes while a release run is queued or running: GITHUB_TOKEN then
+  gets HTTP 403 on creating the draft and a plain re-run fails again. Then either dispatch
+  anew from main (ships main's current commit) or create the draft by hand with `--target
+  <full SHA of the run>` and re-run (docs/RELEASE_HARDENING_RUNBOOK.md).
+- After dispatching, `npm run release:watch -- <run-id>` (`--max 12`, `--dry-run`) re-runs
+  the attempts that never got a macOS runner and stops on any other failure.
 - fork-release.yml runs `cargo audit` inside src-tauri/ before the build and stops on a
   vulnerability (warnings pass). Only that lockfile ships; exceptions go into
   src-tauri/.cargo/audit.toml with the reason (run it from inside src-tauri/: `--file` from
@@ -253,7 +263,18 @@ Build/test gotchas:
 - Last command (src/terminal/lastCommand.ts): shells commit on Enter only if the line was
   echoed on the cursor row (password prompts are not); agent tabs commit when OSC 7501
   reports work starting, since Enter is a newline there. Only human input and clicked
-  buttons are fed; nothing is recorded inside the alternate buffer of a shell tab.
+  buttons are fed; nothing is recorded inside the alternate buffer of a shell tab. An agent
+  tab with no live 7501 report (not reported yet, or the agent quit to the shell) commits on
+  plain Enter, after the same echo check; with a live report each line is echo-checked at
+  Enter too and recorded on "working" only if every line was shown.
+- Never store or forward typed text without the echo check: `whenShown` in
+  src/terminal/lineWatch.ts, rules in echoCheck.ts, sinks (library, toast, tab title, chat
+  mirrors) in libraryCapture.ts. It compares with a note taken before the line's first key:
+  the typing line must have grown by exactly the typed text up to the cursor, or (agent tabs)
+  one more block of whole rows must be exactly that text. Not shown at Enter: looked at again
+  at 0.4, 1.5 and 4 s, in a shell only if the first keys were already echoed or text and Enter
+  came in one write; the next line's first key ends the wait. Prompt words are a second
+  layer only. Secrets visible in a command (`export TOKEN=…`) are still kept and mirrored.
 - A covered or hidden dev app window stops animation frames, so xterm rows look blank
   while the buffer is full; check `document.visibilityState` before calling it a bug.
   Scripted typing goes through `writeHumanInput` (xterm has disableStdin set).

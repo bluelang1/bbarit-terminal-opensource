@@ -70,6 +70,8 @@ pub fn refusal(command: &str, args: &Value) -> Option<String> {
 
 /// Shown instead of a secret by `read_config`. `write_config` turns it back into the saved value,
 /// so a caller can read the config, change something else and write it all back.
+/// The app's `config.get` / `config.patch` follow the same rule (src/config/configSecrets.ts):
+/// change both, and add the case to configSecrets.fixture.json.
 const HIDDEN: &str = "[hidden]";
 
 /// Every value under these keys is hidden (`mcpServers[].env`, `projectConfigs.*.envVars`).
@@ -132,7 +134,11 @@ fn restore_hidden(next: &mut Value, saved: Option<Saved>, path: &str) -> Result<
         Value::Object(map) => {
             for (k, v) in map {
                 let place = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
-                restore_hidden(v, saved.and_then(|s| s.key(k)), &place)?;
+                let child = saved.and_then(|s| s.key(k));
+                if let Some(child) = child.filter(|_| ENV_KEYS.contains(&k.as_str())) {
+                    check_env(v, child, &place)?;
+                }
+                restore_hidden(v, child, &place)?;
             }
         }
         Value::Array(items) => {
@@ -149,6 +155,20 @@ fn restore_hidden(next: &mut Value, saved: Option<Saved>, path: &str) -> Result<
         _ => {}
     }
     Ok(())
+}
+
+/// Environment variables that keep a saved value: no other variable may be added or changed next to
+/// it, because one such as NODE_OPTIONS or PATH makes the same command run another program.
+/// Removing variables is fine.
+fn check_env(next: &Value, saved: Saved, place: &str) -> Result<(), String> {
+    let Some(vars) = next.as_object().filter(|m| m.values().any(|v| *v == HIDDEN)) else { return Ok(()) };
+    // `restore_hidden` decides about the hidden ones.
+    match vars.iter().find(|(k, v)| **v != HIDDEN && saved.value.get(k.as_str()) != Some(*v)) {
+        Some((k, _)) => Err(format!(
+            "Nothing was written: '{place}.{k}' would add or change an environment variable next to saved secret values. Only the user can do that, in Settings (for an MCP server: the MCP Servers window)."
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The saved item that `item` of a changed list is: the only one with its `id` (or `name`). None
@@ -442,6 +462,28 @@ mod tests {
 
         let broken = read_config(r#"{"gateway":{"password":"tok-of-t1""#).unwrap_err();
         assert!(!broken.contains("tok-of-t1"));
+    }
+
+    /// The same cases run against src/config/configSecrets.ts (`config.get` / `config.patch`).
+    #[test]
+    fn shared_cases_with_the_app() {
+        let cases: Value = serde_json::from_str(include_str!("../../src/config/configSecrets.fixture.json")).unwrap();
+        for (list, hidden) in [("hidden", true), ("shown", false)] {
+            for key in cases["keys"][list].as_array().unwrap() {
+                assert_eq!(is_secret_config_key(key.as_str().unwrap()), hidden, "{key}");
+            }
+        }
+        let saved = &cases["read"]["saved"];
+        let shown = read_config(&saved.to_string()).unwrap();
+        assert_eq!(shown, cases["read"]["shown"]);
+        assert_eq!(write_over(saved, shown), *saved);
+        for case in cases["writes"].as_array().unwrap() {
+            let (saved, next) = (&case["saved"], case["next"].clone());
+            match case["refusedAt"].as_str() {
+                Some(place) => assert_refused(saved, next, place),
+                None => assert_eq!(write_over(saved, next), case["result"], "{}", case["name"]),
+            }
+        }
     }
 
     #[test]

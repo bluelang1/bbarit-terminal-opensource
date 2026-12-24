@@ -6,7 +6,6 @@ import {
   dropLastCommand,
   feedTerminalInput,
   lastCommandOf,
-  isEchoedOnRow,
   noteAgentStatus,
   setLastCommandHost,
   setLastCommandMode,
@@ -126,70 +125,8 @@ describe('last command: shell tabs', () => {
   });
 });
 
-describe('last command: shell echo check', () => {
-  const screen = (row: string, alt = false) => {
-    const st = { row, alt };
-    setLastCommandHost({ cursorLineText: () => st.row, isAlternateBuffer: () => st.alt });
-    return st;
-  };
-
-  it('does not record a line the terminal did not echo (sudo password)', () => {
-    const st = screen('');
-    st.row = '~ % sudo ls';
-    feedTerminalInput(T, 'sudo ls\r');
-    expect(lastCommandOf(T)).toBe('sudo ls');
-    st.row = 'Password:';
-    feedTerminalInput(T, 'hunter2\r');
-    expect(lastCommandOf(T)).toBe('sudo ls');
-  });
-
-  it('does not record a line typed on a password prompt even if it looks echoed', () => {
-    const st = screen('[sudo] password for me: ');
-    feedTerminalInput(T, 'me\r');
-    expect(lastCommandOf(T)).toBe('');
-    st.row = '비밀번호 입력: ';
-    feedTerminalInput(T, '입력\r');
-    expect(lastCommandOf(T)).toBe('');
-  });
-
-  it('tolerates the last few keystrokes not being echoed yet, and wrapped rows', () => {
-    const st = screen('~ % npm run d');
-    feedTerminalInput(T, 'npm run dev\r');
-    expect(lastCommandOf(T)).toBe('npm run dev');
-    st.row = '~ % echo   hello';
-    feedTerminalInput(T, 'echo   hello\r');
-    expect(lastCommandOf(T)).toBe('echo   hello');
-  });
-
-  it('echo rule', () => {
-    expect(isEchoedOnRow('ls', '~ % ls')).toBe(true);
-    expect(isEchoedOnRow('ls', '~ % ')).toBe(false);
-    expect(isEchoedOnRow('git status', '~ % git sta')).toBe(true);
-    expect(isEchoedOnRow('git status', '~ % git s')).toBe(false);
-    expect(isEchoedOnRow('hunter2', 'Password:')).toBe(false);
-  });
-
-  it('ignores keystrokes while a full-screen program owns the alternate buffer', () => {
-    const st = screen('~ % vim x');
-    feedTerminalInput(T, 'vim x\r');
-    st.alt = true;
-    feedTerminalInput(T, 'iHello\x1b:wq\r');
-    expect(lastCommandOf(T)).toBe('vim x');
-    st.alt = false;
-    st.row = '~ % ls';
-    feedTerminalInput(T, 'ls\r');
-    expect(lastCommandOf(T)).toBe('ls');
-  });
-
-  it('keeps tracking agent tabs in the alternate buffer', () => {
-    screen('', true);
-    setLastCommandMode(T, 'agent');
-    noteAgentStatus(T, 'idle');
-    feedTerminalInput(T, 'hello');
-    noteAgentStatus(T, 'working');
-    expect(lastCommandOf(T)).toBe('hello');
-  });
-});
+// The echo check and the alternate buffer are tested on a real xterm buffer, together with the
+// prompt library and the chat mirrors: libraryCapture.test.ts.
 
 describe('last command: agent tabs', () => {
   const agent = () => { setLastCommandMode(T, 'agent'); noteAgentStatus(T, 'idle'); };
