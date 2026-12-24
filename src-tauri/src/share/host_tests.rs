@@ -63,6 +63,10 @@ impl Foreground for Front {
         !self.never_tells.load(SeqCst)
     }
 
+    fn out_of_reach(&self, id: &str) -> bool {
+        self.real.get().is_some_and(|real| real.out_of_reach(id))
+    }
+
     fn shell_in_foreground(&self, id: &str) -> Option<bool> {
         self.looks.fetch_add(1, SeqCst);
         if let Some(real) = self.real.get() {
@@ -564,6 +568,9 @@ async fn a_share_that_cannot_be_looked_at_is_paused() {
 
     rig.front.say(&[None]);
     rig.until("a pause without an answer", |r| r.share_of("t1").state == ShareState::Paused).await;
+    assert_eq!(rig.share_of("t1").paused_by, Some(PausedBy::AgentUnknown), "nobody saw it quit");
+    rig.until("the notice", |r| r.told_kind("paused")).await;
+    assert!(locked(&rig.told).iter().any(|news| news["kind"] == "paused" && news["reason"] == "agentUnknown"));
     rig.front.say(&[Some(false)]);
     rig.resume(&invite.share_id, false).await.unwrap();
 
@@ -671,6 +678,21 @@ async fn a_killed_program_in_a_holders_terminal_pauses_the_share() {
     held.write("t1", "exit\r").unwrap();
     rig.until("the end of the shell", |_| held.pid("t1") == Ok(None) && !held.alive("t1")).await;
     assert_eq!(rig.resume(&invite.share_id, false).await.unwrap_err().code, ErrorCode::NoAgent);
+    assert!(!rig.front.out_of_reach("t1"));
+
+    // Another app takes the holder over. The program may still run there.
+    let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
+    cmd.arg("-i");
+    cmd.env_remove("ENV");
+    let scope_token = "share-holder-test".into();
+    held.spawn(SpawnRequest { terminal_id: "t2".into(), cmd, rows: 24, cols: 80, scope_token, replace: false }).unwrap();
+    rig.terminal("t2", PRINTS);
+    held.write("t2", "sleep 300\r").unwrap();
+    rig.until("the other program", |r| r.front.shell_in_foreground("t2") == Some(false)).await;
+    rig.invite("t2", false).await.unwrap();
+    let _other_app = HolderBackend::connect(&socket).unwrap();
+    rig.until("the other pause", |r| r.share_of("t2").state == ShareState::Paused).await;
+    assert_eq!(rig.share_of("t2").paused_by, Some(PausedBy::AgentUnknown));
     drop(serving);
 }
 

@@ -144,6 +144,9 @@ pub enum PausedBy {
     Host,
     /// The agent quit, was killed or suspended: guests would see the shell.
     AgentQuit,
+    /// Nobody could tell any more whether an agent runs there: it did not report, or the terminal
+    /// could not be looked at.
+    AgentUnknown,
     TunnelLost,
 }
 
@@ -190,7 +193,7 @@ pub enum Notice {
     /// `reason` is empty when the guest left by itself.
     Disconnected { guest: GuestView, reason: Option<EndReason> },
     TunnelLost,
-    /// Not by the host: `reason` is always `agentQuit`.
+    /// Not by the host: `reason` is `agentQuit` or `agentUnknown`.
     Paused { tab: TabView, reason: PausedBy },
 }
 
@@ -390,16 +393,20 @@ impl ShareHost {
         tokio::join!(self.keep_saved(), self.pass_on_news(), self.watch_agents());
     }
 
-    /// `None` also when the look itself failed or did not end in time.
-    async fn look(&self, terminal_id: &str) -> Option<bool> {
+    /// Whether the shell is in front, `None` also when the look itself failed or did not end in
+    /// time, and whether that is only assumed because the terminal is out of reach.
+    async fn look(&self, terminal_id: &str) -> (Option<bool>, bool) {
         let (foreground, id) = (self.parts.foreground.clone(), terminal_id.to_string());
-        let look = tokio::task::spawn_blocking(move || foreground.shell_in_foreground(&id));
+        let look = tokio::task::spawn_blocking(move || {
+            let shell = foreground.shell_in_foreground(&id);
+            (shell, shell == Some(true) && foreground.out_of_reach(&id))
+        });
         match timeout(LOOK_PATIENCE, look).await {
-            Ok(Ok(shell)) => return shell,
+            Ok(Ok(seen)) => return seen,
             Ok(Err(e)) => crate::safe_eprintln!("[share] looking at terminal {terminal_id} failed: {e}"),
             Err(_) => crate::safe_eprintln!("[share] looking at terminal {terminal_id} takes too long"),
         }
-        None
+        (None, false)
     }
 
     /// Pauses a live share whose tab shows its shell, or cannot be looked at for a while, whether
@@ -425,11 +432,12 @@ impl ShareHost {
             let can_tell = self.parts.foreground.can_tell();
             let mut paused = false;
             let mut now = HashMap::new();
-            for (share, shell) in shares.iter().zip(looks).filter(|(_, shell)| *shell != Some(false)) {
+            for (share, (shell, assumed)) in shares.iter().zip(looks).filter(|(_, (shell, _))| *shell != Some(false)) {
                 let (shells, unsure) = before.get(&share.share_id).copied().unwrap_or_default();
                 let (shells, unsure) = (if shell.is_some() { shells + 1 } else { 0 }, unsure + 1);
                 if shells >= SHELL_LOOKS || (can_tell && unsure >= UNSURE_LOOKS) {
-                    paused |= self.pause_now(share, PausedBy::AgentQuit);
+                    let quit = shells >= SHELL_LOOKS && !assumed;
+                    paused |= self.pause_now(share, if quit { PausedBy::AgentQuit } else { PausedBy::AgentUnknown });
                 } else {
                     now.insert(share.share_id.clone(), (shells, unsure));
                 }
@@ -696,7 +704,7 @@ impl ShareHost {
             }
             shown.paused.insert(share.share_id.clone(), by);
         }
-        if by == PausedBy::AgentQuit {
+        if matches!(by, PausedBy::AgentQuit | PausedBy::AgentUnknown) {
             self.tell_state();
             let ShareView { terminal_id, share_id, tab_name, .. } = share.clone();
             let tab = TabView { terminal_id, share_id, tab_name };

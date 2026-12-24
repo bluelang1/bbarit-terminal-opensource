@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { agentPresenceHere, noteAgentPresenceElsewhere } from '../../terminal/agentPresence';
+import { noteAgentPresenceElsewhere } from '../../terminal/agentPresence';
 import type { EndReason } from '../protocol';
 import { shareError, type ShareNotice } from './shareApi';
 import { ShareConfirm } from './ShareConfirm';
@@ -89,7 +89,7 @@ export function ShareHostRoot(props: ShareHostRootProps) {
           id: `share-quit:${terminalId}`,
           terminalId,
           title: fill(texts.quitTitle, { tab: tabName }),
-          text: agentPresenceHere(terminalId) === 'unknown' ? texts.errorAgentUnknown : texts.quitText,
+          text: notice.reason === 'agentUnknown' ? texts.unknownText : texts.quitText,
         });
         return;
       }

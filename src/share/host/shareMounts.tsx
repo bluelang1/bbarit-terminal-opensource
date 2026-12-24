@@ -9,6 +9,7 @@ import {
 } from '../../terminal/agentPresence';
 import { useTranslation } from '../../i18n';
 import { COLLAB_BAR_HEIGHT, CollabBar } from './CollabBar';
+import type { ShareNotice } from './shareApi';
 import { useBriefly } from './useShareAction';
 import { guestStatus } from './sharePublisher';
 import { shareStore, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
@@ -174,16 +175,17 @@ const toastStyle: CSSProperties = {
 /** The popped-out window has none of the app's toasts, so it brings the one about its share. */
 function QuitToast({ terminalId, language, store }: { terminalId: string; language: string; store: ShareStore }) {
   const s = useShareStrings(language);
-  const [tab, show] = useBriefly<string>(QUIT_TOAST_MS);
+  const [paused, show] = useBriefly<Extract<ShareNotice, { kind: 'paused' }>>(QUIT_TOAST_MS);
   const showRef = useRef(show);
   showRef.current = show;
   useEffect(() => store.subscribeNotices((notice) => {
-    if (notice.kind === 'paused' && notice.tab.terminalId === terminalId) showRef.current(notice.tab.tabName);
+    if (notice.kind === 'paused' && notice.tab.terminalId === terminalId) showRef.current(notice);
   }), [store, terminalId]);
-  if (tab === null) return null;
+  if (paused === null) return null;
+  const text = paused.reason === 'agentUnknown' ? s.unknownText : s.quitText;
   // Not a neighbour of the terminal: the bar looks for that right before itself.
   return createPortal(
-    <div role="alert" style={toastStyle}><strong>{fill(s.quitTitle, { tab })}</strong><br />{s.quitText}</div>,
+    <div role="alert" style={toastStyle}><strong>{fill(s.quitTitle, { tab: paused.tab.tabName })}</strong><br />{text}</div>,
     document.body,
   );
 }

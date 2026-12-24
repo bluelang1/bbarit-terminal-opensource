@@ -8,7 +8,7 @@
 //! It cannot tell which program is in front: vim, ssh, or a second shell started by hand look like
 //! an agent from here. The windows know more, from the agent's own reports.
 
-use crate::pty_backend::PtyBackend;
+use crate::pty_backend::{PtyBackend, WatchEvent};
 use std::sync::Arc;
 
 pub trait Foreground: Send + Sync {
@@ -18,6 +18,9 @@ pub trait Foreground: Send + Sync {
     /// True also when the terminal's process ended. `None`: no answer, always so where
     /// `can_tell` is false. May block.
     fn shell_in_foreground(&self, terminal_id: &str) -> Option<bool>;
+    /// The app gave up the connection to the process that has the terminal. That counts as the
+    /// shell above, but nobody knows what runs there. May block.
+    fn out_of_reach(&self, terminal_id: &str) -> bool;
 }
 
 pub struct TabShells(pub Arc<dyn PtyBackend>);
@@ -37,10 +40,16 @@ impl Foreground for TabShells {
                 Shell::Unknown => None,
                 Shell::Groups { own, front } => Some(own == front),
             },
-            // The holder forgets the pid of a shell that ended.
+            // The holder forgets the pid of a shell that ended, the app that of one out of reach.
             Ok(None) => (!self.0.alive(terminal_id)).then_some(true),
             Err(_) => Some(true),
         }
+    }
+
+    fn out_of_reach(&self, terminal_id: &str) -> bool {
+        // A watch copies the terminal's output, so only for one that has no pid.
+        matches!(self.0.pid(terminal_id), Ok(None))
+            && self.0.watch(terminal_id).is_ok_and(|mut watch| matches!(watch.rx.try_recv(), Ok(WatchEvent::Lost)))
     }
 }
 

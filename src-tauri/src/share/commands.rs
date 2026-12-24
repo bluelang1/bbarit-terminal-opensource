@@ -127,12 +127,21 @@ pub async fn share_resume(
     host.resume(again).await
 }
 
-/// `agent_quit`: the window saw the agent quit, so every window is told with a notice.
+/// `agent_quit`: the window saw the agent quit. `agent_unknown`: no agent reports there, so the
+/// window cannot tell. Every window is told of both with a notice.
 #[tauri::command]
-pub async fn share_pause(host: Host<'_>, share_id: String, agent_quit: Option<bool>) -> Result<(), ShareError> {
+pub async fn share_pause(
+    host: Host<'_>,
+    share_id: String,
+    agent_quit: Option<bool>,
+    agent_unknown: Option<bool>,
+) -> Result<(), ShareError> {
     let share_id = id(share_id, "shareId")?;
     if agent_quit == Some(true) {
         return host.pause_by(&share_id, PausedBy::AgentQuit).await;
+    }
+    if agent_unknown == Some(true) {
+        return host.pause_by(&share_id, PausedBy::AgentUnknown).await;
     }
     host.pause(&share_id).await
 }

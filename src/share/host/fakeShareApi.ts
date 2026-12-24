@@ -123,12 +123,13 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       change(shareId, (s) => ({ ...s, tabName, cliType, localOnly: !tunnel, state: 'live' }));
       return { shareId, link: view.shares.find((s) => s.shareId === shareId)!.link! };
     },
-    async pause({ shareId, agentQuit }) {
+    async pause({ shareId, agentQuit, agentUnknown }) {
       const share = view.shares.find((s) => s.shareId === shareId);
       change(shareId, (s) => ({ ...s, state: 'paused' }));
-      if (!agentQuit || !share || !isLive(share)) return;
+      const reason = agentQuit ? 'agentQuit' : agentUnknown ? 'agentUnknown' : null;
+      if (!reason || !share || !isLive(share)) return;
       const { terminalId, tabName } = share;
-      noticeListeners.forEach((fn) => fn({ kind: 'paused', tab: { terminalId, shareId, tabName }, reason: 'agentQuit' }));
+      noticeListeners.forEach((fn) => fn({ kind: 'paused', tab: { terminalId, shareId, tabName }, reason }));
     },
     async end({ shareId }) { without(shareId); },
     async endForTerminal({ terminalId }) {

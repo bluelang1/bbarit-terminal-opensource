@@ -105,6 +105,7 @@ describe('starting', () => {
 
 it.each([
   ['agentQuit', s.statePausedQuit, s.pausedQuitText],
+  ['agentUnknown', s.statePausedUnknown, s.pausedUnknownText],
   ['restart', s.statePaused, s.pausedRestartText],
   ['host', s.statePaused, s.pausedText],
   [null, s.statePaused, s.pausedText],
@@ -136,7 +137,8 @@ describe('pausing', () => {
     act(() => api.setView({ shares: [live()] }));
     expect(calls.pause).not.toHaveBeenCalled();
     await pass(1);
-    expect(calls.pause).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-t1', agentQuit: true });
+    // Nobody saw an agent quit.
+    expect(calls.pause).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-t1', agentUnknown: true });
   });
 
   it.each([['that just went live', false], ['that was live before this window looked', true]])(
@@ -194,7 +196,7 @@ describe('pausing', () => {
     const { api, calls } = await watching();
     presence = 'shell';
     act(() => api.setView({ shares: [live()] }));
-    expect(calls.pause).toHaveBeenCalledTimes(1);
+    expect(calls.pause).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-t1', agentQuit: true });
   });
 
   it('not a share that was live before this window looked, when its report is not in the saved output', async () => {
