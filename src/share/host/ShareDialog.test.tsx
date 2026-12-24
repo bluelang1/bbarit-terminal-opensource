@@ -386,6 +386,8 @@ describe('ShareDialog: states', () => {
     ['portBusy', s.errorPortBusy, false],
     ['tunnelTimeout', s.errorTunnelTimeout, false],
     ['tunnelFailed', s.errorTunnelFailed, true],
+    ['privateAddressMissing', s.errorPrivateAddressMissing, false],
+    ['reachMismatch', s.errorReachMismatch, false],
     ['internal', s.errorInternal, true],
   ])('explains %s, for an invite and for starting again', async (fails, text, detail) => {
     const wanted = text + (detail ? `made-up ${fails}` : '');

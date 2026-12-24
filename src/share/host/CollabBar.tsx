@@ -39,7 +39,8 @@ function barText(share: SharedTab, s: ShareStrings): { label: string; detail: st
     return { label: s.stateLive, detail: fill(s.barCount, { connected: share.guests, invited: invites.length }) };
   }
   const paused = share.pausedBy === 'agentQuit' ? s.statePausedQuit
-    : share.pausedBy === 'agentUnknown' ? s.statePausedUnknown : s.statePaused;
+    : share.pausedBy === 'agentUnknown' ? s.statePausedUnknown
+      : share.pausedBy === 'addressGone' ? fill(s.statePausedAddress, { address: share.privateAddress ?? '' }) : s.statePaused;
   return { label: share.state === 'lost' ? s.stateLost : paused, detail: invites.map((i) => i.name).join(', ') };
 }
 

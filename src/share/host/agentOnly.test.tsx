@@ -119,11 +119,13 @@ it.each([
   ['agentUnknown', s.statePausedUnknown, s.pausedUnknownText],
   ['restart', s.statePaused, s.pausedRestartText],
   ['host', s.statePaused, s.pausedText],
+  ['addressGone', '공유 일시 중지: 이 컴퓨터에 100.64.0.7 주소가 더는 없음', s.pausedAddressText.replace('{address}', '100.64.0.7')],
   [null, s.statePaused, s.pausedText],
 ])('says why sharing is paused: %s', async (pausedBy, bar, dialog) => {
   const { toHostView } = await import('./shareApi');
   // As it comes from the Rust side.
-  const { store } = host(toHostView({ shares: [{ ...paused(), pausedBy }] }).shares);
+  const way = pausedBy === 'addressGone' ? { reach: 'private', privateAddress: '100.64.0.7' } : {};
+  const { store } = host(toHostView({ shares: [{ ...paused(), ...way, pausedBy }] }).shares);
   render(<CollabBar terminalId="t1" tabName="Claude" cliType="claude" language="ko" onManage={() => {}} store={store} />);
   render(<ShareDialog terminalId="t1" tabName="Claude" cliType="claude" language="ko" hostName="" onHostNameChange={() => {}} onClose={() => {}} store={store} />);
   await pass(0);

@@ -2,7 +2,7 @@
 // as one object per language: `s.title`. Placeholders are `{name}`.
 import { getTranslation, type Locale } from '../../i18n';
 import { shareEn, type ShareTextKey } from '../../i18n/share';
-import type { ShareErrorCode, ShareNotice } from './shareApi';
+import type { PauseNews, ShareErrorCode, ShareNotice } from './shareApi';
 
 const PREFIX = 'share.host.';
 type NameOf<K> = K extends `share.host.${infer Name}` ? Name : never;
@@ -40,6 +40,10 @@ export function errorText(code: ShareErrorCode, s: ShareStrings): string {
 
 export const fill = (template: string, values: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
+
+/** What a notice about a pause says below its title. */
+export const pauseNewsText = (reason: PauseNews, s: ShareStrings): string =>
+  ({ agentQuit: s.quitText, agentUnknown: s.unknownText, addressGone: s.addressGoneText })[reason];
 
 /** The others are no news about a guest: they show as the state of the share. */
 export type GuestNotice = Extract<ShareNotice, { guest: unknown }>;

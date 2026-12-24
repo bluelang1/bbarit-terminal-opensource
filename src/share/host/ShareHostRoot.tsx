@@ -15,7 +15,7 @@ import {
   askToEndShare, closeShareDialog, openShareDialog, setShareTabs, SHARE_ASK_EVENT, SHARE_PRESENCE_EVENT, useShareUi,
   type ShareAsk, type SharePresence,
 } from './shareUi';
-import { errorText, fill, noticeText, useShareStrings } from './strings';
+import { errorText, fill, noticeText, pauseNewsText, useShareStrings } from './strings';
 import { startAgentQuitPause } from './tabLifecycle';
 
 export interface ShareToast {
@@ -89,7 +89,7 @@ export function ShareHostRoot(props: ShareHostRootProps) {
           id: `share-quit:${terminalId}`,
           terminalId,
           title: fill(texts.quitTitle, { tab: tabName }),
-          text: notice.reason === 'agentUnknown' ? texts.unknownText : texts.quitText,
+          text: pauseNewsText(notice.reason, texts),
         });
         return;
       }

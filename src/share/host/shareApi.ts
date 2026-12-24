@@ -152,11 +152,12 @@ export interface ShareApi {
 
 export const EMPTY_VIEW: ShareHostView = { ready: false, tunnel: 'off', linkBase: null, unsaved: false, shares: [] };
 
-export type PausedBy = 'restart' | 'host' | 'agentQuit' | 'agentUnknown' | 'tunnelLost';
-const PAUSED_BY: readonly unknown[] = ['restart', 'host', 'agentQuit', 'agentUnknown', 'tunnelLost'] satisfies PausedBy[];
+/** addressGone: this computer lost the private address of the share. */
+export type PausedBy = 'restart' | 'host' | 'agentQuit' | 'agentUnknown' | 'tunnelLost' | 'addressGone';
+const PAUSED_BY: readonly unknown[] = ['restart', 'host', 'agentQuit', 'agentUnknown', 'tunnelLost', 'addressGone'] satisfies PausedBy[];
 /** The reasons that come with a notice. */
-export type PauseNews = Extract<PausedBy, 'agentQuit' | 'agentUnknown'>;
-const PAUSE_NEWS: readonly unknown[] = ['agentQuit', 'agentUnknown'] satisfies PauseNews[];
+export type PauseNews = Extract<PausedBy, 'agentQuit' | 'agentUnknown' | 'addressGone'>;
+const PAUSE_NEWS: readonly unknown[] = ['agentQuit', 'agentUnknown', 'addressGone'] satisfies PauseNews[];
 const LIFE_STATES: readonly unknown[] = ['live', 'paused', 'lost'] satisfies ShareLifeState[];
 const TUNNEL_STATES: readonly unknown[] = ['off', 'starting', 'on', 'lost'] satisfies TunnelState[];
 const REACHES: readonly unknown[] = ['tunnel', 'private', 'local'] satisfies Reach[];
@@ -235,7 +236,7 @@ export const linkWithToken = (link: string, token: string) => `${link}#token=${t
 
 const ERROR_CODES = [
   'invalid', 'notFound', 'terminalGone', 'shell', 'noAgent', 'paused', 'cancelled', 'tooManyInvites', 'notReady', 'guestPageMissing',
-  'portBusy', 'tunnelMissing', 'tunnelTimeout', 'tunnelFailed', 'closing', 'internal',
+  'portBusy', 'tunnelMissing', 'tunnelTimeout', 'tunnelFailed', 'privateAddressMissing', 'reachMismatch', 'closing', 'internal',
   // Said by the window, not by the Rust side, which cannot tell (shareStore.ts).
   'agentGone', 'agentUnknown',
 ] as const;
