@@ -12,7 +12,7 @@ import {
 } from './shareApi';
 import { isRevoked, shareStore, useAgentProblem, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
 import { ShareConfirm } from './ShareConfirm';
-import { errorText, fill, useShareStrings, type ShareStringKey, type ShareStrings } from './strings';
+import { errorText, fill, privateAddressText, reachBadge, useShareStrings, type ShareStringKey, type ShareStrings } from './strings';
 import { useBriefly, useShareAction } from './useShareAction';
 import './share-host.css';
 
@@ -388,10 +388,12 @@ interface StateLineProps {
   onResume(): void;
 }
 
-function StateLine({ share: { state, pausedBy, reach, privateAddress }, view: { linkBase }, s, busy, canResume, onResume }: StateLineProps) {
+function StateLine({ share, view: { linkBase }, s, busy, canResume, onResume }: StateLineProps) {
+  const { state, pausedBy, reach, privateAddress } = share;
   const lost = state === 'lost';
-  const localOnly = reach === 'local';
-  const address = reach === 'tunnel' ? fill(s.addressOn, { address: linkBase ?? '' }) : localOnly ? s.addressLocal : privateAddress;
+  const badge = reachBadge(reach, s);
+  const address = reach === 'tunnel' ? fill(s.addressOn, { address: linkBase ?? '' })
+    : reach === 'local' ? s.addressLocal : privateAddressText(share, s);
   const label = lost ? s.stateLost : state === 'paused' ? s.statePaused : s.stateLive;
   const pausedText = pausedBy === 'agentQuit' ? s.pausedQuitText
     : pausedBy === 'agentUnknown' ? s.pausedUnknownText
@@ -403,7 +405,7 @@ function StateLine({ share: { state, pausedBy, reach, privateAddress }, view: { 
   return (
     <div className="share-host-state" data-state={state}>
       <div role="status">
-        <strong>{label}{localOnly && <span className="share-host-badge">{s.localBadge}</span>}</strong>
+        <strong>{label}{badge && <span className="share-host-badge">{badge}</span>}</strong>
         <span>{detail}</span>
       </div>
       {state !== 'live' && (

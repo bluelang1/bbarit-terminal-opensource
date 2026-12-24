@@ -63,6 +63,19 @@ describe('CollabBar', () => {
     expect(said() === s.barOn).toBe(way.reach === 'tunnel');
   });
 
+  it('says that a share is open to the private network, and where', async () => {
+    const { bar, api } = await setup({ shares: [fakeShare({ invites: guests, reach: 'private', privateAddress: '100.64.0.7' })] });
+    expect(bar()!.querySelector('.share-host-badge')!.textContent).toBe('사설망');
+    expect(said()).toBe('사설망 주소: 100.64.0.7');
+    expect(screen.getByRole('status').title).toBe('사설망 주소: 100.64.0.7');
+    // Paused too, unless the label names the address already.
+    for (const [pausedBy, message] of [['host', '사설망 주소: 100.64.0.7'], ['addressGone', '']] as const) {
+      act(() => api.setView({ shares: [fakeShare({ reach: 'private', privateAddress: '100.64.0.7', state: 'paused', pausedBy })] }));
+      expect(bar()!.querySelector('.share-host-badge')!.textContent).toBe('사설망');
+      expect(said()).toBe(message);
+    }
+  });
+
   it('never opens a private share in another way when its address is not known', async () => {
     const { api } = await setup({ shares: [fakeShare({ state: 'paused', reach: 'private' })] });
     const resume = vi.spyOn(api, 'resume');
@@ -156,6 +169,8 @@ describe('ShareMark', () => {
     const text = 'Sharing · 1 connected / 2 invited';
     expect(screen.getByTestId('tab').title).toBe(`Claude\n${text}`);
     expect([...container.querySelectorAll('.share-mark')].map((m) => m.getAttribute('title'))).toEqual([null, text]);
+    act(() => api.setView({ shares: [fakeShare({ invites: guests, reach: 'private', privateAddress: '100.64.0.7' })] }));
+    expect(screen.getByTestId('tab').title).toBe(`Claude\n${text} · Private network address: 100.64.0.7`);
     act(() => api.setView({ shares: [fakeShare({ state: 'paused' })] }));
     expect(screen.getAllByRole('img', { name: 'Sharing paused' })).toHaveLength(2);
     act(() => api.setView({ shares: [] }));

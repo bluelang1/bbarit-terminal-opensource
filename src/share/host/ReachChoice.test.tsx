@@ -1,6 +1,10 @@
 // The three ways to share in the dialog, and the address of the private one.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => ({ writeText: vi.fn(async () => {}) }));
+vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: h.writeText }));
+
 import { setAgentPresenceHost } from '../../terminal/agentPresence';
 import { createFakeShareApi, fakeInvite, fakeShare, LAN, VPN, type FakeOptions } from './fakeShareApi';
 import type { SharedTab } from './shareApi';
@@ -157,6 +161,16 @@ describe('a paused share', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls.resume.mock.calls[0][0].reach).toBe(to);
   });
+});
+
+it('a live private share shows its address, and its link can be copied like any other', async () => {
+  await setup([privately()]);
+  expect(screen.getByText(s.reachPrivate, { selector: '.share-host-badge' })).toBeTruthy();
+  expect(screen.getByText('사설망 주소: 100.64.0.7')).toBeTruthy();
+  await click(s.copyLink);
+  await click(s.copyBoth);
+  const link = 'http://100.64.0.7:19996/share/share-t1';
+  expect(h.writeText.mock.calls.flat()).toEqual([link, `${link}#token=tok-of-inv-민수`]);
 });
 
 it('a live local share can be opened to the private network, after a question', async () => {

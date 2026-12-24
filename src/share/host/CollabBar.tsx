@@ -2,7 +2,7 @@
 // is fixed (COLLAB_BAR_HEIGHT), so the terminal above can be sized without measuring it.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { errorText, fill, noticeText, useShareStrings, type GuestNotice, type ShareStrings } from './strings';
+import { errorText, fill, noticeText, privateAddressText, reachBadge, useShareStrings, type GuestNotice, type ShareStrings } from './strings';
 import { wayOf, type SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
 import { ShareConfirm } from './ShareConfirm';
@@ -78,7 +78,10 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
   const { problem } = action;
   // News takes the place of the numbers: a narrow bar has no room for both.
   const news = problem ? errorText(problem.code, s) : notice ? noticeText(notice, s) : '';
-  const message = news || (state === 'live' && reach === 'tunnel' ? s.barOn : '');
+  // The label names the address when it is gone.
+  const where = share.pausedBy === 'addressGone' ? '' : privateAddressText(share, s);
+  const message = news || (state === 'live' && reach === 'tunnel' ? s.barOn : where);
+  const badge = reachBadge(reach, s);
   const summary = news || !detail ? label : `${label} · ${detail}`;
 
   return (
@@ -86,7 +89,7 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
       <span className="share-bar-dot" aria-hidden="true" />
       {/* Both can be cut off in a narrow bar, the message first. */}
       <span className="share-bar-label" title={summary}><strong>{label}</strong>{summary.slice(label.length)}</span>
-      {reach === 'local' && <span className="share-host-badge">{s.localBadge}</span>}
+      {badge && <span className="share-host-badge">{badge}</span>}
       <span
         className={`share-bar-message ${problem && problem.code !== 'cancelled' ? 'share-host-bad' : ''}`}
         role="status"
