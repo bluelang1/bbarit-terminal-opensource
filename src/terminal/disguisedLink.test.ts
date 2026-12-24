@@ -64,10 +64,18 @@ describe('disguisedLink', () => {
     'https://', 'https://...', 'https://…', 'https:// github.com', 'http.server', 'awww.github.com', 'foo.www.github.com', 'www.js',
     // Encoded: the rest of a longer address.
     'https%3A%2F%2Fgithub.com%2Fcb', '%2F%2Fwww.github.com%2Fcb', '%2Fgithub.com',
-    // This computer.
-    'http://localhost:3000/', 'redirect_uri=http://localhost:1455/cb', 'http://127.0.0.1:8080', 'http://[::1]:3000/', 'http://app.localhost/',
   ])('%j shows no explicit address', (text) => {
     expect(shown(text)).toBeNull();
+  });
+
+  it('takes the names of this computer for one host, but not for another website', () => {
+    const local = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'];
+    for (const host of local) {
+      expect(shown(`http://${host}:3000`), host).toBe(host);
+      expect(shown('https://github.com', `http://${host}:3000`), host).toBe('github.com');
+      for (const target of local) expect(shown(`http://${host}:3000`, `http://${target}:3000/`), `${host} on ${target}`).toBeNull();
+    }
+    expect(shown('https://example.com/auth?redirect_uri=http://localhost:1455/cb', 'https://example.com/auth')).toBeNull();
   });
 
   it('joins the text around the link, but judges only addresses the link is part of', () => {

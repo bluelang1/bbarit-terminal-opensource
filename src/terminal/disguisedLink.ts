@@ -15,7 +15,8 @@ const ADDRESS = new RegExp(
 const WORDS = /[^\s"<>`\u2500-\u257f]+/g;
 /** "github.com에서": a Korean, Japanese or Chinese word goes on right after the address. */
 const JOINED_WORD = /^(.*?\.[a-z]{2,})[\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}].*$/u;
-const LOOPBACK = /^(?:(?:.+\.)?localhost|127\..+|0\.0\.0\.0|\[::1\])$/;
+/** Different names of this computer: the same host when both the text and the target use one. */
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]']);
 
 /** The visible text of a link, with what touches it on both sides. */
 export interface LinkText {
@@ -70,7 +71,8 @@ export function disguisedLink(text: LinkText, rawTarget: string): DisguisedLink 
     const start = word.index + address.index;
     if (start >= linkEnd || word.index + word[0].length <= before.length) continue; // next to the link
     const shown = normalizeHost(address[1] ?? address[2]);
-    if (!LOOPBACK.test(shown) && shown !== normalizeHost(target)) return { shown, target };
+    const real = normalizeHost(target);
+    if (shown !== real && !(LOOPBACK.has(shown) && LOOPBACK.has(real))) return { shown, target };
   }
   return null;
 }
