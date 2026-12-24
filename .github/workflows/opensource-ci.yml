@@ -162,6 +162,8 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked pty_modes
       - name: Test the SurrealDB 2.x backup import (SurrealKV store in a temp dir)
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked db_import
+      - name: Test view-only tab sharing (invites, WebSocket server on loopback)
+        run: "cargo test --manifest-path src-tauri/Cargo.toml --locked share::"
 
   board-store:
     name: Board store (SQLite and PostgreSQL)

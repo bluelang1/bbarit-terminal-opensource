@@ -1,0 +1,173 @@
+/* Guest view of a shared terminal. Everything is under .share-guest: stage 4 mounts it in the app. */
+.share-guest {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  background: var(--share-bg, #1e1e2e);
+  color: var(--share-fg, #cdd6f4);
+  font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.share-guest h1,
+.share-guest h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.share-guest button {
+  padding: 5px 14px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.share-layout {
+  display: flex;
+  height: 100%;
+}
+.share-layout[data-hidden] {
+  visibility: hidden;
+}
+.share-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.share-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.35);
+}
+.share-header h1 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.share-status {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.share-status[data-status]::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #9399b2;
+}
+.share-status[data-status="working"]::before { background: #89b4fa; }
+.share-status[data-status="blocked"]::before { background: #f59e0b; }
+.share-status[data-status="done"]::before { background: #22c55e; }
+.share-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.share-notice[data-shown] {
+  padding: 8px 12px;
+  background: rgba(245, 158, 11, 0.18);
+}
+.share-screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.share-screen-scaled {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+.share-screen-scaled .xterm {
+  height: 100%;
+}
+.share-footer {
+  padding: 6px 12px;
+  border-top: 1px solid rgba(128, 128, 128, 0.35);
+  opacity: 0.75;
+}
+.share-history {
+  flex: 0 0 280px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid rgba(128, 128, 128, 0.35);
+}
+.share-history h2 {
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.35);
+}
+.share-history ol {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.share-history-empty {
+  margin: 0;
+  padding: 12px;
+  opacity: 0.6;
+}
+.share-request {
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+}
+.share-request-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  font-size: 12px;
+}
+.share-request-head time { opacity: 0.6; }
+.share-request-sender {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.share-request-cut { color: #f59e0b; }
+.share-request-text {
+  max-height: 12em;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.share-token {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 10px;
+  width: min(360px, calc(100% - 32px));
+  margin: 0 auto;
+}
+.share-token p { margin: 0; }
+.share-token-problem { color: #f59e0b; }
+.share-token input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid rgba(128, 128, 128, 0.6);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+@media (max-width: 760px) {
+  .share-layout { flex-direction: column; }
+  .share-main { flex: 2; min-height: 0; }
+  .share-history {
+    flex: 1 1 0;
+    border-left: 0;
+    border-top: 1px solid rgba(128, 128, 128, 0.35);
+  }
+}

@@ -57,7 +57,7 @@ Build/test gotchas:
   tighten script-src/style-src without moving previews to the design server.
 - Product URLs come from src/config/endpoints.ts (VITE_BBARIT_*); do not add
   bbarit.com literals elsewhere. Local ports: bridge 19980/19981, design
-  19985/19986, collab 19990, mcp-bridge 9223/9323.
+  19985/19986, collab 19990, share 19995/19996, mcp-bridge 9223/9323.
 - tauri-plugin-mcp-bridge is vendored (src-tauri/vendor); upgrade by re-copying
   the crate and re-applying `upgrade_allowed` in websocket.rs.
 - Fork auto-update: `npm run tauri:build:fork` layers src-tauri/tauri.fork.conf.json

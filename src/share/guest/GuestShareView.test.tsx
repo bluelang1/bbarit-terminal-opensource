@@ -1,0 +1,353 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Terminal } from 'xterm';
+import type { ServerMsg } from '../protocol';
+import fixture from '../protocolFixture.json';
+import { GuestShareView, historyTime } from './GuestShareView';
+import { createGuestTerminal } from './guestTerminal';
+import { GUEST_STRINGS, guestLanguage } from './strings';
+import { WEB_GUEST_THEME } from './theme';
+import type { TokenStore } from './token';
+import type { ShareListener, ShareTransport } from './transport';
+import { createWsTransport } from './wsTransport';
+
+// jsdom has neither; xterm needs both to open.
+(window as unknown as { matchMedia: unknown }).matchMedia = (media: string) => ({
+  matches: false, media, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
+});
+(HTMLCanvasElement.prototype as unknown as { getContext: unknown }).getContext = () => null;
+
+const ko = GUEST_STRINGS.ko;
+const { hello, snapshot, history } = fixture.server;
+type Msg = Exclude<ServerMsg, { t: 'end' }>;
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+function setup(strings = ko) {
+  let listener!: ShareListener;
+  const close = vi.fn();
+  const transport = {
+    open: vi.fn((next: ShareListener) => { listener = next; return close; }),
+    submitToken: vi.fn(),
+    reconnect: vi.fn(),
+  } satisfies ShareTransport;
+  const view = render(<GuestShareView transport={transport} strings={strings} theme={WEB_GUEST_THEME} />);
+  return {
+    ...view, transport, close,
+    state: (next: Parameters<ShareListener['onState']>[0]) => act(() => listener.onState(next)),
+    message: (msg: unknown) => act(() => listener.onMessage(msg as Msg)),
+    rows: () => view.container.querySelector('.xterm-rows')?.textContent ?? '',
+    rowCount: () => view.container.querySelectorAll('.xterm-rows > div').length,
+  };
+}
+
+describe('GuestShareView', () => {
+  it('shows the host, the tab, the screen and what follows', async () => {
+    const { state, message, rows, rowCount, container } = setup();
+    state({ phase: 'live' });
+    message(hello);
+    message({ ...snapshot, data: 'first screen\r\n' });
+    message({ t: 'out', data: 'and more' });
+    await waitFor(() => expect(rows()).toMatch(/first screen.*and more/));
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('희성의 Claude (보기)');
+    expect(rowCount()).toBe(40);
+    expect(screen.getByText('보기 전용입니다')).toBeTruthy();
+    expect(container.querySelector('.share-notice')?.textContent).toBe('');
+    expect(container.querySelector('input')).toBeNull();
+  });
+
+  it('replaces the screen with a fresh snapshot and follows the size of the host', async () => {
+    const { message, rows, rowCount } = setup();
+    message({ ...snapshot, data: 'old screen' });
+    message({ t: 'out', data: '\u001b[31' }); // cut off in the middle of a sequence
+    message({ ...snapshot, cols: 100, rows: 20, decset: [], data: 'new screen' });
+    await waitFor(() => expect(rows()).toContain('new screen'));
+    expect(rows()).not.toContain('old screen');
+    expect(rowCount()).toBe(20);
+    message({ t: 'size', cols: 90, rows: 25 });
+    await waitFor(() => expect(rowCount()).toBe(25));
+    await waitFor(() => expect(rows()).toContain('new screen'));
+  });
+
+  it('shows the agent status, and nothing when it is unknown or the connection is gone', () => {
+    const { message, state, container } = setup();
+    state({ phase: 'live' });
+    const shown = () => container.querySelector('.share-status')?.textContent || null;
+    for (const [name, label] of [['working', '작업 중'], ['blocked', '승인 대기 중'], ['done', '완료'], ['idle', '대기 중']]) {
+      message({ t: 'status', status: { state: name } });
+      expect(shown()).toBe(label);
+    }
+    message({ t: 'status', status: null });
+    expect(shown()).toBeNull();
+    message({ t: 'status', status: { state: 'working' } });
+    state({ phase: 'reconnecting' });
+    expect(shown()).toBeNull();
+  });
+
+  it('lists the requests newest first, with who sent them', () => {
+    const { message, container } = setup();
+    message({
+      ...history,
+      items: [
+        { id: 'a', at: 1_000, name: '희성', host: true, text: 'one' },
+        { id: 'b', at: 3_000, name: '희성', host: true, automatic: true, text: 'three', truncated: true },
+        { id: 'c', at: 2_000, name: '민수', host: false, text: 'two' },
+      ],
+    });
+    const items = [...container.querySelectorAll('.share-request')];
+    expect(items.map(el => el.querySelector('.share-request-text')?.textContent)).toEqual(['three', 'two', 'one']);
+    expect(items.map(el => el.querySelector('.share-request-sender')?.textContent)).toEqual(['자동', '민수', '희성 (주인)']);
+    expect(items.map(el => !!el.querySelector('.share-request-cut'))).toEqual([true, false, false]);
+  });
+
+  it('shows markup in names and requests as plain text', () => {
+    const { message, container } = setup();
+    const html = '<img src=x onerror="alert(1)">';
+    message({ ...hello, host: html, tab: '<b>t</b>' });
+    message({ t: 'history', items: [{ id: 'a', at: 1, name: html, host: false, text: html }] });
+    expect(container.querySelector('img, b')).toBeNull();
+    expect(container.querySelector('.share-request-text')?.textContent).toBe(html);
+    expect(container.querySelector('h1')?.textContent).toContain(html);
+  });
+
+  it.each(['ended', 'replaced', 'closing', 'slow', 'busy'] as const)('says why it stopped: %s', reason => {
+    const { state, transport } = setup();
+    state({ phase: 'ended', reason });
+    expect(screen.getByText(ko.end[reason])).toBeTruthy();
+    const button = screen.queryByRole('button', { name: ko.reconnect });
+    expect(!!button).toBe(reason !== 'ended' && reason !== 'closing');
+    if (button) {
+      fireEvent.click(button);
+      expect(transport.reconnect).toHaveBeenCalledOnce();
+    }
+  });
+
+  it.each(['refused', 'revoked'] as const)('%s: clears the screen and asks for a token', async reason => {
+    const { message, state, rows, container } = setup();
+    message(hello);
+    message({ ...snapshot, data: 'secret screen' });
+    message(history);
+    await waitFor(() => expect(rows()).toContain('secret screen'));
+    state({ phase: 'token', reason });
+    expect(screen.getByRole('alert').textContent).toBe(ko.end[reason]);
+    await waitFor(() => expect(rows()).not.toContain('secret screen'));
+    expect(container.querySelector('.share-request')).toBeNull();
+    expect(container.textContent).not.toContain('희성');
+  });
+
+  /** What xterm does once 50 MB of output is waiting. */
+  const fallBehind = () => vi.spyOn(Terminal.prototype, 'write').mockImplementation(() => {
+    throw new Error('write data discarded, use flow control to avoid losing data');
+  });
+
+  it.each([
+    ['out', { t: 'out', data: 'lost' }],
+    ['size', { t: 'size', cols: 90, rows: 25 }],
+    ['snapshot', { ...snapshot, data: 'lost' }],
+  ])('starts over with a fresh screen when %s no longer fits the queue', async (_name, msg) => {
+    const { message, state, transport, rows, container } = setup();
+    state({ phase: 'live' });
+    message({ ...snapshot, data: 'garbled screen' });
+    await waitFor(() => expect(rows()).toContain('garbled screen'));
+    const write = fallBehind();
+    message(msg);
+    expect(transport.reconnect).toHaveBeenCalledOnce();
+    expect(rows()).not.toContain('garbled screen');
+    expect(container.querySelectorAll('.xterm')).toHaveLength(1);
+    write.mockRestore();
+    message({ ...snapshot, data: 'new screen' });
+    await waitFor(() => expect(rows()).toContain('new screen'));
+    expect(transport.reconnect).toHaveBeenCalledOnce();
+  });
+
+  it.each(['refused', 'revoked'] as const)('%s: removes everything at once even when xterm takes no more output', async reason => {
+    const { message, state, rows, container } = setup();
+    message(hello);
+    message(history);
+    message({ ...snapshot, data: 'secret screen' });
+    await waitFor(() => expect(rows()).toContain('secret screen'));
+    fallBehind();
+    state({ phase: 'token', reason });
+    expect(container.textContent).not.toContain('secret screen');
+    expect(container.textContent).not.toContain('희성');
+    expect(container.querySelector('.share-request')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe(ko.end[reason]);
+  });
+
+  it('says that the terminal of the host is not running', () => {
+    const { state } = setup();
+    state({ phase: 'waiting' });
+    expect(screen.getByText(ko.waiting)).toBeTruthy();
+  });
+
+  it('keeps the announced elements and changes only their text', () => {
+    const { state, message, container } = setup();
+    const regions = [...container.querySelectorAll('[role="status"]')];
+    expect(regions).toHaveLength(2);
+    state({ phase: 'live' });
+    message({ t: 'status', status: { state: 'working' } });
+    state({ phase: 'reconnecting' });
+    state({ phase: 'ended', reason: 'slow' });
+    expect([...container.querySelectorAll('[role="status"]')]).toEqual(regions);
+    expect(regions.map(el => el.textContent)).toEqual(['', ko.end.slow]);
+    expect(regions.every(el => el.isConnected)).toBe(true);
+  });
+
+  it('takes a pasted link in the token field, and refuses what is not a token', () => {
+    const { state, transport } = setup();
+    state({ phase: 'token' });
+    const field = screen.getByLabelText(ko.tokenLabel);
+    const submit = screen.getByRole('button', { name: ko.tokenSubmit });
+    fireEvent.change(field, { target: { value: 'hello there' } });
+    fireEvent.click(submit);
+    expect(transport.submitToken).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe(ko.tokenInvalid);
+    fireEvent.change(field, { target: { value: 'https://x.example/share/7f3a#token=tok-of-t1' } });
+    fireEvent.click(submit);
+    expect(transport.submitToken).toHaveBeenCalledExactlyOnceWith('tok-of-t1');
+  });
+
+  it('closes the connection when it goes away', () => {
+    const { unmount, close } = setup();
+    unmount();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('sends only the token over the real transport, even when the output asks questions', async () => {
+    const sent: string[] = [];
+    const socket = { send: (data: string) => sent.push(data), close() {} } as unknown as WebSocket;
+    const tokens: TokenStore = { load: () => 'tok-of-t1', save() {}, clear() {} };
+    const transport = createWsTransport({ url: 'ws://x.example/share/a/ws', tokens, createSocket: () => socket });
+    const { container } = render(<GuestShareView transport={transport} strings={ko} theme={WEB_GUEST_THEME} />);
+    const receive = (msg: unknown) => act(() => socket.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent));
+    act(() => socket.onopen?.({} as Event));
+    receive({ ...snapshot, data: QUERIES });
+    receive({ t: 'out', data: `${QUERIES}after` });
+    await waitFor(() => expect(container.querySelector('.xterm-rows')?.textContent).toContain('after'));
+    const textarea = container.querySelector('textarea')!;
+    fireEvent.focus(textarea);
+    fireEvent.keyDown(textarea, { key: 'a', keyCode: 65 });
+    fireEvent.paste(textarea, { clipboardData: { getData: () => 'pasted' } });
+    fireEvent.mouseDown(container.querySelector('.xterm-screen')!, { button: 0, clientX: 5, clientY: 5 });
+    await act(() => new Promise<void>(resolve => { setTimeout(resolve, 50); }));
+    expect(sent).toEqual([JSON.stringify(fixture.client.auth)]);
+  });
+});
+
+/** Device attributes, cursor position, colours, window size, mode report, focus + mouse reports. */
+const QUERIES = '\u001b[c\u001b[>c\u001b[6n\u001b]10;?\u0007\u001b]11;?\u0007\u001b]4;1;?\u0007\u001b[18t\u001b[?1$p\u001bP$qm\u001b\\\u001b[?1004h\u001b[?1003h\u001b[?1006h';
+
+describe('createGuestTerminal', () => {
+  const open = () => {
+    const area = document.createElement('div');
+    const mount = document.createElement('div');
+    area.appendChild(mount);
+    document.body.appendChild(area);
+    return createGuestTerminal(area, mount, WEB_GUEST_THEME);
+  };
+  const written = (terminal: ReturnType<typeof open>) => new Promise<void>(resolve => terminal.term.write('', resolve));
+
+  it('produces no data at all, not even when somebody listens', async () => {
+    const terminal = open();
+    const heard = vi.fn();
+    terminal.term.onData(heard);
+    terminal.term.onBinary(heard);
+    terminal.show({ t: 'snapshot', cols: 80, rows: 24, decset: [1003, 1006], data: QUERIES });
+    terminal.term.paste('pasted');
+    terminal.term.focus();
+    await written(terminal);
+    expect(heard).not.toHaveBeenCalled();
+    terminal.dispose();
+  });
+
+  it('applies the modes before the snapshot, in the size of the host', async () => {
+    const terminal = open();
+    terminal.show({ t: 'snapshot', cols: 132, rows: 50, decset: [1049, 2004], data: 'tui' });
+    await written(terminal);
+    expect([terminal.term.cols, terminal.term.rows]).toEqual([132, 50]);
+    expect(terminal.term.buffer.active.type).toBe('alternate');
+    expect(terminal.term.modes.bracketedPasteMode).toBe(true);
+    expect(terminal.term.buffer.active.getLine(0)?.translateToString(true)).toBe('tui');
+    // The next connection may find the host out of the full-screen program.
+    terminal.show({ t: 'snapshot', cols: 80, rows: 24, decset: [], data: '$ ' });
+    await written(terminal);
+    expect(terminal.term.buffer.active.type).toBe('normal');
+    expect(terminal.term.modes.bracketedPasteMode).toBe(false);
+    terminal.dispose();
+  });
+
+  it('starts a snapshot with a visible steady block cursor, whatever the last screen did to it', async () => {
+    const terminal = open();
+    const core = (terminal.term as any)._core;
+    const cursor = () => [core.coreService.isCursorHidden, terminal.term.options.cursorStyle, terminal.term.options.cursorBlink];
+    terminal.show({ t: 'out', data: '\u001b[?25l\u001b[5 q' });
+    await written(terminal);
+    expect(cursor()).toEqual([true, 'bar', true]);
+    terminal.show({ t: 'snapshot', cols: 80, rows: 24, decset: [], data: '$ ' });
+    await written(terminal);
+    expect(cursor()).toEqual([false, 'block', false]);
+    terminal.dispose();
+  });
+
+  it('still finds the xterm internals it relies on', () => {
+    // Private: when an xterm upgrade fails here, check the cursor before the first click and
+    // that dragging over a scaled terminal selects the text under the pointer.
+    const plain = new Terminal();
+    plain.open(document.body.appendChild(document.createElement('div')));
+    const original = (plain as any)._core;
+    expect(typeof original._showCursor).toBe('function');
+    expect(typeof original._mouseService.getCoords).toBe('function');
+    expect(original.coreService.isCursorInitialized).toBe(false);
+    expect(Object.hasOwn(original._mouseService, 'getCoords')).toBe(false);
+
+    const terminal = open();
+    const core = (terminal.term as any)._core;
+    expect(core.coreService.isCursorInitialized).toBe(true);
+    expect(Object.hasOwn(core._mouseService, 'getCoords')).toBe(true);
+    terminal.dispose();
+  });
+
+  it('resizes between the output before and after it', async () => {
+    const terminal = open();
+    terminal.show({ t: 'snapshot', cols: 10, rows: 5, decset: [], data: 'a'.repeat(10) });
+    terminal.show({ t: 'size', cols: 20, rows: 5 });
+    terminal.show({ t: 'out', data: `\r\n${'b'.repeat(20)}` });
+    await written(terminal);
+    expect(terminal.term.buffer.active.getLine(1)?.translateToString(true)).toBe('b'.repeat(20));
+    terminal.dispose();
+  });
+
+  it('gives no links and leaves the clipboard alone', async () => {
+    const writeText = vi.fn();
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    const terminal = open();
+    terminal.show({ t: 'out', data: '\u001b]8;;https://evil.example\u0007click\u001b]8;;\u0007\u001b]52;c;aGk=\u0007 me' });
+    await written(terminal);
+    expect(terminal.term.buffer.active.getLine(0)?.translateToString(true)).toBe('click me');
+    const links = (terminal.term as unknown as { _core: { _oscLinkService: { _dataByLinkId: Map<number, unknown> } } })._core._oscLinkService;
+    expect(links._dataByLinkId.size).toBe(0);
+    expect(writeText).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+    terminal.dispose();
+  });
+});
+
+describe('texts', () => {
+  it('uses Korean for a Korean browser and English for the rest', () => {
+    expect(guestLanguage('ko-KR')).toBe('ko');
+    expect(guestLanguage('ko')).toBe('ko');
+    expect(guestLanguage('kok-IN')).toBe('en');
+    expect(guestLanguage('de')).toBe('en');
+    expect(guestLanguage(undefined)).toBe('en');
+  });
+
+  it('does not tell whether the share exists when refused', () => {
+    expect(GUEST_STRINGS.en.end.refused).toBe('Could not connect. Check the link and the token.');
+  });
+
+  it('adds the date to requests of another day', () => {
+    const now = new Date(2026, 11, 24, 18, 0);
+    expect(historyTime(new Date(2026, 11, 24, 9, 5).getTime(), now)).toBe('09:05');
+    expect(historyTime(new Date(2026, 11, 23, 9, 5).getTime(), now)).toBe('2026-12-23 09:05');
+  });
+});
