@@ -7,9 +7,10 @@
 
 use super::assets::GuestPage;
 use super::host::{
-    ErrorCode, HostView, Invitation, NewGuest, News, Parts, Resume, Resumed, Secret, ShareError,
+    ErrorCode, HostView, Invitation, NewGuest, News, Parts, PausedBy, Resume, Resumed, Secret, ShareError,
     ShareHost,
 };
+use super::foreground::TabShells;
 use super::registry::{Registry, MAX_NAME_CHARS};
 use super::source::PtyScreens;
 use super::store::KvStore;
@@ -43,6 +44,8 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
     let host = ShareHost::new(
         registry,
         Parts {
+            foreground: Arc::new(TabShells(terminals.clone())),
+            look_every: Duration::from_secs(1),
             source: Arc::new(PtyScreens(terminals)),
             // Resolved first: right after the start of the app the terminals a holder kept are
             // not known yet, and would look as if they did not run.
@@ -124,9 +127,14 @@ pub async fn share_resume(
     host.resume(again).await
 }
 
+/// `agent_quit`: the window saw the agent quit, so every window is told with a notice.
 #[tauri::command]
-pub async fn share_pause(host: Host<'_>, share_id: String) -> Result<(), ShareError> {
-    host.pause(&id(share_id, "shareId")?).await
+pub async fn share_pause(host: Host<'_>, share_id: String, agent_quit: Option<bool>) -> Result<(), ShareError> {
+    let share_id = id(share_id, "shareId")?;
+    if agent_quit == Some(true) {
+        return host.pause_by(&share_id, PausedBy::AgentQuit).await;
+    }
+    host.pause(&share_id).await
 }
 
 #[tauri::command]

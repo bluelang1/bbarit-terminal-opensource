@@ -1,6 +1,7 @@
 //! The whole of it on loopback: real terminals of the in-app backend, the real server on a free
 //! port, a WebSocket client, a store in memory, and a shell script in the place of cloudflared.
 
+use super::super::foreground::TabShells;
 use super::super::server::SHARE_PORT;
 use super::super::source::PtyScreens;
 use super::*;
@@ -40,7 +41,42 @@ impl Store for Memory {
     }
 }
 
+/// Says that a program runs in every tab, until told otherwise.
+#[derive(Default)]
+struct Front {
+    /// The answers to come for "t1"; the last one stays.
+    says: Mutex<Vec<Option<bool>>>,
+    looks: AtomicUsize,
+    /// Once set, the terminals themselves are asked.
+    real: std::sync::OnceLock<TabShells>,
+}
+
+impl Foreground for Front {
+    fn shell_in_foreground(&self, id: &str) -> Option<bool> {
+        self.looks.fetch_add(1, SeqCst);
+        if let Some(real) = self.real.get() {
+            return real.shell_in_foreground(id);
+        }
+        let mut says = locked(&self.says);
+        match says.len() {
+            _ if id != "t1" => Some(false),
+            0 => Some(false),
+            1 => says[0],
+            _ => says.remove(0),
+        }
+    }
+}
+
+impl Front {
+    fn say(&self, answers: &[Option<bool>]) {
+        *locked(&self.says) = answers.to_vec();
+    }
+}
+
+const LOOK_EVERY: Duration = Duration::from_millis(20);
+
 struct Rig {
+    front: Arc<Front>,
     host: Arc<ShareHost>,
     terminals: Arc<InProcessBackend>,
     store: Arc<Memory>,
@@ -72,9 +108,12 @@ fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
     let terminals = Arc::new(InProcessBackend::default());
     let (exists, told) = (terminals.clone(), Arc::new(Mutex::new(Vec::new())));
     let telling = told.clone();
+    let front = Arc::<Front>::default();
     let host = ShareHost::new(
         Registry::new(),
         Parts {
+            foreground: front.clone(),
+            look_every: LOOK_EVERY,
             source: Arc::new(PtyScreens(terminals.clone())),
             terminal_exists: Arc::new(move |id| exists.pid(id).is_ok()),
             page: Arc::new(|| GuestPage::load(|name| Some(name.as_bytes().to_vec()))),
@@ -92,7 +131,7 @@ fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
         },
     );
     tokio::spawn(host.clone().work());
-    Rig { host, terminals, store, told, dir }
+    Rig { front, host, terminals, store, told, dir }
 }
 
 fn rig() -> Rig {
@@ -416,9 +455,120 @@ async fn a_failed_save_shows_and_is_tried_again() {
     assert!(!locked(&rig.store.text).as_ref().unwrap().contains(&invite.invite_id));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tab_that_shows_its_shell_is_neither_shared_nor_resumed() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.front.say(&[Some(true)]);
+    assert_eq!(rig.invite("t1", false).await.err().unwrap().code, ErrorCode::NoAgent);
+    assert!(rig.host.state().shares.is_empty() && rig.host.run.lock().await.is_none());
+
+    // A system that cannot tell leaves it to the windows.
+    rig.front.say(&[None]);
+    let invite = rig.invite("t1", false).await.unwrap();
+    rig.host.pause(&invite.share_id).await.unwrap();
+    assert_eq!(rig.share().paused_by, Some(PausedBy::Host));
+    assert!(!rig.told_kind("paused"), "the host knows that already");
+
+    rig.front.say(&[Some(true)]);
+    let refused = rig.resume(&invite.share_id, false).await.unwrap_err();
+    assert_eq!(serde_json::to_value(refused).unwrap()["code"], "noAgent");
+    // Also when the agent quits after the first look.
+    rig.front.say(&[Some(false), Some(true)]);
+    assert_eq!(rig.resume(&invite.share_id, false).await.unwrap_err().code, ErrorCode::NoAgent);
+    assert_eq!((rig.share().state, rig.share().invites.len()), (ShareState::Paused, 1));
+    assert!(rig.host.run.lock().await.is_none());
+    rig.front.say(&[Some(false)]);
+    rig.resume(&invite.share_id, false).await.unwrap();
+    assert_eq!(rig.share().paused_by, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shell_in_front_twice_in_a_row_pauses_a_live_share() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.terminal("t2", PRINTS);
+    rig.until("loaded", |r| r.host.state().ready).await;
+    sleep(LOOK_EVERY * 5).await;
+    assert_eq!(rig.front.looks.load(SeqCst), 0, "nothing is live");
+    let invite = rig.invite("t1", false).await.unwrap();
+    let mut client = join(&invite.link, &invite.token).await;
+    read_until(&mut client, |m| m["t"] == "history").await;
+
+    // Never twice in a row, and then no answer at all.
+    rig.front.say(&[Some(true), Some(false), Some(true), None, Some(true), None]);
+    let looks = rig.front.looks.load(SeqCst);
+    rig.until("more looks", |r| r.front.looks.load(SeqCst) > looks + 10).await;
+    assert_eq!(rig.share().state, ShareState::Live);
+
+    // What the page says is not asked for: no window has this terminal.
+    rig.front.say(&[Some(true)]);
+    assert_eq!(end_reason(&mut client).await, "closing");
+    rig.until("the notice", |r| r.told_kind("paused")).await;
+    assert_eq!((rig.share().state, rig.share().paused_by), (ShareState::Paused, Some(PausedBy::AgentQuit)));
+    let notices: Vec<_> = locked(&rig.told).iter().filter(|news| news["kind"] == "paused").cloned().collect();
+    let tab = json!({ "terminalId": "t1", "shareId": invite.share_id, "tabName": "api" });
+    assert_eq!(notices, [json!({ "kind": "paused", "reason": "agentQuit", "tab": tab })]);
+    assert!(!format!("{:?}", locked(&rig.told)).contains("bbs_"));
+
+    // The server is gone, nobody looks any more, and a window that saw it too changes nothing.
+    assert_closed(origin(&invite.link)).await;
+    rig.host.pause_by(&invite.share_id, PausedBy::AgentQuit).await.unwrap();
+    let looks = rig.front.looks.load(SeqCst);
+    sleep(LOOK_EVERY * 5).await;
+    assert_eq!(rig.front.looks.load(SeqCst), looks);
+    assert_eq!(locked(&rig.told).iter().filter(|news| news["kind"] == "paused").count(), 1);
+
+    // It looks again as soon as something is live, and another tab is not touched.
+    let other = rig.invite("t2", false).await.unwrap();
+    let looks = rig.front.looks.load(SeqCst);
+    rig.until("looks at the other tab", |r| r.front.looks.load(SeqCst) > looks + 5).await;
+    assert_eq!(rig.share_of("t2").state, ShareState::Live);
+    // A window can be first, too; the others hear of it the same way.
+    rig.host.pause_by(&other.share_id, PausedBy::AgentQuit).await.unwrap();
+    assert_eq!(locked(&rig.told).iter().filter(|news| news["kind"] == "paused").count(), 2);
+}
+
+/// The way it is in the app, with a program that a real shell runs.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_program_pauses_the_share_of_its_terminal() {
+    let rig = rig();
+    let _ = rig.front.real.set(TabShells(rig.terminals.clone()));
+    rig.terminal("t1", "exec env -u ENV /bin/sh -i");
+    assert_eq!(rig.invite("t1", false).await.err().unwrap().code, ErrorCode::NoAgent);
+
+    let ended = rig.dir.join("end");
+    let program = format!("/bin/sh -c 'while [ ! -e \"{}\" ]; do sleep 0.02; done; kill -9 $$'\r", ended.display());
+    rig.terminals.write("t1", &program).unwrap();
+    rig.until("the program", |r| r.front.shell_in_foreground("t1") == Some(false)).await;
+    let invite = rig.invite("t1", false).await.unwrap();
+    let mut client = join(&invite.link, &invite.token).await;
+    read_until(&mut client, |m| m["t"] == "history").await;
+    sleep(LOOK_EVERY * 10).await;
+    assert_eq!(rig.share().state, ShareState::Live);
+
+    std::fs::write(ended, "").unwrap();
+    assert_eq!(end_reason(&mut client).await, "closing");
+    assert_eq!(rig.share().paused_by, Some(PausedBy::AgentQuit));
+    assert_eq!(rig.resume(&invite.share_id, false).await.unwrap_err().code, ErrorCode::NoAgent);
+}
+
 mod with_tunnel {
     use super::*;
     use crate::share::tunnel::tests::{runs, GOOD};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_that_quits_while_the_tunnel_starts_is_not_shared() {
+        let rig = slow_rig();
+        rig.terminal("t1", PRINTS);
+        let inviting = rig.inviting("t1").await;
+        rig.front.say(&[Some(true)]);
+        rig.let_tunnels_open(true);
+        assert_eq!(inviting.await.unwrap().err().unwrap().code, ErrorCode::NoAgent);
+        assert!(rig.host.state().shares.is_empty());
+        rig.assert_all_stopped().await;
+    }
 
     const PUBLIC: &str = "https://two-calm-words.trycloudflare.com";
     /// For what must not wait for a tunnel's address.

@@ -4,6 +4,7 @@
 //! saved copy up to date.
 
 use super::assets::GuestPage;
+use super::foreground::Foreground;
 use super::registry::{is_shell, CreateError, GuestRef, InviteView, NewShare, Registry, ShareEvent, ShareView};
 use super::server::{self, ScreenSource, ShareServer};
 use super::store::{self, Store};
@@ -11,7 +12,7 @@ use super::tunnel::{Launcher, Tunnel, TunnelCheck, TunnelError};
 use super::{EndReason, HistoryItem, Status};
 use futures::future::BoxFuture;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -36,6 +37,8 @@ pub enum ErrorCode {
     TerminalGone,
     /// A plain shell is never shared.
     Shell,
+    /// The tab shows its shell's prompt.
+    NoAgent,
     /// The share is paused or lost its connection: resume it first.
     Paused,
     /// The tab's share was ended or paused while this was still starting.
@@ -125,6 +128,17 @@ pub enum ShareState {
     Lost,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PausedBy {
+    /// Loaded from an earlier run of the app.
+    Restart,
+    Host,
+    /// The agent quit, was killed or suspended: guests would see the shell.
+    AgentQuit,
+    TunnelLost,
+}
+
 /// Everything the UI shows. No tokens and no hashes.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,6 +162,8 @@ pub struct SharedTab {
     pub tab_name: String,
     pub cli_type: String,
     pub state: ShareState,
+    /// `None` while live.
+    pub paused_by: Option<PausedBy>,
     /// Out of reach for the tunnel; the link works on this computer only.
     pub local_only: bool,
     /// Only while live.
@@ -166,6 +182,16 @@ pub enum Notice {
     /// `reason` is empty when the guest left by itself.
     Disconnected { guest: GuestView, reason: Option<EndReason> },
     TunnelLost,
+    /// Not by the host: `reason` is always `agentQuit`.
+    Paused { tab: TabView, reason: PausedBy },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabView {
+    pub terminal_id: String,
+    pub share_id: String,
+    pub tab_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -240,6 +266,10 @@ pub struct Parts {
     pub source: Arc<dyn ScreenSource>,
     /// May block.
     pub terminal_exists: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub foreground: Arc<dyn Foreground>,
+    /// How often the live shares are looked at. The second look in a row that finds the shell
+    /// pauses the share.
+    pub look_every: Duration,
     /// May block. Asked once per server start.
     pub page: Arc<dyn Fn() -> Result<GuestPage, String> + Send + Sync>,
     pub store: Arc<dyn Store>,
@@ -264,12 +294,19 @@ struct Shown {
     /// The tunnel's, while it is open.
     public_base: Option<String>,
     unsaved: bool,
-    /// Shares that were live when the tunnel broke.
-    lost: HashSet<String>,
+    /// Why shares are paused, by share id. Those that are not in here were loaded that way.
+    paused: HashMap<String, PausedBy>,
     host_name: String,
     /// Where the running server reads that name.
     server_name: Option<Arc<RwLock<String>>>,
     tunnels: u64,
+}
+
+impl Shown {
+    fn tunnel_is_gone(&mut self) {
+        let lost = self.paused.values().any(|by| *by == PausedBy::TunnelLost);
+        self.tunnel = if lost { TunnelState::Lost } else { TunnelState::Off };
+    }
 }
 
 /// An invite or a resume that is under way.
@@ -318,7 +355,7 @@ impl ShareHost {
                 local_base: None,
                 public_base: None,
                 unsaved: false,
-                lost: HashSet::new(),
+                paused: HashMap::new(),
                 host_name: String::new(),
                 server_name: None,
                 tunnels: 0,
@@ -334,7 +371,49 @@ impl ShareHost {
     pub async fn work(self: Arc<Self>) {
         let me = self.clone();
         let _ = tokio::task::spawn_blocking(move || me.parts.launcher.kill_leftover()).await;
-        tokio::join!(self.keep_saved(), self.pass_on_news());
+        tokio::join!(self.keep_saved(), self.pass_on_news(), self.watch_agents());
+    }
+
+    /// Pauses a live share whose tab shows its shell, whether a window has that terminal or not.
+    /// Looks at nothing while nothing is live.
+    async fn watch_agents(self: &Arc<Self>) {
+        // Shares whose shell was in front the last time.
+        let mut before = HashSet::new();
+        loop {
+            // First, so that no share that goes live is missed.
+            let mut events = self.registry.subscribe();
+            if self.registry.states().iter().all(|s| s.paused) {
+                before.clear();
+                if let Err(RecvError::Closed) = events.recv().await {
+                    return;
+                }
+                continue;
+            }
+            sleep(self.parts.look_every).await;
+            let mut shares = self.registry.states();
+            shares.retain(|s| !s.paused);
+            let foreground = self.parts.foreground.clone();
+            let look = move || {
+                shares.retain(|s| foreground.shell_in_foreground(&s.terminal_id) == Some(true));
+                shares
+            };
+            let Ok(shells) = tokio::task::spawn_blocking(look).await else {
+                continue;
+            };
+            let mut paused = false;
+            // One look alone could fall between two programs, or into a restart of the terminal.
+            for share in shells.iter().filter(|s| before.contains(&s.share_id)) {
+                paused |= self.pause_now(share, PausedBy::AgentQuit);
+            }
+            if paused {
+                // Not waited for: the other shares are still to be looked at.
+                tokio::spawn({
+                    let me = self.clone();
+                    async move { me.settle().await }
+                });
+            }
+            before = shells.into_iter().map(|s| s.share_id).collect();
+        }
     }
 
     async fn keep_saved(&self) {
@@ -430,10 +509,12 @@ impl ShareHost {
         let shares = self.registry.states();
         let shown = locked(&self.shown);
         let view = |s: ShareView| {
-            let state = match s.paused {
-                false => ShareState::Live,
-                true if shown.lost.contains(&s.share_id) => ShareState::Lost,
-                true => ShareState::Paused,
+            let why = || shown.paused.get(&s.share_id).copied().unwrap_or(PausedBy::Restart);
+            let paused_by = s.paused.then(why);
+            let state = match paused_by {
+                None => ShareState::Live,
+                Some(PausedBy::TunnelLost) => ShareState::Lost,
+                Some(_) => ShareState::Paused,
             };
             let base = if s.local_only { &shown.local_base } else { &shown.public_base };
             let base = base.as_deref().filter(|_| state == ShareState::Live);
@@ -441,6 +522,7 @@ impl ShareHost {
                 link: base.map(|base| format!("{base}/share/{}", s.share_id)),
                 guests: s.invites.iter().filter(|i| i.connected).count(),
                 state,
+                paused_by,
                 local_only: s.local_only,
                 terminal_id: s.terminal_id,
                 share_id: s.share_id,
@@ -551,12 +633,35 @@ impl ShareHost {
 
     /// Cuts every guest; the invites stay valid.
     pub async fn pause(self: &Arc<Self>, share_id: &str) -> Result<(), ShareError> {
+        self.pause_by(share_id, PausedBy::Host).await
+    }
+
+    pub async fn pause_by(self: &Arc<Self>, share_id: &str, by: PausedBy) -> Result<(), ShareError> {
         self.loaded().await?;
-        self.cancel_starts(&self.share(share_id)?.terminal_id);
-        if self.registry.pause(share_id) {
+        if self.pause_now(&self.share(share_id)?, by) {
             self.settle().await;
         }
         Ok(())
+    }
+
+    /// False when it was not live. The windows hear of an agent that quit once, whoever saw it
+    /// first: one of them, or `watch_agents`.
+    fn pause_now(&self, share: &ShareView, by: PausedBy) -> bool {
+        self.cancel_starts(&share.terminal_id);
+        {
+            let mut shown = locked(&self.shown);
+            if !self.registry.pause(&share.share_id) {
+                return false;
+            }
+            shown.paused.insert(share.share_id.clone(), by);
+        }
+        if by == PausedBy::AgentQuit {
+            self.tell_state();
+            let ShareView { terminal_id, share_id, tab_name, .. } = share.clone();
+            let tab = TabView { terminal_id, share_id, tab_name };
+            (self.parts.tell)(News::Notice(Notice::Paused { tab, reason: by }));
+        }
+        true
     }
 
     /// Ends a share for good: its tokens never work again.
@@ -654,19 +759,26 @@ impl ShareHost {
         }
     }
 
-    /// Runs `go` if the terminal is there and nobody ended or paused its share meanwhile.
+    /// Runs `go` if the terminal is there, does not show its shell, and nobody ended or paused
+    /// its share meanwhile.
     async fn unless_cancelled<T>(
         &self,
         start: &Start,
         go: impl FnOnce() -> Result<T, ShareError>,
     ) -> Result<T, ShareError> {
-        let (exists, id) = (self.parts.terminal_exists.clone(), start.terminal_id.clone());
-        if !tokio::task::spawn_blocking(move || exists(&id)).await.unwrap_or(false) {
+        let (exists, foreground) = (self.parts.terminal_exists.clone(), self.parts.foreground.clone());
+        let id = start.terminal_id.clone();
+        let look = move || (exists(&id), foreground.shell_in_foreground(&id) == Some(true));
+        let (exists, shell) = tokio::task::spawn_blocking(look).await.unwrap_or((false, false));
+        if !exists {
             return Err(ShareError::new(ErrorCode::TerminalGone, "this terminal does not run"));
         }
         let _nobody_cancels = locked(&self.starts);
         if *start.cancelled.borrow() {
             return Err(ShareError::cancelled());
+        }
+        if shell {
+            return Err(ShareError::new(ErrorCode::NoAgent, "no agent runs in this tab"));
         }
         go()
     }
@@ -706,7 +818,7 @@ impl ShareHost {
         let Tunnel { host, gone } = match opened {
             Ok(tunnel) => tunnel,
             Err(e) => {
-                shown.tunnel = if shown.lost.is_empty() { TunnelState::Off } else { TunnelState::Lost };
+                shown.tunnel_is_gone();
                 drop(shown);
                 self.parts.launcher.stop();
                 self.tell_state();
@@ -760,20 +872,22 @@ impl ShareHost {
 
     /// Closes the tunnel when no live share needs it, and the server when nothing is live.
     async fn stop_if_idle(&self, run: &mut Option<Running>) {
-        let (paused, live): (Vec<_>, Vec<_>) = self.registry.states().into_iter().partition(|s| s.paused);
-        let public = live.iter().any(|s| !s.local_only);
-        {
+        let (live, public) = {
+            // Before the registry is read, or a pause in between would lose its reason.
             let mut shown = locked(&self.shown);
-            shown.lost.retain(|id| paused.iter().any(|s| s.share_id == *id));
+            let (paused, live): (Vec<_>, Vec<_>) = self.registry.states().into_iter().partition(|s| s.paused);
+            let public = live.iter().any(|s| !s.local_only);
+            shown.paused.retain(|id, _| paused.iter().any(|s| s.share_id == *id));
             if !public {
                 shown.public_base = None;
-                shown.tunnel = if shown.lost.is_empty() { TunnelState::Off } else { TunnelState::Lost };
+                shown.tunnel_is_gone();
             }
             if live.is_empty() {
                 shown.local_base = None;
                 shown.server_name = None;
             }
-        }
+            (live, public)
+        };
         // The server first, both times, so that guests still hear why.
         if live.is_empty() {
             if let Some(Running { server, .. }) = run.take() {
@@ -797,16 +911,15 @@ impl ShareHost {
         };
         running.tunnel = None;
         let _ = running.server.set_tunnel_host(None);
-        let mut cut = self.registry.states();
-        cut.retain(|s| !s.paused && !s.local_only);
         {
             let mut shown = locked(&self.shown);
             shown.tunnel = TunnelState::Lost;
             shown.public_base = None;
-            shown.lost.extend(cut.iter().map(|s| s.share_id.clone()));
-        }
-        for share in &cut {
-            self.registry.pause(&share.share_id);
+            for share in self.registry.states().into_iter().filter(|s| !s.paused && !s.local_only) {
+                if self.registry.pause(&share.share_id) {
+                    shown.paused.insert(share.share_id, PausedBy::TunnelLost);
+                }
+            }
         }
         self.stop_if_idle(&mut run).await;
         (self.parts.tell)(News::Notice(Notice::TunnelLost));
