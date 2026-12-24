@@ -10,11 +10,14 @@ import {
   type RemotePlatformConfig,
 } from './remoteMirror';
 import { kvGet } from '../hooks/useKV';
+import { getConfigSnapshot } from '../config/ConfigContext';
+import { chatSendTarget } from './chatAccess';
 
+/** Sends only to an allowed channel (chatAccess.ts). */
 export const discordSendBestEffort = (text: string, channelId?: string) => {
   const t = (text || '').trim();
   if (!t) return;
-  const channel = (channelId || '').trim();
+  const channel = chatSendTarget('discord', getConfigSnapshot().agent, channelId);
   if (!channel) return;
   kvGet('octo-discord-bot-token').then(raw => {
     const botToken = (raw || '').trim();

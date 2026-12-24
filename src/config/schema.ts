@@ -6,11 +6,13 @@
  */
 
 import { DEFAULT_WINDOW_PIN, readWindowPin, type WindowPinState } from '../window/windowPin';
+import { keepProtectedConfig } from '../terminal/agentBoardStorage';
 import { DEFAULT_AGENT_LIMITS, normalizeAgentLimits, type AgentLimits } from '../terminal/agentLimits';
 import { DEFAULT_AGENT_BOARD_CONFIG, normalizeAgentBoardConfig, type AgentBoardConfig } from '../terminal/agentTasks';
 import { DEFAULT_LEAD_PHRASE, agentTeamEnabled, readLeadPhrase } from '../terminal/agentTeamSwitch';
 import { DEFAULT_AGENT_BUDGETS, normalizeAgentBudgets, type AgentBudgets } from '../terminal/agentBudget';
 import { DEFAULT_TELEGRAM_ACCESS, normalizeTelegramAllowedChats, type TelegramAccessConfig } from '../terminal/telegramAccess';
+import { DEFAULT_CHAT_ACCESS, normalizeAllowedChannels, type ChatAccessConfig } from '../terminal/chatAccess';
 
 /** config.agents: relay limits plus `board` (team board lease timing, src/terminal/agentTasks.ts)
  *  and `enabled` (Settings → "Agent team in tabs", src/terminal/agentTeamSwitch.ts; default on).
@@ -82,8 +84,11 @@ export function effectivePtyHolder(value: string | undefined, defaultOn: boolean
   return defaultOn;
 }
 
-/** `telegramAllowedChats` and the other access fields: src/terminal/telegramAccess.ts. */
-export interface AgentConfig extends TelegramAccessConfig {
+/**
+ * `telegramAllowedChats` and the other access fields: src/terminal/telegramAccess.ts.
+ * `discordAllowedChannels` / `slackAllowedChannels`: src/terminal/chatAccess.ts.
+ */
+export interface AgentConfig extends TelegramAccessConfig, ChatAccessConfig {
   claudeMode: 'normal' | 'auto-accept' | 'bypass-permissions';
   claudeFlags: string[];
   claudeModel: string;
@@ -485,6 +490,7 @@ export const DEFAULT_AGENT_CONFIG: AgentConfig = {
   slackMirrorCommands: true,
   slackMirrorOutput: true,
   slackRemoteControl: false,
+  ...DEFAULT_CHAT_ACCESS,
 };
 
 export const DEFAULT_EDITOR_CONFIG: EditorConfig = {
@@ -584,6 +590,7 @@ function deepMergeRecords(
 ): Record<string, unknown> {
   const result: Record<string, unknown> = { ...defaults };
   for (const key of Object.keys(target)) {
+    if (key === '__proto__') continue; // assigning it would add inherited settings
     const val = target[key];
     if (val === undefined || val === null) continue;
     const defVal = defaults[key];
@@ -599,6 +606,7 @@ function deepMergeRecords(
 function deepMerge<T extends object>(target: Partial<T>, defaults: T): T {
   const result = { ...defaults } as T;
   for (const key of Object.keys(target) as (keyof T)[]) {
+    if (key === '__proto__') continue; // assigning it would add inherited settings
     const val = target[key];
     if (val === undefined || val === null) continue;
     const defVal = defaults[key];
@@ -637,6 +645,8 @@ export function validateConfig(raw: unknown): OctoConfig {
       telegramAccessMigrated: agent.telegramAccessMigrated === true,
       telegramReviewMigratedChats: agent.telegramReviewMigratedChats === true,
       telegramRemoteTurnedOff: agent.telegramRemoteTurnedOff === true,
+      discordAllowedChannels: normalizeAllowedChannels('discord', agent.discordAllowedChannels),
+      slackAllowedChannels: normalizeAllowedChannels('slack', agent.slackAllowedChannels),
     },
     editor: deepMerge(input.editor ?? {}, DEFAULT_EDITOR_CONFIG),
     stt: deepMerge(input.stt ?? {}, DEFAULT_STT_CONFIG),
@@ -849,5 +859,7 @@ export async function migrateFromLocalStorage(): Promise<OctoConfig> {
     // Migration failure → use defaults
   }
 
-  return validateConfig(config);
+  // Programs other than the app can write this store, so the settings only the user may change
+  // (who may control this computer, …) are never taken from it: they start from the defaults.
+  return validateConfig(keepProtectedConfig<unknown>(DEFAULT_CONFIG, config));
 }
