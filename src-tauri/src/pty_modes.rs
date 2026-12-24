@@ -2,7 +2,7 @@
 //! an output stream. A replay copy of the output is cut at the front, so it may no longer
 //! contain the sequence that switched a mode on; whoever shows such a copy re-applies the
 //! modes first. Used by the PTY holder (modes in WELCOME) and by both PTY backends in the
-//! app (`OutputWatch::modes`). Platform-independent.
+//! app (`OutputWatch::modes_at_start`). Platform-independent.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -174,17 +174,18 @@ impl ModeTracker {
             ..Self::default()
         }
     }
-
-    /// False inside an escape sequence: the stream must not be cut here.
-    pub fn between_sequences(&self) -> bool {
-        self.state == ParseState::Ground
-    }
 }
 
 /// The modes on before `bytes`, given the ones on after them (all the holder reports with a
 /// TAIL whose start is gone). A mode the bytes never change was the same before; otherwise
 /// its first change tells: switched off means it was on. Applying the result and replaying
 /// `bytes` always ends in exactly `after.decset`.
+///
+/// Known limit: a program that switches off a mode that was never on (a stray `rmcup`) looks
+/// just like one that had it on. For 1049 the output before that `l` is then drawn on the
+/// alternate screen and disappears with it. The other guess would be wrong more often: every
+/// full-screen program that prints more than a TAIL and then quits would leave its frames
+/// on the main screen.
 ///
 /// Kitty flags are a best effort: only the top of the program's stack is reported.
 #[cfg(unix)]

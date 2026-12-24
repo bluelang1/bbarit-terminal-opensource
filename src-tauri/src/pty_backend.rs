@@ -73,15 +73,16 @@ pub enum WatchEvent {
     /// The program ended, or the terminal was closed or restarted under the same id.
     /// Always the last event.
     Exited,
-    /// The app lost the PTY holder that runs this terminal. The program may still be
-    /// running there; this app no longer hears from it. Always the last event.
+    /// The app lost the PTY holder that runs this terminal, or let go of it (quitting). The
+    /// program may still be running there; this app no longer hears from it. Always the last
+    /// event.
     Lost,
 }
 
 /// A second reader of one terminal, next to the frontend (`PtyBackend::watch`).
 ///
-/// `snapshot` plus every `Output` on `rx` is the output from the start of the replay
-/// buffer on: no gap, no repeat. To show it on a fresh terminal, in this order: set the
+/// `snapshot` plus every `Output` on `rx` is one unbroken piece of the output: no gap, no
+/// repeat. To show it on a fresh terminal, in this order: set the
 /// size, switch on `modes_at_start`, write `snapshot`, write the events (nothing else in
 /// between: the snapshot can end inside an escape sequence).
 ///
@@ -92,6 +93,10 @@ pub enum WatchEvent {
 #[allow(dead_code)]
 #[derive(Debug)]
 pub struct OutputWatch {
+    /// The replay buffer (`PtyBackend::tail`), or the part of it after the last place where
+    /// output is missing. Trimmed at a character, not at a sequence: like `tail` it can start
+    /// inside an escape sequence, whose second half then shows up as text. If that sequence
+    /// switched a mode, `modes_at_start` does not have it (until a later trim drops the rest).
     pub snapshot: String,
     /// Modes on BEFORE the first byte of `snapshot`, set by output that was trimmed off its
     /// front (none while nothing was trimmed). Not the current modes: `snapshot` still
@@ -627,8 +632,13 @@ impl PtyBackend for InProcessBackend {
 /// both backends. The owner's lock covers appending here and queueing for the frontend, so
 /// a snapshot and the events after it never miss or repeat a chunk.
 pub(crate) struct OutputLog {
+    /// Also what the frontend re-attaches from (`tail`, `attach_snapshot`): watchers adapt to
+    /// it, never the other way round.
     buffer: String,
-    /// Has seen everything before `buffer`, so it knows the modes on at its start. Fed only
+    /// Where in `buffer` the snapshots of watchers start: 0, unless output is missing in the
+    /// middle of it (`mark_gap`).
+    watch_from: usize,
+    /// Has seen everything before `watch_from`, so it knows the modes on there. Fed only
     /// when the buffer is trimmed: an unwatched terminal pays for that scan (2-16 us per
     /// 4 KB, in one go for each half buffer dropped) and nothing per chunk.
     start: ModeTracker,
@@ -644,6 +654,7 @@ impl OutputLog {
     pub(crate) fn new(rows: u16, cols: u16) -> Self {
         OutputLog {
             buffer: String::new(),
+            watch_from: 0,
             start: ModeTracker::default(),
             rows,
             cols,
@@ -674,24 +685,23 @@ impl OutputLog {
         if self.buffer.len() <= OUTPUT_BUFFER_MAX {
             return;
         }
-        let bytes = self.buffer.as_bytes();
-        let mut cut = self.buffer.ceil_char_boundary(bytes.len() / 2);
-        self.start.feed(&bytes[..cut]);
-        // Not inside an escape sequence: its second half would show up as text, and the
-        // mode it switches would be missing.
-        while !self.start.between_sequences() && cut < bytes.len() {
-            self.start.feed(&bytes[cut..=cut]);
-            cut += 1;
+        // Find a safe UTF-8 boundary. An escape sequence may be cut in two: the tracker then
+        // waits for its other half, which the next trim drops.
+        let cut = self.buffer.ceil_char_boundary(self.buffer.len() / 2);
+        if self.watch_from < cut {
+            self.start.feed(&self.buffer.as_bytes()[self.watch_from..cut]);
         }
-        self.buffer = self.buffer.split_off(self.buffer.ceil_char_boundary(cut));
+        self.watch_from = self.watch_from.saturating_sub(cut);
+        self.buffer = self.buffer.split_off(cut);
     }
 
     /// Output is missing between what was logged so far and what comes next, which starts
-    /// with `modes` on: start the buffer over. The watchers' screens are no longer right, so
-    /// their channel closes (without `Exited`) and they `watch` again.
+    /// with `modes` on. The buffer keeps both; snapshots for watchers start after the gap.
+    /// The screens of current watchers are no longer right, so their channel closes (without
+    /// `Exited`) and they `watch` again.
     #[cfg(unix)]
-    pub(crate) fn start_over(&mut self, modes: &Modes) {
-        self.buffer.clear();
+    pub(crate) fn mark_gap(&mut self, modes: &Modes) {
+        self.watch_from = self.buffer.len();
         self.start = ModeTracker::starting_with(modes);
         self.watchers = None;
     }
@@ -717,6 +727,14 @@ impl OutputLog {
         self.end_with(WatchEvent::Lost);
     }
 
+    /// Connected to the holder again after all: `watch` works again.
+    #[cfg(unix)]
+    pub(crate) fn found_again(&mut self) {
+        if self.ended == Some(WatchEvent::Lost) {
+            self.ended = None;
+        }
+    }
+
     /// Only the first ending counts.
     fn end_with(&mut self, last: WatchEvent) {
         if self.ended.is_none() {
@@ -737,7 +755,7 @@ impl OutputLog {
                 .subscribe()
         };
         OutputWatch {
-            snapshot: self.buffer.clone(),
+            snapshot: self.buffer[self.watch_from..].to_string(),
             modes_at_start: self.start.snapshot(),
             cols: self.cols,
             rows: self.rows,
@@ -1282,6 +1300,65 @@ pub(crate) mod watch_test {
                     return out;
                 }
             }
+        }
+    }
+
+    /// `append_output_buffer` as it was before watchers existed, copied: the reference for
+    /// the buffer the frontend re-attaches from. Do not "fix" it along with the real one.
+    pub(crate) fn append_as_before_watchers(buf: &mut String, data: &str) {
+        buf.push_str(data);
+        if buf.len() > OUTPUT_BUFFER_MAX {
+            let trim_at = buf.len() / 2;
+            let safe_trim = buf.ceil_char_boundary(trim_at);
+            let trimmed = buf.split_off(safe_trim);
+            *buf = trimmed;
+        }
+    }
+
+    /// Endless terminal output of every kind, the same for the same seed, cut anywhere
+    /// (inside characters and escape sequences too).
+    pub(crate) struct MixedStream {
+        state: u64,
+        pending: Vec<u8>,
+    }
+
+    impl MixedStream {
+        pub(crate) fn new(seed: u64) -> Self {
+            MixedStream { state: seed, pending: Vec::new() }
+        }
+
+        /// 0..n (xorshift64).
+        pub(crate) fn below(&mut self, n: usize) -> usize {
+            self.state ^= self.state << 13;
+            self.state ^= self.state >> 7;
+            self.state ^= self.state << 17;
+            (self.state % n as u64) as usize
+        }
+
+        /// 1 to `max` bytes.
+        pub(crate) fn chunk(&mut self, max: usize) -> Vec<u8> {
+            let len = 1 + self.below(max);
+            while self.pending.len() < len {
+                let piece = match self.below(14) {
+                    0 => "\x1b[?1049h".into(),
+                    1 => "\x1b[?1049l".into(),
+                    2 => "\x1b[?1000;1006h".into(),
+                    3 => "\x1b[?1000l\x1b[?2004h".into(),
+                    4 => "\x1b[>1u\x1b[=4;2u".into(),
+                    5 => "\x1b[<u".into(),
+                    6 => "\x1b]0;a title 제목\x07".into(),
+                    7 => "\x1b".into(),
+                    // A sequence that does not end for a long while.
+                    8 => format!("\x1b[{}", "한".repeat(self.below(200))),
+                    9 if self.below(50) == 0 => "\x1bc".into(),
+                    10 => "\x1b[31m빨강\x1b[0m\r\n".into(),
+                    11 => "é 😀 ".repeat(1 + self.below(20)),
+                    _ => "plain text ".repeat(1 + self.below(30)),
+                };
+                self.pending.extend_from_slice(piece.as_bytes());
+            }
+            let rest = self.pending.split_off(len);
+            std::mem::replace(&mut self.pending, rest)
         }
     }
 
@@ -2002,27 +2079,105 @@ mod tests {
     }
 
     #[test]
-    fn a_trim_never_cuts_an_escape_sequence() {
-        for sequence in ["\x1b[?1049h", "\x1b[?47;1006h"] {
-            for inside in 1..sequence.len() {
-                let mut log = OutputLog::new(24, 80);
-                // Ends one byte past the cap, with the middle `inside` bytes into the sequence.
-                let half = (OUTPUT_BUFFER_MAX + 2) / 2;
-                let before = "a".repeat(half - inside);
-                let after = "한".repeat((half + inside - sequence.len()) / 3 + 1);
-                log.push(&format!("{before}{sequence}"));
-                log.push(&after);
-                let w = log.watch();
-                assert!(w.snapshot.len() < OUTPUT_BUFFER_MAX, "not trimmed");
-                assert_eq!(w.snapshot.trim_start_matches('한'), "", "{sequence:?} cut at {inside}");
-                assert!(!w.modes_at_start.decset.is_empty(), "{sequence:?} cut at {inside}");
-            }
+    fn a_mode_switch_cut_in_two_counts_once_its_rest_is_dropped() {
+        let sequence = "\x1b[?1049h";
+        for inside in 1..sequence.len() {
+            let mut log = OutputLog::new(24, 80);
+            // One push of exactly two halves, the cut `inside` bytes into the sequence.
+            let half = OUTPUT_BUFFER_MAX / 2 + 1;
+            let before = "a".repeat(half - inside);
+            let after = "b".repeat(half + inside - sequence.len());
+            log.push(&format!("{before}{sequence}{after}"));
+            let w = log.watch();
+            assert_eq!(w.snapshot, format!("{}{after}", &sequence[inside..]));
+            assert_eq!(w.modes_at_start, Modes::default(), "cut at {inside}");
+            log.push(&"c".repeat(half));
+            assert_eq!(log.watch().modes_at_start.decset, vec![1049], "cut at {inside}");
         }
-        // ESC followed by a multi-byte character: still cut between characters.
+    }
+
+    /// The buffer is what the frontend re-attaches from: it must be exactly what it was
+    /// before there were watchers, whatever the output looks like.
+    #[test]
+    fn the_replay_buffer_is_trimmed_as_before() {
+        let mut stream = watch_test::MixedStream::new(7);
+        let mut decoder = Utf8Reassembler::default();
         let mut log = OutputLog::new(24, 80);
-        let half = OUTPUT_BUFFER_MAX / 2 + 1;
-        log.push(&format!("{}\x1b{}", "a".repeat(half - 1), "한".repeat(half / 3 + 1)));
-        assert!(log.text().len() < OUTPUT_BUFFER_MAX);
+        let mut expected = String::new();
+        // Everything so far, and the modes after the part that is no longer in the buffer.
+        let (mut all, mut fed, mut before) = (String::new(), 0, ModeTracker::default());
+        let mut trims = 0;
+        for step in 0..700 {
+            let bytes = stream.chunk(16 * 1024);
+            decoder.push(&bytes, &mut |s| {
+                let len = expected.len();
+                watch_test::append_as_before_watchers(&mut expected, &s);
+                trims += usize::from(expected.len() < len);
+                log.push(&s);
+                all.push_str(&s);
+                true
+            });
+            assert!(log.text() == expected, "step {step}: the buffer differs");
+            let w = log.watch();
+            assert!(w.snapshot == expected, "step {step}: the snapshot differs");
+            let start = all.len() - expected.len();
+            before.feed(&all.as_bytes()[fed..start]);
+            fed = start;
+            assert_eq!(w.modes_at_start, before.snapshot(), "step {step}");
+        }
+        assert!(trims >= 5, "only {trims} trims");
+
+        // The cut lands right after `ESC [`, and nothing after it ends that sequence.
+        let half = OUTPUT_BUFFER_MAX / 2 + 3;
+        let data = format!("{}\x1b[{}", "a".repeat(half - 2), "한".repeat(half / 3));
+        let (mut log, mut expected) = (OutputLog::new(24, 80), String::new());
+        log.push(&data);
+        watch_test::append_as_before_watchers(&mut expected, &data);
+        assert!(log.text() == expected && expected.len() >= OUTPUT_BUFFER_MAX / 2);
+    }
+
+    /// A terminal the OS refuses to resize.
+    struct StuckMaster;
+
+    impl portable_pty::MasterPty for StuckMaster {
+        fn resize(&self, _: PtySize) -> Result<(), anyhow::Error> {
+            Err(anyhow::anyhow!("no resize"))
+        }
+        fn get_size(&self) -> Result<PtySize, anyhow::Error> {
+            Ok(PtySize::default())
+        }
+        fn try_clone_reader(&self) -> Result<Box<dyn Read + Send>, anyhow::Error> {
+            Err(anyhow::anyhow!("no reader"))
+        }
+        fn take_writer(&self) -> Result<Box<dyn Write + Send>, anyhow::Error> {
+            Err(anyhow::anyhow!("no writer"))
+        }
+        fn process_group_leader(&self) -> Option<libc::pid_t> {
+            None
+        }
+        fn as_raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_failed_resize_is_taken_back() {
+        let b = InProcessBackend::default();
+        spawn(&b, "rs", "read l");
+        // Kept open, so the program does not see a hangup.
+        let _real = std::mem::replace(
+            &mut b.ptys.lock().unwrap().get_mut("rs").unwrap().master,
+            Box::new(StuckMaster),
+        );
+        let mut w = b.watch("rs").unwrap();
+        assert_eq!(b.resize("rs", 40, 120), Err("no resize".to_string()));
+        assert_eq!(
+            watch_test::drain(&mut w.rx),
+            vec![WatchEvent::Size(120, 40), WatchEvent::Size(80, 24)]
+        );
+        let now = b.watch("rs").unwrap();
+        assert_eq!((now.cols, now.rows), (80, 24));
+        b.close("rs").unwrap();
     }
 
     #[test]

@@ -113,9 +113,7 @@ impl Term {
     /// are the ones the holder reports for the end of the TAIL.
     fn catch_up(&mut self, seq_start: u64, bytes: &[u8], modes: &proto::Modes) {
         if self.next_seq < seq_start {
-            // What came before the gap goes from the replay copy too. Nothing is lost by
-            // that: the TAIL is full then (1 MiB) and would push it out anyway.
-            self.log.start_over(&modes_before(bytes, modes));
+            self.log.mark_gap(&modes_before(bytes, modes));
             if let Some(q) = self.queue.as_mut() {
                 q.mark_truncated();
             }
@@ -129,7 +127,7 @@ impl Term {
     /// `modes` as in `catch_up`.
     fn seed(&mut self, seq_start: u64, bytes: &[u8], modes: &proto::Modes) {
         if seq_start > 0 {
-            self.log.start_over(&modes_before(bytes, modes));
+            self.log.mark_gap(&modes_before(bytes, modes));
         }
         let Term { decoder, log, .. } = self;
         decoder.push(bytes, &mut |s: String| {
@@ -411,6 +409,7 @@ impl HolderBackend {
     /// dropped) reconnects once just to send it: the user asked to end every terminal.
     pub fn goodbye(&self, reason: &str) {
         self.inner.closing.store(true, Ordering::SeqCst);
+        self.inner.end_watchers(reason == "kill_all");
         if let Ok(f) = proto::encode_json(
             proto::GOODBYE,
             0,
@@ -489,6 +488,7 @@ fn live_handle(shared: &Shared, id: &str) -> Result<u32, String> {
 impl Drop for HolderBackend {
     fn drop(&mut self) {
         self.inner.closing.store(true, Ordering::SeqCst);
+        self.inner.end_watchers(false);
         if let Some(link) = self.inner.take_link() {
             let _ = link.out.send(Out::Close(None));
             let _ = link.stream.shutdown(std::net::Shutdown::Both);
@@ -499,6 +499,18 @@ impl Drop for HolderBackend {
 impl Inner {
     fn lock_shared(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// This app is letting go of the holder. The programs live on there (`Lost`) unless they
+    /// are being killed (`Exited`). Watchers only: the terminals' own state stays as it is.
+    fn end_watchers(&self, killed: bool) {
+        for term in self.lock_shared().terms.values_mut() {
+            if killed {
+                term.log.end();
+            } else {
+                term.log.lose();
+            }
+        }
     }
 
     fn take_link(&self) -> Option<Link> {
@@ -808,6 +820,7 @@ fn apply_welcome(
                 Some(term) if term.alive || term.handle.is_some() => {
                     // Reconnect: hand over only what this app has not delivered yet, after
                     // the size it was drawn for (a RESIZE may have died with the connection).
+                    term.log.found_again();
                     term.log.set_size(entry.rows, entry.cols);
                     term.catch_up(header.seq_start, &bytes, &entry.modes);
                     term.handle = Some(entry.handle);
@@ -1317,12 +1330,12 @@ mod tests {
         assert_eq!(shared.terms["t"].log.text(), "A1 \u{e9}\nC3\n");
     }
 
-    #[test]
-    fn watchers_racing_holder_output_miss_and_repeat_nothing() {
+    /// A backend with one running terminal, "t" (handle 1), and no connection.
+    fn offline_backend() -> HolderBackend {
         let mut shared = Shared::default();
         shared.by_handle.insert(1, "t".into());
         shared.terms.insert("t".into(), Term::new(1, None, "s".into(), 24, 80));
-        let backend = HolderBackend {
+        HolderBackend {
             inner: Arc::new(Inner {
                 socket: Mutex::new(PathBuf::new()),
                 version: proto::PROTOCOL_VERSION,
@@ -1334,7 +1347,129 @@ mod tests {
                 next_generation: Mutex::new(0),
                 closing: AtomicBool::new(false),
             }),
-        };
+        }
+    }
+
+    #[test]
+    fn letting_go_of_the_holder_is_lost_for_watchers_unless_it_kills() {
+        let last = |mut w: OutputWatch| watch_test::drain(&mut w.rx);
+        // The app quits (or restarts): the programs live on.
+        for reason in ["quit", "handover"] {
+            let backend = offline_backend();
+            let w = backend.watch("t").unwrap();
+            backend.goodbye(reason);
+            assert_eq!(last(w), vec![WatchEvent::Lost], "{reason}");
+            assert!(backend.alive("t"), "only watchers are told");
+            // The restart did not happen and the app connected again.
+            apply_welcome(
+                &mut backend.inner.lock_shared(),
+                &welcome(vec![entry("t", 1, false)]),
+                vec![tail(1, 0, b"more")],
+            );
+            let w = backend.watch("t").unwrap();
+            assert_eq!(w.snapshot, "more");
+            assert_eq!(last(w), vec![]);
+        }
+        let backend = offline_backend();
+        let w = backend.watch("t").unwrap();
+        drop(backend);
+        assert_eq!(last(w), vec![WatchEvent::Lost], "dropped");
+
+        let backend = offline_backend();
+        let w = backend.watch("t").unwrap();
+        backend.goodbye("kill_all");
+        assert_eq!(last(w), vec![WatchEvent::Exited], "kill_all");
+    }
+
+    /// The tail copy as it was before there were watchers.
+    #[derive(Default)]
+    struct OldTailCopy {
+        decoder: Utf8Reassembler,
+        buffer: String,
+        next_seq: u64,
+    }
+
+    impl OldTailCopy {
+        fn deliver(&mut self, bytes: &[u8]) {
+            self.next_seq += bytes.len() as u64;
+            let OldTailCopy { decoder, buffer, .. } = self;
+            decoder.push(bytes, &mut |s: String| {
+                watch_test::append_as_before_watchers(buffer, &s);
+                true
+            });
+        }
+
+        fn catch_up(&mut self, seq_start: u64, bytes: &[u8]) {
+            self.next_seq = self.next_seq.max(seq_start);
+            let skip = (self.next_seq - seq_start).min(bytes.len() as u64) as usize;
+            self.deliver(&bytes[skip..]);
+        }
+    }
+
+    /// What the frontend re-attaches from must not change with watchers, reconnects and
+    /// gaps included.
+    #[test]
+    fn the_tail_copy_is_the_same_as_before_watchers() {
+        use crate::pty_holder::server::{TailRing, TAIL_BYTES};
+        let mut stream = watch_test::MixedStream::new(11);
+        let mut ring = TailRing::new(TAIL_BYTES);
+        let mut shared = Shared::default();
+        let mut old = OldTailCopy::default();
+        apply_welcome(&mut shared, &welcome(vec![entry("t", 1, false)]), vec![tail(1, 0, b"")]);
+        let (mut connected, mut reconnects, mut gaps) = (true, 0, 0);
+        for step in 0..1200 {
+            // Now and then a lot while nobody is connected: more than the holder keeps.
+            let max = if !connected && stream.below(4) == 0 { 3 * TAIL_BYTES } else { 16 * 1024 };
+            let bytes = stream.chunk(max);
+            ring.push(&bytes);
+            if connected {
+                shared.terms.get_mut("t").unwrap().deliver(&bytes);
+                old.deliver(&bytes);
+                connected = stream.below(30) != 0;
+            } else if stream.below(3) == 0 {
+                let contents = ring.contents();
+                gaps += usize::from(old.next_seq < ring.seq_start());
+                reconnects += 1;
+                apply_welcome(
+                    &mut shared,
+                    &welcome(vec![entry("t", 1, false)]),
+                    vec![tail(1, ring.seq_start(), &contents)],
+                );
+                old.catch_up(ring.seq_start(), &contents);
+                connected = true;
+            }
+            let term = shared.terms.get_mut("t").unwrap();
+            assert!(term.log.text() == old.buffer, "step {step}: the tail copy differs");
+            assert!(old.buffer.ends_with(&term.log.watch().snapshot), "step {step}");
+        }
+        assert!(gaps >= 5 && reconnects >= gaps + 5, "{gaps} gaps in {reconnects} reconnects");
+    }
+
+    #[test]
+    fn a_long_gap_keeps_the_scrollback_and_the_modes() {
+        let mut shared = Shared::default();
+        let old = "o".repeat(300 * 1024);
+        apply_welcome(
+            &mut shared,
+            &welcome(vec![entry("t", 1, false)]),
+            vec![tail(1, 0, old.as_bytes())],
+        );
+        // 1049 went on in the gap, 2004 early in the TAIL.
+        let mut bytes = b"\x1b[?2004h".to_vec();
+        bytes.resize(1024 * 1024, b'x');
+        let mut e = entry("t", 1, false);
+        e.modes = proto::Modes { decset: vec![1049, 2004], kitty_keyboard: 0 };
+        apply_welcome(&mut shared, &welcome(vec![e.clone()]), vec![tail(1, 9_000_000, &bytes)]);
+        let term = shared.terms.get_mut("t").unwrap();
+        assert_eq!(term.log.text().len(), (300 + 1024) * 1024 / 2);
+        let w = term.log.watch();
+        assert_eq!(w.snapshot, term.log.text());
+        assert_eq!(w.modes_at_start, e.modes);
+    }
+
+    #[test]
+    fn watchers_racing_holder_output_miss_and_repeat_nothing() {
+        let backend = offline_backend();
         watch_test::race_watchers(
             |chunks| {
                 for payload in chunks {
@@ -1361,8 +1496,10 @@ mod tests {
         apply_welcome(&mut shared, &welcome(vec![e.clone()]), vec![tail(1, 100, b"xyz")]);
         assert_eq!(w.rx.try_recv(), Err(TryRecvError::Closed), "no Exited: watch again");
         let mut w = shared.terms.get_mut("t").unwrap().log.watch();
-        // "ab" is not what precedes "xyz": the copy starts over at the TAIL.
+        // "ab" is not what precedes "xyz": the frontend's copy has both, a watcher starts
+        // after the gap.
         assert_eq!((w.snapshot.as_str(), &w.modes_at_start), ("xyz", &e.modes));
+        assert_eq!(shared.terms["t"].log.text(), "abxyz");
         // Later changes are in the stream; the start of the snapshot stays what it was.
         shared.terms.get_mut("t").unwrap().deliver(b"\x1b[?1049l\x1b[<u!");
         let again = shared.terms.get_mut("t").unwrap().log.watch();
