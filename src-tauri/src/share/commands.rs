@@ -91,8 +91,7 @@ pub async fn share_invite_create(
     tab_name: String,
     cli_type: String,
     guest_name: String,
-    tunnel: Option<bool>,
-    reach: Option<String>,
+    reach: String,
     private_address: Option<String>,
     share_id: Option<String>,
 ) -> Result<Invitation, ShareError> {
@@ -101,7 +100,7 @@ pub async fn share_invite_create(
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
         guest_name: some_name(&guest_name)?,
-        reach: wanted_reach(reach.as_deref(), private_address.as_deref(), tunnel)?,
+        reach: wanted_reach(&reach, private_address.as_deref())?,
         only_into: share_id.map(|share_id| id(share_id, "shareId")).transpose()?,
     };
     host.invite(new).await
@@ -123,15 +122,14 @@ pub async fn share_resume(
     share_id: String,
     tab_name: String,
     cli_type: String,
-    tunnel: Option<bool>,
-    reach: Option<String>,
+    reach: String,
     private_address: Option<String>,
 ) -> Result<Resumed, ShareError> {
     let again = Resume {
         share_id: id(share_id, "shareId")?,
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
-        reach: wanted_reach(reach.as_deref(), private_address.as_deref(), tunnel)?,
+        reach: wanted_reach(&reach, private_address.as_deref())?,
     };
     host.resume(again).await
 }
@@ -193,13 +191,13 @@ pub fn share_private_addresses() -> Vec<PrivateAddress> {
     private_addresses()
 }
 
-/// `tunnel` is from before there were private networks, and counts only without a `reach`. The
+/// Nothing is guessed: a missing or misspelt way must never open a share wider than asked. The
 /// host checks whether this computer has the address.
-fn wanted_reach(reach: Option<&str>, address: Option<&str>, tunnel: Option<bool>) -> Result<Reach, ShareError> {
-    match (reach, tunnel) {
-        (Some("tunnel"), _) | (None, Some(true)) => Ok(Reach::Tunnel),
-        (Some("local"), _) | (None, Some(false)) => Ok(Reach::Local),
-        (Some("private"), _) => {
+fn wanted_reach(reach: &str, address: Option<&str>) -> Result<Reach, ShareError> {
+    match reach {
+        "tunnel" => Ok(Reach::Tunnel),
+        "local" => Ok(Reach::Local),
+        "private" => {
             let address = address.and_then(|text| text.parse().ok());
             address.map(Reach::Private).ok_or_else(|| invalid("privateAddress is not an IPv4 address"))
         }
@@ -315,31 +313,27 @@ mod tests {
     }
 
     #[test]
-    fn reach_comes_before_tunnel_and_nothing_is_guessed() {
+    fn the_way_is_named_and_nothing_is_guessed() {
         let private = Reach::Private("100.64.0.7".parse().unwrap());
-        for (reach, address, tunnel, expected) in [
-            (None, None, Some(true), Reach::Tunnel),
-            (None, None, Some(false), Reach::Local),
-            (Some("tunnel"), None, None, Reach::Tunnel),
-            (Some("local"), Some("100.64.0.7"), Some(true), Reach::Local),
-            (Some("private"), Some("100.64.0.7"), Some(true), private),
-            (Some("private"), Some("100.64.0.7"), None, private),
+        for (reach, address, expected) in [
+            ("tunnel", None, Reach::Tunnel),
+            ("local", Some("100.64.0.7"), Reach::Local),
+            ("private", Some("100.64.0.7"), private),
         ] {
-            assert_eq!(wanted_reach(reach, address, tunnel).unwrap(), expected, "{reach:?} {tunnel:?}");
+            assert_eq!(wanted_reach(reach, address).unwrap(), expected, "{reach:?}");
         }
-        for (reach, address, tunnel) in [
-            (None, None, None),
-            (None, Some("100.64.0.7"), None),
-            (Some(""), None, Some(true)),
-            (Some("Private"), Some("100.64.0.7"), Some(true)),
-            (Some("private"), None, Some(true)),
-            (Some("private"), Some(""), None),
-            (Some("private"), Some("100.64.0.7:80"), None),
-            (Some("private"), Some("::1"), None),
-            (Some("private"), Some("my-computer.local"), None),
+        for (reach, address) in [
+            ("", None),
+            ("", Some("100.64.0.7")),
+            ("Private", Some("100.64.0.7")),
+            ("private", None),
+            ("private", Some("")),
+            ("private", Some("100.64.0.7:80")),
+            ("private", Some("::1")),
+            ("private", Some("my-computer.local")),
         ] {
-            let error = wanted_reach(reach, address, tunnel).unwrap_err();
-            assert_eq!(error.code, ErrorCode::Invalid, "{reach:?} {address:?} {tunnel:?}");
+            let error = wanted_reach(reach, address).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Invalid, "{reach:?} {address:?}");
         }
     }
 

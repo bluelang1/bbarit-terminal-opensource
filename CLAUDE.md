@@ -68,9 +68,9 @@ Build/test gotchas:
   `AppState.pty`), and the frontend calls `share_end_for_terminal` on tab close and pauses or
   ends the share when the agent quits (Rust cannot tell a close from a restart).
   `share_resume` on a tab that has not started yet answers `terminalGone` and the share stays
-  paused with its invites: start the deferred tab, then resume. `tunnel: false` makes a share
+  paused with its invites: start the deferred tab, then resume. `reach: "local"` makes a share
   `localOnly`: the server refuses it for anything that did not come straight to loopback.
-  Third way, `reach: "private"` + `privateAddress` (replaces the `tunnel` bool when given): the
+  Third way, `reach: "private"` + `privateAddress` (`reach` is required: tunnel, private or local): the
   server also listens on that address (network.rs: RFC 1918 and 100.64/10 only, never a wildcard),
   only while a live share uses it. How a guest came is decided by the accepting listener
   (`Conn::private_address`), not by headers; a share opens to its own way and to loopback only.
