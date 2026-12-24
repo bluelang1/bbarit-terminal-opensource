@@ -49,17 +49,32 @@ struct Front {
     looks: AtomicUsize,
     /// Once set, the terminals themselves are asked.
     real: std::sync::OnceLock<TabShells>,
+    /// A look at "t1" panics, or does not return.
+    panics: AtomicBool,
+    stuck: AtomicBool,
+    /// Every other tab shows its shell.
+    others_shell: AtomicBool,
+    /// Like Windows.
+    never_tells: AtomicBool,
 }
 
 impl Foreground for Front {
+    fn can_tell(&self) -> bool {
+        !self.never_tells.load(SeqCst)
+    }
+
     fn shell_in_foreground(&self, id: &str) -> Option<bool> {
         self.looks.fetch_add(1, SeqCst);
         if let Some(real) = self.real.get() {
             return real.shell_in_foreground(id);
         }
+        while id == "t1" && self.stuck.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(id != "t1" || !self.panics.load(SeqCst), "made-up panic of a look");
         let mut says = locked(&self.says);
         match says.len() {
-            _ if id != "t1" => Some(false),
+            _ if id != "t1" => Some(self.others_shell.load(SeqCst)),
             0 => Some(false),
             1 => says[0],
             _ => says.remove(0),
@@ -88,6 +103,8 @@ struct Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         self.host.close();
+        // The runtime waits for every look.
+        self.front.stuck.store(false, SeqCst);
         for terminal in self.terminals.list() {
             let _ = self.terminals.close(&terminal.id);
         }
@@ -495,8 +512,8 @@ async fn the_shell_in_front_twice_in_a_row_pauses_a_live_share() {
     let mut client = join(&invite.link, &invite.token).await;
     read_until(&mut client, |m| m["t"] == "history").await;
 
-    // Never twice in a row, and then no answer at all.
-    rig.front.say(&[Some(true), Some(false), Some(true), None, Some(true), None]);
+    // Never twice in a row.
+    rig.front.say(&[Some(true), Some(false), Some(true), None, Some(true), None, Some(false)]);
     let looks = rig.front.looks.load(SeqCst);
     rig.until("more looks", |r| r.front.looks.load(SeqCst) > looks + 10).await;
     assert_eq!(rig.share().state, ShareState::Live);
@@ -527,6 +544,55 @@ async fn the_shell_in_front_twice_in_a_row_pauses_a_live_share() {
     // A window can be first, too; the others hear of it the same way.
     rig.host.pause_by(&other.share_id, PausedBy::AgentQuit).await.unwrap();
     assert_eq!(locked(&rig.told).iter().filter(|news| news["kind"] == "paused").count(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_that_cannot_be_looked_at_is_paused() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.terminal("t2", PRINTS);
+    let invite = rig.invite("t1", false).await.unwrap();
+    rig.invite("t2", false).await.unwrap();
+
+    // Not one more than is allowed, twice.
+    let mut answers = vec![None; UNSURE_LOOKS as usize - 1];
+    answers.push(Some(false));
+    rig.front.say(&answers.repeat(2));
+    let looks = rig.front.looks.load(SeqCst);
+    rig.until("more looks", |r| r.front.looks.load(SeqCst) > looks + 30).await;
+    assert_eq!(rig.share_of("t1").state, ShareState::Live);
+
+    rig.front.say(&[None]);
+    rig.until("a pause without an answer", |r| r.share_of("t1").state == ShareState::Paused).await;
+    rig.front.say(&[Some(false)]);
+    rig.resume(&invite.share_id, false).await.unwrap();
+
+    rig.front.panics.store(true, SeqCst);
+    rig.until("a pause after panics", |r| r.share_of("t1").state == ShareState::Paused).await;
+    rig.front.panics.store(false, SeqCst);
+    rig.resume(&invite.share_id, false).await.unwrap();
+
+    // The other tab is still looked at meanwhile.
+    rig.front.stuck.store(true, SeqCst);
+    rig.front.others_shell.store(true, SeqCst);
+    rig.until("the other's pause", |r| r.share_of("t2").state == ShareState::Paused).await;
+    assert_eq!(rig.share_of("t1").state, ShareState::Live);
+    rig.until("a pause after looks without an end", |r| r.share_of("t1").state == ShareState::Paused).await;
+}
+
+/// On Windows no look ever has an answer, so there only the windows pause.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_system_that_never_tells_pauses_nothing() {
+    let rig = rig();
+    rig.front.never_tells.store(true, SeqCst);
+    rig.front.say(&[None]);
+    rig.terminal("t1", PRINTS);
+    let invite = rig.invite("t1", false).await.unwrap();
+    let looks = rig.front.looks.load(SeqCst);
+    rig.until("more looks", |r| r.front.looks.load(SeqCst) > looks + UNSURE_LOOKS as usize * 3).await;
+    assert_eq!(rig.share().state, ShareState::Live);
+    rig.host.pause_by(&invite.share_id, PausedBy::AgentQuit).await.unwrap();
+    assert_eq!(rig.share().state, ShareState::Paused);
 }
 
 /// The way it is in the app, with a program that a real shell runs.

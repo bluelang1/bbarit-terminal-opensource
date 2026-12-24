@@ -10,9 +10,9 @@ use super::server::{self, ScreenSource, ShareServer};
 use super::store::{self, Store};
 use super::tunnel::{Launcher, Tunnel, TunnelCheck, TunnelError};
 use super::{EndReason, HistoryItem, Status};
-use futures::future::BoxFuture;
+use futures::future::{join_all, BoxFuture};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -25,6 +25,14 @@ const LOAD_RETRY: Duration = Duration::from_secs(5);
 const LOAD_PATIENCE: Duration = Duration::from_secs(10);
 /// How long ending or pausing waits for the server to be gone; that goes on by itself.
 const STOP_PATIENCE: Duration = Duration::from_secs(5);
+/// One look at a terminal's foreground takes microseconds.
+const LOOK_PATIENCE: Duration = Duration::from_millis(500);
+/// How many looks in a row have to find the shell. One alone could fall between two programs, or
+/// into a restart of the terminal.
+const SHELL_LOOKS: u32 = 2;
+/// So many looks in a row that did not find a program pause a share as well: they failed, took too
+/// long or had no answer. Not on a system that never has one (`Foreground::can_tell`).
+const UNSURE_LOOKS: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -382,11 +390,23 @@ impl ShareHost {
         tokio::join!(self.keep_saved(), self.pass_on_news(), self.watch_agents());
     }
 
-    /// Pauses a live share whose tab shows its shell, whether a window has that terminal or not.
-    /// Looks at nothing while nothing is live.
+    /// `None` also when the look itself failed or did not end in time.
+    async fn look(&self, terminal_id: &str) -> Option<bool> {
+        let (foreground, id) = (self.parts.foreground.clone(), terminal_id.to_string());
+        let look = tokio::task::spawn_blocking(move || foreground.shell_in_foreground(&id));
+        match timeout(LOOK_PATIENCE, look).await {
+            Ok(Ok(shell)) => return shell,
+            Ok(Err(e)) => crate::safe_eprintln!("[share] looking at terminal {terminal_id} failed: {e}"),
+            Err(_) => crate::safe_eprintln!("[share] looking at terminal {terminal_id} takes too long"),
+        }
+        None
+    }
+
+    /// Pauses a live share whose tab shows its shell, or cannot be looked at for a while, whether
+    /// a window has that terminal or not. Looks at nothing while nothing is live.
     async fn watch_agents(self: &Arc<Self>) {
-        // Shares whose shell was in front the last time.
-        let mut before = HashSet::new();
+        // By share: how many of the last looks in a row found the shell, and how many no program.
+        let mut before = HashMap::<String, (u32, u32)>::new();
         loop {
             // First, so that no share that goes live is missed.
             let mut events = self.registry.subscribe();
@@ -400,18 +420,19 @@ impl ShareHost {
             sleep(self.parts.look_every).await;
             let mut shares = self.registry.states();
             shares.retain(|s| !s.paused);
-            let foreground = self.parts.foreground.clone();
-            let look = move || {
-                shares.retain(|s| foreground.shell_in_foreground(&s.terminal_id) == Some(true));
-                shares
-            };
-            let Ok(shells) = tokio::task::spawn_blocking(look).await else {
-                continue;
-            };
+            // All at once, so that one that hangs does not hold up the others.
+            let looks = join_all(shares.iter().map(|s| self.look(&s.terminal_id))).await;
+            let can_tell = self.parts.foreground.can_tell();
             let mut paused = false;
-            // One look alone could fall between two programs, or into a restart of the terminal.
-            for share in shells.iter().filter(|s| before.contains(&s.share_id)) {
-                paused |= self.pause_now(share, PausedBy::AgentQuit);
+            let mut now = HashMap::new();
+            for (share, shell) in shares.iter().zip(looks).filter(|(_, shell)| *shell != Some(false)) {
+                let (shells, unsure) = before.get(&share.share_id).copied().unwrap_or_default();
+                let (shells, unsure) = (if shell.is_some() { shells + 1 } else { 0 }, unsure + 1);
+                if shells >= SHELL_LOOKS || (can_tell && unsure >= UNSURE_LOOKS) {
+                    paused |= self.pause_now(share, PausedBy::AgentQuit);
+                } else {
+                    now.insert(share.share_id.clone(), (shells, unsure));
+                }
             }
             if paused {
                 // Not waited for: the other shares are still to be looked at.
@@ -420,7 +441,7 @@ impl ShareHost {
                     async move { me.settle().await }
                 });
             }
-            before = shells.into_iter().map(|s| s.share_id).collect();
+            before = now;
         }
     }
 

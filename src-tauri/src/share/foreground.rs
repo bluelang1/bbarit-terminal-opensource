@@ -12,15 +12,23 @@ use crate::pty_backend::PtyBackend;
 use std::sync::Arc;
 
 pub trait Foreground: Send + Sync {
-    /// True also when the terminal's process ended. `None`: this system does not tell. May block.
+    /// False on a system that never has an answer (Windows). There the reports that the windows
+    /// get from the agent are all there is, and no answer is no reason to pause.
+    fn can_tell(&self) -> bool;
+    /// True also when the terminal's process ended. `None`: no answer, always so where
+    /// `can_tell` is false. May block.
     fn shell_in_foreground(&self, terminal_id: &str) -> Option<bool>;
 }
 
 pub struct TabShells(pub Arc<dyn PtyBackend>);
 
 impl Foreground for TabShells {
+    fn can_tell(&self) -> bool {
+        cfg!(any(target_os = "macos", target_os = "linux"))
+    }
+
     fn shell_in_foreground(&self, terminal_id: &str) -> Option<bool> {
-        if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        if !self.can_tell() {
             return None;
         }
         match self.0.pid(terminal_id) {
@@ -106,6 +114,13 @@ fn parse_stat(stat: &str) -> Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs on Windows, too.
+    #[test]
+    fn a_system_that_cannot_tell_says_so() {
+        let shells = TabShells(Arc::new(crate::pty_backend::InProcessBackend::default()));
+        assert_eq!(shells.shell_in_foreground("no such terminal"), shells.can_tell().then_some(true));
+    }
 
     #[test]
     fn linux_stat_lines() {
