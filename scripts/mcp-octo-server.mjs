@@ -377,7 +377,7 @@ const TOOLS = [
   },
   {
     name: 'octo_discord_send',
-    description: 'Send a Discord message.',
+    description: 'Send a Discord message (only to a channel the user has allowed).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -390,7 +390,7 @@ const TOOLS = [
   },
   {
     name: 'octo_slack_send',
-    description: 'Send a Slack message.',
+    description: 'Send a Slack message (only to a channel the user has allowed; give its id, not its name).',
     inputSchema: {
       type: 'object',
       properties: {

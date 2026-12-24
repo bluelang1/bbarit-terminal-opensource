@@ -281,6 +281,57 @@ pub async fn telegram_send(text: String, reply_markup_json: Option<String>) -> R
         .map_err(|e| hide_bot_token(&e, crate::get_telegram_bot_token().as_deref()))
 }
 
+// ── discord_send_message, slack_send_message ──
+
+#[derive(Clone, Copy, Debug)]
+pub enum ChatService {
+    Discord,
+    Slack,
+}
+
+/// May the bridge send to this channel? The same rule as the app's own messages (`chatSendTarget`,
+/// src/terminal/chatAccess.ts), and the integration is on. Only a channel id saved as text counts:
+/// the app drops the other rows.
+pub fn chat_send_allowed(config: &Value, service: ChatService, channel_id: &str) -> bool {
+    let (enabled, list) = match service {
+        ChatService::Discord => ("discordEnabled", "discordAllowedChannels"),
+        ChatService::Slack => ("slackEnabled", "slackAllowedChannels"),
+    };
+    let is_id = match service {
+        ChatService::Discord => {
+            (15..=20).contains(&channel_id.len())
+                && !channel_id.starts_with('0')
+                && channel_id.bytes().all(|b| b.is_ascii_digit())
+        }
+        ChatService::Slack => {
+            channel_id.len() >= 7
+                && channel_id.starts_with(['C', 'D', 'G'])
+                && channel_id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        }
+    };
+    let agent = &config["agent"];
+    let listed = agent[list]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|r| r["channelId"].as_str().map(str::trim) == Some(channel_id)));
+    agent[enabled] == Value::Bool(true) && is_id && listed
+}
+
+/// Send to a Discord or Slack channel when `chat_send_allowed`.
+pub async fn chat_send(service: ChatService, bot_token: String, channel_id: String, text: String) -> Result<(), String> {
+    let channel_id = channel_id.trim().to_string();
+    let config: Value = serde_json::from_str(&crate::read_config()?)
+        .map_err(|_| "The config file cannot be read as JSON.".to_string())?;
+    if !chat_send_allowed(&config, service, &channel_id) {
+        return Err(format!(
+            "Not sent: the {service:?} integration is off, or this channel id is not on the list of allowed channels. Only the user can change that."
+        ));
+    }
+    match service {
+        ChatService::Discord => crate::discord_send_message(bot_token, channel_id, text).await,
+        ChatService::Slack => crate::slack_send_message(bot_token, channel_id, text).await,
+    }
+}
+
 /// A failed request's error text holds the request URL, and Telegram URLs hold the bot token.
 fn hide_bot_token(error: &str, token: Option<&str>) -> String {
     crate::agent_board::config::redact(error, &[token.unwrap_or_default().trim()])
@@ -621,8 +672,39 @@ mod tests {
         assert_eq!(bridge.matches("crate::read_config(").count(), 1);
         assert!(bridge.contains("bridge_guard::write_config("));
         assert!(bridge.contains("bridge_guard::telegram_send("));
-        for direct in ["crate::write_config(", "crate::telegram_send_message", "crate::telegram_get_updates"] {
+        for service in ["Discord", "Slack"] {
+            assert!(bridge.contains(&format!("bridge_guard::chat_send(bridge_guard::ChatService::{service}, ")));
+        }
+        for direct in ["crate::write_config(", "crate::telegram_send_message", "crate::telegram_get_updates", "crate::discord_", "crate::slack_"] {
             assert!(!bridge.contains(direct), "{direct}");
+        }
+    }
+
+    #[test]
+    fn discord_and_slack_send_only_to_a_listed_channel() {
+        let config = |on: bool| {
+            json!({ "agent": {
+                "discordEnabled": on,
+                "discordAllowedChannels": [
+                    { "channelId": " 100000000000000001 ", "commands": false },
+                    { "channelId": 100000000000000002u64 },
+                    { "channelId": "12" },
+                ],
+                "slackEnabled": on,
+                "slackAllowedChannels": [{ "channelId": "C0000001" }, { "channelId": "G0000001" }, { "channelId": "D0000001" }, { "channelId": "#general" }, { "channelId": "U0000001" }],
+            } })
+        };
+        let allowed = |c: &Value, service| -> Vec<&str> {
+            ["100000000000000001", "100000000000000002", "100000000000000003", "12", "C0000001", "G0000001", "D0000001", "C0000002", "D0000002", "c0000001", "#general", "U0000001", ""]
+                .into_iter()
+                .filter(|id| chat_send_allowed(c, service, id))
+                .collect()
+        };
+        assert_eq!(allowed(&config(true), ChatService::Discord), ["100000000000000001"]);
+        assert_eq!(allowed(&config(true), ChatService::Slack), ["C0000001", "G0000001", "D0000001"]);
+        for service in [ChatService::Discord, ChatService::Slack] {
+            assert!(allowed(&config(false), service).is_empty(), "the integration is off");
+            assert!(allowed(&json!({}), service).is_empty());
         }
     }
 }
