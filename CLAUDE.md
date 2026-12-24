@@ -70,6 +70,13 @@ Build/test gotchas:
   `share_resume` on a tab that has not started yet answers `terminalGone` and the share stays
   paused with its invites: start the deferred tab, then resume. `tunnel: false` makes a share
   `localOnly`: the server refuses it for anything that did not come straight to loopback.
+  Third way, `reach: "private"` + `privateAddress` (replaces the `tunnel` bool when given): the
+  server also listens on that address (network.rs: RFC 1918 and 100.64/10 only, never a wildcard),
+  only while a live share uses it. How a guest came is decided by the accepting listener
+  (`Conn::private_address`), not by headers; a share opens to its own way and to loopback only.
+  The 1 s watch pauses it with `addressGone` when this computer loses the address. An invite with
+  another reach than the live share has is refused with `reachMismatch`. Tests never bind a real
+  private address: they inject a loopback listener.
   A start that is cancelled (tab closed, share paused) kills its cloudflared at once, but only
   once the lookup of the program (which may ask the login shell) is over.
 - Tab sharing, app side: `ShareHostRoot` (App.tsx, main window only) mounts dialog, notices and

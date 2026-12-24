@@ -51,8 +51,9 @@ runs with job control off (`set +m`), because the app cannot tell its programs f
 A share **pauses** by itself, and guests are cut off, when
 
 - the agent quits, crashes, is killed or is suspended with Ctrl-Z, and the tab shows the shell,
-- the app restarts, or
-- the tunnel breaks (this pauses only the shares that use it).
+- the app restarts,
+- the tunnel breaks (this pauses only the shares that use it), or
+- this computer loses the private address of the share.
 
 Nothing starts again by itself.
 
@@ -75,6 +76,39 @@ What the app does **not** notice:
 If you close the tab or stop sharing while the internet address is still being made, `cloudflared`
 is stopped at once. Only while the app is still looking for the `cloudflared` program (it may have
 to ask your login shell) does that wait until the search is over. Nobody can watch in the meantime.
+
+## Private network
+
+A tab can also be shared at one of this computer's own private addresses, for example the one it
+has from Tailscale, another VPN or the local network. Guests in the same network open
+`http://<address>:19995/share/…` (19996 in development builds). No tunnel program runs, and nothing
+passes through Cloudflare.
+
+What the app does:
+
+- It offers IPv4 addresses from 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and 100.64.0.0/10 that
+  this computer has at that moment, and never listens at any other address besides loopback.
+- It listens there only while at least one live share uses the address.
+- Such a share opens at its own address and on this computer. It does not exist for guests who
+  come through the tunnel or to another private address, not even with a valid token.
+- A request that names another host, comes from a page of another origin or was passed on by a
+  proxy is refused.
+- When this computer loses the address (VPN off, another network), the share pauses, usually
+  within 1 to 2 seconds. It does not start again by itself.
+- A live share keeps its way. To change it, pause the share and start it again in the new way. The
+  tokens stay the same, the link does not.
+
+What to know before you use it:
+
+- **The connection is plain http.** A VPN such as Tailscale or WireGuard encrypts it on its way.
+  In a local network nothing does: others there may be able to read the token and the screen. Do
+  not use a network you do not trust.
+- Everybody in that network can reach the port. Without a token they get the empty guest page.
+- **Another network can give this computer the same address**, 192.168.0.5 for example. The app
+  notices that the address was gone only if it looks in between. If the computer sleeps and wakes
+  up in the other network with the same address, the share goes on there. The tokens still
+  protect it. Stop sharing before you move.
+- The firewall of the system may ask whether the app may accept connections, or block them.
 
 ## Limits
 
