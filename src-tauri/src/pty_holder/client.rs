@@ -15,8 +15,9 @@
 
 use super::proto::{self, Frame, TerminalEntry};
 use crate::pty_backend::{
-    append_output_buffer, drain_output, new_output_channel, OutputQueue, PtyBackend, SpawnRequest,
-    TerminalInfo, Utf8Reassembler, PTY_ALIVE_IN_HOLDER, PTY_DISCONNECTED, PTY_NOT_FOUND,
+    drain_output, new_output_channel, OutputLog, OutputQueue, OutputWatch, PtyBackend,
+    SpawnRequest, TerminalInfo, Utf8Reassembler, PTY_ALIVE_IN_HOLDER, PTY_DISCONNECTED,
+    PTY_NOT_FOUND,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
@@ -52,14 +53,15 @@ struct Term {
     queue: Option<OutputQueue>,
     rx: Receiver<String>,
     decoder: Utf8Reassembler,
-    buffer: String,
+    /// Tail copy, modes, size and watchers.
+    log: OutputLog,
     next_seq: u64,
     alive: bool,
     last_output_at: Instant,
 }
 
 impl Term {
-    fn new(handle: u32, pid: Option<u32>, scope: String) -> Self {
+    fn new(handle: u32, pid: Option<u32>, scope: String, rows: u16, cols: u16) -> Self {
         let (queue, rx) = new_output_channel();
         Term {
             handle: Some(handle),
@@ -68,7 +70,7 @@ impl Term {
             queue: Some(queue),
             rx,
             decoder: Utf8Reassembler::default(),
-            buffer: String::new(),
+            log: OutputLog::new(rows, cols),
             next_seq: 0,
             alive: true,
             last_output_at: Instant::now(),
@@ -83,21 +85,21 @@ impl Term {
         if let Some(q) = self.queue.as_mut() {
             q.clear_truncated();
         }
-        self.buffer.clone()
+        self.log.text().to_string()
     }
 
-    /// Bytes for the frontend: tail copy + read queue.
+    /// Bytes for the frontend and the watchers: tail copy + read queue + watch events.
     fn deliver(&mut self, bytes: &[u8]) {
         self.next_seq += bytes.len() as u64;
         self.last_output_at = Instant::now();
         let Term {
             decoder,
-            buffer,
+            log,
             queue,
             ..
         } = self;
         decoder.push(bytes, &mut |s: String| {
-            append_output_buffer(buffer, &s);
+            log.push(&s);
             if let Some(q) = queue.as_mut() {
                 q.send(s);
             }
@@ -106,9 +108,10 @@ impl Term {
     }
 
     /// TAIL bytes starting at `seq_start`: the part this app has not delivered yet goes
-    /// to the queue (a gap gets the truncation marker).
+    /// to the queue (a gap gets the truncation marker; watchers must start over).
     fn catch_up(&mut self, seq_start: u64, bytes: &[u8]) {
         if self.next_seq < seq_start {
+            self.log.restart_watchers();
             if let Some(q) = self.queue.as_mut() {
                 q.mark_truncated();
             }
@@ -120,11 +123,9 @@ impl Term {
 
     /// Bytes the frontend replays itself via `tail()` (recovered terminal): no queue.
     fn seed(&mut self, bytes: &[u8], seq_end: u64) {
-        let Term {
-            decoder, buffer, ..
-        } = self;
+        let Term { decoder, log, .. } = self;
         decoder.push(bytes, &mut |s: String| {
-            append_output_buffer(buffer, &s);
+            log.record(&s);
             true
         });
         self.next_seq = seq_end;
@@ -133,11 +134,12 @@ impl Term {
     /// The program ended (EXITED): no more output, and its pid is no longer ours.
     fn end(&mut self) {
         if let Some(rest) = self.decoder.finish() {
-            append_output_buffer(&mut self.buffer, &rest);
+            self.log.push(&rest);
             if let Some(q) = self.queue.as_mut() {
                 q.send(rest);
             }
         }
+        self.log.end();
         self.alive = false;
         self.queue = None;
         self.pid = None;
@@ -150,12 +152,21 @@ impl Term {
     }
 }
 
+/// A SPAWN whose reply has not come yet.
+struct PendingSpawn {
+    scope: String,
+    rows: u16,
+    cols: u16,
+    /// Connection it went out on.
+    sent_on: u64,
+}
+
 #[derive(Default)]
 struct Shared {
     terms: HashMap<String, Term>,
     by_handle: HashMap<u32, String>,
-    /// SPAWN sent, reply pending: id → (scope token, connection it went out on).
-    pending: HashMap<String, (String, u64)>,
+    /// SPAWN sent, reply pending, by terminal id.
+    pending: HashMap<String, PendingSpawn>,
     replies: HashMap<String, Result<(), String>>,
     /// Terminals found in the first WELCOME (they outlived the previous app).
     recovered: Vec<TerminalEntry>,
@@ -445,15 +456,19 @@ impl HolderBackend {
     }
 
     fn handle_of(&self, id: &str) -> Result<u32, String> {
-        let shared = self.inner.lock_shared();
-        let term = shared
-            .terms
-            .get(id)
-            .ok_or_else(|| PTY_NOT_FOUND.to_string())?;
-        term.handle
-            .filter(|_| term.alive)
-            .ok_or_else(|| PTY_DISCONNECTED.to_string())
+        live_handle(&self.inner.lock_shared(), id)
     }
+}
+
+/// The holder handle of a terminal whose program still runs.
+fn live_handle(shared: &Shared, id: &str) -> Result<u32, String> {
+    let term = shared
+        .terms
+        .get(id)
+        .ok_or_else(|| PTY_NOT_FOUND.to_string())?;
+    term.handle
+        .filter(|_| term.alive)
+        .ok_or_else(|| PTY_DISCONNECTED.to_string())
 }
 
 impl Drop for HolderBackend {
@@ -615,7 +630,7 @@ impl Inner {
                 let Ok(s) = proto::parse::<proto::Spawned>(&frame) else {
                     return;
                 };
-                let Some((scope, _)) = shared.pending.remove(&s.id) else {
+                let Some(spawn) = shared.pending.remove(&s.id) else {
                     // Nobody waits for it (timed out, or closed meanwhile): don't leak it.
                     if let Ok(f) = proto::encode(proto::RELEASE, s.handle, &[]) {
                         let _ = self.send(f);
@@ -626,9 +641,8 @@ impl Inner {
                     shared.by_handle.remove(&old);
                 }
                 shared.by_handle.insert(s.handle, s.id.clone());
-                shared
-                    .terms
-                    .insert(s.id.clone(), Term::new(s.handle, s.pid, scope));
+                let term = Term::new(s.handle, s.pid, spawn.scope, spawn.rows, spawn.cols);
+                shared.terms.insert(s.id.clone(), term);
                 shared.replies.insert(s.id, Ok(()));
                 self.replied.notify_all();
             }
@@ -767,17 +781,19 @@ fn apply_welcome(
             Vec::new(),
         ));
         let seq_end = header.seq_start + bytes.len() as u64;
-        if let Some((scope, _)) = shared.pending.remove(&entry.id) {
+        if let Some(spawn) = shared.pending.remove(&entry.id) {
             // Our SPAWN went through but its SPAWNED was lost with the old connection:
             // everything it printed is new to the frontend.
-            let mut term = Term::new(entry.handle, entry.pid, scope);
+            let mut term = Term::new(entry.handle, entry.pid, spawn.scope, entry.rows, entry.cols);
             term.catch_up(header.seq_start, &bytes);
             shared.terms.insert(entry.id.clone(), term);
             shared.replies.insert(entry.id.clone(), Ok(()));
         } else {
             match shared.terms.get_mut(&entry.id) {
                 Some(term) if term.alive || term.handle.is_some() => {
-                    // Reconnect: hand over only what this app has not delivered yet.
+                    // Reconnect: hand over only what this app has not delivered yet, after
+                    // the size it was drawn for (a RESIZE may have died with the connection).
+                    term.log.set_size(entry.rows, entry.cols);
                     term.catch_up(header.seq_start, &bytes);
                     term.handle = Some(entry.handle);
                     if term.alive {
@@ -786,7 +802,13 @@ fn apply_welcome(
                 }
                 _ => {
                     // First sight (app restarted, or the id was closed here and lives on there).
-                    let mut term = Term::new(entry.handle, entry.pid, entry.scope.clone());
+                    let mut term = Term::new(
+                        entry.handle,
+                        entry.pid,
+                        entry.scope.clone(),
+                        entry.rows,
+                        entry.cols,
+                    );
                     term.seed(&bytes, seq_end);
                     shared.terms.insert(entry.id.clone(), term);
                     if first {
@@ -797,6 +819,8 @@ fn apply_welcome(
         }
         let term = shared.terms.get_mut(&entry.id).expect("just inserted");
         term.next_seq = seq_end;
+        // The holder saw everything, including what the TAIL no longer holds.
+        term.log.restore_modes(&entry.modes);
         if entry.exited {
             term.end();
         } else {
@@ -809,7 +833,7 @@ fn apply_welcome(
     let stale: Vec<String> = shared
         .pending
         .iter()
-        .filter(|(_, (_, sent_on))| *sent_on < generation)
+        .filter(|(_, spawn)| spawn.sent_on < generation)
         .map(|(id, _)| id.clone())
         .collect();
     for id in stale {
@@ -902,10 +926,13 @@ impl PtyBackend for HolderBackend {
         // A fresh terminal under a reused id must never be RELEASEd for the old one.
         shared.release_later.remove(&terminal_id);
         shared.replies.remove(&terminal_id);
-        let generation = shared.generation;
-        shared
-            .pending
-            .insert(terminal_id.clone(), (scope_token, generation));
+        let pending = PendingSpawn {
+            scope: scope_token,
+            rows,
+            cols,
+            sent_on: shared.generation,
+        };
+        shared.pending.insert(terminal_id.clone(), pending);
         drop(shared);
         if let Err(e) = self.inner.send(frame) {
             self.inner.lock_shared().pending.remove(&terminal_id);
@@ -948,10 +975,17 @@ impl PtyBackend for HolderBackend {
     }
 
     fn resize(&self, id: &str, rows: u16, cols: u16) -> Result<(), String> {
-        let handle = self.handle_of(id)?;
+        // Sent and logged under the lock OUTPUT is delivered under: what the program draws
+        // for the new size is always logged after it.
+        let mut shared = self.inner.lock_shared();
+        let handle = live_handle(&shared, id)?;
         let frame = proto::encode_json(proto::RESIZE, handle, &proto::Resize { rows, cols })
             .map_err(|e| e.to_string())?;
-        self.inner.send(frame)
+        self.inner.send(frame)?;
+        if let Some(term) = shared.terms.get_mut(id) {
+            term.log.set_size(rows, cols);
+        }
+        Ok(())
     }
 
     fn close(&self, id: &str) -> Result<(), String> {
@@ -984,7 +1018,7 @@ impl PtyBackend for HolderBackend {
 
     fn tail(&self, id: &str) -> Result<String, String> {
         match self.inner.lock_shared().terms.get(id) {
-            Some(term) => Ok(term.buffer.clone()),
+            Some(term) => Ok(term.log.text().to_string()),
             None => Err(PTY_NOT_FOUND.to_string()),
         }
     }
@@ -992,6 +1026,13 @@ impl PtyBackend for HolderBackend {
     fn attach_snapshot(&self, id: &str) -> Result<String, String> {
         match self.inner.lock_shared().terms.get_mut(id) {
             Some(term) => Ok(term.attach_snapshot()),
+            None => Err(PTY_NOT_FOUND.to_string()),
+        }
+    }
+
+    fn watch(&self, id: &str) -> Result<OutputWatch, String> {
+        match self.inner.lock_shared().terms.get_mut(id) {
+            Some(term) => Ok(term.log.watch()),
             None => Err(PTY_NOT_FOUND.to_string()),
         }
     }
@@ -1028,6 +1069,8 @@ impl PtyBackend for HolderBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pty_backend::{watch_test, WatchEvent};
+    use tokio::sync::broadcast::error::TryRecvError;
 
     /// Every call here is on one connection generation.
     fn apply_welcome(
@@ -1091,7 +1134,7 @@ mod tests {
             vec![tail(7, 0, b"A1\n")],
         );
         assert_eq!(shared.recovered.len(), 1);
-        assert_eq!(shared.terms["t"].buffer, "A1\n");
+        assert_eq!(shared.terms["t"].log.text(), "A1\n");
         assert_eq!(
             drain(&shared, "t"),
             "",
@@ -1110,7 +1153,7 @@ mod tests {
             vec![tail(9, 0, b"A1\nB2\nC3\n")],
         );
         assert_eq!(drain(&shared, "t"), "C3\n");
-        assert_eq!(shared.terms["t"].buffer, "A1\nB2\nC3\n");
+        assert_eq!(shared.terms["t"].log.text(), "A1\nB2\nC3\n");
         assert_eq!(shared.terms["t"].handle, Some(9));
         assert_eq!(shared.by_handle.get(&9).map(String::as_str), Some("t"));
         assert_eq!(shared.recovered.len(), 1, "a reconnect is not a recovery");
@@ -1129,7 +1172,7 @@ mod tests {
         term.deliver(b"tick 151\n");
         term.deliver(b"tick 152\n");
         // tail() (ctl term read, agent note tails) first: it must not eat the replay's drain.
-        assert_eq!(term.buffer, "tick 150\ntick 151\ntick 152\n");
+        assert_eq!(term.log.text(), "tick 150\ntick 151\ntick 152\n");
         assert_eq!(term.attach_snapshot(), "tick 150\ntick 151\ntick 152\n");
         assert_eq!(drain(&shared, "t"), "", "replayed bytes must not be read again");
 
@@ -1140,7 +1183,7 @@ mod tests {
 
     #[test]
     fn a_reload_replay_of_a_terminal_this_app_spawned_renders_once() {
-        let mut term = Term::new(1, Some(9), "s".into());
+        let mut term = Term::new(1, Some(9), "s".into(), 24, 80);
         term.deliver(b"live");
         // A webview reload replays it: the queued copy of "live" must go.
         assert_eq!(term.attach_snapshot(), "live");
@@ -1160,7 +1203,7 @@ mod tests {
             vec![tail(1, 0, b"x"), tail(2, 0, b"bye")],
         );
         // Started by this app (no WELCOME entry): still listed, for a webview reload.
-        shared.terms.insert("mine".into(), Term::new(7, Some(99), "s7".into()));
+        shared.terms.insert("mine".into(), Term::new(7, Some(99), "s7".into(), 24, 80));
         let list = recovered_now(&shared);
         let ids: Vec<&str> = list.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, vec!["away", "mine", "t"]);
@@ -1225,7 +1268,99 @@ mod tests {
         );
         shared.terms.get_mut("t").unwrap().deliver(b"\xa9y");
         assert_eq!(drain(&shared, "t"), "\u{e9}y");
-        assert_eq!(shared.terms["t"].buffer, "x\u{e9}y");
+        assert_eq!(shared.terms["t"].log.text(), "x\u{e9}y");
+    }
+
+    // ─── watch ───
+
+    #[test]
+    fn a_watcher_gets_reconnect_bytes_once_and_the_size_they_were_drawn_for() {
+        let mut shared = Shared::default();
+        apply_welcome(
+            &mut shared,
+            &welcome(vec![entry("t", 7, false)]),
+            vec![tail(7, 0, b"A1 \xc3")],
+        );
+        let mut w = shared.terms.get_mut("t").unwrap().log.watch();
+        assert_eq!((w.snapshot.as_str(), w.cols, w.rows), ("A1 ", 80, 24));
+        // The character split at the snapshot arrives whole, for both readers.
+        shared.terms.get_mut("t").unwrap().deliver(b"\xa9\n");
+        let mut resized = entry("t", 9, false);
+        (resized.rows, resized.cols) = (40, 120);
+        apply_welcome(
+            &mut shared,
+            &welcome(vec![resized]),
+            vec![tail(9, 0, b"A1 \xc3\xa9\nC3\n")],
+        );
+        assert_eq!(
+            watch_test::drain(&mut w.rx),
+            vec![
+                WatchEvent::Output("\u{e9}\n".into()),
+                WatchEvent::Size(120, 40),
+                WatchEvent::Output("C3\n".into()),
+            ]
+        );
+        assert_eq!(drain(&shared, "t"), "\u{e9}\nC3\n");
+        assert_eq!(shared.terms["t"].log.text(), "A1 \u{e9}\nC3\n");
+    }
+
+    #[test]
+    fn a_gap_makes_watchers_start_over_with_the_holders_modes() {
+        let mut shared = Shared::default();
+        apply_welcome(
+            &mut shared,
+            &welcome(vec![entry("t", 1, false)]),
+            vec![tail(1, 0, b"ab")],
+        );
+        let mut w = shared.terms.get_mut("t").unwrap().log.watch();
+        // A full-screen program started in the part nobody here has seen.
+        let mut e = entry("t", 1, false);
+        e.modes = proto::Modes { decset: vec![1049], kitty_keyboard: 5 };
+        apply_welcome(&mut shared, &welcome(vec![e.clone()]), vec![tail(1, 100, b"xyz")]);
+        assert_eq!(w.rx.try_recv(), Err(TryRecvError::Closed), "no Exited: watch again");
+        let mut w = shared.terms.get_mut("t").unwrap().log.watch();
+        assert_eq!((w.snapshot.as_str(), &w.modes), ("abxyz", &e.modes));
+        // The tracker goes on from there.
+        shared.terms.get_mut("t").unwrap().deliver(b"\x1b[?1049l\x1b[<u!");
+        assert_eq!(shared.terms.get_mut("t").unwrap().log.watch().modes, proto::Modes::default());
+        assert_eq!(watch_test::text(&mut w.rx), "\x1b[?1049l\x1b[<u!");
+    }
+
+    #[test]
+    fn a_recovered_terminal_reports_modes_its_tail_no_longer_shows() {
+        let mut shared = Shared::default();
+        let mut e = entry("t", 1, false);
+        e.modes = proto::Modes { decset: vec![1006, 1049], kitty_keyboard: 1 };
+        apply_welcome(&mut shared, &welcome(vec![e.clone()]), vec![tail(1, 5000, b"screen\x1b[?20")]);
+        let term = shared.terms.get_mut("t").unwrap();
+        assert_eq!(term.log.watch().modes, e.modes);
+        // A sequence cut at the end of the TAIL completes with the first OUTPUT.
+        term.deliver(b"04h");
+        assert_eq!(term.log.watch().modes.decset, vec![1006, 1049, 2004]);
+    }
+
+    #[test]
+    fn a_lost_or_replaced_terminal_ends_its_watchers() {
+        let mut shared = Shared::default();
+        apply_welcome(
+            &mut shared,
+            &welcome(vec![entry("lost", 1, false), entry("again", 2, false)]),
+            vec![tail(1, 0, b"x\xc3"), tail(2, 0, b"old")],
+        );
+        let mut lost = shared.terms.get_mut("lost").unwrap().log.watch();
+        let mut again = shared.terms.get_mut("again").unwrap().log.watch();
+        shared.terms.insert("again".into(), Term::new(3, None, "s".into(), 24, 80));
+        apply_welcome(&mut shared, &welcome(vec![entry("again", 3, false)]), vec![tail(3, 0, b"new")]);
+        // Bytes left in the decoder still come before Exited.
+        assert_eq!(
+            watch_test::drain(&mut lost.rx),
+            vec![WatchEvent::Output("\u{fffd}".into()), WatchEvent::Exited]
+        );
+        assert_eq!(watch_test::drain(&mut again.rx), vec![WatchEvent::Exited]);
+        assert_eq!(shared.terms.get_mut("again").unwrap().log.watch().snapshot, "new");
+        let mut after = shared.terms.get_mut("lost").unwrap().log.watch();
+        assert_eq!(after.snapshot, "x\u{fffd}");
+        assert_eq!(watch_test::drain(&mut after.rx), vec![WatchEvent::Exited]);
     }
 
     #[test]
@@ -1264,8 +1399,10 @@ mod tests {
     #[test]
     fn a_spawn_whose_reply_was_lost_is_resolved_by_welcome() {
         let mut shared = Shared::default();
-        shared.pending.insert("new".into(), ("scope".into(), 1));
-        shared.pending.insert("never".into(), ("scope".into(), 1));
+        for id in ["new", "never"] {
+            let spawn = PendingSpawn { scope: "scope".into(), rows: 24, cols: 80, sent_on: 1 };
+            shared.pending.insert(id.into(), spawn);
+        }
         super::apply_welcome(
             &mut shared,
             &welcome(vec![entry("new", 8, false)]),
