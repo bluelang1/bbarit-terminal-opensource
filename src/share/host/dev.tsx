@@ -7,7 +7,7 @@ import { createRoot } from 'react-dom/client';
 import '../../index.css';
 import '../../App.css';
 import { CollabBar } from './CollabBar';
-import { createFakeShareApi, fakeInvite, fakeShare, type FakeOptions } from './fakeShareApi';
+import { createFakeShareApi, fakeInvite, fakeShare, VPN, type FakeOptions } from './fakeShareApi';
 import type { ShareHostView } from './shareApi';
 import { SHARE_WARNING_SEEN_KEY, ShareDialog } from './ShareDialog';
 import { ShareMark } from './ShareMark';
@@ -41,6 +41,11 @@ const STATES: Record<string, FakeOptions & { view?: Partial<ShareHostView> }> = 
   },
   'live, one invite left': { view: { shares: [fakeShare({ invites: guests.slice(1) })] } },
   'paused, this computer only': { view: { shares: [fakeShare({ invites: away, state: 'paused', reach: 'local' })] } },
+  'live, private network': { view: { shares: [fakeShare({ invites: guests, reach: 'private', privateAddress: VPN.address })] } },
+  'paused, private address gone': {
+    view: { shares: [fakeShare({ invites: away, state: 'paused', pausedBy: 'addressGone', reach: 'private', privateAddress: '10.9.8.7' })] },
+  },
+  'not shared, no private address': { addresses: [] },
   'paused, stopped while starting': { view: { shares: paused }, fails: 'cancelled' },
   'paused, a shell by now': { view: { shares: paused }, fails: 'shell' },
   'live, invites from before a restart': { view: { shares: [fakeShare({ invites: away })] }, restarted: true },

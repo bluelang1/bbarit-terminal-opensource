@@ -5,6 +5,7 @@ import { X } from 'lucide-react';
 import { useDialogFocus } from '../../a11y/dialogFocus';
 import { copyText } from './copyText';
 import { cleanName, guestNameProblem, NAME_MAX, nameLength } from './guestName';
+import { addressToUse, ReachChoice, usePrivateAddresses } from './ReachChoice';
 import {
   linkWithToken, wayOf, type ShareApi, type SharedTab, type ShareError, type ShareErrorCode, type ShareHostView,
   type ShareInviteView, type ShareWay,
@@ -212,12 +213,23 @@ function ShareSettings({
   // one that nobody else can reach may be opened.
   const fixed = live && share.reach !== 'local';
   const now: ShareWay = share ? wayOf(share) : { reach: 'tunnel' };
-  const way = fixed ? now : choice ?? now;
+  const wanted = fixed ? now : choice ?? now;
+  const choosesAddress = wanted.reach === 'private' && !fixed;
+  const addresses = usePrivateAddresses(api, choosesAddress);
+  const chosen = wanted.privateAddress ?? share?.privateAddress ?? null;
+  const address = choosesAddress ? addressToUse(chosen, addresses) : null;
+  const way: ShareWay = address ? { reach: 'private', privateAddress: address } : wanted;
+  const canStart = !agentProblem && (!choosesAddress || !!address);
   const canInvite = !share || live;
-  /** Asks first when `go` opens to the internet what was not open to it. */
+  /** Asks first when `go` opens the share to more people than now, with its earlier invites. */
   const orAsk = (go: () => void) => {
-    if (!share || share.reach === 'tunnel' || way.reach !== 'tunnel') { go(); return; }
-    onAsk({ title: s.goPublic, message: s.goPublicText, confirmLabel: s.goPublicOk, onConfirm: go });
+    if (share && share.reach !== 'tunnel' && way.reach === 'tunnel') {
+      const message = share.reach === 'private' ? s.goPublicPrivateText : s.goPublicText;
+      onAsk({ title: s.goPublic, message, confirmLabel: s.goPublicOk, onConfirm: go });
+    } else if (share?.reach === 'local' && way.reach === 'private') {
+      const message = fill(s.goPrivateText, { address: address ?? '' });
+      onAsk({ title: s.goPrivate, message, confirmLabel: s.goPrivateOk, onConfirm: go });
+    } else go();
   };
 
   const listed = share?.invites ?? [];
@@ -232,7 +244,7 @@ function ShareSettings({
     const name = cleanName(guestName);
     const problem = guestNameProblem(name, invites);
     setNameProblem(problem);
-    if (!problem && canInvite && view.ready) orAsk(() => { void create(name); });
+    if (!problem && canInvite && canStart && view.ready) orAsk(() => { void create(name); });
   };
   const create = async (name: string) => {
     const done = await opening.run(() => api.inviteCreate({ terminalId, tabName, cliType, guestName: name, ...way }));
@@ -269,7 +281,7 @@ function ShareSettings({
     <div className="share-host-body">
       {!view.ready && <p className="share-host-note" role="status">{s.loading}</p>}
       {agentProblem && <p className="share-host-note share-host-warn" role="status">{errorText(agentProblem, s)}</p>}
-      {share && <StateLine share={share} view={view} s={s} busy={opening.busy} canResume={!agentProblem} onResume={resume} />}
+      {share && <StateLine share={share} view={view} s={s} busy={opening.busy} canResume={canStart} onResume={resume} />}
       {!canInvite && openProblem}
       {view.unsaved && <p className="share-host-note share-host-warn" role="status">{s.unsaved}</p>}
       <Problem problem={cutting.problem} s={s} />
@@ -296,19 +308,23 @@ function ShareSettings({
             aria-describedby={`${id}-guest-hint`}
             onChange={(e) => { setGuestName(e.target.value); setNameProblem(null); }}
           />
-          <button type="submit" className="ui-button ui-button-primary" disabled={!canInvite || !!agentProblem || !view.ready || opening.busy}>{s.inviteCreate}</button>
+          <button type="submit" className="ui-button ui-button-primary" disabled={!canInvite || !canStart || !view.ready || opening.busy}>{s.inviteCreate}</button>
         </div>
         <p id={`${id}-guest-hint`} className={`share-host-note ${nameProblem ? 'share-host-bad' : ''}`} role={nameProblem ? 'alert' : undefined}>
           {nameProblem ? fill(s[nameProblem], { max: NAME_MAX })
             : !canInvite ? s.inviteNeedsLive
-              : opening.busy ? s.inviteCreating : s.guestNameHint}
+              : !opening.busy ? s.guestNameHint
+                : way.reach === 'tunnel' ? s.inviteCreating : s.working}
         </p>
-        {fixed ? way.reach === 'tunnel' && <p className="share-host-note">{s.alreadyPublic}</p> : (
-          <label className="share-host-check">
-            <input type="checkbox" checked={way.reach === 'local'} disabled={opening.busy} onChange={(e) => { setChoice({ reach: e.target.checked ? 'local' : 'tunnel' }); opening.clearProblem(); }} />
-            <span>{s.localOnly}<small>{s.localOnlyHint}</small></span>
-          </label>
-        )}
+        <ReachChoice
+          s={s}
+          way={way}
+          fixed={fixed}
+          disabled={opening.busy}
+          addresses={addresses}
+          chosen={chosen}
+          onChange={(next) => { setChoice(next); opening.clearProblem(); }}
+        />
         {canInvite && openProblem}
       </form>
 

@@ -80,6 +80,10 @@
 .share-host-check { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; cursor: pointer; }
 .share-host-check input { margin-top: 3px; }
 .light-theme .share-host-check input { color-scheme: light; }
+/* In line with the text of the choice it belongs to. */
+.share-host-address { padding-left: 24px; }
+.share-host-select,
+.share-host-grow { flex: 1; min-width: 0; }
 
 .share-host-state {
   display: flex;
