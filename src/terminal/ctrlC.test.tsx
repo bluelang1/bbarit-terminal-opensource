@@ -37,12 +37,12 @@ vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({
 
 import { invoke } from '@tauri-apps/api/core';
 import { Terminal } from 'xterm';
-import { XTerminal, disposeTerminal } from '../XTerminal';
+import { XTerminal, disposeTerminal, isTerminalPtyStarted } from '../XTerminal';
 
 /** The xterm instance the component created last. */
 let term: Terminal | null = null;
 
-const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+const until = (check: () => void) => act(async () => { await vi.waitFor(check, { interval: 5 }); });
 
 let host: HTMLDivElement;
 let root: Root;
@@ -55,8 +55,12 @@ const render = (mode: Mode, isActive = true) => act(async () => {
 });
 const output = async (text: string) => {
   await act(async () => { tauri.listeners.get(`pty-data-${id}`)?.({ payload: text }); });
-  await wait(60);
 };
+const screenShows = (text: string) => until(() => {
+  const buf = term!.buffer.active;
+  const lines = Array.from({ length: buf.length }, (_, i) => buf.getLine(i)?.translateToString(true));
+  expect(lines).toContain(text);
+});
 
 /** `fresh` = never switched away from, like a terminal popped out into its own window. */
 const open = async (mode: Mode, fresh = false) => {
@@ -67,9 +71,10 @@ const open = async (mode: Mode, fresh = false) => {
     await render(mode, false);
     await render(mode);
   }
-  await wait(250);
-  await output('hello');
+  await until(() => expect(isTerminalPtyStarted(id) && tauri.listeners.has(`pty-data-${id}`)).toBe(true));
   term = opened.mock.contexts.at(-1) as Terminal;
+  await output('hello');
+  await screenShows('hello');
   const el = mode === 'bar'
     ? host.querySelector<HTMLInputElement>('input[type="text"]')!
     : [...host.querySelectorAll('textarea')].find((t) => t.classList.contains('xterm-helper-textarea') === (mode === 'direct'))!;
@@ -106,15 +111,19 @@ const press = (el: HTMLElement, letter: string, mod: KeyboardEventInit) => act(a
 });
 const ctrl = (el: HTMLElement, letter = 'c') => press(el, letter, { ctrlKey: true });
 const cmd = (el: HTMLElement, letter = 'c') => press(el, letter, { metaKey: true });
-const programCopies = (text: string) => output(`\x1b]52;c;${btoa(text)}\x07`);
+const programCopies = async (text: string) => {
+  await output(`\x1b]52;c;${btoa(text)}\x07`);
+  await until(() => expect(tauri.copied).toContain(text));
+};
 const copies = () => [...new Set(tauri.copied.map((s) => s.trim()))];
 
 describe.each<Mode>(['bridge', 'direct'])('Cmd+C, %s', (mode) => {
-  it('copies the visible selection and sends nothing', async () => {
+  it('copies the visible selection, keeps it and sends nothing', async () => {
     const el = await open(mode);
     await cmd(el, 'a');
     await cmd(el);
     expect(copies()).toEqual(['hello']);
+    expect(term!.hasSelection()).toBe(true);
     expect(tauri.typed).toEqual([]);
   });
 
@@ -162,15 +171,23 @@ describe.each<[string, Mode, boolean]>([
     expect(tauri.copied).toEqual([]);
   });
 
-  it('copies a visible selection and sends nothing; interrupts once it is cleared', async () => {
+  it('copies a visible selection once and lets go of it: the next press interrupts', async () => {
     const el = await open(mode, fresh);
     await act(async () => { term!.selectAll(); });
     await ctrl(el);
-    expect(copies()).toEqual(['hello']);
+    expect(tauri.copied.map((s) => s.trim())).toEqual(['hello']);
     expect(tauri.typed).toEqual([]);
-    tauri.copied.length = 0;
-    await clickTerminal();
     expect(term!.hasSelection()).toBe(false);
+    await ctrl(el);
+    expect(tauri.typed).toEqual(['\x03']);
+    expect(tauri.copied).toHaveLength(1);
+  });
+
+  it('interrupts after the selection was cleared by a click', async () => {
+    const el = await open(mode, fresh);
+    await act(async () => { term!.selectAll(); });
+    await clickTerminal();
+    tauri.copied.length = 0;
     el.focus();
     await ctrl(el);
     expect(tauri.typed).toEqual(['\x03']);
@@ -189,6 +206,19 @@ describe.each<[string, Mode, boolean]>([
 });
 
 describe('Ctrl+C details', () => {
+  it('a selection that scrolled out of view is copied once, then Ctrl+C interrupts', async () => {
+    const el = await open('bridge');
+    await act(async () => { term!.select(0, 0, 5); });
+    await output(`\r\n${Array.from({ length: 200 }, (_, i) => `line ${i}`).join('\r\n')}`);
+    await screenShows('line 199');
+    expect(term!.hasSelection()).toBe(true);
+    await ctrl(el);
+    await ctrl(el);
+    await ctrl(el);
+    expect(tauri.copied).toEqual(['hello']);
+    expect(tauri.typed).toEqual(['\x03', '\x03']);
+  });
+
   it('interrupts when only blank cells are selected', async () => {
     const el = await open('bridge');
     await act(async () => { term!.select(10, 0, 5); });
@@ -213,7 +243,7 @@ describe('Ctrl+C details', () => {
         <div id="b"><XTerminal terminalId={`${id}-b`} workDir="/tmp" isActive={false} /></div>
       </>);
     });
-    await wait(250);
+    await until(() => expect(isTerminalPtyStarted(id) && isTerminalPtyStarted(`${id}-b`)).toBe(true));
     const other = host.querySelector<HTMLTextAreaElement>('#b textarea:not(.xterm-helper-textarea)')!;
     other.focus();
     vi.mocked(invoke).mockClear();
@@ -246,5 +276,5 @@ async function clickTerminal() {
   const el = host.querySelector('.xterm')!;
   await mouse(el, 'mousedown', {});
   await mouse(el, 'mouseup', {});
-  await wait(60);
+  await until(() => expect(term!.hasSelection()).toBe(false));
 }

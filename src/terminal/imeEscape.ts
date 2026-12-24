@@ -7,9 +7,17 @@
 // swallowed every press — the "Esc cancel does nothing" bug that hit the
 // bbarit/bbarit-oss agent terminals for Korean input.
 //
-// Ctrl+letter has the same problem and gets the same answer: it is a command to
-// the program (^U, ^D, ^Z, …), never text for the IME.
-export type ImeKeyRoute = 'esc' | 'ctrl' | 'ime' | 'normal';
+// Ctrl+letter has the same problem with Hangul, and only there: a Hangul IME has no use for it,
+// while a Japanese one converts with Ctrl+J/K/U/I/O/P/T/H. So Ctrl+key leaves the IME only when
+// the preedit is known to be Hangul.
+export type ImeKeyRoute =
+  | 'esc'
+  /** For the terminal. During a composition the caller closes the Hangul syllable first. */
+  | 'ctrl'
+  /** Ctrl+C during any other composition: copy or ^C, and the composition stays open. */
+  | 'interrupt'
+  | 'ime'
+  | 'normal';
 
 /**
  * Control codes for Ctrl+key. No `v`: Ctrl+V is left to the native paste event. Ctrl+C copies
@@ -40,9 +48,21 @@ function isTerminalCtrlChord(chord: KeyChord): boolean {
   return chord.ctrlKey && !chord.altKey && !chord.metaKey && !!TERMINAL_CTRL_CODES[chord.shortcutKey];
 }
 
-export function routeKeyDuringComposition(key: string, composing: boolean, chord?: KeyChord): ImeKeyRoute {
+/** Syllables, Jamo, compatibility Jamo, Jamo Extended-A and -B; false for an empty text. */
+export function isHangul(text: string): boolean {
+  return /^[\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F\uA960-\uA97F\uD7B0-\uD7FF]+$/.test(text);
+}
+
+/** `preedit`: the text being composed; '' when the IME has not told us yet (then it keeps the key). */
+export function routeKeyDuringComposition(key: string, composing: boolean, chord?: KeyChord, preedit = ''): ImeKeyRoute {
   if (key === 'Escape') return 'esc';
-  if (chord && isTerminalCtrlChord(chord)) return 'ctrl';
+  if (chord && isTerminalCtrlChord(chord)) {
+    if (!composing) return 'ctrl';
+    // Ctrl+Space switches the input source on macOS and Windows.
+    if (chord.shortcutKey === ' ') return 'ime';
+    if (isHangul(preedit)) return 'ctrl';
+    if (chord.shortcutKey === 'c') return 'interrupt';
+  }
   return composing ? 'ime' : 'normal';
 }
 
