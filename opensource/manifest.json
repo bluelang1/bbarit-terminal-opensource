@@ -15,6 +15,7 @@
     "index.html",
     "share.html",
     "share-dev.html",
+    "share-host-dev.html",
     "eslint.config.js",
     "vite.config.ts",
     "vite.share.config.ts",

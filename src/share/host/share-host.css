@@ -1,0 +1,199 @@
+/* Host side of a shared terminal: ShareDialog, CollabBar, ShareMark. Colours come from the theme
+   variables on .terminal-app; buttons and dialog frames are the app's own classes. */
+
+.share-host-overlay,
+.share-host-confirm,
+.share-bar,
+.share-mark {
+  --share-live: var(--ui-success, #3fb950);
+  --share-paused: #e3a008;
+  --share-bad: var(--ui-danger, #ff7b72);
+}
+.light-theme .share-host-overlay,
+.light-theme .share-host-confirm,
+.light-theme .share-bar,
+.light-theme .share-mark {
+  --share-live: #1a7f37;
+  --share-paused: #9a6700;
+  --share-bad: #b42318;
+}
+
+/* ── Dialog ── */
+.panel-modal-container.share-host-dialog {
+  width: min(620px, calc(100vw - 32px));
+  height: auto;
+  max-height: 88vh;
+  background: var(--bg-color);
+  color: var(--text-color);
+}
+.share-host-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.share-host-heading .panel-modal-title { flex-shrink: 0; }
+.share-host-tab {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  opacity: 0.7;
+}
+.share-host-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 16px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.share-host-body h3 { margin: 0; font-size: 14px; }
+.share-host-warning { display: grid; gap: 8px; margin: 0; padding-left: 20px; }
+.share-host-section { display: flex; flex-direction: column; gap: 6px; }
+.share-host-body .share-host-label { font-size: 12px; font-weight: 750; }
+.share-host-row { display: flex; align-items: center; gap: 8px; }
+.share-host-row .ui-button { flex-shrink: 0; white-space: nowrap; }
+.share-host-end { justify-content: flex-end; }
+.share-host-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--text-color) 6%, transparent);
+  color: var(--text-color);
+  font: inherit;
+}
+.share-host-input:disabled { opacity: 0.5; }
+.share-host-input:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 1px; }
+.share-host-note {
+  margin: 0;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--text-color) 72%, transparent);
+}
+.share-host-note small,
+.share-host-check small { display: block; font-size: 11px; opacity: 0.75; }
+.share-host-warn { color: var(--share-paused); }
+.share-host-bad { color: var(--share-bad); }
+.share-host-check { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; cursor: pointer; }
+.share-host-check input { margin-top: 3px; }
+.light-theme .share-host-check input { color-scheme: light; }
+
+.share-host-state {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-left: 4px solid var(--share-live);
+  background: color-mix(in srgb, var(--text-color) 6%, transparent);
+}
+.share-host-state[data-state='paused'] { border-left-color: var(--share-paused); }
+.share-host-state[data-state='lost'] { border-left-color: var(--share-bad); }
+.share-host-state > div { flex: 1; min-width: 0; }
+.share-host-state strong { display: block; }
+.share-host-state span { font-size: 12px; user-select: text; }
+.share-host-state .ui-button { flex-shrink: 0; }
+
+/* minmax(0, …): a long name is cut instead of pushing the buttons out of the dialog. */
+.share-host-invites { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.share-host-invite {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--text-color) 20%, transparent);
+}
+.share-host-invite[data-state='revoked'] { opacity: 0.6; }
+.share-host-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 750;
+}
+.share-host-chip { flex: 1 0 auto; font-size: 12px; opacity: 0.8; }
+.share-host-invite[data-state='connected'] .share-host-chip { color: var(--share-live); opacity: 1; }
+.share-host-copy { flex-wrap: wrap; }
+.share-host-secret {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+.share-host-secret dt { opacity: 0.7; }
+.share-host-secret dd {
+  margin: 0;
+  font-family: var(--font-family, monospace);
+  word-break: break-all;
+  user-select: text;
+}
+.share-host-missing {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--share-paused);
+  font-size: 12px;
+}
+.share-host-missing p { margin: 0; }
+.share-host-missing code {
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--text-color) 10%, transparent);
+  word-break: break-all;
+  user-select: text;
+}
+
+/* Over the dialog, which has the same z-index as the app's confirm overlay. */
+.confirm-overlay.share-host-confirm { z-index: 10000; }
+.light-theme .share-host-confirm .confirm-modal,
+.light-theme .share-host-confirm .confirm-message,
+.light-theme .share-host-confirm .confirm-cancel { background: var(--bg-color); }
+
+/* ── Bar under the terminal; its height is COLLAB_BAR_HEIGHT ── */
+.share-bar {
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  overflow: hidden;
+  border-top: 1px solid color-mix(in srgb, var(--text-color) 22%, transparent);
+  background: color-mix(in srgb, var(--share-live) 10%, var(--bg-color));
+  color: var(--text-color);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.share-bar[data-state='paused'] { background: color-mix(in srgb, var(--share-paused) 12%, var(--bg-color)); }
+.share-bar[data-state='lost'] { background: color-mix(in srgb, var(--share-bad) 12%, var(--bg-color)); }
+.share-bar-dot,
+.share-mark {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--share-live);
+}
+.share-bar[data-state='paused'] .share-bar-dot,
+.share-mark[data-state='paused'] { background: transparent; box-shadow: inset 0 0 0 2px var(--share-paused); }
+.share-bar[data-state='lost'] .share-bar-dot,
+.share-mark[data-state='lost'] { background: transparent; box-shadow: inset 0 0 0 2px var(--share-bad); }
+.share-bar-label,
+.share-bar-message { overflow: hidden; text-overflow: ellipsis; }
+.share-bar-label { flex: 0 1 auto; }
+.share-bar-message { flex: 1 1 0; opacity: 0.85; }
+.share-bar > button {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--text-color) 34%, transparent);
+  background: color-mix(in srgb, var(--text-color) 8%, transparent);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.share-bar > button:hover:not(:disabled) { border-color: var(--accent-color); }
+.share-bar > button:disabled { opacity: 0.5; cursor: default; }
+.share-bar > .share-bar-stop { color: var(--share-bad); }
