@@ -182,8 +182,10 @@ function ShareSettings({
   const { api } = store;
   const view = useShareHostView(store);
   const share = useShareForTerminal(terminalId, store);
-  // Said before anybody tries. The store refuses all the same.
-  const agentProblem = useAgentProblem(terminalId);
+  // Said before anybody tries. The store refuses all the same, but only a start: a live share takes
+  // more invites.
+  const cannotStart = useAgentProblem(terminalId);
+  const agentProblem = share?.state === 'live' ? null : cannotStart;
   const [made, setMade] = useState<MadeInvite | null>(null);
   const [guestName, setGuestName] = useState('');
   const [nameProblem, setNameProblem] = useState<ShareStringKey | null>(null);

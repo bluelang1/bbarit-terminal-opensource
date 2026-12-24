@@ -74,6 +74,24 @@ describe('starting', () => {
     expect(calls.resume).toHaveBeenCalledTimes(1);
   });
 
+  it('a live share takes another invite without a report, and the Rust side can still refuse', async () => {
+    presence = 'unknown';
+    const { store, calls } = host([live()]);
+    render(<ShareDialog terminalId="t1" tabName="Claude" cliType="claude" language="ko" hostName="" onHostNameChange={() => {}} onClose={() => {}} store={store} />);
+    await pass(0);
+    expect(screen.queryByText(s.errorAgentUnknown)).toBeNull();
+    const add = async (name: string) => {
+      fireEvent.change(screen.getByPlaceholderText(s.guestName), { target: { value: name } });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: s.inviteCreate })); });
+    };
+    await add('지영');
+    expect(calls.create).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('지영')).toBeTruthy();
+    calls.create.mockRejectedValueOnce({ code: 'noAgent', message: 'no agent runs in this tab' });
+    await add('수아');
+    expect(screen.getByRole('alert').textContent).toContain(s.errorAgentGone);
+  });
+
   it('the bar says why, too', async () => {
     presence = 'shell';
     const { store, calls } = host([paused()]);

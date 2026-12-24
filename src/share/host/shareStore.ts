@@ -34,17 +34,26 @@ export const useAgentProblem = (terminalId: string) =>
 
 /**
  * Guests must never see a plain shell, so nothing starts without an agent that says it is there.
- * Every start in the app goes through here: the first invite, another one, starting again.
+ * Every start in the app goes through here: the first invite, and starting again. Another invite to
+ * a live share starts nothing. An agent that waits for an answer can be silent for so long that its
+ * report counts as too old, so that one is left to the Rust side, which looks at the terminal.
  */
-function forAgentsOnly(api: ShareApi, terminalOf: (shareId: string) => string | undefined): ShareApi {
+function forAgentsOnly(api: ShareApi, shares: () => readonly SharedTab[]): ShareApi {
   const refuse = (terminalId: string) => {
     const code = agentProblem(terminalId);
     if (code) throw { code, message: '' };
   };
   return Object.assign(Object.create(api) as ShareApi, {
-    inviteCreate: async (args) => { refuse(args.terminalId); return api.inviteCreate(args); },
-    // A share that is gone by now: the Rust side says so.
-    resume: async (args) => { const id = terminalOf(args.shareId); if (id) refuse(id); return api.resume(args); },
+    inviteCreate: async (args) => {
+      if (!shares().some((s) => s.terminalId === args.terminalId && s.state === 'live')) refuse(args.terminalId);
+      return api.inviteCreate(args);
+    },
+    resume: async (args) => {
+      const share = shares().find((s) => s.shareId === args.shareId);
+      // Gone by now: the Rust side says so.
+      if (share) refuse(share.terminalId);
+      return api.resume(args);
+    },
   } satisfies Partial<ShareApi>);
 }
 
@@ -99,7 +108,7 @@ export function createShareStore(api: ShareApi): ShareStore {
   };
 
   return {
-    api: forAgentsOnly(api, (shareId) => view.shares.find((s) => s.shareId === shareId)?.terminalId),
+    api: forAgentsOnly(api, () => view.shares),
     subscribe: subscribeTo(stateListeners),
     getSnapshot: () => view,
     subscribeNotices: subscribeTo(noticeListeners),
