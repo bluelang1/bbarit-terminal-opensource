@@ -13,7 +13,7 @@ async function setup(view: Partial<ShareHostView>, options: FakeOptions = {}) {
   const api = createFakeShareApi(view, options);
   const store = createShareStore(api);
   const onManage = vi.fn();
-  const rendered = render(<CollabBar terminalId="t1" language="ko" onManage={onManage} store={store} />);
+  const rendered = render(<CollabBar terminalId="t1" tabName="My tab" cliType="claude" language="ko" onManage={onManage} store={store} />);
   await act(async () => {});
   return { ...rendered, api, store, onManage, bar: () => rendered.container.querySelector<HTMLElement>('.share-bar') };
 }
@@ -35,22 +35,32 @@ describe('CollabBar', () => {
     expect(bar()!.textContent).toContain('공유 중 · 접속 1명 / 초대 2명');
     expect(bar()!.style.height).toBe(`${COLLAB_BAR_HEIGHT}px`);
     expect(said()).toBe(s.barOn);
-    act(() => api.setView({ tunnel: 'starting' }));
-    expect(said()).toBe(s.addressStarting);
-    // `lost` is about another share then: this one is live, on this computer.
-    for (const tunnel of ['off', 'lost'] as const) {
-      act(() => api.setView({ tunnel }));
-      expect(said()).toBe(s.barLocal);
+    expect(screen.queryByText(s.localBadge)).toBeNull();
+    // Whatever the tunnel does for other tabs.
+    for (const tunnel of ['off', 'on', 'lost'] as const) {
+      act(() => api.setView({ tunnel, shares: [fakeShare({ invites: guests, localOnly: true })] }));
+      expect(screen.getByText(s.localBadge)).toBeTruthy();
+      expect(said()).toBe('');
+      expect(bar()!.dataset.state).toBe('live');
     }
   });
 
-  it('paused: names the guests and starts again', async () => {
-    const { bar, api } = await setup({ shares: [fakeShare({ state: 'paused', invites: guests })] });
+  it.each([false, true])('paused: names the guests and starts again as it was (local: %s)', async (localOnly) => {
+    const { bar, api } = await setup({ shares: [fakeShare({ state: 'paused', localOnly, cliType: 'codex', invites: guests })] });
     const resume = vi.spyOn(api, 'resume');
     expect(bar()!.textContent).toContain('공유 일시 중지 · 민수, 지영');
     await act(async () => { fireEvent.click(screen.getByText(s.resume)); });
-    expect(resume).toHaveBeenCalledWith({ shareId: 'share-t1', tunnel: true });
+    // With what runs in the tab now, not what was shared.
+    expect(resume).toHaveBeenCalledWith({ shareId: 'share-t1', tabName: 'My tab', cliType: 'claude', tunnel: !localOnly });
     expect(bar()!.dataset.state).toBe('live');
+    expect(!!screen.queryByText(s.localBadge)).toBe(localOnly);
+  });
+
+  it('says quietly that a start was stopped', async () => {
+    await setup({ shares: [fakeShare({ state: 'paused' })] }, { fails: 'cancelled' });
+    await act(async () => { fireEvent.click(screen.getByText(s.resume)); });
+    expect(said()).toBe(s.errorCancelled);
+    expect(screen.getByRole('status').className).not.toContain('share-host-bad');
   });
 
   it.each([

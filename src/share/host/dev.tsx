@@ -20,6 +20,7 @@ const guests = [
 ];
 const away = guests.map((g) => ({ ...g, connected: false }));
 const live = [fakeShare({ invites: guests })];
+const local = [fakeShare({ invites: guests, localOnly: true })];
 const paused = [fakeShare({ invites: away, state: 'paused' })];
 
 const STATES: Record<string, FakeOptions & { view?: Partial<ShareHostView> }> = {
@@ -30,8 +31,14 @@ const STATES: Record<string, FakeOptions & { view?: Partial<ShareHostView> }> = 
   'no address in time': { fails: 'tunnelTimeout' },
   'guest page missing': { fails: 'guestPageMissing' },
   'live, tunnel': { view: { shares: live } },
-  'live, getting an address': { view: { shares: live, tunnel: 'starting' } },
-  'live, this computer only': { view: { shares: live, tunnel: 'off' } },
+  'live, this computer only': { view: { shares: local } },
+  'live, this computer only, tunnel lost for another tab': {
+    view: { shares: [...local, fakeShare({ terminalId: 't2', shareId: 'share-t2', state: 'lost' })] },
+  },
+  'live, one invite left': { view: { shares: [fakeShare({ invites: guests.slice(1) })] } },
+  'paused, this computer only': { view: { shares: [fakeShare({ invites: away, state: 'paused', localOnly: true })] } },
+  'paused, stopped while starting': { view: { shares: paused }, fails: 'cancelled' },
+  'paused, a shell by now': { view: { shares: paused }, fails: 'shell' },
   'live, invites from before a restart': { view: { shares: [fakeShare({ invites: away })] }, restarted: true },
   'paused after a restart': { view: { shares: paused }, restarted: true },
   'paused, tab not running': { view: { shares: paused }, restarted: true, fails: 'terminalGone' },
@@ -96,7 +103,7 @@ function Preview() {
         Claude <ShareMark terminalId="t1" language={language} store={store} />
       </div>
       <pre style={{ flex: 1, margin: 0, padding: 12 }}>{'> _'}</pre>
-      <CollabBar terminalId="t1" language={language} store={store} onManage={() => setOpen(true)} />
+      <CollabBar terminalId="t1" tabName="Claude" cliType="claude" language={language} store={store} onManage={() => setOpen(true)} />
       {open && (
         <ShareDialog
           key={state}

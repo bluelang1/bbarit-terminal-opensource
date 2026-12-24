@@ -223,7 +223,7 @@ describe('ShareDialog: states', () => {
     expect(document.activeElement).toBe(button(s.close));
     expect(button(s.copyLink).disabled).toBe(true);
     await click(action);
-    expect(calls.resume).toHaveBeenCalledWith({ shareId: 'share-t1', tunnel: true });
+    expect(calls.resume).toHaveBeenCalledWith({ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', tunnel: true });
     expect(screen.getByText('인터넷 주소: https://quiet-river.example')).toBeTruthy();
     expect(guestField().disabled).toBe(false);
   });
@@ -267,25 +267,99 @@ describe('ShareDialog: states', () => {
     expect(button(s.inviteCreate).disabled).toBe(false);
   });
 
-  it.each(['on', 'starting'] as const)('does not offer "this computer only" while the tunnel of another tab is %s', async (tunnel) => {
-    const { calls } = await setup([fakeShare({ terminalId: 't2', shareId: 'share-t2' })], { view: { tunnel } });
+  const box = () => screen.getByRole('checkbox') as HTMLInputElement;
+  const answer = (label: string) => act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByText(label)); });
+  const local = (more: Partial<SharedTab> = {}) => fakeShare({ localOnly: true, invites: [fakeInvite('민수')], ...more });
+
+  it('a public share stays public: no "this computer only", and it says why', async () => {
+    const { calls } = await setup([fakeShare({ invites: [fakeInvite('민수')] })]);
     expect(screen.queryByRole('checkbox')).toBeNull();
-    expect(screen.getByText(s.tunnelAlreadyOn)).toBeTruthy();
-    await invite('민수');
+    expect(screen.queryByText(s.localBadge)).toBeNull();
+    expect(screen.getByText(s.alreadyPublic)).toBeTruthy();
+    await invite('지영');
     expect(calls.create.mock.calls[0][0].tunnel).toBe(true);
-    expect(screen.getByText('인터넷 주소: https://quiet-river.example')).toBeTruthy();
   });
 
-  it('a local share says so when another tab opens the tunnel', async () => {
-    const { api } = await setup([fakeShare({ invites: [fakeInvite('민수')] })], { view: { tunnel: 'off' } });
-    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  it.each([undefined, 'live', 'lost'] as const)('a local share stays local next to a public one that is %s', async (state) => {
+    const other = state ? [fakeShare({ terminalId: 't2', shareId: 'share-t2', state })] : [];
+    const { calls } = await setup([local(), ...other]);
+    expect(screen.getByText(s.localBadge)).toBeTruthy();
+    expect(screen.getByText(s.addressLocal)).toBeTruthy();
     await click(s.copyLink);
     expect(h.writeText).toHaveBeenLastCalledWith(`${LOCAL_BASE}/share/share-t1`);
-    act(() => api.setView({ tunnel: 'on' }));
-    expect(screen.queryByText(s.addressLocal)).toBeNull();
-    expect(screen.queryByRole('checkbox')).toBeNull();
-    await click(s.copied);
-    expect(h.writeText).toHaveBeenLastCalledWith(LINK);
+    expect(box().checked).toBe(true);
+    await invite('지영');
+    expect(calls.create.mock.calls[0][0].tunnel).toBe(false);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('asks before an invite opens a local share to the internet', async () => {
+    const { calls } = await setup([local()]);
+    fireEvent.click(box());
+    await invite('지영');
+    expect(screen.getByRole('alertdialog').textContent).toContain('이 탭의 공유가 인터넷에 열립니다');
+    await answer(s.cancel);
+    expect(calls.create).not.toHaveBeenCalled();
+    expect(guestField().value).toBe('지영');
+    await click(s.inviteCreate);
+    await answer(s.goPublicOk);
+    expect(calls.create.mock.calls[0][0]).toMatchObject({ guestName: '지영', tunnel: true });
+    expect(screen.queryByText(s.localBadge)).toBeNull();
+    expect(screen.getByText(s.alreadyPublic)).toBeTruthy();
+  });
+
+  it('starts a local share again as it was, or on the internet after a question', async () => {
+    const { calls, unmount } = await setup([local({ state: 'paused' })]);
+    await click(s.resume);
+    expect(calls.resume.mock.calls[0][0].tunnel).toBe(false);
+    expect(screen.getByText(s.localBadge)).toBeTruthy();
+    unmount();
+    const again = await setup([local({ state: 'paused' })]);
+    fireEvent.click(box());
+    await click(s.resume);
+    expect(again.calls.resume).not.toHaveBeenCalled();
+    await answer(s.goPublicOk);
+    expect(again.calls.resume.mock.calls[0][0].tunnel).toBe(true);
+  });
+
+  it('can start a paused public share again on this computer only', async () => {
+    const { calls } = await setup([fakeShare({ state: 'paused' })]);
+    expect(box().checked).toBe(false);
+    fireEvent.click(box());
+    await click(s.resume);
+    expect(calls.resume.mock.calls[0][0].tunnel).toBe(false);
+    expect(screen.getByText(s.localBadge)).toBeTruthy();
+  });
+
+  it('says that the last invite takes the share with it, and goes on without one', async () => {
+    const { calls, onClose } = await setup([local({ invites: [fakeInvite('민수'), fakeInvite('철수', { revokedAt: 1 })] })]);
+    await click(`민수: ${s.revoke}`);
+    expect(screen.getByRole('alertdialog').textContent).toContain(s.revokeLastText);
+    await answer(s.revoke);
+    expect(calls.revoke).toHaveBeenCalledWith({ inviteId: 'inv-민수' });
+    expect(screen.getByText(s.invitesEmpty)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(guestField());
+    // The next share is not public just because this one is gone.
+    await invite('지영');
+    expect(calls.create.mock.calls[0][0].tunnel).toBe(false);
+  });
+
+  it('drops an open question when its share is gone', async () => {
+    const { api, calls } = await setup([fakeShare({ invites: [fakeInvite('민수')] })]);
+    await click(`민수: ${s.revoke}`);
+    await act(async () => { api.setView({ shares: [], tunnel: 'off' }); });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+    expect(calls.revoke).not.toHaveBeenCalled();
+  });
+
+  it('says quietly that a start was stopped', async () => {
+    await setup([], { fails: 'cancelled' });
+    await invite('민수');
+    expect(screen.getByText(s.errorCancelled).getAttribute('role')).toBe('status');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it.each<[ShareErrorCode, string, boolean]>([

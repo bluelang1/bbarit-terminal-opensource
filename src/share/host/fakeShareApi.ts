@@ -1,7 +1,8 @@
 // A share server that exists only in memory, for the tests and the development page (dev.tsx).
-// Not imported by anything that ships.
+// Not imported by anything that ships. It follows src-tauri/src/share/host.rs in what is public,
+// what is local, and when a share ends.
 import type {
-  ShareApi, SharedTab, ShareErrorCode, ShareHostView, ShareInviteView, ShareNotice,
+  ShareApi, SharedTab, ShareErrorCode, ShareHostView, ShareInviteView, ShareNotice, TunnelState,
 } from './shareApi';
 
 export const PUBLIC_BASE = 'https://quiet-river.example';
@@ -23,6 +24,7 @@ export const fakeShare = (more: Partial<SharedTab> = {}): SharedTab => ({
   tabName: 'Claude',
   cliType: 'claude',
   state: 'live',
+  localOnly: false,
   link: null,
   guests: 0,
   invites: [],
@@ -43,24 +45,29 @@ export interface FakeOptions {
   delayMs?: number;
 }
 
+const isLive = (s: SharedTab) => s.state === 'live';
+
+/** It is on for as long as a live share needs it. */
+const tunnelFor = (shares: SharedTab[]): TunnelState => {
+  if (shares.some((s) => isLive(s) && !s.localOnly)) return 'on';
+  return shares.some((s) => s.state === 'lost') ? 'lost' : 'off';
+};
+
+const complete = (v: ShareHostView): ShareHostView => ({
+  ...v,
+  linkBase: v.tunnel === 'on' ? PUBLIC_BASE : v.shares.some(isLive) ? LOCAL_BASE : null,
+  shares: v.shares.map((s) => ({
+    ...s,
+    link: isLive(s) ? `${s.localOnly ? LOCAL_BASE : PUBLIC_BASE}/share/${s.shareId}` : null,
+    guests: s.invites.filter((i) => i.connected).length,
+  })),
+});
+
 export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options: FakeOptions = {}): FakeShareApi {
   const { fails, restarted = false, delayMs = 0 } = options;
-  const complete = (v: ShareHostView): ShareHostView => {
-    const live = v.shares.some((s) => s.state === 'live');
-    const linkBase = !live ? null : v.tunnel === 'on' ? PUBLIC_BASE : LOCAL_BASE;
-    return {
-      ...v,
-      linkBase,
-      shares: v.shares.map((s) => ({
-        ...s,
-        link: s.state === 'live' ? `${linkBase}/share/${s.shareId}` : null,
-        guests: s.invites.filter((i) => i.connected).length,
-      })),
-    };
-  };
-  let view = complete({ ready: true, tunnel: 'on', linkBase: null, unsaved: false, shares: [], ...initial });
-  if (!initial.tunnel && !view.shares.some((s) => s.state === 'live')) view = { ...view, tunnel: 'off' };
-  const forgotten = new Set(restarted ? view.shares.flatMap((s) => s.invites.map((i) => i.id)) : []);
+  const first = initial.shares ?? [];
+  let view = complete({ ready: true, tunnel: tunnelFor(first), linkBase: null, unsaved: false, shares: first, ...initial });
+  const forgotten = new Set(restarted ? first.flatMap((s) => s.invites.map((i) => i.id)) : []);
   let made = 0;
   const stateListeners = new Set<(v: ShareHostView) => void>();
   const noticeListeners = new Set<(n: ShareNotice) => void>();
@@ -70,19 +77,18 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     view = complete({ ...view, ...change });
     stateListeners.forEach((fn) => fn(view));
   };
+  const setShares = (shares: SharedTab[]) => setView({ shares, tunnel: tunnelFor(shares) });
   const change = (shareId: string, fn: (s: SharedTab) => SharedTab) =>
-    setView({ shares: view.shares.map((s) => (s.shareId === shareId ? fn(s) : s)) });
-  /** The tunnel after somebody asked for one or not: one that is on stays. */
-  const open = async (tunnel: boolean) => {
-    const before = view.tunnel;
-    if (tunnel && before !== 'on') setView({ tunnel: 'starting' });
+    setShares(view.shares.map((s) => (s.shareId === shareId ? fn(s) : s)));
+  const without = (shareId: string) => setShares(view.shares.filter((s) => s.shareId !== shareId));
+
+  const start = async (tunnel: boolean) => {
+    if (tunnel && view.tunnel !== 'on') setView({ tunnel: 'starting' });
     await wait();
-    const aboutTunnel = fails?.startsWith('tunnel') ?? false;
-    if (fails && (tunnel || !aboutTunnel)) {
-      setView({ tunnel: before });
+    if (fails && (tunnel || !fails.startsWith('tunnel'))) {
+      setShares(view.shares);
       throw { code: fails, message: `made-up ${fails}` };
     }
-    return tunnel || before === 'on' ? 'on' : before;
   };
   const shareOf = (inviteId: string) => view.shares.find((s) => s.invites.some((i) => i.id === inviteId));
 
@@ -91,12 +97,13 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     notify: (notice) => { noticeListeners.forEach((fn) => fn(notice)); },
     state: async () => view,
     async inviteCreate({ terminalId, tabName, cliType, guestName, tunnel }) {
-      const now = await open(tunnel);
+      await start(tunnel);
       const invite = fakeInvite(guestName, { id: `inv-new-${++made}`, createdAt: Date.now() });
       const old = view.shares.find((s) => s.terminalId === terminalId);
-      const share = old ?? fakeShare({ terminalId, tabName, cliType, shareId: `share-${terminalId}` });
-      const next = { ...share, invites: [...share.invites, invite] };
-      setView({ tunnel: now, shares: old ? view.shares.map((s) => (s === old ? next : s)) : [...view.shares, next] });
+      const share = old ?? fakeShare({ terminalId, tabName, cliType, shareId: `share-${terminalId}`, localOnly: true });
+      // A tunnel opens a local share; doing without one does not close a public share.
+      const next = { ...share, localOnly: share.localOnly && !tunnel, invites: [...share.invites, invite] };
+      setShares(old ? view.shares.map((s) => (s === old ? next : s)) : [...view.shares, next]);
       const { shareId, link } = shareOf(invite.id)!;
       return { shareId, inviteId: invite.id, link: link!, token: `tok-of-${invite.id}` };
     },
@@ -105,22 +112,23 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       return share && !forgotten.has(inviteId) ? { link: share.link, token: `tok-of-${inviteId}` } : null;
     },
     async inviteRevoke({ inviteId }) {
-      const revoke = (i: ShareInviteView) => (i.id === inviteId ? { ...i, revokedAt: Date.now(), connected: false } : i);
-      change(shareOf(inviteId)!.shareId, (s) => ({ ...s, invites: s.invites.map(revoke) }));
+      const share = shareOf(inviteId);
+      if (!share) throw { code: 'notFound', message: 'made-up notFound' };
+      const invites = share.invites.map((i) => (i.id === inviteId ? { ...i, revokedAt: Date.now(), connected: false } : i));
+      if (invites.every((i) => i.revokedAt !== null)) without(share.shareId);
+      else change(share.shareId, (s) => ({ ...s, invites }));
     },
-    async resume({ shareId, tunnel }) {
-      const now = await open(tunnel);
-      setView({ tunnel: now });
-      change(shareId, (s) => ({ ...s, state: 'live' }));
+    async resume({ shareId, tabName, cliType, tunnel }) {
+      await start(tunnel);
+      change(shareId, (s) => ({ ...s, tabName, cliType, localOnly: !tunnel, state: 'live' }));
       return { shareId, link: view.shares.find((s) => s.shareId === shareId)!.link! };
     },
     async pause({ shareId }) { change(shareId, (s) => ({ ...s, state: 'paused' })); },
-    async end({ shareId }) { setView({ shares: view.shares.filter((s) => s.shareId !== shareId) }); },
+    async end({ shareId }) { without(shareId); },
     async endForTerminal({ terminalId }) {
-      const rest = view.shares.filter((s) => s.terminalId !== terminalId);
-      const ended = rest.length < view.shares.length;
-      setView({ shares: rest });
-      return ended;
+      const share = view.shares.find((s) => s.terminalId === terminalId);
+      if (share) without(share.shareId);
+      return !!share;
     },
     publish: async ({ terminalId }) => view.shares.some((s) => s.terminalId === terminalId),
     async setHostName() {},

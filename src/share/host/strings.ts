@@ -27,8 +27,11 @@ const ko = {
   nameTaken: '같은 이름의 초대가 이미 있습니다. 다른 이름을 쓰거나 그 초대를 먼저 끊으세요.',
   inviteNeedsLive: '공유를 다시 시작한 뒤에 새 초대를 만들 수 있습니다.',
   localOnly: '이 컴퓨터에서만 (터널 없이)',
-  localOnlyHint: '이 컴퓨터의 브라우저로 확인할 때 씁니다. 나중에 다른 탭을 인터넷으로 공유하면 이 탭도 인터넷 주소로 열립니다.',
-  tunnelAlreadyOn: '다른 탭을 공유하느라 인터넷 주소가 켜져 있어, 이 탭도 인터넷 주소로 열립니다.',
+  localOnlyHint: '이 컴퓨터의 브라우저로 확인할 때 씁니다. 다른 탭을 인터넷으로 공유해도 이 탭은 열리지 않습니다.',
+  alreadyPublic: '이미 인터넷에 공유 중이라 새 초대도 인터넷 주소로 열립니다. 이 컴퓨터에서만 보이게 하려면 공유를 끝내고 새로 시작하세요.',
+  goPublic: '이 탭의 공유가 인터넷에 열립니다',
+  goPublicText: '지금은 이 컴퓨터에서만 볼 수 있습니다. 계속하면 인터넷 주소가 생기고, 전에 만든 초대도 인터넷에서 쓸 수 있게 됩니다.',
+  goPublicOk: '인터넷에 열기',
   loading: '저장된 공유를 불러오는 중…',
 
   invites: '초대 목록',
@@ -48,14 +51,15 @@ const ko = {
   revoke: '끊기',
   revokeConfirm: '{name} 님의 초대를 끊을까요?',
   revokeConfirmText: '연결이 바로 끊기고, 보낸 토큰은 다시 쓸 수 없습니다.',
+  revokeLastText: '마지막 초대라서 끊으면 이 탭의 공유도 끝납니다. 연결이 바로 끊기고, 보낸 토큰은 다시 쓸 수 없습니다.',
 
   // State of the share: dialog, bar and tab mark
   stateLive: '공유 중',
   statePaused: '공유 일시 중지',
   stateLost: '공유 연결 끊김',
+  localBadge: '이 컴퓨터에서만',
   addressOn: '인터넷 주소: {address}',
-  addressStarting: '인터넷 주소를 받는 중…',
-  addressLocal: '이 컴퓨터에서만 볼 수 있습니다',
+  addressLocal: '인터넷에는 열려 있지 않습니다.',
   pausedText: '앱을 다시 켜서 공유가 멈춰 있습니다. 다시 시작하면 링크가 새로 나오니 손님에게 새 링크를 보내세요. 토큰은 그대로입니다.',
   lostText: '인터넷 연결이 끊겨 손님이 볼 수 없습니다. 다시 연결하면 링크가 새로 나오니 손님에게 새 링크를 보내세요. 토큰은 그대로입니다.',
   resume: '공유 다시 시작',
@@ -72,6 +76,7 @@ const ko = {
   errorTerminalGone: '이 탭이 실행 중이 아닙니다. 탭을 먼저 시작한 뒤 다시 시도하세요.',
   errorShell: '일반 셸 탭은 공유할 수 없습니다. 에이전트 탭만 공유할 수 있습니다.',
   errorPaused: '공유가 멈춰 있습니다. 먼저 공유를 다시 시작하세요.',
+  errorCancelled: '시작하는 사이에 이 탭의 공유가 멈춰서 취소했습니다.',
   errorTooManyInvites: '초대가 너무 많습니다. 쓰지 않는 초대를 끊은 뒤 다시 만드세요.',
   errorNotReady: '저장된 공유를 아직 불러오는 중입니다. 잠시 후 다시 시도하세요.',
   errorGuestPageMissing: '손님용 웹 페이지가 빌드되지 않았습니다(개발 빌드). npm run build:share 를 실행한 뒤 다시 시도하세요.',
@@ -94,7 +99,6 @@ const ko = {
   // Bar
   barCount: '접속 {connected}명 / 초대 {invited}명',
   barOn: '인터넷 주소 켜짐',
-  barLocal: '이 컴퓨터에서만',
   manage: '초대 관리',
   noticeConnected: '{name} 접속',
   noticeDisconnected: '{name} 연결 끊김',
@@ -129,8 +133,11 @@ const en: ShareStrings = {
   nameTaken: 'There is already an invite with this name. Use another name, or disconnect that invite first.',
   inviteNeedsLive: 'Start sharing again before you make a new invite.',
   localOnly: 'This computer only (no tunnel)',
-  localOnlyHint: 'For a check in a browser on this computer. If you share another tab over the internet later, this tab gets the internet address too.',
-  tunnelAlreadyOn: 'The internet address is on because another tab is shared, so this tab opens on it too.',
+  localOnlyHint: 'For a check in a browser on this computer. Sharing another tab over the internet does not open this one.',
+  alreadyPublic: 'This tab is shared over the internet already, so a new invite uses the internet address too. To show it on this computer only, stop sharing and start anew.',
+  goPublic: 'This share will be open to the internet',
+  goPublicText: 'It can be seen on this computer only for now. If you continue it gets an internet address, and the invites you made before can be used over the internet too.',
+  goPublicOk: 'Open to the internet',
   loading: 'Loading the saved shares…',
 
   invites: 'Invites',
@@ -150,16 +157,17 @@ const en: ShareStrings = {
   revoke: 'Disconnect',
   revokeConfirm: 'Disconnect the invite of {name}?',
   revokeConfirmText: 'The connection is cut right away, and the token you sent stops working.',
+  revokeLastText: 'This is the last invite, so sharing of this tab ends with it. The connection is cut right away, and the token you sent stops working.',
 
   stateLive: 'Sharing',
   statePaused: 'Sharing paused',
   stateLost: 'Sharing: connection lost',
+  localBadge: 'Local only',
   addressOn: 'Internet address: {address}',
-  addressStarting: 'Getting an internet address…',
-  addressLocal: 'Can be seen on this computer only',
+  addressLocal: 'Can be seen on this computer only, not over the internet.',
   pausedText: 'Sharing stopped when the app was restarted. Starting again makes a new link: send it to your guests. Their tokens stay the same.',
   lostText: 'The internet connection broke, so guests cannot watch. Reconnecting makes a new link: send it to your guests. Their tokens stay the same.',
-  resume: 'Start sharing again',
+  resume: 'Start again',
   reconnect: 'Reconnect',
   working: 'Working…',
   end: 'Stop sharing',
@@ -172,6 +180,7 @@ const en: ShareStrings = {
   errorTerminalGone: 'This tab is not running. Start the tab first, then try again.',
   errorShell: 'A plain shell tab cannot be shared, only an agent tab.',
   errorPaused: 'Sharing is paused. Start it again first.',
+  errorCancelled: 'Cancelled, because sharing of this tab was stopped while this was starting.',
   errorTooManyInvites: 'There are too many invites. Disconnect the ones you do not need, then try again.',
   errorNotReady: 'The saved shares are still loading. Try again in a moment.',
   errorGuestPageMissing: 'The web page for guests is not built (development build). Run npm run build:share, then try again.',
@@ -192,7 +201,6 @@ const en: ShareStrings = {
 
   barCount: '{connected} connected / {invited} invited',
   barOn: 'Internet address on',
-  barLocal: 'This computer only',
   manage: 'Manage invites',
   noticeConnected: '{name} connected',
   noticeDisconnected: '{name} disconnected',
@@ -210,5 +218,5 @@ export function errorText(code: ShareErrorCode, s: ShareStrings): string {
   return s[`error${code[0].toUpperCase()}${code.slice(1)}` as `error${Capitalize<ShareErrorCode>}`];
 }
 
-export const fill =(template: string, values: Record<string, string | number>): string =>
+export const fill = (template: string, values: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (whole, key: string) => (key in values ? String(values[key]) : whole));

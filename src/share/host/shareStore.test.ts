@@ -19,7 +19,7 @@ import { createShareStore, STATE_RETRY_MS } from './shareStore';
 /** As src-tauri/src/share/host.rs (HostView, SharedTab) and registry.rs (InviteView) write it. */
 const invite = { id: 'i1', name: '민수', createdAt: 1, revokedAt: null, connected: true };
 const tab = {
-  terminalId: 't1', shareId: 's1', tabName: 'Claude', cliType: 'claude', state: 'live',
+  terminalId: 't1', shareId: 's1', tabName: 'Claude', cliType: 'claude', state: 'live', localOnly: false,
   link: 'https://a.example/share/s1', guests: 1, invites: [invite],
 };
 const wire = (more: object = {}, tabMore: object = {}) => ({

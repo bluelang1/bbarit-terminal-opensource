@@ -87,13 +87,22 @@ export function ShareDialog(props: ShareDialogProps) {
     if (warned && !wasWarned.current) firstField()?.focus();
     wasWarned.current = warned;
   }, [warned]);
-  // The field is disabled when the share stops, or turns out to be paused once it is loaded. A
-  // browser then drops the focus to the page, where Tab and Escape are not the dialog's.
-  const state = useShareForTerminal(props.terminalId, props.store ?? shareStore)?.state;
+
+  const share = useShareForTerminal(props.terminalId, props.store ?? shareStore);
+  const shareId = share?.shareId;
+  const state = share?.state;
+  // A question about a share that is gone by now has no answer.
+  const askedAbout = useRef(shareId);
+  useEffect(() => {
+    if (askedAbout.current && askedAbout.current !== shareId) setConfirm(null);
+    askedAbout.current = shareId;
+  }, [shareId]);
+  // What had the focus may be disabled or gone now: the field when the share stops, the button of
+  // the last invite when the share ends with it.
   useEffect(() => {
     const at = document.activeElement;
-    if (guestNameRef.current?.disabled && (at === guestNameRef.current || at === document.body)) closeRef.current?.focus();
-  }, [state]);
+    if (at === document.body || (at === guestNameRef.current && guestNameRef.current?.disabled)) firstField()?.focus();
+  }, [state, shareId]);
 
   return (
     <div
@@ -181,20 +190,27 @@ function ShareSettings({
   const cutting = useShareAction();
   const id = useId();
 
-  // The share ended somewhere else (the bar, the tab): its last invite is worth nothing now.
-  const shareId = share?.shareId;
-  const lastShareId = useRef(shareId);
+  // The share ended, here or somewhere else (the bar, the tab): the invite made last is worth
+  // nothing now. The next share does not go to the internet just because this one is gone.
+  const before = useRef(share);
   useEffect(() => {
-    if (lastShareId.current && lastShareId.current !== shareId) setMade(null);
-    lastShareId.current = shareId;
-  }, [shareId]);
+    const ended = before.current;
+    before.current = share;
+    if (!ended || ended.shareId === share?.shareId) return;
+    setMade(null);
+    setLocalChoice(share ? null : ended.localOnly);
+  }, [share]);
 
   const live = share?.state === 'live';
-  // One tunnel serves the whole app: while it is on, "this computer only" cannot be had. One that
-  // is starting for another tab will be on by the time it is this tab's turn.
-  const publicAnyway = view.tunnel === 'on' || (view.tunnel === 'starting' && !opening.busy);
-  const localOnly = !publicAnyway && (localChoice ?? live);
+  // Another invite cannot take back that the tab is on the internet.
+  const alreadyPublic = live && !share.localOnly;
+  const localOnly = !alreadyPublic && (localChoice ?? share?.localOnly ?? false);
   const canInvite = !share || live;
+  /** Asks first when `go` opens a local share to the internet. */
+  const orAsk = (go: () => void) => {
+    if (!share?.localOnly || localOnly) { go(); return; }
+    onAsk({ title: s.goPublic, message: s.goPublicText, confirmLabel: s.goPublicOk, onConfirm: go });
+  };
 
   const listed = share?.invites ?? [];
   const invites = [...listed, ...(made && !listed.some((i) => i.id === made.id) ? [made] : [])]
@@ -203,12 +219,14 @@ function ShareSettings({
     ? <CloudflaredHelp s={s} api={api} />
     : <Problem problem={opening.problem} s={s} />;
 
-  const create = async (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault();
     const name = cleanName(guestName);
     const problem = guestNameProblem(name, invites);
     setNameProblem(problem);
-    if (problem || !canInvite || !view.ready) return;
+    if (!problem && canInvite && view.ready) orAsk(() => { void create(name); });
+  };
+  const create = async (name: string) => {
     const done = await opening.run(() => api.inviteCreate({ terminalId, tabName, cliType, guestName: name, tunnel: !localOnly }));
     if (!done) return;
     const { inviteId, link, token } = done.value;
@@ -217,12 +235,13 @@ function ShareSettings({
   };
 
   const resume = () => {
-    if (share) void opening.run(() => api.resume({ shareId: share.shareId, tunnel: !localOnly }));
+    if (!share) return;
+    orAsk(() => { void opening.run(() => api.resume({ shareId: share.shareId, tabName, cliType, tunnel: !localOnly })); });
   };
 
   const revoke = ({ id: inviteId, name }: ShareInviteView) => onAsk({
     title: fill(s.revokeConfirm, { name }),
-    message: s.revokeConfirmText,
+    message: invites.some((i) => i.id !== inviteId && !isRevoked(i)) ? s.revokeConfirmText : s.revokeLastText,
     confirmLabel: s.revoke,
     onConfirm: () => {
       void cutting.run(() => api.inviteRevoke({ inviteId })).then((done) => {
@@ -251,7 +270,7 @@ function ShareSettings({
         void api.setHostName({ name: name || s.hostFallback }).catch(() => { console.error('[Share] share_set_host_name failed'); });
       }} />
 
-      <form className="share-host-section" onSubmit={(e) => { void create(e); }}>
+      <form className="share-host-section" onSubmit={submit}>
         <label className="share-host-label" htmlFor={`${id}-guest`}>{s.invite}</label>
         <div className="share-host-row">
           <input
@@ -275,12 +294,12 @@ function ShareSettings({
             : !canInvite ? s.inviteNeedsLive
               : opening.busy ? s.inviteCreating : s.guestNameHint}
         </p>
-        {!publicAnyway ? (
+        {alreadyPublic ? <p className="share-host-note">{s.alreadyPublic}</p> : (
           <label className="share-host-check">
             <input type="checkbox" checked={localOnly} disabled={opening.busy} onChange={(e) => { setLocalChoice(e.target.checked); opening.clearProblem(); }} />
             <span>{s.localOnly}<small>{s.localOnlyHint}</small></span>
           </label>
-        ) : !live && <p className="share-host-note">{s.tunnelAlreadyOn}</p>}
+        )}
         {canInvite && openProblem}
       </form>
 
@@ -326,6 +345,8 @@ const WITH_DETAIL: readonly ShareErrorCode[] = ['internal', 'invalid', 'tunnelFa
 function Problem({ problem, s }: { problem: ShareError | null; s: ShareStrings }) {
   if (!problem) return null;
   const { code, message } = problem;
+  // Somebody stopped it on purpose: nothing went wrong.
+  if (code === 'cancelled') return <p className="share-host-note" role="status">{s.errorCancelled}</p>;
   return (
     <p className="share-host-note share-host-bad" role="alert">
       {errorText(code, s)}{message && WITH_DETAIL.includes(code) && <small>{message}</small>}
@@ -341,17 +362,16 @@ interface StateLineProps {
   onResume(): void;
 }
 
-function StateLine({ share: { state }, view: { tunnel, linkBase }, s, busy, onResume }: StateLineProps) {
+function StateLine({ share: { state, localOnly }, view: { linkBase }, s, busy, onResume }: StateLineProps) {
   const lost = state === 'lost';
   const label = lost ? s.stateLost : state === 'paused' ? s.statePaused : s.stateLive;
   const detail = lost ? s.lostText
     : state === 'paused' ? s.pausedText
-      : tunnel === 'on' ? fill(s.addressOn, { address: linkBase ?? '' })
-        : tunnel === 'starting' ? s.addressStarting : s.addressLocal;
+      : localOnly ? s.addressLocal : fill(s.addressOn, { address: linkBase ?? '' });
   return (
     <div className="share-host-state" data-state={state}>
       <div role="status">
-        <strong>{label}</strong>
+        <strong>{label}{localOnly && <span className="share-host-badge">{s.localBadge}</span>}</strong>
         <span>{detail}</span>
       </div>
       {state !== 'live' && (

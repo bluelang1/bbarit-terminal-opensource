@@ -26,6 +26,8 @@ export interface SharedTab {
   tabName: string;
   cliType: string;
   state: ShareLifeState;
+  /** Out of reach for the tunnel: its link works on this computer only. */
+  localOnly: boolean;
   /** The same for all guests of the tab. Only while live. */
   link: string | null;
   /** How many are watching now. */
@@ -36,9 +38,9 @@ export interface SharedTab {
 export interface ShareHostView {
   /** False until the saved shares are loaded, right after the start of the app. */
   ready: boolean;
-  /** One for the whole app: while it is on, every live share is open to the internet. */
+  /** One for all public shares. What it is says nothing about a local one. */
   tunnel: TunnelState;
-  /** Where links start, without a slash at the end. */
+  /** The public address; without a tunnel the one on this computer. No slash at the end. */
   linkBase: string | null;
   /** The last change is not saved yet; the Rust side tries again by itself. */
   unsaved: boolean;
@@ -90,13 +92,15 @@ export interface ShareApi {
   state(): Promise<ShareHostView>;
   inviteCreate(args: {
     terminalId: string; tabName: string; cliType: string; guestName: string;
-    /** false: no tunnel for this one. A tunnel that is open already stays, and the link is public. */
+    /** true opens the whole share to the internet, a local one too. false leaves a public one public. */
     tunnel: boolean;
   }): Promise<NewShareInvite>;
   /** null: made before the app was last started, so nobody has its token any more but the guest. */
   inviteSecret(args: { inviteId: string }): Promise<ShareSecret | null>;
+  /** The last usable invite takes the share with it. */
   inviteRevoke(args: { inviteId: string }): Promise<void>;
-  resume(args: { shareId: string; tunnel: boolean }): Promise<{ shareId: string; link: string }>;
+  /** With what runs in the tab now, which may not be what was shared. `tunnel: false` makes it local. */
+  resume(args: { shareId: string; tabName: string; cliType: string; tunnel: boolean }): Promise<{ shareId: string; link: string }>;
   pause(args: { shareId: string }): Promise<void>;
   end(args: { shareId: string }): Promise<void>;
   /** For a tab that is being closed. False: it was not shared. */
@@ -142,6 +146,7 @@ function toSharedTab(v: unknown): SharedTab | null {
     tabName: text(v.tabName),
     cliType: text(v.cliType),
     state: v.state as ShareLifeState,
+    localOnly: v.localOnly === true,
     link: text(v.link) || null,
     guests: number(v.guests),
     invites: list(v.invites, toInvite),
@@ -174,7 +179,7 @@ export function toShareNotice(v: unknown): ShareNotice | null {
 export const linkWithToken = (link: string, token: string) => `${link}#token=${token}`;
 
 const ERROR_CODES = [
-  'invalid', 'notFound', 'terminalGone', 'shell', 'paused', 'tooManyInvites', 'notReady', 'guestPageMissing',
+  'invalid', 'notFound', 'terminalGone', 'shell', 'paused', 'cancelled', 'tooManyInvites', 'notReady', 'guestPageMissing',
   'portBusy', 'tunnelMissing', 'tunnelTimeout', 'tunnelFailed', 'closing', 'internal',
 ] as const;
 export type ShareErrorCode = (typeof ERROR_CODES)[number];
