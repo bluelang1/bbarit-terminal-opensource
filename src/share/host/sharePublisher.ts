@@ -12,7 +12,7 @@ import { shareStore, type ShareStore } from './shareStore';
 
 export const PUBLISH_DELAY_MS = 300;
 /** After a failed publish. */
-const PUBLISH_RETRY_MS = 5_000;
+export const PUBLISH_RETRY_MS = 5_000;
 /** In characters. Same as MAX_HISTORY_TEXT_CHARS in src-tauri/src/share/registry.rs. */
 export const GUEST_TEXT_MAX = 2_000;
 

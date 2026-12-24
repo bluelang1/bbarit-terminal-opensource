@@ -11,7 +11,7 @@ import { useTranslation } from '../../i18n';
 import { COLLAB_BAR_HEIGHT, CollabBar } from './CollabBar';
 import type { ShareNotice } from './shareApi';
 import { useBriefly } from './useShareAction';
-import { guestStatus } from './sharePublisher';
+import { guestStatus, PUBLISH_RETRY_MS } from './sharePublisher';
 import { shareStore, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
 import {
   askToEndShare, isShareable, openShareDialog, SHARE_ASK_EVENT, SHARE_PRESENCE_EVENT, useShareTab, type ShareAsk,
@@ -122,6 +122,8 @@ export function PoppedOutShareBar({ terminalId, tabName, cliType, store = shareS
     /** undefined: nothing was reported here yet. */
     let status: ReturnType<typeof guestStatus> | undefined;
     let told: string | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
     const send = () => {
       const share = store.shareForTerminal(terminalId);
       if (share?.state !== 'live') { told = undefined; return; }
@@ -130,7 +132,11 @@ export function PoppedOutShareBar({ terminalId, tabName, cliType, store = shareS
       const news = `${share.shareId} ${JSON.stringify(status)}`;
       if (news === told) return;
       told = news;
-      const failed = () => { told = undefined; };
+      const failed = () => {
+        told = undefined;
+        clearTimeout(retry);
+        if (!stopped) retry = setTimeout(send, PUBLISH_RETRY_MS);
+      };
       store.api.publish({ terminalId, status }).then((ok) => { if (!ok) failed(); }, failed);
     };
     const onStatus = (e: Event) => {
@@ -144,6 +150,8 @@ export function PoppedOutShareBar({ terminalId, tabName, cliType, store = shareS
     window.addEventListener(AGENT_STATUS_EVENT, onStatus);
     window.addEventListener(PTY_REPLAYED_EVENT, send);
     return () => {
+      stopped = true;
+      clearTimeout(retry);
       unsubscribe();
       window.removeEventListener(AGENT_STATUS_EVENT, onStatus);
       window.removeEventListener(PTY_REPLAYED_EVENT, send);
