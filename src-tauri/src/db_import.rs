@@ -853,15 +853,26 @@ mod tests {
         dump["tables"]["skills_gallery"] = serde_json::Value::Array(gallery);
         write_export(&old_store, JSON_FILE, &dump);
 
-        let db = open(&dir.join("bbarit.v4.db")).await;
-        app_schema(&db).await;
-        let started = std::time::Instant::now();
-        import_once(&db, &old_store, &dir.join("bbarit.v4.db")).await.unwrap();
-        let took = started.elapsed();
-        eprintln!("[db-import test] 16k rows imported in {} ms", took.as_millis());
-        assert_eq!(count(&db, "skills_gallery").await, 16_000);
-        assert!(took < std::time::Duration::from_secs(10), "import took {took:?}");
-        drop(db);
+        // Normally 1 to 3 s in a debug build. This is wall clock, so a machine busy with other
+        // work can stretch one run past the limit; an import that became slow misses it each time.
+        let limit = std::time::Duration::from_secs(10);
+        let mut runs = Vec::new();
+        for run in 0..3 {
+            let new_store = dir.join(format!("run{run}")).join("bbarit.v4.db");
+            std::fs::create_dir_all(new_store.parent().unwrap()).unwrap();
+            let db = open(&new_store).await;
+            app_schema(&db).await;
+            let started = std::time::Instant::now();
+            import_once(&db, &old_store, &new_store).await.unwrap();
+            let took = started.elapsed();
+            eprintln!("[db-import test] 16k rows imported in {} ms", took.as_millis());
+            assert_eq!(count(&db, "skills_gallery").await, 16_000);
+            runs.push(took);
+            if took < limit {
+                break;
+            }
+        }
+        assert!(runs.iter().any(|took| *took < limit), "every import was over {limit:?}: {runs:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

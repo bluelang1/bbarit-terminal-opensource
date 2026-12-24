@@ -58,6 +58,18 @@ Build/test gotchas:
 - Product URLs come from src/config/endpoints.ts (VITE_BBARIT_*); do not add
   bbarit.com literals elsewhere. Local ports: bridge 19980/19981, design
   19985/19986, collab 19990, share 19995/19996, mcp-bridge 9223/9323.
+- Tab sharing, view only (src-tauri/src/share/, no UI yet): registry = who may watch, server =
+  guest page + WebSocket, host = starts/stops server and tunnel with the live shares, tunnel =
+  our own cloudflared, store = kv key `octo-share-registry` (refused by the kv commands too),
+  commands = `share_*` + events `share-state` / `share-notice`. Port 19995/19996 is bound only
+  while a share is live. Debug builds read the guest page from dist/: run `npm run build:share`
+  once. Two promises: every terminal start and holder reconnect must reach
+  `Registry::terminal_started` (`PtySelection::on_terminal_started`; spawn only through
+  `AppState.pty`), and the frontend calls `share_end_for_terminal` on tab close and pauses or
+  ends the share when the agent quits (Rust cannot tell a close from a restart).
+  `share_resume` on a tab that has not started yet answers `terminalGone` and the share stays
+  paused with its invites: start the deferred tab, then resume. `tunnel: false` makes a share
+  `localOnly`: the server refuses it for anything that did not come straight to loopback.
 - tauri-plugin-mcp-bridge is vendored (src-tauri/vendor); upgrade by re-copying
   the crate and re-applying `upgrade_allowed` in websocket.rs.
 - Fork auto-update: `npm run tauri:build:fork` layers src-tauri/tauri.fork.conf.json

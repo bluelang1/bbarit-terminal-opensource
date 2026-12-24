@@ -21,7 +21,7 @@ use tokio::sync::{broadcast, watch};
 
 /// Usable (not revoked) invites per tab.
 pub const MAX_INVITES: usize = 20;
-const MAX_NAME_CHARS: usize = 60;
+pub const MAX_NAME_CHARS: usize = 60;
 const EVENT_CAPACITY: usize = 256;
 
 /// How often one invite may connect: each time costs a full copy of the screen.
@@ -42,7 +42,19 @@ pub struct Share {
     pub share_id: String,
     pub tab_name: String,
     pub cli_type: String,
+    /// Only for guests on this computer, never through the tunnel.
+    #[serde(default)]
+    pub local_only: bool,
     pub invites: Vec<Invite>,
+}
+
+/// How a guest got to the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// Straight to the loopback address.
+    Local,
+    /// Through the tunnel, or anything else that passes requests on.
+    Public,
 }
 
 /// One person's access to one tab. For storage only; everybody else gets an [`InviteView`].
@@ -100,6 +112,9 @@ pub struct NewShare<'a> {
     pub tab_name: &'a str,
     pub cli_type: &'a str,
     pub guest_name: &'a str,
+    /// Counts when it starts the share. Later, `false` opens a local share to the tunnel, and
+    /// `true` changes nothing: the others were invited to a public one.
+    pub local_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +181,7 @@ pub struct ShareView {
     pub share_id: String,
     pub tab_name: String,
     pub cli_type: String,
+    pub local_only: bool,
     pub paused: bool,
     pub invites: Vec<InviteView>,
 }
@@ -198,6 +214,10 @@ impl Entry {
             history: watch::channel(Arc::default()).0,
             started: watch::channel(()).0,
         }
+    }
+
+    fn is_open_to(&self, way: Way) -> bool {
+        way == Way::Local || !self.share.local_only
     }
 }
 
@@ -284,6 +304,7 @@ impl Registry {
             share_id: e.share.share_id.clone(),
             tab_name: e.share.tab_name.clone(),
             cli_type: e.share.cli_type.clone(),
+            local_only: e.share.local_only,
             paused: e.paused,
             invites: e
                 .share
@@ -334,6 +355,7 @@ impl Registry {
                     share_id: share_id.clone(),
                     tab_name: String::new(),
                     cli_type: String::new(),
+                    local_only: true,
                     invites: Vec::new(),
                 },
                 false,
@@ -347,6 +369,7 @@ impl Registry {
         }
         entry.share.tab_name = new.tab_name.to_string();
         entry.share.cli_type = new.cli_type.to_string();
+        entry.share.local_only &= new.local_only;
         let invite_id = invite.id.clone();
         entry.share.invites.push(invite);
         inner.tokens.insert(invite_id.clone(), token.clone());
@@ -358,6 +381,25 @@ impl Registry {
     /// this run and still usable.
     pub fn token(&self, invite_id: &str) -> Option<Token> {
         self.lock().tokens.get(invite_id).cloned()
+    }
+
+    /// What runs in the tab now, and who can get to it from now on. A share that becomes local
+    /// cuts its guests with `closing`, since some may have come through the tunnel. False when
+    /// there is no such share, or when it would be a plain shell.
+    pub fn update(&self, share_id: &str, tab_name: &str, cli_type: &str, local_only: bool) -> bool {
+        let mut inner = self.lock();
+        let Some(entry) = inner.shares.get_mut(share_id).filter(|_| !is_shell(cli_type)) else {
+            return false;
+        };
+        let narrowed = local_only && !entry.share.local_only;
+        entry.share.tab_name = tab_name.to_string();
+        entry.share.cli_type = cli_type.to_string();
+        entry.share.local_only = local_only;
+        if narrowed {
+            inner.cut_all(share_id, EndReason::Closing);
+        }
+        self.emit(ShareEvent::Changed);
+        true
     }
 
     /// Makes a paused share live again. False when there is no such paused share.
@@ -378,30 +420,33 @@ impl Registry {
         };
         entry.paused = paused;
         if paused {
-            let invites: Vec<_> = entry.share.invites.iter().map(|i| i.id.clone()).collect();
-            for invite_id in invites {
-                inner.cut(&invite_id, EndReason::Closing);
-            }
+            inner.cut_all(share_id, EndReason::Closing);
         }
         self.emit(ShareEvent::Changed);
         true
     }
 
-    /// Invalidates one invite and cuts its connection. False when there was nothing to revoke.
+    /// Invalidates one invite and cuts its connection. The share ends with its last usable
+    /// invite. False when there was nothing to revoke.
     pub fn revoke(&self, share_id: &str, invite_id: &str) -> bool {
         let mut inner = self.lock();
-        let Some(invite) = inner
-            .shares
-            .get_mut(share_id)
-            .and_then(|e| e.share.invites.iter_mut().find(|i| i.id == invite_id && i.revoked_at.is_none()))
-        else {
+        let Some(entry) = inner.shares.get_mut(share_id) else {
+            return false;
+        };
+        let invites = &mut entry.share.invites;
+        let Some(invite) = invites.iter_mut().find(|i| i.id == invite_id && i.revoked_at.is_none()) else {
             return false;
         };
         invite.revoked_at = Some(now_ms());
+        let last = invites.iter().all(|i| i.revoked_at.is_some());
         inner.tokens.remove(invite_id);
         inner.recent.remove(invite_id);
         inner.cut(invite_id, EndReason::Revoked);
-        self.emit(ShareEvent::Changed);
+        if last {
+            self.end_locked(&mut inner, share_id);
+        } else {
+            self.emit(ShareEvent::Changed);
+        }
         true
     }
 
@@ -421,7 +466,8 @@ impl Registry {
         let Some(entry) = inner.shares.remove(share_id) else {
             return false;
         };
-        for invite in &entry.share.invites {
+        // The revoked ones have been told already, and why.
+        for invite in entry.share.invites.iter().filter(|i| i.revoked_at.is_none()) {
             inner.tokens.remove(&invite.id);
             inner.recent.remove(&invite.id);
             inner.cut(&invite.id, EndReason::Ended);
@@ -438,22 +484,28 @@ impl Registry {
         inner.of_terminal(terminal_id).map(|e| e.started.send_replace(())).is_some()
     }
 
-    /// Is there such a share, and not paused?
-    pub fn is_live(&self, share_id: &str) -> bool {
-        self.lock().shares.get(share_id).is_some_and(|e| !e.paused)
+    /// Is there such a share for somebody who came this way, and not paused?
+    pub fn is_live(&self, share_id: &str, way: Way) -> bool {
+        self.lock().shares.get(share_id).is_some_and(|e| !e.paused && e.is_open_to(way))
     }
 
     /// Checks a token and, in the same step, registers the connection. An older connection of the
     /// same invite is told `replaced` and cut. Dropping the [`Guest`] ends the registration.
-    pub fn authenticate(&self, share_id: &str, token: &str) -> Result<Guest, Refused> {
-        self.authenticate_at(share_id, token, Instant::now())
+    /// For somebody from outside, a local share is one that does not exist.
+    pub fn admit(&self, share_id: &str, token: &str, way: Way) -> Result<Guest, Refused> {
+        self.admit_at(share_id, token, way, Instant::now())
     }
 
-    fn authenticate_at(&self, share_id: &str, token: &str, now: Instant) -> Result<Guest, Refused> {
+    #[cfg(test)]
+    pub fn authenticate(&self, share_id: &str, token: &str) -> Result<Guest, Refused> {
+        self.admit(share_id, token, Way::Local)
+    }
+
+    fn admit_at(&self, share_id: &str, token: &str, way: Way, now: Instant) -> Result<Guest, Refused> {
         let hashed = hash(token);
         let mut inner = self.lock();
         let Inner { shares, live, recent, next_connection, .. } = &mut *inner;
-        let entry = shares.get(share_id).ok_or(Refused::Token)?;
+        let entry = shares.get(share_id).filter(|e| e.is_open_to(way)).ok_or(Refused::Token)?;
         // Every hash is compared, so the time does not tell which one was close.
         let mut found = None;
         for invite in &entry.share.invites {
@@ -586,6 +638,13 @@ impl Inner {
             live.kill.send_replace(Some(reason));
         }
     }
+
+    fn cut_all(&self, share_id: &str, reason: EndReason) {
+        let invites = self.shares.get(share_id).map(|e| e.share.invites.as_slice()).unwrap_or_default();
+        for invite in invites.iter().filter(|i| i.revoked_at.is_none()) {
+            self.cut(&invite.id, reason);
+        }
+    }
 }
 
 /// One admitted connection.
@@ -616,7 +675,7 @@ impl Drop for Guest {
 }
 
 /// The app leaves the type out for a plain shell, so an empty one counts as a shell.
-fn is_shell(cli_type: &str) -> bool {
+pub(super) fn is_shell(cli_type: &str) -> bool {
     let cli_type = cli_type.trim();
     cli_type.is_empty() || cli_type.eq_ignore_ascii_case("shell")
 }
@@ -643,7 +702,51 @@ mod tests {
     use super::*;
 
     fn new_share<'a>(terminal_id: &'a str, guest_name: &'a str) -> NewShare<'a> {
-        NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name }
+        NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name, local_only: false }
+    }
+
+    #[test]
+    fn a_local_share_does_not_exist_for_the_outside() {
+        let registry = Registry::new();
+        let new = NewShare { local_only: true, ..new_share("t1", "Mina") };
+        let invite = registry.create(new.clone()).unwrap();
+        let (id, token) = (invite.share_id.as_str(), invite.token.expose());
+        let outside = || registry.admit(id, token, Way::Public).err();
+        assert_eq!(outside(), Some(Refused::Token));
+        registry.pause(id);
+        assert_eq!(outside(), Some(Refused::Token), "not even that it is paused");
+        registry.resume(id);
+        assert!(registry.is_live(id, Way::Local) && !registry.is_live(id, Way::Public));
+        let local = registry.admit(id, token, Way::Local).unwrap();
+        let saved = serde_json::to_value(registry.stored()).unwrap();
+        assert_eq!(saved[0]["localOnly"], true);
+
+        // A public invite opens it for all, and a local one does not close it again.
+        registry.create(new_share("t1", "Joon")).unwrap();
+        registry.create(new).unwrap();
+        assert!(!registry.states()[0].local_only);
+        assert_eq!(*local.killed.borrow(), None);
+        let public = registry.admit(id, token, Way::Public).unwrap();
+
+        assert!(!registry.update(id, "sh", "shell", true));
+        assert!(registry.update(id, "web", "codex", true));
+        assert_eq!(*public.killed.borrow(), Some(EndReason::Closing));
+        assert_eq!(outside(), Some(Refused::Token));
+        let state = registry.states().remove(0);
+        assert_eq!((state.tab_name.as_str(), state.cli_type.as_str(), state.local_only), ("web", "codex", true));
+    }
+
+    #[test]
+    fn a_share_ends_with_its_last_usable_invite() {
+        let registry = Registry::new();
+        let a = registry.create(new_share("t1", "Mina")).unwrap();
+        let b = registry.create(new_share("t1", "Joon")).unwrap();
+        let guest = registry.authenticate(&b.share_id, b.token.expose()).unwrap();
+        assert!(registry.revoke(&a.share_id, &a.invite_id));
+        assert_eq!(registry.states().len(), 1);
+        assert!(registry.revoke(&b.share_id, &b.invite_id));
+        assert!(registry.states().is_empty());
+        assert_eq!(*guest.killed.borrow(), Some(EndReason::Revoked));
     }
 
     fn refused(registry: &Registry, share_id: &str, token: &str) -> bool {
@@ -732,6 +835,7 @@ mod tests {
             share_id: share_id.into(),
             tab_name: "x".into(),
             cli_type: cli_type.into(),
+            local_only: false,
             invites: Vec::new(),
         };
         registry.load(vec![
@@ -800,7 +904,7 @@ mod tests {
         let start = Instant::now();
         let connect = |after: u64| {
             let now = start + Duration::from_secs(after);
-            registry.authenticate_at(&invite.share_id, invite.token.expose(), now)
+            registry.admit_at(&invite.share_id, invite.token.expose(), Way::Local, now)
         };
         let guests: Vec<_> = (0..6).map(|i| connect(i).unwrap()).collect();
         assert_eq!(connect(59).err(), Some(Refused::TooOften));
@@ -827,7 +931,7 @@ mod tests {
         assert!(registry.pause(&invite.share_id));
         assert!(!registry.pause(&invite.share_id));
         assert_eq!(*guest.killed.borrow(), Some(EndReason::Closing));
-        assert!(registry.states()[0].paused && !registry.is_live(&invite.share_id));
+        assert!(registry.states()[0].paused && !registry.is_live(&invite.share_id, Way::Local));
         // Only somebody with a valid token learns that it is paused.
         let answer = |token: &str| registry.authenticate(&invite.share_id, token).err();
         assert_eq!(answer(invite.token.expose()), Some(Refused::Paused));
