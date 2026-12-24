@@ -95,6 +95,21 @@ has from Tailscale, another VPN or the local network. Guests in the same network
 `http://<address>:19995/share/…` (19996 in development builds). No tunnel program runs, and nothing
 passes through Cloudflare.
 
+How to use it:
+
+1. In **Share this tab…**, under **Who can open the link**, choose **Private network**.
+2. Pick the **Address of this computer** your guests can reach. Addresses of a VPN come first. For
+   an address of a local network the dialog warns that nothing encrypts the connection there. If
+   no address is found, turn the VPN on or connect to the network, then press **Refresh**.
+3. Type the guest's name, press **Create**, and send the link and the token. The system's firewall
+   may ask once whether the app may accept incoming connections; allow it.
+4. The guest must be in the same private network, for example signed in to the same VPN, and opens
+   the link in a browser. It starts with `http://`, not `https://`.
+
+The bar below the terminal then shows **Private network** and the address. If the share pauses
+because the address is gone, connect to that network again and press **Start again**: the link
+stays the same. Or open **Manage invites**, pick another address and send the new link.
+
 What the app does:
 
 - It offers IPv4 addresses from 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and 100.64.0.0/10 that
