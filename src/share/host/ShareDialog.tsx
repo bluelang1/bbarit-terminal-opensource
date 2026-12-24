@@ -229,6 +229,10 @@ function ShareSettings({
     } else if (share?.reach === 'local' && way.reach === 'private') {
       const message = fill(s.goPrivateText, { address: address ?? '' });
       onAsk({ title: s.goPrivate, message, confirmLabel: s.goPrivateOk, onConfirm: go });
+    } else if (share?.reach === 'private' && way.reach === 'private' && way.privateAddress !== share.privateAddress) {
+      // Other people may be in the network of the other address.
+      const message = fill(s.movePrivateText, { old: share.privateAddress ?? '', address: address ?? '' });
+      onAsk({ title: s.movePrivate, message, confirmLabel: s.movePrivateOk, onConfirm: go });
     } else go();
   };
 

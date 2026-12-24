@@ -132,7 +132,17 @@ describe('a paused share', () => {
     expect(button(s.resume).disabled).toBe(true);
     pick(LAN.address);
     expect(button(s.resume).disabled).toBe(false);
+    // The invites made before will work at the new address: only after a yes.
     await click(s.resume);
+    const question = screen.getByRole('alertdialog');
+    expect(question.textContent).toContain(s.movePrivate);
+    expect(question.textContent).toContain(fill(s.movePrivateText, { old: GONE, address: LAN.address }));
+    expect(calls.resume).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(within(question).getAllByRole('button')[0]); });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls.resume).not.toHaveBeenCalled();
+    await click(s.resume);
+    await answer(s.movePrivateOk);
     expect(calls.resume.mock.calls).toEqual([[{ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', reach: 'private', privateAddress: LAN.address }]]);
   });
 
