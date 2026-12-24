@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "node scripts/vite-dev.mjs",
     "dev:check": "node scripts/vite-dev.mjs --check",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && npm run build:share",
+    "build:share": "vite build --config vite.share.config.ts",
     "lint": "eslint .",
     "test": "vitest",
     "test:run": "vitest run",
@@ -64,7 +65,7 @@
     "office:project": "node scripts/office-edit.mjs project:create",
     "office:cli-smoke": "node scripts/office-edit-cli-smoke.mjs",
     "ctl": "node scripts/bbarit-ctl.mjs",
-    "test:source-build": "node --test tests/tauri-opensource.test.mjs tests/fork-codesign-cert.test.mjs tests/fork-release-manifest.test.mjs tests/bbarit-ctl-agent.test.mjs tests/changelog-section.test.mjs tests/release-watch.test.mjs tests/fork-release-workflow.test.mjs"
+    "test:source-build": "node --test tests/tauri-opensource.test.mjs tests/fork-codesign-cert.test.mjs tests/fork-release-manifest.test.mjs tests/bbarit-ctl-agent.test.mjs tests/changelog-section.test.mjs tests/release-watch.test.mjs tests/fork-release-workflow.test.mjs tests/share-bundle.test.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.0",
