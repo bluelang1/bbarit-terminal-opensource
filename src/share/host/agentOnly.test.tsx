@@ -103,6 +103,22 @@ describe('starting', () => {
   });
 });
 
+it.each([
+  ['agentQuit', s.statePausedQuit, s.pausedQuitText],
+  ['restart', s.statePaused, s.pausedRestartText],
+  ['host', s.statePaused, s.pausedText],
+  [null, s.statePaused, s.pausedText],
+])('says why sharing is paused: %s', async (pausedBy, bar, dialog) => {
+  const { toHostView } = await import('./shareApi');
+  // As it comes from the Rust side.
+  const { store } = host(toHostView({ shares: [{ ...paused(), pausedBy }] }).shares);
+  render(<CollabBar terminalId="t1" tabName="Claude" cliType="claude" language="ko" onManage={() => {}} store={store} />);
+  render(<ShareDialog terminalId="t1" tabName="Claude" cliType="claude" language="ko" hostName="" onHostNameChange={() => {}} onClose={() => {}} store={store} />);
+  await pass(0);
+  expect(document.querySelector('.share-bar-label strong')!.textContent).toBe(bar);
+  expect(screen.getByText(dialog)).toBeTruthy();
+});
+
 describe('pausing', () => {
   async function watching(shares: SharedTab[] = []) {
     const h = host(shares);

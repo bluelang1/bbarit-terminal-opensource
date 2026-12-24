@@ -26,6 +26,8 @@ export interface SharedTab {
   tabName: string;
   cliType: string;
   state: ShareLifeState;
+  /** Why it is not live. Left out while it is, or when the Rust side says something newer. */
+  pausedBy?: PausedBy;
   /** Out of reach for the tunnel: its link works on this computer only. */
   localOnly: boolean;
   /** The same for all guests of the tab. Only while live. */
@@ -122,7 +124,9 @@ export interface ShareApi {
 
 export const EMPTY_VIEW: ShareHostView = { ready: false, tunnel: 'off', linkBase: null, unsaved: false, shares: [] };
 
-const LIFE_STATES: readonly unknown[] = ['live', 'paused', 'lost'] satisfies ShareLifeState[];
+export type PausedBy = 'restart' | 'host' | 'agentQuit' | 'tunnelLost';
+const PAUSED_BY: readonly unknown[] = ['restart', 'host', 'agentQuit', 'tunnelLost'] satisfies PausedBy[];
+const LIFE_STATES: readonly unknown[] =['live', 'paused', 'lost'] satisfies ShareLifeState[];
 const TUNNEL_STATES: readonly unknown[] = ['off', 'starting', 'on', 'lost'] satisfies TunnelState[];
 
 type Fields = Record<string, unknown>;
@@ -151,6 +155,7 @@ function toSharedTab(v: unknown): SharedTab | null {
     tabName: text(v.tabName),
     cliType: text(v.cliType),
     state: v.state as ShareLifeState,
+    ...(PAUSED_BY.includes(v.pausedBy) ? { pausedBy: v.pausedBy as PausedBy } : {}),
     localOnly: v.localOnly === true,
     link: text(v.link) || null,
     guests: number(v.guests),

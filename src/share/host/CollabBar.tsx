@@ -38,7 +38,8 @@ function barText(share: SharedTab, s: ShareStrings): { label: string; detail: st
   if (share.state === 'live') {
     return { label: s.stateLive, detail: fill(s.barCount, { connected: share.guests, invited: invites.length }) };
   }
-  return { label: share.state === 'lost' ? s.stateLost : s.statePaused, detail: invites.map((i) => i.name).join(', ') };
+  const paused = share.pausedBy === 'agentQuit' ? s.statePausedQuit : s.statePaused;
+  return { label: share.state === 'lost' ? s.stateLost : paused, detail: invites.map((i) => i.name).join(', ') };
 }
 
 function Bar({ share, store, terminalId, tabName, cliType, language, onManage, onEnd }: CollabBarProps & { share: SharedTab; store: ShareStore }) {

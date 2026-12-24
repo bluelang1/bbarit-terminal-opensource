@@ -369,11 +369,12 @@ interface StateLineProps {
   onResume(): void;
 }
 
-function StateLine({ share: { state, localOnly }, view: { linkBase }, s, busy, canResume, onResume }: StateLineProps) {
+function StateLine({ share: { state, pausedBy, localOnly }, view: { linkBase }, s, busy, canResume, onResume }: StateLineProps) {
   const lost = state === 'lost';
   const label = lost ? s.stateLost : state === 'paused' ? s.statePaused : s.stateLive;
+  const pausedText = pausedBy === 'agentQuit' ? s.pausedQuitText : pausedBy === 'restart' ? s.pausedRestartText : s.pausedText;
   const detail = lost ? s.lostText
-    : state === 'paused' ? s.pausedText
+    : state === 'paused' ? pausedText
       : localOnly ? s.addressLocal : fill(s.addressOn, { address: linkBase ?? '' });
   return (
     <div className="share-host-state" data-state={state}>
