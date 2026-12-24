@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { en, type TranslationKey } from './en';
+import { en, type TranslationKey as TableKey } from './en';
 import { ko } from './ko';
 import { ja } from './ja';
 import { zh } from './zh';
@@ -7,9 +7,11 @@ import { fr } from './fr';
 import { de } from './de';
 import { it } from './it';
 import { es } from './es';
+import { shareEn, shareKo, type ShareTextKey } from './share';
 import { useConfig } from '../config/ConfigContext';
 
 export type Locale = 'en' | 'ko' | 'ja' | 'zh' | 'fr' | 'de' | 'it' | 'es';
+export type TranslationKey = TableKey | ShareTextKey;
 
 export const LOCALE_LABELS: Record<Locale, string> = {
   en: 'English',
@@ -22,8 +24,9 @@ export const LOCALE_LABELS: Record<Locale, string> = {
   es: 'Español',
 };
 
-const translations: Record<Locale, Record<TranslationKey, string>> = {
-  en, ko, ja, zh, fr, de, it, es,
+// share.ts has no other language yet: a key a table does not have falls back to English below.
+const translations: Record<Locale, Partial<Record<TranslationKey, string>>> & { en: Record<TranslationKey, string> } = {
+  en: { ...en, ...shareEn }, ko: { ...ko, ...shareKo }, ja, zh, fr, de, it, es,
 };
 
 /** React hook for translations — reads language from OctoConfig */
@@ -42,5 +45,3 @@ export function useTranslation() {
 export function getTranslation(locale: Locale, key: TranslationKey, fallback?: string): string {
   return translations[locale]?.[key] ?? translations.en[key] ?? fallback ?? key;
 }
-
-export type { TranslationKey };

@@ -235,6 +235,9 @@ import { approvalsShortcutLabel, sessionPromptPanelTab, type PromptPanelTab } fr
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
 import { startClaudePromptHistory } from './terminal/claudePromptReport';
 import { dropRequestHistory } from './terminal/requestHistory';
+import { ShareHostRoot } from './share/host/ShareHostRoot';
+import { SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
+import { endShareOfClosedTab } from './share/host/tabLifecycle';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -1093,7 +1096,12 @@ function MainGridTerminal({ detached, onShowWindow, onReattach, ...termProps }: 
   const wasDetachedRef = useRef(false);
   if (detached) wasDetachedRef.current = true;
   if (!detached) {
-    return <XTerminal {...termProps} isRestored={wasDetachedRef.current || termProps.isRestored} />;
+    return (
+      <>
+        <XTerminal {...termProps} isRestored={wasDetachedRef.current || termProps.isRestored} />
+        <SharedTerminalBar terminalId={termProps.terminalId} />
+      </>
+    );
   }
   return (
     <div className="terminal-detached-notice">
@@ -2426,6 +2434,7 @@ function App() {
     setStartupGate(null);
     // These tabs never open, so nothing else would delete their saved request history.
     unopenedTerminalIds(gate.entries, gate.selected).forEach((id) => dropRequestHistory(id));
+    unopenedTerminalIds(gate.entries, gate.selected).forEach((id) => endShareOfClosedTab(id));
     const chosen = gate.entries
       .filter((entry) => gate.selected.has(entry.project.id))
       .map((entry) => entry.project);
@@ -5822,8 +5831,8 @@ Office project scaffold created by BBARIT Terminal.
     title: string;
     prompt: string;
     duration: string;
-    /** blocked = OSC 7501 입력 대기 알림(완료 말풍선 재사용). 없으면 완료 토스트. */
-    kind?: 'done' | 'blocked';
+    /** blocked = OSC 7501 입력 대기 알림(완료 말풍선 재사용). info = 종류 표시 없음. 없으면 완료 토스트. */
+    kind?: 'done' | 'blocked' | 'info';
     leaving?: boolean;
   };
   type CompletedTaskTarget = Pick<TaskToast, 'id' | 'projectId' | 'terminalId' | 'title'>;
@@ -19401,6 +19410,7 @@ Office project scaffold created by BBARIT Terminal.
               <LucideIcons.PictureInPicture2 size={12} />
               <span>Pop out window</span>
             </div>
+            <ShareTabMenuItems terminalId={terminalContextMenu.terminalId} language={locale} onDone={() => setTerminalContextMenu(null)} />
             <div
               style={{
                 display: 'flex',
@@ -25698,8 +25708,23 @@ Office project scaffold created by BBARIT Terminal.
         </div>}
         {/* The strip was the bar's only stretching child; keep the stats on the right without it. */}
         {!showTerminalStrip && <div style={{ flex: '1 1 auto' }} />}
+        <ShareStatusItem language={locale} />
         <StatusBarStats workDir={statusDiskWorkDir} />
       </div>
+      {isPetFeedWindow && (
+        <ShareHostRoot
+          projects={projects}
+          language={locale}
+          hostName={appConfig.collab.displayName}
+          onHostNameChange={(displayName) => updateConfig((prev) => ({ ...prev, collab: { ...prev.collab, displayName } }))}
+          toast={({ id, terminalId, title, text }) => {
+            setTaskToasts((prev) => [...prev.filter((x) => x.id !== id), { id, terminalId, title, prompt: text, duration: '', kind: 'info' as const }].slice(-4));
+            window.clearTimeout(taskToastTimersRef.current[id]);
+            taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 10_000);
+          }}
+          notify={(title, body) => sendAgentOsNotification(title, body, agentSettings)}
+        />
+      )}
 
       {tabLimitNotice && (
         <div className={`tab-limit-toast${showGlobalSettings ? ' over-settings' : ''}`} onClick={() => setTabLimitNotice(null)} title={t('app.clickToClose' as any)}>
@@ -25826,7 +25851,7 @@ Office project scaffold created by BBARIT Terminal.
                 <div className="task-bubble-title">{toast.title}</div>
                 {toast.prompt && <div className="task-bubble-prompt">{toast.prompt}</div>}
                 <div className="task-bubble-meta">
-                  <span className="task-bubble-done">{toast.kind === 'blocked' ? '입력 대기' : 'Task complete'}</span>
+                  {toast.kind !== 'info' && <span className="task-bubble-done">{toast.kind === 'blocked' ? '입력 대기' : 'Task complete'}</span>}
                   {toast.duration && <span className="task-bubble-duration">⏱ {toast.duration}</span>}
                 </div>
               </div>

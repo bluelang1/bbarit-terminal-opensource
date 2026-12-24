@@ -2,8 +2,8 @@
 // is fixed (COLLAB_BAR_HEIGHT), so the terminal above can be sized without measuring it.
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { errorText, fill, useShareStrings, type ShareStrings } from './strings';
-import type { SharedTab, ShareNotice } from './shareApi';
+import { errorText, fill, noticeText, useShareStrings, type GuestNotice, type ShareStrings } from './strings';
+import type { SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
 import { ShareConfirm } from './ShareConfirm';
 import { useBriefly, useShareAction } from './useShareAction';
@@ -22,6 +22,8 @@ export interface CollabBarProps {
   language: string;
   /** Open the ShareDialog for this terminal. */
   onManage(terminalId: string): void;
+  /** Asks and ends elsewhere, for a window without the app's dialog styles. Left out: asks here. */
+  onEnd?(terminalId: string): void;
   store?: ShareStore;
 }
 
@@ -29,18 +31,6 @@ export interface CollabBarProps {
 export function CollabBar({ store = shareStore, ...props }: CollabBarProps) {
   const share = useShareForTerminal(props.terminalId, store);
   return share ? <Bar key={share.shareId} {...props} share={share} store={store} /> : null;
-}
-
-/** A broken tunnel is no news about a guest: the bar shows it as its state. */
-type GuestNotice = Exclude<ShareNotice, { kind: 'tunnelLost' }>;
-
-function noticeText({ kind, guest }: GuestNotice, s: ShareStrings): string {
-  const name = guest.name || s.guestFallback;
-  switch (kind) {
-    case 'connected': return fill(s.noticeConnected, { name });
-    case 'disconnected': return fill(s.noticeDisconnected, { name });
-    case 'replaced': return fill(s.noticeReplaced, { name });
-  }
 }
 
 function barText(share: SharedTab, s: ShareStrings): { label: string; detail: string } {
@@ -51,7 +41,7 @@ function barText(share: SharedTab, s: ShareStrings): { label: string; detail: st
   return { label: share.state === 'lost' ? s.stateLost : s.statePaused, detail: invites.map((i) => i.name).join(', ') };
 }
 
-function Bar({ share, store, terminalId, tabName, cliType, language, onManage }: Required<CollabBarProps> & { share: SharedTab }) {
+function Bar({ share, store, terminalId, tabName, cliType, language, onManage, onEnd }: CollabBarProps & { share: SharedTab; store: ShareStore }) {
   const s = useShareStrings(language);
   const { api } = store;
   const { shareId, state, localOnly } = share;
@@ -103,7 +93,7 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage }:
         </button>
       )}
       <button type="button" onClick={() => onManage(terminalId)}>{s.manage}</button>
-      <button type="button" className="share-bar-stop" disabled={action.busy} onClick={() => setConfirming(true)}>{s.end}</button>
+      <button type="button" className="share-bar-stop" disabled={action.busy} onClick={() => (onEnd ? onEnd(terminalId) : setConfirming(true))}>{s.end}</button>
       {/* Out of the terminal pane, which may clip it, but inside the element with the theme. */}
       {confirming && createPortal(
         <ShareConfirm

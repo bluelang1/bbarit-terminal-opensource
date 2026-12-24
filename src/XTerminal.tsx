@@ -88,6 +88,8 @@ import { clearPendingCommand, dropLastCommand, noteAgentStatus, setLastCommandHo
 import { createLineCapture } from './terminal/libraryCapture';
 import { dropLineWatch } from './terminal/lineWatch';
 import { dropRequestHistory } from './terminal/requestHistory';
+import { parseOsc133 } from './terminal/shellIntegration';
+import { endShareOfClosedTab, reportAgentGone } from './share/host/tabLifecycle';
 import { applyLaunchDecision, claudeLaunchDecision, noteModelLimitStatus, registerModelLimitTab, setModelLimitHost } from './terminal/modelLimitRuntime';
 import type { LaunchDecision } from './terminal/modelLimitFallback';
 import { personChoseModel } from './terminal/modelLimitFallback';
@@ -499,6 +501,7 @@ const handleProgramStatusOsc = (terminalId: string, data: string): boolean => {
 const handleShellIntegrationOsc = (terminalId: string, data: string): boolean => {
   const st = terminalStates.get(terminalId);
   if (!st) return true;
+  if (!st.replayingOutput && parseOsc133(data)?.mark === 'A') reportAgentGone(terminalId);
   return handleShellIntegrationOscCore(st, data, {
     onChange: (change) => dispatchAgentStatus(terminalId, change.store),
   });
@@ -527,6 +530,7 @@ const notifyPtyExited = (terminalId: string) => {
   state._ptyExitDispatched = true;
   dropProgramStatusOnExit(terminalId);
   window.dispatchEvent(new CustomEvent(PTY_EXITED_EVENT, { detail: { terminalId } }));
+  reportAgentGone(terminalId);
 };
 
 /** PTY 가 끝나면 working/blocked 는 버린다(done/error 는 남는다). */
@@ -1251,6 +1255,7 @@ const disposeTerminalRuntime = (terminalId: string, closePty: boolean) => {
   dropLineWatch(terminalId); // its xterm goes away, so do the echo checks that read it
   if (closePty) dropLastCommand(terminalId);
   if (closePty) dropRequestHistory(terminalId);
+  if (closePty) endShareOfClosedTab(terminalId);
   if (closePty) clearAwaitingRestart(terminalId);
   // Process asynchronously to avoid conflicts with React rendering
   setTimeout(() => {
@@ -1726,7 +1731,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           const st = terminalStates.get(terminalId);
           if (!st || st.programStatus !== store || !isProgramStatusStale(store, Date.now(), idleMs)) return;
           st.programStatus = createProgramStatusStore();
-          dispatchAgentStatus(terminalId, st.programStatus);
+          dispatchAgentStatus(terminalId, st.programStatus, { stale: true });
         });
     }, 60000);
     return () => window.clearInterval(timer);
@@ -6677,6 +6682,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       style={{
         width: '100%',
         height: '100%',
+        // Gives way to the row below it (SharedTerminalBar) instead of pushing it out of the pane.
+        minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
         background: style?.bg || '#1e1e2e',

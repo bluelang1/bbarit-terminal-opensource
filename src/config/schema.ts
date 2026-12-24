@@ -416,6 +416,8 @@ export interface OctoConfig {
   regionKeys: boolean;
   /** Window pin: always on top (main + the app's other windows, not the pet) / main follows the active desktop (src/window/windowPin.ts). */
   window: WindowPinState;
+  /** Sharing a tab: the name guests see for this user; '' = "Host" (src/share/host). */
+  collab: { displayName: string };
   /** Agent relay limits for `agent run` (src/terminal/agentLimits.ts) and team-board timing
    *  `agents.board` (src/terminal/agentTasks.ts); no Settings UI yet. */
   agents: AgentsConfig;
@@ -574,6 +576,7 @@ export const DEFAULT_CONFIG: OctoConfig = {
   hints: { ...DEFAULT_HINTS_CONFIG },
   regionKeys: true,
   window: { ...DEFAULT_WINDOW_PIN },
+  collab: { displayName: '' },
   agents: { enabled: true, leadPhrase: DEFAULT_LEAD_PHRASE, ...DEFAULT_AGENT_LIMITS, budget: { ...DEFAULT_AGENT_BUDGETS }, board:{ ...DEFAULT_AGENT_BOARD_CONFIG } },
 };
 
@@ -680,6 +683,7 @@ export function validateConfig(raw: unknown): OctoConfig {
     hints: normalizeHintsConfig(input.hints),
     regionKeys: input.regionKeys !== false,
     window: readWindowPin(input.window),
+    collab: { displayName: typeof input.collab?.displayName === 'string' ? input.collab.displayName : '' },
     agents: {
       enabled: agentTeamEnabled(input.agents),
       leadPhrase: readLeadPhrase(input.agents),
