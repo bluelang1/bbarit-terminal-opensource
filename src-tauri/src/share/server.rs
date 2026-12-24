@@ -76,7 +76,8 @@ pub trait ScreenSource: Send + Sync + 'static {
 pub struct ScreenWatch {
     /// Recent raw output.
     pub snapshot: String,
-    /// DEC private modes that are on, such as 1049 (alternate screen).
+    /// DEC private modes to switch on before the snapshot is written, such as 1049 (alternate
+    /// screen). Not the current ones: later changes are in the snapshot itself.
     pub modes: Vec<u16>,
     pub cols: u16,
     pub rows: u16,
@@ -84,16 +85,9 @@ pub struct ScreenWatch {
     pub events: broadcast::Receiver<ScreenEvent>,
 }
 
-#[derive(Clone, Debug)]
-pub enum ScreenEvent {
-    Output(Arc<str>),
-    Size(u16, u16),
-    /// The program ended. Nothing comes after it.
-    Exited,
-    /// The app lost sight of the program, which may well go on. Nothing comes after it. Guests
-    /// keep the screen they have until [`Registry::terminal_started`].
-    Lost,
-}
+/// What the terminals themselves report, so nobody has to translate or copy it on the way. After
+/// `Lost`, guests keep the screen they have until [`Registry::terminal_started`].
+pub use crate::pty_backend::WatchEvent as ScreenEvent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShareFile {

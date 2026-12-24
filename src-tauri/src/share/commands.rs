@@ -1,0 +1,269 @@
+//! What the app's own windows can ask for, and how sharing is tied into the app.
+//!
+//! Only `share_invite_create` and `share_invite_secret` answer with a token. The `share-state`
+//! and `share-notice` events go to the main window and never hold one.
+
+use super::assets::GuestPage;
+use super::host::{
+    ErrorCode, HostView, Invitation, News, NewGuest, Parts, Resumed, Secret, ShareError, ShareHost,
+};
+use super::registry::{Registry, MAX_NAME_CHARS};
+use super::source::PtyScreens;
+use super::store::KvStore;
+use super::tunnel::{Launcher, TunnelCheck};
+use super::{HistoryItem, Status};
+use crate::pty_backend::PtySelection;
+use serde::{Deserialize, Deserializer};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::ipc::{InvokeBody, Request};
+use tauri::{AppHandle, Emitter as _, Manager as _, State};
+
+const MAX_ID_CHARS: usize = 128;
+const MAX_TAB_NAME_CHARS: usize = 120;
+
+type Host<'a> = State<'a, Arc<ShareHost>>;
+
+/// Called once, in the app's setup, before any terminal can start.
+pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
+    let registry = Registry::new();
+    let started = registry.clone();
+    terminals.on_terminal_started(move |id| {
+        started.terminal_started(id);
+    });
+
+    let (assets, windows) = (app.clone(), app.clone());
+    let exists = terminals.clone();
+    // Beside config.json. Not in run/, whose permissions the PTY holder is strict about.
+    let config = crate::config_file_path().ok();
+    let dir = config.and_then(|file| file.parent().map(Into::into)).unwrap_or_else(std::env::temp_dir);
+    let host = ShareHost::new(
+        registry,
+        Parts {
+            source: Arc::new(PtyScreens(terminals)),
+            // Resolved first: right after the start of the app the terminals a holder kept are
+            // not known yet, and "not there" would end their shares.
+            terminal_exists: Arc::new(move |id| exists.resolve().pid(id).is_ok()),
+            page: Arc::new(move || {
+                GuestPage::load(|path| assets.asset_resolver().get(path.into()).map(|file| file.bytes))
+            }),
+            store: Arc::new(KvStore),
+            save_retry: Duration::from_secs(30),
+            launcher: Launcher::new(dir),
+            bind: Arc::new(|| Box::pin(super::server::bind())),
+            tell: Box::new(move |news| {
+                let _ = match news {
+                    News::State(state) => windows.emit_to("main", "share-state", state),
+                    News::Notice(notice) => windows.emit_to("main", "share-notice", notice),
+                };
+            }),
+        },
+    );
+    app.manage(host.clone());
+    tauri::async_runtime::spawn(host.work());
+}
+
+/// For every way the app can end, a relaunch for an update included.
+pub fn close(app: &AppHandle) {
+    if let Some(host) = app.try_state::<Arc<ShareHost>>() {
+        host.close();
+    }
+}
+
+#[tauri::command(async)]
+pub fn share_state(host: Host<'_>) -> HostView {
+    host.state()
+}
+
+#[tauri::command]
+pub async fn share_invite_create(
+    host: Host<'_>,
+    terminal_id: String,
+    tab_name: String,
+    cli_type: String,
+    guest_name: String,
+    tunnel: bool,
+) -> Result<Invitation, ShareError> {
+    let new = NewGuest {
+        terminal_id: id(terminal_id, "terminalId")?,
+        tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
+        // Empty means a shell, which the host refuses with a better message.
+        cli_type: if cli_type.trim().is_empty() { cli_type } else { id(cli_type, "cliType")? },
+        guest_name: some_name(&guest_name)?,
+        tunnel,
+    };
+    host.invite(new).await
+}
+
+#[tauri::command(async)]
+pub fn share_invite_secret(host: Host<'_>, invite_id: String) -> Result<Option<Secret>, ShareError> {
+    Ok(host.secret(&id(invite_id, "inviteId")?))
+}
+
+#[tauri::command]
+pub async fn share_invite_revoke(host: Host<'_>, invite_id: String) -> Result<(), ShareError> {
+    host.revoke(&id(invite_id, "inviteId")?).await
+}
+
+#[tauri::command]
+pub async fn share_resume(host: Host<'_>, share_id: String, tunnel: bool) -> Result<Resumed, ShareError> {
+    host.resume(&id(share_id, "shareId")?, tunnel).await
+}
+
+#[tauri::command]
+pub async fn share_pause(host: Host<'_>, share_id: String) -> Result<(), ShareError> {
+    host.pause(&id(share_id, "shareId")?).await
+}
+
+#[tauri::command]
+pub async fn share_end(host: Host<'_>, share_id: String) -> Result<(), ShareError> {
+    host.end(&id(share_id, "shareId")?).await
+}
+
+#[tauri::command]
+pub async fn share_end_for_terminal(host: Host<'_>, terminal_id: String) -> Result<bool, ShareError> {
+    host.end_for_terminal(&id(terminal_id, "terminalId")?).await
+}
+
+/// `{ terminalId, status?, history? }`. The raw request, because named arguments cannot tell a
+/// `status` of null (clear it) from one that is left out (keep it).
+#[tauri::command(async)]
+pub fn share_publish(host: Host<'_>, request: Request<'_>) -> Result<bool, ShareError> {
+    let InvokeBody::Json(args) = request.body() else {
+        return Err(invalid("the arguments are not JSON"));
+    };
+    let news = Published::parse(args)?;
+    Ok(host.publish(&news.terminal_id, news.status, news.history))
+}
+
+#[tauri::command]
+pub async fn share_set_host_name(host: Host<'_>, name: String) -> Result<(), ShareError> {
+    host.set_host_name(some_name(&name)?).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn share_tunnel_check(host: Host<'_>) -> Result<TunnelCheck, ShareError> {
+    Ok(host.check_tunnel().await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Published {
+    terminal_id: String,
+    #[serde(default, deserialize_with = "given")]
+    status: Option<Option<Status>>,
+    #[serde(default)]
+    history: Option<Vec<HistoryItem>>,
+}
+
+impl Published {
+    fn parse(args: &serde_json::Value) -> Result<Self, ShareError> {
+        // Serde's message could quote a request from the history.
+        let mut news = Self::deserialize(args).map_err(|_| invalid("status or history has a wrong shape"))?;
+        news.terminal_id = id(news.terminal_id, "terminalId")?;
+        Ok(news)
+    }
+}
+
+/// Only runs for a field that is there, so null becomes `Some(None)`.
+fn given<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<Status>>, D::Error> {
+    Option::deserialize(value).map(Some)
+}
+
+fn invalid(message: impl Into<String>) -> ShareError {
+    ShareError::new(ErrorCode::Invalid, message)
+}
+
+/// Ids are short words of the app's making.
+fn id(id: String, what: &str) -> Result<String, ShareError> {
+    let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':');
+    if id.is_empty() || id.len() > MAX_ID_CHARS || !id.chars().all(ok) {
+        return Err(invalid(format!("{what} is not an id")));
+    }
+    Ok(id)
+}
+
+/// One line of at most `max` characters, without anything that could make it read differently
+/// from what it is.
+fn name(text: &str, max: usize) -> String {
+    let turns_text = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let clean: String = text.chars().filter(|c| !c.is_control() && !turns_text(*c)).collect();
+    clean.trim().chars().take(max).collect::<String>().trim_end().to_string()
+}
+
+fn some_name(text: &str) -> Result<String, ShareError> {
+    let name = name(text, MAX_NAME_CHARS);
+    if name.is_empty() {
+        return Err(invalid("the name is empty"));
+    }
+    Ok(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::StatusKind;
+    use super::*;
+    use serde_json::json;
+
+    /// The other ways to ask the app for something: the local bridge, the MCP server, and the
+    /// commands of bbarit-ctl, which are also those a remote secretary can be allowed.
+    #[test]
+    fn no_other_way_in_knows_the_share_commands() {
+        for (file, text) in [
+            ("browser_bridge.rs", include_str!("../browser_bridge.rs")),
+            ("mcp-octo-server.mjs", include_str!("../../../scripts/mcp-octo-server.mjs")),
+            ("bbarit-ctl.mjs", include_str!("../../../scripts/bbarit-ctl.mjs")),
+            ("gatewayUiCommands.ts", include_str!("../../../src/gatewayUiCommands.ts")),
+        ] {
+            for prefix in ["share_", "'share.", "\"share."] {
+                assert!(!text.contains(prefix), "{file} has {prefix}");
+            }
+        }
+    }
+
+    #[test]
+    fn ids_are_short_ascii_words() {
+        for good in ["t1", "1766567890123", "term-3f_2.a:b", &"x".repeat(128)] {
+            assert_eq!(id(good.into(), "terminalId").unwrap(), good);
+        }
+        for bad in ["", "a b", "a/b", "a\n", "é", "' OR 1", &"x".repeat(129)] {
+            let error = id(bad.into(), "terminalId").unwrap_err();
+            assert_eq!(error.code, ErrorCode::Invalid);
+            assert!(!error.message.contains(' ') || error.message == "terminalId is not an id");
+        }
+    }
+
+    #[test]
+    fn names_lose_control_characters_and_their_tail() {
+        assert_eq!(name("  Mi\u{1b}[2Jna\r\n ", 60), "Mi[2Jna");
+        assert_eq!(name("a\u{202e}b\u{2066}", 60), "ab");
+        assert_eq!(name("민수와 지영", 4), "민수와");
+        assert_eq!(some_name(&"가".repeat(100)).unwrap().chars().count(), MAX_NAME_CHARS);
+        for empty in ["", "  ", "\u{7}\n"] {
+            assert_eq!(some_name(empty).unwrap_err().code, ErrorCode::Invalid);
+        }
+    }
+
+    #[test]
+    fn publish_tells_a_null_status_from_none_at_all() {
+        let parse = |args| Published::parse(&args);
+        let kept = parse(json!({ "terminalId": "t1" })).unwrap();
+        assert!(kept.status.is_none() && kept.history.is_none());
+        let cleared = parse(json!({ "terminalId": "t1", "status": null, "history": [] })).unwrap();
+        assert_eq!((cleared.status, cleared.history), (Some(None), Some(vec![])));
+        let set = parse(json!({ "terminalId": "t1", "status": { "state": "working" } })).unwrap();
+        assert_eq!(set.status, Some(Some(Status { state: StatusKind::Working, kind: None })));
+
+        for bad in [
+            json!({}),
+            json!({ "terminalId": "a b" }),
+            json!({ "terminalId": "t1", "status": { "state": "private words" } }),
+            json!({ "terminalId": "t1", "history": [{ "text": "private words" }] }),
+        ] {
+            let error = parse(bad).err().unwrap();
+            assert_eq!(error.code, ErrorCode::Invalid);
+            assert!(!error.message.contains("private words"));
+        }
+    }
+}

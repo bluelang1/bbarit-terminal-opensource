@@ -21,7 +21,7 @@ use tokio::sync::{broadcast, watch};
 
 /// Usable (not revoked) invites per tab.
 pub const MAX_INVITES: usize = 20;
-const MAX_NAME_CHARS: usize = 60;
+pub const MAX_NAME_CHARS: usize = 60;
 const EVENT_CAPACITY: usize = 256;
 
 /// How often one invite may connect: each time costs a full copy of the screen.
@@ -616,7 +616,7 @@ impl Drop for Guest {
 }
 
 /// The app leaves the type out for a plain shell, so an empty one counts as a shell.
-fn is_shell(cli_type: &str) -> bool {
+pub(super) fn is_shell(cli_type: &str) -> bool {
     let cli_type = cli_type.trim();
     cli_type.is_empty() || cli_type.eq_ignore_ascii_case("shell")
 }

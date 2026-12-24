@@ -675,6 +675,10 @@ fn holder_backend_end_to_end_without_duplicates() {
     let b: &dyn PtyBackend = &backend;
     assert!(backend.recovered().is_empty());
     assert_eq!(b.read("nope"), Err("PTY not found".to_string()));
+    let (tell, started) = std::sync::mpsc::channel();
+    let hook = crate::pty_backend::StartedHook::default();
+    assert!(hook.set(Box::new(move |id| tell.send(id.to_string()).unwrap())).is_ok());
+    backend.tell_started(hook);
 
     // "é" split across two writes exercises the per-terminal UTF-8 reassembly.
     b.spawn(spawn_req(
@@ -698,6 +702,8 @@ fn holder_backend_end_to_end_without_duplicates() {
         assert!(Instant::now() < deadline, "backend never reconnected");
         thread::sleep(Duration::from_millis(10));
     }
+    let there_again = started.recv_timeout(Duration::from_secs(10));
+    assert_eq!(there_again.as_deref(), Ok("h1"), "a reconnect reports its terminals");
     write_retrying(b, "h1", "x\n");
     read_until(b, "h1", "B2:x", &mut out);
     b.resize("h1", 40, 120).unwrap();

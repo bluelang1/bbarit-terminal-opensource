@@ -1,0 +1,158 @@
+//! Where shares survive a restart of the app: one entry of the kv store, holding token hashes
+//! and never a token.
+
+use super::registry::Share;
+use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use surrealdb::{Connection, Surreal};
+
+/// Only this module touches the entry: the kv commands refuse it for the app's windows
+/// (`bridge_guard::is_host_only_kv_key`), and the bridges for everybody else.
+pub const KV_KEY: &str = "octo-share-registry";
+
+const VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    v: u32,
+    shares: Vec<Share>,
+}
+
+/// Same shares, same text, whatever their order. Revoked invites are left out, and so are shares
+/// nobody could use any more: what is not saved cannot come back.
+pub fn encode(shares: Vec<Share>) -> String {
+    let mut shares = usable(shares);
+    shares.sort_by(|a, b| a.share_id.cmp(&b.share_id));
+    serde_json::to_string(&Saved { v: VERSION, shares }).unwrap_or_default()
+}
+
+/// An entry that cannot be read counts as empty: the guests need new invites then.
+pub fn decode(text: &str) -> Vec<Share> {
+    match serde_json::from_str::<Saved>(text) {
+        Ok(saved) if saved.v == VERSION => usable(saved.shares),
+        _ => {
+            crate::safe_eprintln!("[share] the saved invites cannot be read; starting without them");
+            Vec::new()
+        }
+    }
+}
+
+fn usable(mut shares: Vec<Share>) -> Vec<Share> {
+    for share in &mut shares {
+        share.invites.retain(|i| i.revoked_at.is_none());
+    }
+    shares.retain(|s| !s.invites.is_empty());
+    shares
+}
+
+pub trait Store: Send + Sync + 'static {
+    /// `None` when nothing was saved yet.
+    fn load(&self) -> BoxFuture<'_, Result<Option<String>, String>>;
+    fn save(&self, text: String) -> BoxFuture<'_, Result<(), String>>;
+}
+
+/// The app's own database.
+pub struct KvStore;
+
+impl Store for KvStore {
+    fn load(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async { load_from(&*crate::kv_ensure_schema().await?).await })
+    }
+
+    fn save(&self, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move { save_to(&*crate::kv_ensure_schema().await?, text).await })
+    }
+}
+
+async fn load_from<C: Connection>(db: &Surreal<C>) -> Result<Option<String>, String> {
+    let mut result = db
+        .query("SELECT `value` FROM `kv_store` WHERE `key` = $key LIMIT 1")
+        .bind(("key", KV_KEY))
+        .await
+        .map_err(|e| format!("reading the saved invites: {e}"))?;
+    let rows: Vec<serde_json::Value> =
+        result.take(0).map_err(|e| format!("reading the saved invites: {e}"))?;
+    Ok(rows.first().and_then(|r| r["value"].as_str()).map(str::to_string))
+}
+
+/// In one transaction, so a crash leaves the old entry or the new one.
+async fn save_to<C: Connection>(db: &Surreal<C>, text: String) -> Result<(), String> {
+    db.query(
+        "BEGIN;
+         DELETE `kv_store` WHERE `key` = $key;
+         CREATE `kv_store` CONTENT { `key`: $key, `value`: $value, updated_at: <string> time::now() };
+         COMMIT;",
+    )
+    .bind(("key", KV_KEY))
+    .bind(("value", text))
+    .await
+    .and_then(|r| r.check())
+    .map(|_| ())
+    .map_err(|e| format!("saving the invites: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::registry::{NewShare, Registry};
+    use super::*;
+    use surrealdb::engine::local::SurrealKv;
+
+    fn invite(registry: &Registry, terminal_id: &str) -> super::super::registry::NewInvite {
+        let new = NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name: "Mina" };
+        registry.create(new).unwrap()
+    }
+
+    #[test]
+    fn a_saved_share_comes_back_paused_with_working_tokens() {
+        let before = Registry::new();
+        let (kept, revoked) = (invite(&before, "t1"), invite(&before, "t1"));
+        let ended = invite(&before, "t2");
+        let empty = invite(&before, "t3");
+        assert!(before.revoke(&revoked.share_id, &revoked.invite_id));
+        assert!(before.revoke(&empty.share_id, &empty.invite_id));
+        assert!(before.end(&ended.share_id));
+        let text = encode(before.stored());
+        for invite in [&kept, &revoked, &ended, &empty] {
+            assert!(!text.contains(invite.token.expose()));
+        }
+        assert_eq!(text, encode(before.stored()));
+
+        let after = Registry::new();
+        after.load(decode(&text));
+        let states = after.states();
+        assert_eq!(states.len(), 1, "{states:?}");
+        assert!(states[0].paused);
+        assert_eq!(states[0].invites.len(), 1, "the revoked one is gone for good");
+        assert!(after.token(&kept.invite_id).is_none(), "only the hash was saved");
+        assert!(after.resume(&kept.share_id));
+        assert!(after.authenticate(&kept.share_id, kept.token.expose()).is_ok());
+        assert!(after.authenticate(&kept.share_id, revoked.token.expose()).is_err());
+    }
+
+    #[test]
+    fn unreadable_entries_are_empty_ones() {
+        for text in ["", "nonsense", "{}", r#"{"v":2,"shares":[]}"#, r#"{"v":1,"shares":[{}]}"#] {
+            assert!(decode(text).is_empty(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_database_keeps_one_entry() {
+        let dir = std::env::temp_dir().join(format!("bbarit-share-store-{}", uuid::Uuid::new_v4()));
+        let db = Surreal::new::<SurrealKv>(dir.as_path()).await.unwrap();
+        db.use_ns("octo").use_db("orchestra").await.unwrap();
+        db.query(crate::KV_SCHEMA_SQL).await.unwrap().check().unwrap();
+
+        assert_eq!(load_from(&db).await.unwrap(), None);
+        for text in ["first", "second"] {
+            save_to(&db, text.into()).await.unwrap();
+            assert_eq!(load_from(&db).await.unwrap().as_deref(), Some(text));
+        }
+        let mut result = db.query("SELECT `key` FROM `kv_store`").await.unwrap();
+        let rows: Vec<serde_json::Value> = result.take(0).unwrap();
+        assert_eq!(rows, [serde_json::json!({ "key": KV_KEY })]);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

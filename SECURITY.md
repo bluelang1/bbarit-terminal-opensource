@@ -21,6 +21,16 @@ Supply external service credentials locally. User configuration and agent sessio
 
 Use a dedicated temporary project and test credentials for verification. Native macOS and Windows behavior must be checked separately. Public builds must use the open-source build wrapper, without the original release signing identities, updater endpoints, or private deployment scripts. A fork may ship its own updater through `src-tauri/tauri.fork.conf.json` (`npm run tauri:build:fork`): that file holds only the fork's minisign public key and GitHub release endpoint, the private key lives in CI secrets or a local file and is never committed, and the release workflow only produces draft releases that a maintainer publishes by hand.
 
+## Tab sharing (view only)
+
+The code is in the app (`src-tauri/src/share/`), but it is not available in the UI yet: nothing starts it, and nothing listens on its port.
+
+- **What a guest sees:** everything the shared tab shows, including output and requests from before sharing started. File contents, environment variables and tokens that appear on the screen are visible too; nothing is masked. A guest can only watch: the server reads one message, the token, and closes the connection on anything after it. A plain shell tab cannot be shared.
+- **What the internet can reach:** a temporary Cloudflare address leads to port 19995 (19996 in debug builds) and nothing else. That port answers three things: the guest page, its two files, and the WebSocket. The Web Terminal, the bridges and the gateway are on other ports. The port is open, and the app's own `cloudflared` process runs, only while at least one tab is being shared. After a restart of the app every share is paused until the host resumes it. When the tunnel breaks, all shares are paused and nothing restarts by itself. The traffic passes through Cloudflare, which can read it.
+- **Tokens:** each guest has a personal one (24 random bytes). The app saves only its SHA-256 hash; the token itself stays in memory until the app closes, so that the host can copy it again. It is never logged or part of an event. Revoking an invite, ending a share or closing the tab cuts the guest first and then updates the saved copy. If the app crashes in between, or cannot write to its database until it closes, the invite is there again after the restart, in a paused share.
+- **Who can share:** only the app's own windows can call the `share_*` commands. The invoke bridge, the MCP server, the gateway and `bbarit-ctl` have no such command, and the saved invites cannot be read or written as a KV entry, not even by the app's windows. `bbarit-ctl js` runs any code in the app window, so it can call these commands like everything else.
+- **Limits:** 64 guests at once, 20 invites per tab, one connection per invite, 6 connects per invite and minute. Someone with a link but without a valid token cannot see anything, but can take up waiting places and so delay other guests of that share when they connect. The page itself does not tell whether a share exists.
+
 ## Update-signing key
 
 Installed fork builds accept an update only if it is signed with the fork's minisign key; the matching public key is built into the app.

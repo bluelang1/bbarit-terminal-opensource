@@ -14,7 +14,7 @@
 use super::client::HolderBackend;
 use super::proto::{self, TerminalEntry};
 use crate::pty_backend::{
-    OutputWatch, PtyBackend, SpawnRequest, TerminalInfo, PTY_ALIVE_IN_HOLDER,
+    OutputWatch, PtyBackend, SpawnRequest, StartedHook, TerminalInfo, PTY_ALIVE_IN_HOLDER,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -93,6 +93,13 @@ impl HolderSet {
         match self.older_of(id) {
             Some(i) => &self.older[i],
             None => &self.primary,
+        }
+    }
+
+    /// Report the terminals of every reconnect to `hook`, whichever holder they are in.
+    pub(crate) fn tell_started(&self, hook: &StartedHook) {
+        for backend in std::iter::once(&self.primary).chain(&self.older) {
+            backend.tell_started(hook.clone());
         }
     }
 

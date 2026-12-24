@@ -1,0 +1,446 @@
+//! The whole of it on loopback: real terminals of the in-app backend, the real server on a free
+//! port, a WebSocket client, a store in memory, and a shell script in the place of cloudflared.
+
+use super::super::server::SHARE_PORT;
+use super::super::source::PtyScreens;
+use super::*;
+use crate::pty_backend::{InProcessBackend, PtyBackend as _, SpawnRequest};
+use futures::{SinkExt as _, StreamExt as _};
+use serde_json::{json, Value};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::Message as Frame;
+use tokio_tungstenite::WebSocketStream;
+
+const PATIENCE: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+struct Memory {
+    text: Mutex<Option<String>>,
+    broken: AtomicBool,
+    saves: AtomicUsize,
+}
+
+impl Store for Memory {
+    fn load(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async { Ok(locked(&self.text).clone()) })
+    }
+    fn save(&self, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.saves.fetch_add(1, SeqCst);
+            if self.broken.load(SeqCst) {
+                return Err("disk full".into());
+            }
+            *locked(&self.text) = Some(text);
+            Ok(())
+        })
+    }
+}
+
+struct Rig {
+    host: Arc<ShareHost>,
+    terminals: Arc<InProcessBackend>,
+    store: Arc<Memory>,
+    /// Every state and notice the app was told, as the UI gets it.
+    told: Arc<Mutex<Vec<Value>>>,
+    dir: PathBuf,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.host.close();
+        for terminal in self.terminals.list() {
+            let _ = self.terminals.close(&terminal.id);
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// `cloudflared` as a shell script; `None` when it is not installed.
+fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
+    let dir = std::env::temp_dir().join(format!("bbarit-share-host-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = cloudflared.map(|script| {
+        let file = dir.join("cloudflared");
+        std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    });
+    let terminals = Arc::new(InProcessBackend::default());
+    let (exists, told) = (terminals.clone(), Arc::new(Mutex::new(Vec::new())));
+    let telling = told.clone();
+    let host = ShareHost::new(
+        Registry::new(),
+        Parts {
+            source: Arc::new(PtyScreens(terminals.clone())),
+            terminal_exists: Arc::new(move |id| exists.pid(id).is_ok()),
+            page: Arc::new(|| GuestPage::load(|name| Some(name.as_bytes().to_vec()))),
+            store: store.clone(),
+            save_retry: Duration::from_millis(100),
+            launcher: Launcher::with(dir.clone(), Arc::new(move || program.clone()), PATIENCE),
+            bind: Arc::new(|| Box::pin(async { TcpListener::bind("127.0.0.1:0").await.ok() })),
+            tell: Box::new(move |news| {
+                let news = match news {
+                    News::State(state) => serde_json::to_value(state),
+                    News::Notice(notice) => serde_json::to_value(notice),
+                };
+                locked(&telling).push(news.unwrap());
+            }),
+        },
+    );
+    tokio::spawn(host.clone().work());
+    Rig { host, terminals, store, told, dir }
+}
+
+fn rig() -> Rig {
+    rig_with(Arc::default(), None)
+}
+
+impl Rig {
+    fn terminal(&self, id: &str, script: &str) {
+        let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", script]);
+        let scope_token = "share-host-test".into();
+        let request = SpawnRequest { terminal_id: id.into(), cmd, rows: 24, cols: 80, scope_token, replace: false };
+        self.terminals.spawn(request).unwrap();
+    }
+
+    async fn invite(&self, terminal_id: &str, tunnel: bool) -> Result<Invitation, ShareError> {
+        let new = NewGuest {
+            terminal_id: terminal_id.into(),
+            tab_name: "api".into(),
+            cli_type: "claude".into(),
+            guest_name: "Mina".into(),
+            tunnel,
+        };
+        self.host.invite(new).await
+    }
+
+    fn share(&self) -> SharedTab {
+        let mut shares = self.host.state().shares;
+        assert_eq!(shares.len(), 1, "{shares:?}");
+        shares.remove(0)
+    }
+
+    async fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        let done = async {
+            while !done(self) {
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        assert!(timeout(PATIENCE, done).await.is_ok(), "{what} never happened; {:?}", self.host.state());
+    }
+
+    fn told_kind(&self, kind: &str) -> bool {
+        locked(&self.told).iter().any(|news| news["kind"] == kind)
+    }
+}
+
+type Client = WebSocketStream<TcpStream>;
+
+/// `http://127.0.0.1:<port>` of a link.
+fn origin(link: &str) -> &str {
+    link.split_once("/share/").unwrap().0
+}
+
+async fn listens(origin: &str) -> bool {
+    TcpStream::connect(origin.strip_prefix("http://").unwrap()).await.is_ok()
+}
+
+/// Not at once: a child some other test is just starting has a copy of the listening socket from
+/// its fork to its exec (measured: up to 34 ms). Nobody accepts connections on that copy.
+async fn assert_closed(origin: &str) {
+    let closed = async {
+        while listens(origin).await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    assert!(timeout(Duration::from_secs(2), closed).await.is_ok(), "{origin} still listens");
+}
+
+async fn join(link: &str, token: &str) -> Client {
+    let mut request = format!("{link}/ws").replacen("http", "ws", 1).into_client_request().unwrap();
+    request.headers_mut().insert("Origin", origin(link).parse().unwrap());
+    let tcp = TcpStream::connect(origin(link).strip_prefix("http://").unwrap()).await.unwrap();
+    let mut client = tokio_tungstenite::client_async(request, tcp).await.unwrap().0;
+    let auth = json!({ "t": "auth", "v": 1, "token": token });
+    client.send(Frame::text(auth.to_string())).await.unwrap();
+    client
+}
+
+/// Messages up to and including the first for which `last` is true.
+async fn read_until(client: &mut Client, last: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut seen = Vec::new();
+    loop {
+        let frame = timeout(PATIENCE, client.next()).await.unwrap_or_else(|_| panic!("silence after {seen:?}"));
+        match frame {
+            Some(Ok(Frame::Text(text))) => {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                let done = last(&message);
+                seen.push(message);
+                if done {
+                    return seen;
+                }
+            }
+            Some(Ok(Frame::Ping(_) | Frame::Pong(_))) => {}
+            other => panic!("{other:?} after {seen:?}"),
+        }
+    }
+}
+
+async fn end_reason(client: &mut Client) -> Value {
+    read_until(client, |m| m["t"] == "end").await.pop().unwrap()["reason"].take()
+}
+
+fn screen_text(messages: &[Value]) -> String {
+    messages.iter().filter_map(|m| m["data"].as_str()).collect()
+}
+
+const PRINTS: &str = "printf 'before\\n'; while :; do sleep 0.1; done";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invite_watch_revoke_pause_resume_end() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.host.set_host_name("Host".into()).await;
+    let (mina, juno) = (rig.invite("t1", false).await.unwrap(), rig.invite("t1", false).await.unwrap());
+    assert_eq!(mina.share_id, juno.share_id);
+    assert_eq!(rig.share().link.as_deref(), Some(mina.link.as_str()));
+
+    let mut one = join(&mina.link, &mina.token).await;
+    let seen = read_until(&mut one, |m| m["data"].as_str().is_some_and(|d| d.contains("before"))).await;
+    assert_eq!((&seen[0]["t"], &seen[0]["host"]), (&json!("hello"), &json!("Host")));
+    assert_eq!(seen[1]["t"], "snapshot");
+    assert!(screen_text(&seen).contains("before"));
+    let mut two = join(&juno.link, &juno.token).await;
+    read_until(&mut two, |m| m["t"] == "history").await;
+    rig.until("two guests", |r| r.share().guests == 2).await;
+
+    rig.host.revoke(&mina.invite_id).await.unwrap();
+    assert_eq!(end_reason(&mut one).await, "revoked");
+    assert_eq!(rig.host.revoke(&mina.invite_id).await.unwrap_err().code, ErrorCode::NotFound);
+
+    rig.host.pause(&juno.share_id).await.unwrap();
+    assert_eq!(end_reason(&mut two).await, "closing");
+    assert_closed(origin(&juno.link)).await;
+    let share = rig.share();
+    assert_eq!((share.state, share.link), (ShareState::Paused, None));
+    assert_eq!(rig.invite("t1", false).await.err().unwrap().code, ErrorCode::Paused);
+
+    let resumed = rig.host.resume(&juno.share_id, false).await.unwrap();
+    let mut two = join(&resumed.link, &juno.token).await;
+    let seen = read_until(&mut two, |m| m["t"] == "history").await;
+    assert!(screen_text(&seen).contains("before"));
+    let mut one = join(&resumed.link, &mina.token).await;
+    assert_eq!(end_reason(&mut one).await, "refused");
+
+    assert!(rig.host.end_for_terminal("t1").await.unwrap());
+    assert!(!rig.host.end_for_terminal("t1").await.unwrap());
+    assert_eq!(end_reason(&mut two).await, "ended");
+    assert_closed(origin(&resumed.link)).await;
+    assert!(rig.host.state().shares.is_empty());
+    for kind in ["connected", "disconnected"] {
+        rig.until(kind, |r| r.told_kind(kind)).await;
+    }
+
+    // Neither the UI's view, nor what it was told, nor the store ever had a token.
+    let stored = locked(&rig.store.text).clone().unwrap();
+    let told = format!("{:?}{:?}{stored}", rig.host.state(), locked(&rig.told));
+    for invite in [&mina, &juno] {
+        assert!(!told.contains(&invite.token) && !told.contains("bbs_"));
+    }
+    assert!(!format!("{:?}", locked(&rig.told)).to_lowercase().contains("hash"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_listens_unless_something_is_live() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.terminal("t2", PRINTS);
+    rig.until("loaded", |r| r.host.state().ready).await;
+    let idle = rig.host.state();
+    assert_eq!((idle.link_base, idle.tunnel), (None, TunnelState::Off));
+    assert!(rig.host.run.lock().await.is_none());
+    // Refusals start nothing either.
+    assert_eq!(rig.invite("t9", false).await.err().unwrap().code, ErrorCode::TerminalGone);
+    let shell = NewGuest {
+        terminal_id: "t1".into(),
+        tab_name: "sh".into(),
+        cli_type: "shell".into(),
+        guest_name: "Mina".into(),
+        tunnel: false,
+    };
+    assert_eq!(rig.host.invite(shell).await.err().unwrap().code, ErrorCode::Shell);
+    assert_eq!(rig.invite("t1", true).await.err().unwrap().code, ErrorCode::TunnelMissing);
+    assert!(rig.host.run.lock().await.is_none(), "the server goes when the tunnel did not come");
+    assert_eq!(rig.host.state().tunnel, TunnelState::Off);
+    assert!(rig.host.state().shares.is_empty());
+
+    let (one, two) = (rig.invite("t1", false).await.unwrap(), rig.invite("t2", false).await.unwrap());
+    let origin = origin(&one.link);
+    assert!(listens(origin).await);
+    rig.host.end(&one.share_id).await.unwrap();
+    assert!(listens(origin).await, "the other tab is still shared");
+    rig.host.pause(&two.share_id).await.unwrap();
+    assert!(rig.host.run.lock().await.is_none());
+    assert_closed(origin).await;
+    // Production uses the fixed port; no test may ever open it.
+    assert!(!origin.ends_with(&SHARE_PORT.to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_shares_are_paused_and_a_dead_terminal_ends_its_share() {
+    let store = Arc::<Memory>::default();
+    let (kept, orphan, revoked, ended) = {
+        let rig = rig_with(store.clone(), None);
+        for id in ["t1", "t2", "t3"] {
+            rig.terminal(id, PRINTS);
+        }
+        let kept = rig.invite("t1", false).await.unwrap();
+        let revoked = rig.invite("t1", false).await.unwrap();
+        let orphan = rig.invite("t2", false).await.unwrap();
+        let ended = rig.invite("t3", false).await.unwrap();
+        assert_eq!(rig.host.secret(&kept.invite_id).unwrap().token, kept.token);
+        rig.host.revoke(&revoked.invite_id).await.unwrap();
+        rig.host.end(&ended.share_id).await.unwrap();
+        // Both waited for the store: whatever happens to the app now, neither comes back.
+        let text = locked(&store.text).clone().unwrap();
+        assert!(!text.contains(&revoked.invite_id) && !text.contains(&ended.share_id));
+        (kept, orphan, revoked, ended)
+    };
+
+    let rig = rig_with(store.clone(), None);
+    rig.terminal("t1", PRINTS);
+    rig.until("loaded", |r| r.host.state().ready).await;
+    let shares = rig.host.state().shares;
+    assert_eq!(shares.len(), 2);
+    assert!(shares.iter().all(|s| s.state == ShareState::Paused && s.link.is_none()));
+    assert!(rig.host.secret(&kept.invite_id).is_none(), "the token was never saved");
+    assert_eq!(rig.host.resume(&ended.share_id, false).await.unwrap_err().code, ErrorCode::NotFound);
+
+    assert_eq!(rig.host.resume(&orphan.share_id, false).await.unwrap_err().code, ErrorCode::TerminalGone);
+    assert!(rig.host.run.lock().await.is_none());
+    assert_eq!(rig.share().share_id, kept.share_id);
+    assert!(!locked(&store.text).as_ref().unwrap().contains(&orphan.share_id));
+
+    let resumed = rig.host.resume(&kept.share_id, false).await.unwrap();
+    let mut client = join(&resumed.link, &revoked.token).await;
+    assert_eq!(end_reason(&mut client).await, "refused");
+    let mut client = join(&resumed.link, &kept.token).await;
+    read_until(&mut client, |m| m["t"] == "history").await;
+}
+
+#[tokio::test]
+async fn a_failed_save_shows_and_is_tried_again() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let invite = rig.invite("t1", false).await.unwrap();
+    rig.until("saved", |r| locked(&r.store.text).as_ref().is_some_and(|t| t.contains(&invite.invite_id))).await;
+    rig.store.broken.store(true, SeqCst);
+    rig.host.revoke(&invite.invite_id).await.unwrap();
+    assert!(rig.host.state().unsaved);
+    rig.until("the UI hears", |r| locked(&r.told).iter().any(|news| news["unsaved"] == true)).await;
+    let tries = rig.store.saves.load(SeqCst);
+    rig.until("more tries", |r| r.store.saves.load(SeqCst) > tries + 2).await;
+    assert!(rig.host.state().unsaved);
+
+    rig.store.broken.store(false, SeqCst);
+    rig.until("a retry", |r| !r.host.state().unsaved).await;
+    assert!(!locked(&rig.store.text).as_ref().unwrap().contains(&invite.invite_id));
+}
+
+mod with_tunnel {
+    use super::*;
+    use crate::share::tunnel::tests::{runs, GOOD};
+
+    fn tunnel_pid(rig: &Rig) -> Option<u32> {
+        let files = std::fs::read_dir(&rig.dir).unwrap().flatten();
+        let file = files.map(|f| f.path()).find(|f| f.extension().is_some_and(|e| e == "json"))?;
+        let record: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+        Some(record["pid"].as_u64()? as u32)
+    }
+
+    async fn upgrade_status(port: u16, host: &str) -> bool {
+        let mut request = format!("ws://{host}/share/x/ws").into_client_request().unwrap();
+        request.headers_mut().insert("Origin", format!("https://{host}").parse().unwrap());
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        tokio_tungstenite::client_async(request, tcp).await.is_ok()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_tunnel_lives_as_long_as_the_last_live_share() {
+        let rig = rig_with(Arc::default(), Some(GOOD));
+        rig.terminal("t1", PRINTS);
+        let invite = rig.invite("t1", true).await.unwrap();
+        let host = "two-calm-words.trycloudflare.com";
+        assert_eq!(invite.link, format!("https://{host}/share/{}", invite.share_id));
+        assert_eq!(rig.host.state().tunnel, TunnelState::On);
+        let port = rig.host.run.lock().await.as_ref().unwrap().server.port();
+        assert!(upgrade_status(port, host).await);
+        assert!(!upgrade_status(port, "other.trycloudflare.com").await);
+
+        let pid = tunnel_pid(&rig).unwrap();
+        assert!(runs(pid));
+        rig.host.pause(&invite.share_id).await.unwrap();
+        assert!(!runs(pid));
+        assert_eq!(rig.host.state().tunnel, TunnelState::Off);
+
+        rig.host.resume(&invite.share_id, true).await.unwrap();
+        let pid = tunnel_pid(&rig).unwrap();
+        rig.host.close();
+        assert!(!runs(pid), "the app's exit takes it along");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lost_tunnel_pauses_everything_until_the_host_resumes() {
+        let rig = rig_with(Arc::default(), Some(GOOD));
+        rig.terminal("t1", PRINTS);
+        let invite = rig.invite("t1", true).await.unwrap();
+        let pid = tunnel_pid(&rig).unwrap();
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+
+        rig.until("lost", |r| r.told_kind("tunnelLost")).await;
+        let state = rig.host.state();
+        assert_eq!((state.tunnel, state.link_base), (TunnelState::Lost, None));
+        assert_eq!(rig.share().state, ShareState::Lost);
+        assert!(rig.host.run.lock().await.is_none());
+        sleep(WAIT_FOR_NO_RESTART).await;
+        assert!(tunnel_pid(&rig).is_none(), "it must not come back by itself");
+
+        let resumed = rig.host.resume(&invite.share_id, true).await.unwrap();
+        assert!(resumed.link.starts_with("https://"));
+        assert_eq!(rig.share().state, ShareState::Live);
+        assert_eq!(rig.host.state().tunnel, TunnelState::On);
+        assert_eq!(rig.host.secret(&invite.invite_id).unwrap().token, invite.token);
+    }
+
+    const WAIT_FOR_NO_RESTART: Duration = Duration::from_millis(500);
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ending_does_not_wait_for_a_tunnel_that_is_starting() {
+        let rig = rig_with(Arc::default(), Some("while :; do sleep 0.1; done"));
+        rig.terminal("t1", PRINTS);
+        rig.terminal("t2", PRINTS);
+        let local = rig.invite("t1", false).await.unwrap();
+        let mut guest = join(&local.link, &local.token).await;
+        read_until(&mut guest, |m| m["t"] == "history").await;
+        let host = rig.host.clone();
+        let starting = tokio::spawn(async move {
+            let (tab_name, cli_type, guest_name) = ("web".into(), "codex".into(), "Juno".into());
+            host.invite(NewGuest { terminal_id: "t2".into(), tab_name, cli_type, guest_name, tunnel: true }).await
+        });
+        rig.until("starting", |r| tunnel_pid(r).is_some()).await;
+
+        let host = rig.host.clone();
+        let ending = tokio::spawn(async move { host.end_for_terminal("t1").await });
+        assert_eq!(end_reason(&mut guest).await, "ended");
+        assert!(!starting.is_finished());
+        rig.host.close();
+        assert_eq!(starting.await.unwrap().err().unwrap().code, ErrorCode::TunnelFailed);
+        assert!(ending.await.unwrap().unwrap());
+        assert!(rig.host.run.lock().await.is_none());
+    }
+}
