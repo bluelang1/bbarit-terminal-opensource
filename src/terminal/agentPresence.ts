@@ -7,14 +7,15 @@ import type { ProgramStatusHost } from './programStatusHandler';
 
 /**
  * running: an agent has reported and not taken it back. shell: it quit, or a prompt is there.
+ * left: a prompt was there, and some command was started since that has not reported.
  * unknown: nobody says anything. That is an agent without OSC 7501, or one whose last report is
  * older than the output that was saved.
  */
-export type AgentPresence = 'running' | 'shell' | 'unknown';
+export type AgentPresence = 'running' | 'shell' | 'left' | 'unknown';
 
 export function agentPresenceOf(state: Pick<ProgramStatusHost, 'programStatus' | 'agentLeft'>): AgentPresence {
   // Before the records: `done` and `idle` ones outlive an agent that was killed.
-  if (state.agentLeft) return state.agentLeft === 'prompt' ? 'shell' : 'unknown';
+  if (state.agentLeft) return state.agentLeft === 'prompt' ? 'shell' : 'left';
   if (agentProgramRunning(state.programStatus)) return 'running';
   return state.programStatus?.reported ? 'shell' : 'unknown';
 }

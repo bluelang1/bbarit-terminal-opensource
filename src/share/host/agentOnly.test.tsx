@@ -102,7 +102,36 @@ describe('pausing', () => {
     act(() => api.setView({ shares: [live()] }));
     expect(calls.pause).not.toHaveBeenCalled();
     await pass(1);
-    expect(calls.pause).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-t1' });
+    expect(calls.pause).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-t1', agentQuit: true });
+  });
+
+  it('one whose saved output ends with a command after the prompt', async () => {
+    presence = undefined;
+    const { calls } = await watching([live()]);
+    presence = 'left';
+    await says(PTY_REPLAYED_EVENT);
+    expect(calls.pause).toHaveBeenCalledTimes(1);
+  });
+
+  it('again when that failed, but not when an agent is there by then', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    cleanups.push(() => log.mockRestore());
+    const { calls } = await watching([live()]);
+    presence = 'shell';
+    calls.pause.mockRejectedValueOnce({ code: 'notReady', message: '' }).mockRejectedValueOnce({ code: 'notReady', message: '' });
+    await act(async () => { reportAgentGone('t1'); });
+    expect(calls.pause).toHaveBeenCalledTimes(1);
+    await pass(5_000);
+    expect(calls.pause).toHaveBeenCalledTimes(2);
+    presence = 'running';
+    await says(AGENT_STATUS_EVENT, { state: 'working' });
+    await pass(20_000);
+    expect(calls.pause).toHaveBeenCalledTimes(2);
+    presence = 'shell';
+    await act(async () => { reportAgentGone('t1'); });
+    expect(calls.pause).toHaveBeenCalledTimes(3);
+    await pass(20_000);
+    expect(calls.pause).toHaveBeenCalledTimes(3);
   });
 
   it('not when the report comes in time', async () => {

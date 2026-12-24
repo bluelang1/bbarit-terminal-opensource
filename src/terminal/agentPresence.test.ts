@@ -26,8 +26,8 @@ describe('agentPresenceOf', () => {
     ['running', 'another one started in the same tab', ['state=done', 'state=clear', '?', 'state=idle']],
     ['shell', 'it was killed while working', ['state=working', 'A']],
     ['shell', 'it was killed while waiting: its record stays', ['state=done', 'A']],
-    ['unknown', 'another program runs after that', ['state=done', 'A', 'C']],
-    ['unknown', 'an agent without reports in a shell with prompt marks', ['A', 'C']],
+    ['left', 'another program runs after that', ['state=done', 'A', 'C']],
+    ['left', 'an agent without reports in a shell with prompt marks', ['A', 'C']],
     ['running', 'one that reports was started at the prompt', ['A', 'C', '?', 'state=idle']],
     ['shell', 'a late clear does not bring it back', ['state=done', 'A', 'state=clear']],
   ])('%s: %s', (expected, _why, sequences) => {

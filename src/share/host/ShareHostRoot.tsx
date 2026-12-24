@@ -83,6 +83,16 @@ export function ShareHostRoot(props: ShareHostRootProps) {
         toast({ id: 'share-tunnel-lost', terminalId: lost?.terminalId ?? '', title: texts.stateLost, text: texts.lostText });
         return;
       }
+      if (notice.kind === 'paused') {
+        const { terminalId, tabName } = notice.tab;
+        toast({
+          id: `share-quit:${terminalId}`,
+          terminalId,
+          title: fill(texts.quitTitle, { tab: tabName }),
+          text: agentPresenceHere(terminalId) === 'unknown' ? texts.errorAgentUnknown : texts.quitText,
+        });
+        return;
+      }
       if (notice.kind === 'disconnected' && NO_NEWS.includes(notice.reason)) return;
       const { inviteId, terminalId } = notice.guest;
       toast({ id: `share-guest:${inviteId}`, terminalId, title: noticeText(notice, texts), text: tabOf(terminalId) });
@@ -90,15 +100,7 @@ export function ShareHostRoot(props: ShareHostRootProps) {
     return store.subscribeNotices(onNotice);
   }, [store]);
 
-  useEffect(() => startAgentQuitPause(store, (share) => {
-    const { toast, s: texts } = latest.current;
-    toast({
-      id: `share-quit:${share.terminalId}`,
-      terminalId: share.terminalId,
-      title: fill(texts.quitTitle, { tab: share.tabName }),
-      text: agentPresenceHere(share.terminalId) === 'unknown' ? texts.errorAgentUnknown : texts.quitText,
-    });
-  }), [store]);
+  useEffect(() => startAgentQuitPause(store), [store]);
 
   // Once for each time something is shared: closing the window on macOS only hides it.
   const anyLive = useAnyLiveShare(store);

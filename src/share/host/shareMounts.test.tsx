@@ -166,7 +166,7 @@ describe('when the agent quits', () => {
     await pass(QUIT_GRACE_MS - 1);
     expect(calls.pause).not.toHaveBeenCalled();
     await pass(1);
-    expect(calls.pause).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-t1' });
+    expect(calls.pause).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-t1', agentQuit: true });
     expect(calls.endForTerminal).not.toHaveBeenCalled();
     expect(toast.mock.calls[0][0]).toMatchObject({ terminalId: 't1', text: s.quitText });
   });

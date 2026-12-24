@@ -72,7 +72,12 @@ export type ShareNotice =
   | { kind: 'connected' | 'replaced'; guest: ShareGuest }
   /** Without a reason the guest left by itself. */
   | { kind: 'disconnected'; guest: ShareGuest; reason: EndReason | null }
-  | { kind: 'tunnelLost' };
+  | { kind: 'tunnelLost' }
+  /** The agent quit, was killed or suspended. Said once, whether a window or the Rust side saw it. */
+  | { kind: 'paused'; tab: Pick<SharedTab, 'terminalId' | 'shareId' | 'tabName'>; reason: 'agentQuit' };
+
+/** `agentQuit`: not the host's own doing, so all windows get the `paused` notice. */
+export type SharePauseArgs = { shareId: string; agentQuit?: boolean };
 
 export interface TunnelCheck {
   installed: boolean;
@@ -101,7 +106,7 @@ export interface ShareApi {
   inviteRevoke(args: { inviteId: string }): Promise<void>;
   /** With what runs in the tab now, which may not be what was shared. `tunnel: false` makes it local. */
   resume(args: { shareId: string; tabName: string; cliType: string; tunnel: boolean }): Promise<{ shareId: string; link: string }>;
-  pause(args: { shareId: string }): Promise<void>;
+  pause(args: SharePauseArgs): Promise<void>;
   end(args: { shareId: string }): Promise<void>;
   /** For a tab that is being closed. False: it was not shared. */
   endForTerminal(args: { terminalId: string }): Promise<boolean>;
@@ -168,6 +173,11 @@ export function toHostView(v: unknown): ShareHostView {
 export function toShareNotice(v: unknown): ShareNotice | null {
   if (!isObject(v)) return null;
   if (v.kind === 'tunnelLost') return { kind: 'tunnelLost' };
+  if (v.kind === 'paused') {
+    if (v.reason !== 'agentQuit' || !isObject(v.tab) || !text(v.tab.terminalId)) return null;
+    const { terminalId, shareId, tabName } = v.tab;
+    return { kind: 'paused', tab: { terminalId: text(terminalId), shareId: text(shareId), tabName: text(tabName) }, reason: v.reason };
+  }
   if (!isObject(v.guest) || !text(v.guest.terminalId)) return null;
   const { terminalId, shareId, inviteId, name } = v.guest;
   const guest = { terminalId: text(terminalId), shareId: text(shareId), inviteId: text(inviteId), name: text(name) };
@@ -179,7 +189,7 @@ export function toShareNotice(v: unknown): ShareNotice | null {
 export const linkWithToken = (link: string, token: string) => `${link}#token=${token}`;
 
 const ERROR_CODES = [
-  'invalid', 'notFound', 'terminalGone', 'shell', 'paused', 'cancelled', 'tooManyInvites', 'notReady', 'guestPageMissing',
+  'invalid', 'notFound', 'terminalGone', 'shell', 'noAgent', 'paused', 'cancelled', 'tooManyInvites', 'notReady', 'guestPageMissing',
   'portBusy', 'tunnelMissing', 'tunnelTimeout', 'tunnelFailed', 'closing', 'internal',
   // Said by the window, not by the Rust side, which cannot tell (shareStore.ts).
   'agentGone', 'agentUnknown',

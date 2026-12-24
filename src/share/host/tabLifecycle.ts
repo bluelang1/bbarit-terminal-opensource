@@ -5,7 +5,6 @@ import {
   AGENT_STATUS_EVENT, clearedStatusDisplay, RESET_PLACEHOLDER_MS, type AgentStatusEventDetail,
 } from '../../terminal/agentAlert';
 import { AGENT_GONE_EVENT, agentPresenceHere, PTY_REPLAYED_EVENT } from '../../terminal/agentPresence';
-import type { SharedTab } from './shareApi';
 import { shareStore, type ShareStore } from './shareStore';
 
 const END_RETRY_MS = 5_000;
@@ -32,7 +31,7 @@ export const NO_REPORT_MS = 3_000;
  * Pauses the share of a tab when no agent is in it any more: the invites stay, the host starts it
  * again. Only for the terminals of this window; a popped-out one is judged by its own window.
  */
-export function startAgentQuitPause(store: ShareStore, onPaused?: (share: SharedTab) => void): () => void {
+export function startAgentQuitPause(store: ShareStore): () => void {
   const waiting = new Map<string, { timer: ReturnType<typeof setTimeout>; due: number }>();
   const cancel = (terminalId: string) => {
     clearTimeout(waiting.get(terminalId)?.timer);
@@ -50,14 +49,20 @@ export function startAgentQuitPause(store: ShareStore, onPaused?: (share: Shared
     waiting.set(terminalId, { timer, due });
   };
 
-  const quit = (terminalId: string) => {
+  const quit = (terminalId: string, tries = END_TRIES) => {
     cancel(terminalId);
     const share = store.shareForTerminal(terminalId);
     // A first invite or a resume that still waits for its tunnel would go live later, with the shell.
     const starting = store.getSnapshot().tunnel === 'starting';
-    const failed = () => { console.error('[Share] pausing after the agent quit failed'); };
+    const failed = () => {
+      console.error('[Share] pausing after the agent quit failed');
+      // Something newer is known by now.
+      if (tries <= 1 || waiting.has(terminalId) || agentPresenceHere(terminalId) === 'running') return;
+      const timer = setTimeout(() => quit(terminalId, tries - 1), END_RETRY_MS);
+      waiting.set(terminalId, { timer, due: Date.now() + END_RETRY_MS });
+    };
     if (share && (share.state === 'live' || starting)) {
-      store.api.pause({ shareId: share.shareId }).then(() => { if (share.state === 'live') onPaused?.(share); }, failed);
+      store.api.pause({ shareId: share.shareId, agentQuit: true }).catch(failed);
     } else if (!share && starting) {
       // There is no share to pause yet: this only stops the start.
       store.api.endForTerminal({ terminalId }).catch(failed);
@@ -82,7 +87,9 @@ export function startAgentQuitPause(store: ShareStore, onPaused?: (share: Shared
   // The agent quit while nobody read the terminal, for example while the page was loading again.
   const onReplayed = (e: Event) => {
     const id = terminalOf(e);
-    if (id && agentPresenceHere(id) === 'shell') quit(id);
+    const presence = id && agentPresenceHere(id);
+    // `left` too: an agent that was started after the prompt would have reported since.
+    if (id && (presence === 'shell' || presence === 'left')) quit(id);
   };
 
   /** Shares seen live. null until the first answer: those went live before this window looked. */

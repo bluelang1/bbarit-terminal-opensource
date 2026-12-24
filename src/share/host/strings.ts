@@ -33,14 +33,16 @@ export const SHARE_STRINGS: Readonly<Record<'ko' | 'en', ShareStrings>> = { ko: 
 
 /** `errorX` for every code; a code without a text does not compile. */
 export function errorText(code: ShareErrorCode, s: ShareStrings): string {
-  return s[`error${code[0].toUpperCase()}${code.slice(1)}` as `error${Capitalize<ShareErrorCode>}`];
+  // The Rust side found out what the window also looks for.
+  if (code === 'noAgent') return s.errorAgentGone;
+  return s[`error${code[0].toUpperCase()}${code.slice(1)}` as `error${Capitalize<Exclude<ShareErrorCode, 'noAgent'>>}`];
 }
 
 export const fill = (template: string, values: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
 
-/** A broken tunnel is no news about a guest: it shows as the state of the share. */
-export type GuestNotice = Exclude<ShareNotice, { kind: 'tunnelLost' }>;
+/** The others are no news about a guest: they show as the state of the share. */
+export type GuestNotice = Extract<ShareNotice, { guest: unknown }>;
 
 export function noticeText({ kind, guest }: GuestNotice, s: ShareStrings): string {
   const name = guest.name || s.guestFallback;

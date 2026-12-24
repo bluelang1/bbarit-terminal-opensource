@@ -62,7 +62,7 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
   showRef.current = showNotice;
   useEffect(
     () => store.subscribeNotices((n) => {
-      if (n.kind !== 'tunnelLost' && n.guest.terminalId === terminalId) showRef.current(n);
+      if ('guest' in n && n.guest.terminalId === terminalId) showRef.current(n);
     }),
     [store, terminalId],
   );
