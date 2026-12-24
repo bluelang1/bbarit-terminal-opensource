@@ -564,6 +564,8 @@ impl ShareHost {
     pub async fn end_for_terminal(self: &Arc<Self>, terminal_id: &str) -> Result<bool, ShareError> {
         self.cancel_starts(terminal_id);
         self.loaded().await?;
+        // A start that was itself waiting for the load registers only after it: cancel again.
+        self.cancel_starts(terminal_id);
         let ended = self.registry.end_for_terminal(terminal_id);
         if ended {
             self.save().await;

@@ -484,7 +484,9 @@ fn way_in(headers: &HeaderMap, tunnel_host: Option<&str>, port: u16) -> Option<W
     // Whatever Host it was given, a request with one of these was passed on by somebody.
     let passed_on = |name: &HeaderName| {
         let name = name.as_str();
-        name.starts_with("cf-") || name.starts_with("x-forwarded-") || name == "forwarded"
+        name.starts_with("cf-")
+            || name.starts_with("x-forwarded-")
+            || matches!(name, "forwarded" | "via" | "x-real-ip" | "cdn-loop" | "true-client-ip")
     };
     Some(if headers.keys().any(passed_on) { Way::Public } else { Way::Local })
 }
