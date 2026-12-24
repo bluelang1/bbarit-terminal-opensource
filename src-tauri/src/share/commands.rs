@@ -91,14 +91,16 @@ pub async fn share_invite_create(
     tab_name: String,
     cli_type: String,
     guest_name: String,
-    tunnel: bool,
+    tunnel: Option<bool>,
+    reach: Option<String>,
+    private_address: Option<String>,
 ) -> Result<Invitation, ShareError> {
     let new = NewGuest {
         terminal_id: id(terminal_id, "terminalId")?,
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
         guest_name: some_name(&guest_name)?,
-        reach: if tunnel { Reach::Tunnel } else { Reach::Local },
+        reach: wanted_reach(reach.as_deref(), private_address.as_deref(), tunnel)?,
     };
     host.invite(new).await
 }
@@ -119,13 +121,15 @@ pub async fn share_resume(
     share_id: String,
     tab_name: String,
     cli_type: String,
-    tunnel: bool,
+    tunnel: Option<bool>,
+    reach: Option<String>,
+    private_address: Option<String>,
 ) -> Result<Resumed, ShareError> {
     let again = Resume {
         share_id: id(share_id, "shareId")?,
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
-        reach: if tunnel { Reach::Tunnel } else { Reach::Local },
+        reach: wanted_reach(reach.as_deref(), private_address.as_deref(), tunnel)?,
     };
     host.resume(again).await
 }
@@ -176,6 +180,20 @@ pub async fn share_tunnel_check(host: Host<'_>) -> Result<TunnelCheck, ShareErro
 #[tauri::command(async)]
 pub fn share_private_addresses() -> Vec<PrivateAddress> {
     private_addresses()
+}
+
+/// `tunnel` is from before there were private networks, and counts only without a `reach`. The
+/// host checks whether this computer has the address.
+fn wanted_reach(reach: Option<&str>, address: Option<&str>, tunnel: Option<bool>) -> Result<Reach, ShareError> {
+    match (reach, tunnel) {
+        (Some("tunnel"), _) | (None, Some(true)) => Ok(Reach::Tunnel),
+        (Some("local"), _) | (None, Some(false)) => Ok(Reach::Local),
+        (Some("private"), _) => {
+            let address = address.and_then(|text| text.parse().ok());
+            address.map(Reach::Private).ok_or_else(|| invalid("privateAddress is not an IPv4 address"))
+        }
+        _ => Err(invalid("reach is not tunnel, private or local")),
+    }
 }
 
 /// Empty means a shell, which the host refuses with a better message.
@@ -282,6 +300,35 @@ mod tests {
             let error = id(bad.into(), "terminalId").unwrap_err();
             assert_eq!(error.code, ErrorCode::Invalid);
             assert!(!error.message.contains(' ') || error.message == "terminalId is not an id");
+        }
+    }
+
+    #[test]
+    fn reach_comes_before_tunnel_and_nothing_is_guessed() {
+        let private = Reach::Private("100.64.0.7".parse().unwrap());
+        for (reach, address, tunnel, expected) in [
+            (None, None, Some(true), Reach::Tunnel),
+            (None, None, Some(false), Reach::Local),
+            (Some("tunnel"), None, None, Reach::Tunnel),
+            (Some("local"), Some("100.64.0.7"), Some(true), Reach::Local),
+            (Some("private"), Some("100.64.0.7"), Some(true), private),
+            (Some("private"), Some("100.64.0.7"), None, private),
+        ] {
+            assert_eq!(wanted_reach(reach, address, tunnel).unwrap(), expected, "{reach:?} {tunnel:?}");
+        }
+        for (reach, address, tunnel) in [
+            (None, None, None),
+            (None, Some("100.64.0.7"), None),
+            (Some(""), None, Some(true)),
+            (Some("Private"), Some("100.64.0.7"), Some(true)),
+            (Some("private"), None, Some(true)),
+            (Some("private"), Some(""), None),
+            (Some("private"), Some("100.64.0.7:80"), None),
+            (Some("private"), Some("::1"), None),
+            (Some("private"), Some("my-computer.local"), None),
+        ] {
+            let error = wanted_reach(reach, address, tunnel).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Invalid, "{reach:?} {address:?} {tunnel:?}");
         }
     }
 
