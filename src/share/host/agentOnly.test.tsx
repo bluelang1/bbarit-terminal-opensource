@@ -139,6 +139,18 @@ describe('pausing', () => {
     expect(calls.pause).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-t1', agentQuit: true });
   });
 
+  it.each([['that just went live', false], ['that was live before this window looked', true]])(
+    'after a moment, a share %s in a tab where some command follows the prompt', async (_, before) => {
+      presence = 'left';
+      const { api, calls } = await watching(before ? [live()] : []);
+      if (!before) act(() => api.setView({ shares: [live()] }));
+      await pass(NO_REPORT_MS - 1);
+      expect(calls.pause).not.toHaveBeenCalled();
+      await pass(1);
+      expect(calls.pause).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('one whose saved output ends with a command after the prompt', async () => {
     presence = undefined;
     const { calls } = await watching([live()]);

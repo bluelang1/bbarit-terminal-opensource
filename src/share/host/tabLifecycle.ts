@@ -106,7 +106,8 @@ export function startAgentQuitPause(store: ShareStore): () => void {
       if (presence === 'shell') quit(terminalId);
       // After a page load the report of a running agent may be older than the saved output, so not
       // knowing is no reason to stop a share that was checked when it started.
-      else if (presence === 'unknown' && before) giveTime(terminalId, NO_REPORT_MS);
+      // `left` does know: the shell was there, and what was started since has not reported.
+      else if (presence === 'left' || (presence === 'unknown' && before)) giveTime(terminalId, NO_REPORT_MS);
     }
   };
 
