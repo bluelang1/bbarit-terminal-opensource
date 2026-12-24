@@ -337,7 +337,10 @@ struct Shown {
     local_base: Option<String>,
     /// The tunnel's, while it is open.
     public_base: Option<String>,
+    /// Those that are closing too, until somebody who holds `run` has tidied up.
     private: HashMap<Ipv4Addr, Listening>,
+    /// Where the start that holds `run` needs the server, before its share is live.
+    opening: Option<Ipv4Addr>,
     /// The app is quitting.
     closed: bool,
     unsaved: bool,
@@ -410,6 +413,7 @@ impl ShareHost {
                 local_base: None,
                 public_base: None,
                 private: HashMap::new(),
+                opening: None,
                 closed: false,
                 unsaved: false,
                 paused: HashMap::new(),
@@ -903,8 +907,17 @@ impl ShareHost {
         address: Ipv4Addr,
         start: &Start,
     ) -> Result<(), ShareError> {
-        if locked(&self.shown).private.contains_key(&address) {
-            return Ok(());
+        let open = {
+            let mut shown = locked(&self.shown);
+            // From here until `stop_if_idle`, `close_unused` leaves it open.
+            shown.opening = Some(address);
+            shown.private.get(&address).map(|listening| !*listening.closing.borrow())
+        };
+        match open {
+            Some(true) => return Ok(()),
+            // The port has to be free first.
+            Some(false) => server.close_private(address).await,
+            None => {}
         }
         let bound = tokio::select! {
             biased;
@@ -1067,6 +1080,7 @@ impl ShareHost {
     /// After something stopped being live. In a task of its own, because whoever holds `run` may
     /// be waiting for a tunnel; the caller has done the important part already.
     async fn settle(self: &Arc<Self>) {
+        self.close_unused();
         let me = self.clone();
         let stopping = tokio::spawn(async move {
             let mut run = me.run.lock().await;
@@ -1075,12 +1089,26 @@ impl ShareHost {
         let _ = timeout(STOP_PATIENCE, stopping).await;
     }
 
+    /// Stops listening at the private addresses no live share uses, without waiting for `run`.
+    /// `stop_if_idle` does the rest.
+    fn close_unused(&self) {
+        let shown = locked(&self.shown);
+        let states = self.registry.states();
+        for (address, listening) in &shown.private {
+            let used = states.iter().any(|s| !s.paused && s.reach == Reach::Private(*address));
+            if !used && shown.opening != Some(*address) {
+                listening.closing.send_replace(true);
+            }
+        }
+    }
+
     /// Closes the tunnel and each private address when no live share needs it, and the server when
-    /// nothing is live.
+    /// nothing is live. Whoever holds `run` calls it last.
     async fn stop_if_idle(&self, run: &mut Option<Running>) {
         let (live, public, unused) = {
             // Before the registry is read, or a pause in between would lose its reason.
             let mut shown = locked(&self.shown);
+            shown.opening = None;
             let (paused, live): (Vec<_>, Vec<_>) = self.registry.states().into_iter().partition(|s| s.paused);
             let public = live.iter().any(|s| s.reach == Reach::Tunnel);
             shown.paused.retain(|id, _| paused.iter().any(|s| s.share_id == *id));

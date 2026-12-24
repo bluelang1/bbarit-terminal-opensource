@@ -610,6 +610,24 @@ async fn a_lookup_of_the_addresses_that_hangs_holds_nothing_up() {
     rig.resume_private(&private.share_id, VPN).await.unwrap();
 }
 
+/// The share a start makes is not in the registry yet when somebody else tidies up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_address_stays_open_for_the_share_that_is_starting_there() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let invite = rig.invite_private("t1", VPN).await.unwrap();
+    // As if a start were under way, which found the address open.
+    let _run = rig.host.run.lock().await;
+    locked(&rig.host.shown).opening = Some(VPN);
+    assert!(rig.host.registry.pause(&invite.share_id));
+    rig.host.close_unused();
+    sleep(Duration::from_millis(100)).await;
+    assert!(listens(&door_origin(&invite.link)).await);
+    locked(&rig.host.shown).opening = None;
+    rig.host.close_unused();
+    assert_closed(&door_origin(&invite.link)).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_closed_tab_or_app_does_not_wait_for_a_private_address() {
     let rig = rig();
@@ -1299,6 +1317,35 @@ mod with_tunnel {
         assert_eq!(rig.host.state().tunnel, TunnelState::Lost);
         assert_eq!((rig.share_of("t1").state, rig.share_of("t2").state), (ShareState::Live, ShareState::Lost));
         assert_eq!(rig.share_of("t1").guests, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unused_private_address_closes_while_a_tunnel_starts() {
+        let rig = slow_rig();
+        for id in ["t1", "t2", "t3"] {
+            rig.terminal(id, PRINTS);
+        }
+        let (left, used) = (rig.invite_private("t1", VPN).await.unwrap(), rig.invite_private("t3", LAN).await.unwrap());
+        let inviting = rig.inviting("t2").await;
+        // Wants the same address, and gets its turn before the pause below can clean up.
+        rig.terminal("t4", PRINTS);
+        let (host, new) = (rig.host.clone(), NewGuest { reach: Reach::Private(VPN), ..guest("t4", false) });
+        let next = tokio::spawn(async move { host.invite(new).await });
+        sleep(Duration::from_millis(200)).await;
+
+        let (host, id) = (rig.host.clone(), left.share_id.clone());
+        let pausing = tokio::spawn(async move { host.pause(&id).await });
+        assert_closed(&door_origin(&left.link)).await;
+        assert!(rig.host.run.try_lock().is_err(), "the tunnel is still starting");
+        assert!(listens(&door_origin(&used.link)).await);
+
+        // It opens anew for the next one.
+        rig.let_tunnels_open(true);
+        inviting.await.unwrap().ok().unwrap();
+        pausing.await.unwrap().unwrap();
+        let next = next.await.unwrap().ok().unwrap();
+        let mut there = join_at(door(&next.link), &next.link, &next.token).await;
+        read_until(&mut there, |m| m["t"] == "history").await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
