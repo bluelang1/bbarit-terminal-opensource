@@ -15,6 +15,7 @@ use rand::RngCore as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
+use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, watch};
@@ -42,19 +43,97 @@ pub struct Share {
     pub share_id: String,
     pub tab_name: String,
     pub cli_type: String,
-    /// Only for guests on this computer, never through the tunnel.
-    #[serde(default)]
-    pub local_only: bool,
+    #[serde(flatten)]
+    pub reach: Reach,
     pub invites: Vec<Invite>,
 }
 
+/// From where a share can be watched, besides this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedReach", into = "SavedReach")]
+pub enum Reach {
+    /// Through the tunnel, so from anywhere.
+    Tunnel,
+    /// At this address of ours, by those in the same private network.
+    Private(Ipv4Addr),
+    /// From nowhere else.
+    Local,
+}
+
+impl Reach {
+    /// The word the app's windows know it by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tunnel => "tunnel",
+            Self::Private(_) => "private",
+            Self::Local => "local",
+        }
+    }
+
+    pub fn private_address(self) -> Option<Ipv4Addr> {
+        match self {
+            Self::Private(address) => Some(address),
+            _ => None,
+        }
+    }
+
+    /// What a live share becomes with one more invite. That can open a local share, and one for
+    /// this computer changes nothing. `None`: the guests it has would lose their link.
+    pub fn with(self, new: Self) -> Option<Self> {
+        match (self, new) {
+            (Self::Local, _) => Some(new),
+            (_, Self::Local) => Some(self),
+            _ => (self == new).then_some(self),
+        }
+    }
+}
+
+/// Words that say nothing we know mean the narrowest reach.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedReach {
+    /// Missing in what app versions without private networks saved.
+    #[serde(default)]
+    reach: Option<String>,
+    #[serde(default)]
+    private_address: Option<String>,
+    /// All that those versions read. They must not take a private share for a public one, so it
+    /// is true for every share but a public one.
+    #[serde(default)]
+    local_only: bool,
+}
+
+impl From<SavedReach> for Reach {
+    fn from(saved: SavedReach) -> Self {
+        let address = saved.private_address.and_then(|a| a.parse().ok());
+        match (saved.reach.as_deref(), address) {
+            (None, _) if !saved.local_only => Self::Tunnel,
+            (Some("tunnel"), _) => Self::Tunnel,
+            (Some("private"), Some(address)) => Self::Private(address),
+            _ => Self::Local,
+        }
+    }
+}
+
+impl From<Reach> for SavedReach {
+    fn from(reach: Reach) -> Self {
+        Self {
+            reach: Some(reach.name().into()),
+            private_address: reach.private_address().map(|a| a.to_string()),
+            local_only: reach != Reach::Tunnel,
+        }
+    }
+}
+
 /// How a guest got to the server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Way {
     /// Straight to the loopback address.
     Local,
     /// Through the tunnel, or anything else that passes requests on.
     Public,
+    /// Straight to this private address of ours.
+    Private(Ipv4Addr),
 }
 
 /// One person's access to one tab. For storage only; everybody else gets an [`InviteView`].
@@ -112,9 +191,8 @@ pub struct NewShare<'a> {
     pub tab_name: &'a str,
     pub cli_type: &'a str,
     pub guest_name: &'a str,
-    /// Counts when it starts the share. Later, `false` opens a local share to the tunnel, and
-    /// `true` changes nothing: the others were invited to a public one.
-    pub local_only: bool,
+    /// Counts when it starts the share. For a later invite see [`Reach::with`].
+    pub reach: Reach,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +203,8 @@ pub enum CreateError {
     /// The share was loaded from storage and the host has not resumed it.
     Paused,
     TooManyInvites,
+    /// The share is live in another way, see [`Reach::with`].
+    OtherReach,
     /// The OS gave no random bytes.
     Random,
 }
@@ -136,6 +216,7 @@ impl std::fmt::Display for CreateError {
             Self::BadName => "the guest name is empty, too long or has control characters",
             Self::Paused => "this share is paused; resume it first",
             Self::TooManyInvites => "this tab already has the maximum number of invites",
+            Self::OtherReach => "this tab is shared in another way; pause it and resume it in the new one",
             Self::Random => "no random bytes from the operating system",
         })
     }
@@ -181,7 +262,7 @@ pub struct ShareView {
     pub share_id: String,
     pub tab_name: String,
     pub cli_type: String,
-    pub local_only: bool,
+    pub reach: Reach,
     pub paused: bool,
     pub invites: Vec<InviteView>,
 }
@@ -217,7 +298,11 @@ impl Entry {
     }
 
     fn is_open_to(&self, way: Way) -> bool {
-        way == Way::Local || !self.share.local_only
+        match way {
+            Way::Local => true,
+            Way::Public => self.share.reach == Reach::Tunnel,
+            Way::Private(address) => self.share.reach == Reach::Private(address),
+        }
     }
 }
 
@@ -304,7 +389,7 @@ impl Registry {
             share_id: e.share.share_id.clone(),
             tab_name: e.share.tab_name.clone(),
             cli_type: e.share.cli_type.clone(),
-            local_only: e.share.local_only,
+            reach: e.share.reach,
             paused: e.paused,
             invites: e
                 .share
@@ -355,7 +440,7 @@ impl Registry {
                     share_id: share_id.clone(),
                     tab_name: String::new(),
                     cli_type: String::new(),
-                    local_only: true,
+                    reach: Reach::Local,
                     invites: Vec::new(),
                 },
                 false,
@@ -367,9 +452,10 @@ impl Registry {
         if entry.share.invites.iter().filter(|i| i.revoked_at.is_none()).count() >= MAX_INVITES {
             return Err(CreateError::TooManyInvites);
         }
+        // A new entry is a local one, so this never leaves one without invites behind.
+        entry.share.reach = entry.share.reach.with(new.reach).ok_or(CreateError::OtherReach)?;
         entry.share.tab_name = new.tab_name.to_string();
         entry.share.cli_type = new.cli_type.to_string();
-        entry.share.local_only &= new.local_only;
         let invite_id = invite.id.clone();
         entry.share.invites.push(invite);
         inner.tokens.insert(invite_id.clone(), token.clone());
@@ -383,19 +469,19 @@ impl Registry {
         self.lock().tokens.get(invite_id).cloned()
     }
 
-    /// What runs in the tab now, and who can get to it from now on. A share that becomes local
-    /// cuts its guests with `closing`, since some may have come through the tunnel. False when
-    /// there is no such share, or when it would be a plain shell.
-    pub fn update(&self, share_id: &str, tab_name: &str, cli_type: &str, local_only: bool) -> bool {
+    /// What runs in the tab now, and who can get to it from now on. A share that is no longer
+    /// reached the old way cuts its guests with `closing`, since some may have come that way.
+    /// False when there is no such share, or when it would be a plain shell.
+    pub fn update(&self, share_id: &str, tab_name: &str, cli_type: &str, reach: Reach) -> bool {
         let mut inner = self.lock();
         let Some(entry) = inner.shares.get_mut(share_id).filter(|_| !is_shell(cli_type)) else {
             return false;
         };
-        let narrowed = local_only && !entry.share.local_only;
+        let closed = entry.share.reach != Reach::Local && entry.share.reach != reach;
         entry.share.tab_name = tab_name.to_string();
         entry.share.cli_type = cli_type.to_string();
-        entry.share.local_only = local_only;
-        if narrowed {
+        entry.share.reach = reach;
+        if closed {
             inner.cut_all(share_id, EndReason::Closing);
         }
         self.emit(ShareEvent::Changed);
@@ -491,7 +577,7 @@ impl Registry {
 
     /// Checks a token and, in the same step, registers the connection. An older connection of the
     /// same invite is told `replaced` and cut. Dropping the [`Guest`] ends the registration.
-    /// For somebody from outside, a local share is one that does not exist.
+    /// A share that is not open to those who come this way is one that does not exist.
     pub fn admit(&self, share_id: &str, token: &str, way: Way) -> Result<Guest, Refused> {
         self.admit_at(share_id, token, way, Instant::now())
     }
@@ -702,13 +788,70 @@ mod tests {
     use super::*;
 
     fn new_share<'a>(terminal_id: &'a str, guest_name: &'a str) -> NewShare<'a> {
-        NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name, local_only: false }
+        NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name, reach: Reach::Tunnel }
+    }
+
+    #[test]
+    fn a_private_share_exists_only_at_its_address_and_on_this_computer() {
+        let [a, b] = [Ipv4Addr::new(100, 64, 0, 7), Ipv4Addr::new(10, 0, 0, 8)];
+        let registry = Registry::new();
+        let new = |reach| NewShare { reach, ..new_share("t1", "Mina") };
+        let invite = registry.create(new(Reach::Private(a))).unwrap();
+        let (id, token) = (invite.share_id.as_str(), invite.token.expose());
+        let refused = |way| registry.admit(id, token, way).err();
+        for way in [Way::Public, Way::Private(b)] {
+            assert_eq!(refused(way), Some(Refused::Token), "{way:?}");
+            registry.pause(id);
+            assert_eq!(refused(way), Some(Refused::Token), "{way:?}: not even that it is paused");
+            registry.resume(id);
+            assert!(!registry.is_live(id, way), "{way:?}");
+        }
+        for way in [Way::Local, Way::Private(a)] {
+            assert!(registry.is_live(id, way) && refused(way).is_none(), "{way:?}");
+        }
+
+        // One more invite never takes the link away from those who have one.
+        for other in [Reach::Tunnel, Reach::Private(b)] {
+            assert_eq!(registry.create(new(other)).unwrap_err(), CreateError::OtherReach);
+        }
+        registry.create(new(Reach::Local)).unwrap();
+        registry.create(new(Reach::Private(a))).unwrap();
+        let state = registry.states().remove(0);
+        assert_eq!((state.reach, state.invites.len()), (Reach::Private(a), 3));
+
+        // Every change of the reach cuts, unless it only adds a way.
+        for (from, to, cut) in [
+            (Reach::Private(a), Reach::Private(a), false),
+            (Reach::Private(a), Reach::Private(b), true),
+            (Reach::Private(b), Reach::Tunnel, true),
+            (Reach::Tunnel, Reach::Private(a), true),
+            (Reach::Private(a), Reach::Local, true),
+            (Reach::Local, Reach::Private(a), false),
+        ] {
+            let registry = Registry::new();
+            let invite = registry.create(new(from)).unwrap();
+            let guest = registry.authenticate(&invite.share_id, invite.token.expose()).unwrap();
+            assert!(registry.update(&invite.share_id, "api", "claude", to));
+            assert_eq!(guest.killed.borrow().is_some(), cut, "{from:?} to {to:?}");
+        }
+    }
+
+    #[test]
+    fn a_tunnel_or_private_share_is_not_open_to_the_other_kind() {
+        let address = Ipv4Addr::new(100, 64, 0, 7);
+        let registry = Registry::new();
+        let (public, local) = (new_share("t1", "Mina"), NewShare { reach: Reach::Local, ..new_share("t2", "Mina") });
+        for (new, ways) in [(public, [true, true, false]), (local, [true, false, false])] {
+            let id = registry.create(new).unwrap().share_id;
+            let open = [Way::Local, Way::Public, Way::Private(address)].map(|way| registry.is_live(&id, way));
+            assert_eq!(open, ways);
+        }
     }
 
     #[test]
     fn a_local_share_does_not_exist_for_the_outside() {
         let registry = Registry::new();
-        let new = NewShare { local_only: true, ..new_share("t1", "Mina") };
+        let new = NewShare { reach: Reach::Local, ..new_share("t1", "Mina") };
         let invite = registry.create(new.clone()).unwrap();
         let (id, token) = (invite.share_id.as_str(), invite.token.expose());
         let outside = || registry.admit(id, token, Way::Public).err();
@@ -724,16 +867,16 @@ mod tests {
         // A public invite opens it for all, and a local one does not close it again.
         registry.create(new_share("t1", "Joon")).unwrap();
         registry.create(new).unwrap();
-        assert!(!registry.states()[0].local_only);
+        assert_eq!(registry.states()[0].reach, Reach::Tunnel);
         assert_eq!(*local.killed.borrow(), None);
         let public = registry.admit(id, token, Way::Public).unwrap();
 
-        assert!(!registry.update(id, "sh", "shell", true));
-        assert!(registry.update(id, "web", "codex", true));
+        assert!(!registry.update(id, "sh", "shell", Reach::Local));
+        assert!(registry.update(id, "web", "codex", Reach::Local));
         assert_eq!(*public.killed.borrow(), Some(EndReason::Closing));
         assert_eq!(outside(), Some(Refused::Token));
         let state = registry.states().remove(0);
-        assert_eq!((state.tab_name.as_str(), state.cli_type.as_str(), state.local_only), ("web", "codex", true));
+        assert_eq!((state.tab_name.as_str(), state.cli_type.as_str(), state.reach), ("web", "codex", Reach::Local));
     }
 
     #[test]
@@ -835,7 +978,7 @@ mod tests {
             share_id: share_id.into(),
             tab_name: "x".into(),
             cli_type: cli_type.into(),
-            local_only: false,
+            reach: Reach::Tunnel,
             invites: Vec::new(),
         };
         registry.load(vec![

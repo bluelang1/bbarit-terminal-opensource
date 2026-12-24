@@ -93,13 +93,57 @@ async fn save_to<C: Connection>(db: &Surreal<C>, text: String) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
-    use super::super::registry::{NewShare, Registry};
+    use super::super::registry::{NewShare, Reach, Registry};
     use super::*;
     use surrealdb::engine::local::SurrealKv;
 
     fn invite(registry: &Registry, terminal_id: &str) -> super::super::registry::NewInvite {
-        let new = NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name: "Mina", local_only: false };
+        let new =
+            NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name: "Mina", reach: Reach::Tunnel };
         registry.create(new).unwrap()
+    }
+
+    #[test]
+    fn the_reach_is_saved_and_never_read_as_a_wider_one() {
+        let registry = Registry::new();
+        invite(&registry, "t1");
+        let share = registry.stored().remove(0);
+        let private = Reach::Private("100.64.0.7".parse().unwrap());
+        for (reach, word, address, local_only) in [
+            (Reach::Tunnel, "tunnel", None, false),
+            (private, "private", Some("100.64.0.7"), true),
+            (Reach::Local, "local", None, true),
+        ] {
+            let text = encode(vec![Share { reach, ..share.clone() }]);
+            let saved = &serde_json::from_str::<serde_json::Value>(&text).unwrap()["shares"][0];
+            assert_eq!(saved["reach"], word);
+            assert_eq!(saved["privateAddress"].as_str(), address);
+            // For older versions of the app, which open whatever is not local to the internet.
+            assert_eq!(saved["localOnly"], local_only);
+            assert_eq!(decode(&text)[0].reach, reach);
+        }
+
+        let mut saved = serde_json::to_value(&share).unwrap();
+        for (reach, address, local_only, expected) in [
+            // Saved by an older version.
+            (None, None, Some(true), Reach::Local),
+            (None, None, Some(false), Reach::Tunnel),
+            (None, None, None, Reach::Tunnel),
+            (Some("private"), None, Some(false), Reach::Local),
+            (Some("private"), Some("nowhere"), Some(false), Reach::Local),
+            (Some("satellite"), Some("100.64.0.7"), Some(false), Reach::Local),
+        ] {
+            let share = saved.as_object_mut().unwrap();
+            for (key, value) in
+                [("reach", reach.into()), ("privateAddress", address.into()), ("localOnly", local_only.into())]
+            {
+                let value: serde_json::Value = value;
+                if value.is_null() { share.remove(key) } else { share.insert(key.into(), value) };
+            }
+            let text = serde_json::json!({ "v": VERSION, "shares": [share] }).to_string();
+            let shares = decode(&text);
+            assert_eq!(shares.first().map(|s| s.reach), Some(expected), "{reach:?} {address:?} {local_only:?}");
+        }
     }
 
     #[test]

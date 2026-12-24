@@ -5,7 +5,7 @@
 
 use super::assets::GuestPage;
 use super::foreground::Foreground;
-use super::registry::{is_shell, CreateError, GuestRef, InviteView, NewShare, Registry, ShareEvent, ShareView};
+use super::registry::{is_shell, CreateError, GuestRef, InviteView, NewShare, Reach, Registry, ShareEvent, ShareView};
 use super::server::{self, ScreenSource, ShareServer};
 use super::store::{self, Store};
 use super::tunnel::{Launcher, Tunnel, TunnelCheck, TunnelError};
@@ -84,7 +84,7 @@ impl From<CreateError> for ShareError {
     fn from(error: CreateError) -> Self {
         let code = match error {
             CreateError::Shell => ErrorCode::Shell,
-            CreateError::BadName => ErrorCode::Invalid,
+            CreateError::BadName | CreateError::OtherReach => ErrorCode::Invalid,
             CreateError::Paused => ErrorCode::Paused,
             CreateError::TooManyInvites => ErrorCode::TooManyInvites,
             CreateError::Random => ErrorCode::Internal,
@@ -516,14 +516,14 @@ impl ShareHost {
                 Some(PausedBy::TunnelLost) => ShareState::Lost,
                 Some(_) => ShareState::Paused,
             };
-            let base = if s.local_only { &shown.local_base } else { &shown.public_base };
+            let base = if s.reach == Reach::Tunnel { &shown.public_base } else { &shown.local_base };
             let base = base.as_deref().filter(|_| state == ShareState::Live);
             SharedTab {
                 link: base.map(|base| format!("{base}/share/{}", s.share_id)),
                 guests: s.invites.iter().filter(|i| i.connected).count(),
                 state,
                 paused_by,
-                local_only: s.local_only,
+                local_only: s.reach == Reach::Local,
                 terminal_id: s.terminal_id,
                 share_id: s.share_id,
                 tab_name: s.tab_name,
@@ -559,7 +559,8 @@ impl ShareHost {
             self.unless_cancelled(&start, || Ok(())).await?;
             self.start(&mut run, new.tunnel, &start).await?;
             let NewGuest { terminal_id, tab_name, cli_type, guest_name, tunnel } = &new;
-            let share = NewShare { terminal_id, tab_name, cli_type, guest_name, local_only: !tunnel };
+            let reach = if *tunnel { Reach::Tunnel } else { Reach::Local };
+            let share = NewShare { terminal_id, tab_name, cli_type, guest_name, reach };
             self.unless_cancelled(&start, || Ok(self.registry.create(share)?)).await
         }
         .await;
@@ -615,7 +616,8 @@ impl ShareHost {
             self.start(&mut run, tunnel, &start).await?;
             let go = || {
                 // While it is still paused, so nobody gets in on the old terms.
-                if !self.registry.update(&share_id, &tab_name, &cli_type, !tunnel) {
+                let reach = if tunnel { Reach::Tunnel } else { Reach::Local };
+                if !self.registry.update(&share_id, &tab_name, &cli_type, reach) {
                     return Err(ShareError::not_found());
                 }
                 // False when it is live already.
@@ -876,7 +878,7 @@ impl ShareHost {
             // Before the registry is read, or a pause in between would lose its reason.
             let mut shown = locked(&self.shown);
             let (paused, live): (Vec<_>, Vec<_>) = self.registry.states().into_iter().partition(|s| s.paused);
-            let public = live.iter().any(|s| !s.local_only);
+            let public = live.iter().any(|s| s.reach == Reach::Tunnel);
             shown.paused.retain(|id, _| paused.iter().any(|s| s.share_id == *id));
             if !public {
                 shown.public_base = None;
@@ -915,7 +917,7 @@ impl ShareHost {
             let mut shown = locked(&self.shown);
             shown.tunnel = TunnelState::Lost;
             shown.public_base = None;
-            for share in self.registry.states().into_iter().filter(|s| !s.paused && !s.local_only) {
+            for share in self.registry.states().into_iter().filter(|s| !s.paused && s.reach == Reach::Tunnel) {
                 if self.registry.pause(&share.share_id) {
                     shown.paused.insert(share.share_id, PausedBy::TunnelLost);
                 }

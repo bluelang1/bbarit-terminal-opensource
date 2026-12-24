@@ -7,7 +7,7 @@ use axum::extract::connect_info::Connected;
 use axum::serve::{IncomingStream, Listener};
 use std::future::Future;
 use std::io::{self, IoSlice};
-use std::net::SocketAddr;
+use std::net::{SocketAddr, SocketAddrV4};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -18,8 +18,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 /// The part of a connection the request handler can reach (as `ConnectInfo`).
-#[derive(Clone, Default)]
-pub struct Conn(Arc<Flags>);
+#[derive(Clone)]
+pub struct Conn(Arc<Flags>, Option<SocketAddrV4>);
 
 #[derive(Default)]
 struct Flags {
@@ -28,6 +28,12 @@ struct Flags {
 }
 
 impl Conn {
+    /// Where it was accepted, if that was not at the loopback address. Known from the listening
+    /// socket and not from anything the other side says.
+    pub fn private_address(&self) -> Option<SocketAddrV4> {
+        self.1
+    }
+
     /// The WebSocket task took over: from now on it does the timing.
     pub fn is_guest(&self) {
         self.0.guest.store(true, Relaxed);
@@ -48,6 +54,7 @@ impl Connected<IncomingStream<'_, GuardedListener>> for Conn {
 
 pub struct GuardedListener {
     tcp: TcpListener,
+    private: Option<SocketAddrV4>,
     slots: Arc<Semaphore>,
     http_time: Duration,
     closing: watch::Receiver<bool>,
@@ -56,16 +63,17 @@ pub struct GuardedListener {
 impl GuardedListener {
     /// At most `connections` at once; more wait in the system's queue. A connection that has not
     /// become a guest's WebSocket is cut after `http_time`, or as soon as the server closes.
+    /// `private` is what [`Conn::private_address`] says of all of them.
     pub fn new(
         tcp: TcpListener,
+        private: Option<SocketAddrV4>,
         connections: usize,
         http_time: Duration,
         closing: watch::Receiver<bool>,
     ) -> Self {
-        Self { tcp, slots: Arc::new(Semaphore::new(connections)), http_time, closing }
+        Self { tcp, private, slots: Arc::new(Semaphore::new(connections)), http_time, closing }
     }
 }
-
 impl Listener for GuardedListener {
     type Io = GuardedIo;
     type Addr = SocketAddr;
@@ -85,7 +93,7 @@ impl Listener for GuardedListener {
         });
         let io = GuardedIo {
             tcp,
-            conn: Conn::default(),
+            conn: Conn(Arc::default(), self.private),
             give_up: Some(give_up),
             frames: FrameWatch::default(),
             _slot: slot,
