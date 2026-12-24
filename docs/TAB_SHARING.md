@@ -133,6 +133,9 @@ What to know before you use it:
   In a local network nothing does: others there may be able to read the token and the screen. Do
   not use a network you do not trust.
 - Everybody in that network can reach the port. Without a token they get the empty guest page.
+  The app listens at an address, not at a network interface. On some systems somebody in another
+  network of this computer, for example the same Wi-Fi, may therefore reach a VPN address without
+  being in the VPN. They still need a token.
 - **Another network can give this computer the same address**, 192.168.0.5 for example. The app
   notices that the address was gone only if it looks in between. If the computer sleeps and wakes
   up in the other network with the same address, the share goes on there. The tokens still
