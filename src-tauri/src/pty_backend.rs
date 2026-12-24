@@ -1289,12 +1289,12 @@ pub(crate) mod watch_test {
     const RACE_CHUNK_LEN: usize = 8;
 
     /// `produce` pushes the numbered chunks it is given through a backend's output path on
-    /// one thread while this one calls `watch` in a tight loop. Whatever the interleaving,
+    /// one thread while others call `watch` in a tight loop. Whatever the interleaving,
     /// snapshot + stream must be a piece of the numbered sequence: a chunk logged and
     /// published in two steps shows up twice, or not at all.
     pub(crate) fn race_watchers(
         produce: impl FnOnce(&mut dyn Iterator<Item = Vec<u8>>) + Send,
-        watch: impl Fn() -> OutputWatch,
+        watch: impl Fn() -> OutputWatch + Sync,
     ) {
         let all: String = (0..RACE_CHUNKS).map(|i| format!("{i:07}\n")).collect();
         let check = |w: &OutputWatch, streamed: &str| {
@@ -1314,20 +1314,24 @@ pub(crate) mod watch_test {
             let around = &got[at.saturating_sub(24)..(at + 24).min(got.len())];
             panic!("gap or repeat where the stream joins the snapshot: {around:?}");
         };
-        thread::scope(|s| {
-            let producer = s.spawn(|| {
-                produce(&mut (0..RACE_CHUNKS).map(|i| format!("{i:07}\n").into_bytes()));
-            });
+        /// Says so even when the producer panics, or the watchers would wait forever.
+        struct SetWhenDone<'a>(&'a AtomicBool);
+        impl Drop for SetWhenDone<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let over = AtomicBool::new(false);
+        let is_over = || over.load(Ordering::SeqCst);
+        let join_until_over = || {
             let mut joined = 0;
-            while !producer.is_finished() {
+            while !is_over() {
                 let mut w = watch();
                 // One chunk is enough: the seam between snapshot and stream is what counts.
                 let streamed = loop {
                     match w.rx.try_recv() {
                         Ok(WatchEvent::Output(s)) => break Some(s),
-                        Err(TryRecvError::Empty) if !producer.is_finished() => {
-                            std::hint::spin_loop();
-                        }
+                        Err(TryRecvError::Empty) if !is_over() => std::hint::spin_loop(),
                         // Over, or this thread was off the CPU for a whole queue's worth.
                         _ => break None,
                     }
@@ -1337,7 +1341,16 @@ pub(crate) mod watch_test {
                     joined += 1;
                 }
             }
-            producer.join().unwrap();
+            joined
+        };
+        thread::scope(|s| {
+            // Several at once, so that somebody is always waiting for the lock.
+            let watchers: Vec<_> = (0..4).map(|_| s.spawn(&join_until_over)).collect();
+            s.spawn(|| {
+                let _done = SetWhenDone(&over);
+                produce(&mut (0..RACE_CHUNKS).map(|i| format!("{i:07}\n").into_bytes()));
+            });
+            let joined: usize = watchers.into_iter().map(|w| w.join().unwrap()).sum();
             assert!(joined >= 50, "only {joined} watchers joined the running output");
             assert_eq!(check(&watch(), ""), all.len(), "the end is missing");
         });
