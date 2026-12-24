@@ -372,7 +372,9 @@ interface StateLineProps {
 function StateLine({ share: { state, pausedBy, localOnly }, view: { linkBase }, s, busy, canResume, onResume }: StateLineProps) {
   const lost = state === 'lost';
   const label = lost ? s.stateLost : state === 'paused' ? s.statePaused : s.stateLive;
-  const pausedText = pausedBy === 'agentQuit' ? s.pausedQuitText : pausedBy === 'restart' ? s.pausedRestartText : s.pausedText;
+  const pausedText = pausedBy === 'agentQuit' ? s.pausedQuitText
+    : pausedBy === 'agentUnknown' ? s.pausedUnknownText
+      : pausedBy === 'restart' ? s.pausedRestartText : s.pausedText;
   const detail = lost ? s.lostText
     : state === 'paused' ? pausedText
       : localOnly ? s.addressLocal : fill(s.addressOn, { address: linkBase ?? '' });

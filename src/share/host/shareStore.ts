@@ -36,7 +36,8 @@ export const useAgentProblem = (terminalId: string) =>
  * Guests must never see a plain shell, so nothing starts without an agent that says it is there.
  * Every start in the app goes through here: the first invite, and starting again. Another invite to
  * a live share starts nothing. An agent that waits for an answer can be silent for so long that its
- * report counts as too old, so that one is left to the Rust side, which looks at the terminal.
+ * report counts as too old, so that one is left to the Rust side, which looks at the terminal. It
+ * gets the id of the share, because that may end before the invite is there.
  */
 function forAgentsOnly(api: ShareApi, shares: () => readonly SharedTab[]): ShareApi {
   const refuse = (terminalId: string) => {
@@ -45,7 +46,9 @@ function forAgentsOnly(api: ShareApi, shares: () => readonly SharedTab[]): Share
   };
   return Object.assign(Object.create(api) as ShareApi, {
     inviteCreate: async (args) => {
-      if (!shares().some((s) => s.terminalId === args.terminalId && s.state === 'live')) refuse(args.terminalId);
+      const live = shares().find((s) => s.terminalId === args.terminalId && s.state === 'live');
+      if (live && agentProblem(args.terminalId)) return api.inviteCreate({ ...args, shareId: live.shareId });
+      refuse(args.terminalId);
       return api.inviteCreate(args);
     },
     resume: async (args) => {

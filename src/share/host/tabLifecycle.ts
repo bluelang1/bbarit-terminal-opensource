@@ -4,7 +4,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import {
   AGENT_STATUS_EVENT, clearedStatusDisplay, RESET_PLACEHOLDER_MS, type AgentStatusEventDetail,
 } from '../../terminal/agentAlert';
-import { AGENT_GONE_EVENT, agentPresenceHere, PTY_REPLAYED_EVENT } from '../../terminal/agentPresence';
+import { AGENT_GONE_EVENT, agentPresenceHere, PTY_REPLAYED_EVENT, type AgentPresence } from '../../terminal/agentPresence';
 import { shareStore, type ShareStore } from './shareStore';
 
 const END_RETRY_MS = 5_000;
@@ -44,25 +44,27 @@ export function startAgentQuitPause(store: ShareStore): () => void {
     cancel(terminalId);
     const timer = setTimeout(() => {
       const presence = agentPresenceHere(terminalId);
-      if (presence && presence !== 'running') quit(terminalId); else cancel(terminalId);
+      if (presence && presence !== 'running') pause(terminalId, presence); else cancel(terminalId);
     }, ms);
     waiting.set(terminalId, { timer, due });
   };
 
-  const quit = (terminalId: string, tries = END_TRIES) => {
+  /** Only `shell` says that the agent quit. With the others nobody knows. */
+  const pause = (terminalId: string, seen: Exclude<AgentPresence, 'running'>, tries = END_TRIES) => {
     cancel(terminalId);
     const share = store.shareForTerminal(terminalId);
     // A first invite or a resume that still waits for its tunnel would go live later, with the shell.
     const starting = store.getSnapshot().tunnel === 'starting';
     const failed = () => {
-      console.error('[Share] pausing after the agent quit failed');
+      console.error('[Share] pausing without an agent failed');
       // Something newer is known by now.
       if (tries <= 1 || waiting.has(terminalId) || agentPresenceHere(terminalId) === 'running') return;
-      const timer = setTimeout(() => quit(terminalId, tries - 1), END_RETRY_MS);
+      const timer = setTimeout(() => pause(terminalId, seen, tries - 1), END_RETRY_MS);
       waiting.set(terminalId, { timer, due: Date.now() + END_RETRY_MS });
     };
     if (share && (share.state === 'live' || starting)) {
-      store.api.pause({ shareId: share.shareId, agentQuit: true }).catch(failed);
+      const why = seen === 'shell' ? { agentQuit: true } : { agentUnknown: true };
+      store.api.pause({ shareId: share.shareId, ...why }).catch(failed);
     } else if (!share && starting) {
       // There is no share to pause yet: this only stops the start.
       store.api.endForTerminal({ terminalId }).catch(failed);
@@ -82,14 +84,14 @@ export function startAgentQuitPause(store: ShareStore): () => void {
   const terminalOf = (e: Event) => (e as CustomEvent<{ terminalId?: string } | undefined>).detail?.terminalId;
   const onGone = (e: Event) => {
     const id = terminalOf(e);
-    if (id) quit(id);
+    if (id) pause(id, 'shell');
   };
   // The agent quit while nobody read the terminal, for example while the page was loading again.
   const onReplayed = (e: Event) => {
     const id = terminalOf(e);
     const presence = id && agentPresenceHere(id);
     // `left` too: an agent that was started after the prompt would have reported since.
-    if (id && (presence === 'shell' || presence === 'left')) quit(id);
+    if (id && (presence === 'shell' || presence === 'left')) pause(id, presence);
   };
 
   /** Shares seen live. null until the first answer: those went live before this window looked. */
@@ -103,10 +105,11 @@ export function startAgentQuitPause(store: ShareStore): () => void {
     for (const { shareId, terminalId } of now) {
       if (before?.has(shareId)) continue;
       const presence = agentPresenceHere(terminalId);
-      if (presence === 'shell') quit(terminalId);
+      if (presence === 'shell') pause(terminalId, presence);
       // After a page load the report of a running agent may be older than the saved output, so not
       // knowing is no reason to stop a share that was checked when it started.
-      else if (presence === 'unknown' && before) giveTime(terminalId, NO_REPORT_MS);
+      // `left` does know: the shell was there, and what was started since has not reported.
+      else if (presence === 'left' || (presence === 'unknown' && before)) giveTime(terminalId, NO_REPORT_MS);
     }
   };
 

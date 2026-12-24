@@ -12,7 +12,7 @@ use super::server::{self, ScreenSource, ShareServer};
 use super::store::{self, Store};
 use super::tunnel::{Launcher, Tunnel, TunnelCheck, TunnelError};
 use super::{EndReason, HistoryItem, Status};
-use futures::future::BoxFuture;
+use futures::future::{join_all, BoxFuture};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
@@ -28,6 +28,14 @@ const LOAD_RETRY: Duration = Duration::from_secs(5);
 const LOAD_PATIENCE: Duration = Duration::from_secs(10);
 /// How long ending or pausing waits for the server to be gone; that goes on by itself.
 const STOP_PATIENCE: Duration = Duration::from_secs(5);
+/// One look at a terminal's foreground takes microseconds.
+const LOOK_PATIENCE: Duration = Duration::from_millis(500);
+/// How many looks in a row have to find the shell. One alone could fall between two programs, or
+/// into a restart of the terminal.
+const SHELL_LOOKS: u32 = 2;
+/// So many looks in a row that did not find a program pause a share as well: they failed, took too
+/// long or had no answer. Not on a system that never has one (`Foreground::can_tell`).
+const UNSURE_LOOKS: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +153,9 @@ pub enum PausedBy {
     Host,
     /// The agent quit, was killed or suspended: guests would see the shell.
     AgentQuit,
+    /// Nobody could tell any more whether an agent runs there: it did not report, or the terminal
+    /// could not be looked at.
+    AgentUnknown,
     TunnelLost,
     /// This computer no longer has the share's private address.
     AddressGone,
@@ -197,7 +208,7 @@ pub enum Notice {
     /// `reason` is empty when the guest left by itself.
     Disconnected { guest: GuestView, reason: Option<EndReason> },
     TunnelLost,
-    /// Not by the host: `reason` is `agentQuit` or `addressGone`.
+    /// Not by the host: `reason` is `agentQuit`, `agentUnknown` or `addressGone`.
     Paused { tab: TabView, reason: PausedBy },
 }
 
@@ -264,6 +275,9 @@ pub struct NewGuest {
     pub guest_name: String,
     /// For a tab that is shared already see [`Reach::with`].
     pub reach: Reach,
+    /// The share this is for, when the window has no fresh report of the agent. It must not start
+    /// a new one then.
+    pub only_into: Option<String>,
 }
 
 /// What the tab is now: another program may run in it than when it was paused.
@@ -352,6 +366,14 @@ impl Start {
     }
 }
 
+fn cancel(starts: &[Weak<Start>], terminal_id: &str) {
+    for start in starts.iter().filter_map(Weak::upgrade) {
+        if start.terminal_id == terminal_id {
+            start.cancelled.send_replace(true);
+        }
+    }
+}
+
 pub struct ShareHost {
     registry: Registry,
     parts: Parts,
@@ -405,11 +427,27 @@ impl ShareHost {
         tokio::join!(self.keep_saved(), self.pass_on_news(), self.watch_agents());
     }
 
-    /// Pauses a live share whose tab shows its shell, whether a window has that terminal or not.
-    /// Looks at nothing while nothing is live.
+    /// Whether the shell is in front, `None` also when the look itself failed or did not end in
+    /// time, and whether that is only assumed because the terminal is out of reach.
+    async fn look(&self, terminal_id: &str) -> (Option<bool>, bool) {
+        let (foreground, id) = (self.parts.foreground.clone(), terminal_id.to_string());
+        let look = tokio::task::spawn_blocking(move || {
+            let shell = foreground.shell_in_foreground(&id);
+            (shell, shell == Some(true) && foreground.out_of_reach(&id))
+        });
+        match timeout(LOOK_PATIENCE, look).await {
+            Ok(Ok(seen)) => return seen,
+            Ok(Err(e)) => crate::safe_eprintln!("[share] looking at terminal {terminal_id} failed: {e}"),
+            Err(_) => crate::safe_eprintln!("[share] looking at terminal {terminal_id} takes too long"),
+        }
+        (None, false)
+    }
+
+    /// Pauses a live share whose tab shows its shell, or cannot be looked at for a while, whether
+    /// a window has that terminal or not. Looks at nothing while nothing is live.
     async fn watch_agents(self: &Arc<Self>) {
-        // Shares whose shell was in front the last time.
-        let mut before = HashSet::new();
+        // By share: how many of the last looks in a row found the shell, and how many no program.
+        let mut before = HashMap::<String, (u32, u32)>::new();
         loop {
             // First, so that no share that goes live is missed.
             let mut events = self.registry.subscribe();
@@ -424,18 +462,20 @@ impl ShareHost {
             let mut shares = self.registry.states();
             shares.retain(|s| !s.paused);
             self.pause_without_address(&shares).await;
-            let foreground = self.parts.foreground.clone();
-            let look = move || {
-                shares.retain(|s| foreground.shell_in_foreground(&s.terminal_id) == Some(true));
-                shares
-            };
-            let Ok(shells) = tokio::task::spawn_blocking(look).await else {
-                continue;
-            };
+            // All at once, so that one that hangs does not hold up the others.
+            let looks = join_all(shares.iter().map(|s| self.look(&s.terminal_id))).await;
+            let can_tell = self.parts.foreground.can_tell();
             let mut paused = false;
-            // One look alone could fall between two programs, or into a restart of the terminal.
-            for share in shells.iter().filter(|s| before.contains(&s.share_id)) {
-                paused |= self.pause_now(share, PausedBy::AgentQuit);
+            let mut now = HashMap::new();
+            for (share, (shell, assumed)) in shares.iter().zip(looks).filter(|(_, (shell, _))| *shell != Some(false)) {
+                let (shells, unsure) = before.get(&share.share_id).copied().unwrap_or_default();
+                let (shells, unsure) = (if shell.is_some() { shells + 1 } else { 0 }, unsure + 1);
+                if shells >= SHELL_LOOKS || (can_tell && unsure >= UNSURE_LOOKS) {
+                    let quit = shells >= SHELL_LOOKS && !assumed;
+                    paused |= self.pause_now(share, if quit { PausedBy::AgentQuit } else { PausedBy::AgentUnknown });
+                } else {
+                    now.insert(share.share_id.clone(), (shells, unsure));
+                }
             }
             if paused {
                 // Not waited for: the other shares are still to be looked at.
@@ -444,7 +484,7 @@ impl ShareHost {
                     async move { me.settle().await }
                 });
             }
-            before = shells.into_iter().map(|s| s.share_id).collect();
+            before = now;
         }
     }
 
@@ -588,23 +628,20 @@ impl ShareHost {
             return Err(CreateError::Shell.into());
         }
         let start = self.starting(&new.terminal_id);
-        self.unless_cancelled(&start, || Ok(())).await?;
-        let shared = self.registry.states().into_iter().find(|s| s.terminal_id == new.terminal_id);
-        if shared.as_ref().is_some_and(|s| s.paused) {
-            return Err(CreateError::Paused.into());
-        }
-        // `create` looks once more.
-        if shared.is_some_and(|s| s.reach.with(new.reach).is_none()) {
-            return Err(CreateError::OtherReach.into());
-        }
+        self.unless_cancelled(&start, || self.may_invite(&new)).await?;
         self.check_address(new.reach).await?;
         let mut run = self.run_for(&start).await?;
         let created = async {
             self.unless_cancelled(&start, || Ok(())).await?;
             self.start(&mut run, new.reach, &start).await?;
-            let NewGuest { terminal_id, tab_name, cli_type, guest_name, reach } = &new;
+            let NewGuest { terminal_id, tab_name, cli_type, guest_name, reach, .. } = &new;
             let share = NewShare { terminal_id, tab_name, cli_type, guest_name, reach: *reach };
-            self.unless_cancelled(&start, || Ok(self.registry.create(share)?)).await
+            let go = || {
+                // Again: from here on a revoke waits, see `revoke_now`.
+                self.may_invite(&new)?;
+                Ok(self.registry.create(share)?)
+            };
+            self.unless_cancelled(&start, go).await
         }
         .await;
         self.stop_if_idle(&mut run).await;
@@ -615,6 +652,21 @@ impl ShareHost {
             invite_id: created.invite_id,
             token: created.token.expose().to_string(),
         })
+    }
+
+    fn may_invite(&self, new: &NewGuest) -> Result<(), ShareError> {
+        let share = self.registry.states().into_iter().find(|s| s.terminal_id == new.terminal_id);
+        if new.only_into.is_some() && new.only_into.as_ref() != share.as_ref().map(|s| &s.share_id) {
+            return Err(ShareError::not_found());
+        }
+        if share.as_ref().is_some_and(|s| s.paused) {
+            return Err(CreateError::Paused.into());
+        }
+        // `create` looks once more.
+        if share.is_some_and(|s| s.reach.with(new.reach).is_none()) {
+            return Err(CreateError::OtherReach.into());
+        }
+        Ok(())
     }
 
     /// The link and token of an invite once more, `None` when it is from an earlier run.
@@ -631,7 +683,7 @@ impl ShareHost {
         let states = self.registry.states();
         let share = states.iter().find(|s| s.invites.iter().any(|i| i.id == invite_id));
         // First the access, then the saved copy: a crash in between is the only way back.
-        let Some(share) = share.filter(|s| self.registry.revoke(&s.share_id, invite_id)) else {
+        let Some(share) = share.filter(|s| self.revoke_now(s, invite_id)) else {
             return Err(ShareError::new(ErrorCode::NotFound, "there is no such invite"));
         };
         self.save().await;
@@ -639,6 +691,18 @@ impl ShareHost {
             self.settle().await;
         }
         Ok(())
+    }
+
+    /// When the share ends with this invite, so does what is still starting for its tab. A window
+    /// let that pass without a fresh report of the agent, because the share was live.
+    fn revoke_now(&self, share: &ShareView, invite_id: &str) -> bool {
+        // Held over both, or a start could make a new share in between.
+        let starts = locked(&self.starts);
+        let revoked = self.registry.revoke(&share.share_id, invite_id);
+        if revoked && self.share(&share.share_id).is_err() {
+            cancel(&starts, &share.terminal_id);
+        }
+        revoked
     }
 
     /// Makes a paused or lost share live again, at a new address. The invites stay as they are.
@@ -700,7 +764,7 @@ impl ShareHost {
             }
             shown.paused.insert(share.share_id.clone(), by);
         }
-        if matches!(by, PausedBy::AgentQuit | PausedBy::AddressGone) {
+        if matches!(by, PausedBy::AgentQuit | PausedBy::AgentUnknown | PausedBy::AddressGone) {
             self.tell_state();
             let ShareView { terminal_id, share_id, tab_name, .. } = share.clone();
             let tab = TabView { terminal_id, share_id, tab_name };
@@ -870,35 +934,33 @@ impl ShareHost {
     /// Always before the change in the registry. So either `unless_cancelled` sees this, or the
     /// change finds what that made.
     fn cancel_starts(&self, terminal_id: &str) {
-        for start in locked(&self.starts).iter().filter_map(Weak::upgrade) {
-            if start.terminal_id == terminal_id {
-                start.cancelled.send_replace(true);
-            }
-        }
+        cancel(&locked(&self.starts), terminal_id);
     }
 
     /// Runs `go` if the terminal is there, does not show its shell, and nobody ended or paused
-    /// its share meanwhile.
+    /// its share meanwhile. Not either when the system should know about the shell and does not
+    /// answer in time.
     async fn unless_cancelled<T>(
         &self,
         start: &Start,
         go: impl FnOnce() -> Result<T, ShareError>,
     ) -> Result<T, ShareError> {
-        let (exists, foreground) = (self.parts.terminal_exists.clone(), self.parts.foreground.clone());
-        let id = start.terminal_id.clone();
-        let look = move || (exists(&id), foreground.shell_in_foreground(&id) == Some(true));
-        let (exists, shell) = tokio::task::spawn_blocking(look).await.unwrap_or((false, false));
-        if !exists {
+        let no_answer = || ShareError::new(ErrorCode::Internal, "the app cannot tell what runs in this tab now");
+        let (exists, id) = (self.parts.terminal_exists.clone(), start.terminal_id.clone());
+        let exists = timeout(LOOK_PATIENCE, tokio::task::spawn_blocking(move || exists(&id))).await;
+        if !exists.map_err(|_| no_answer())?.unwrap_or(false) {
             return Err(ShareError::new(ErrorCode::TerminalGone, "this terminal does not run"));
         }
+        let (shell, _) = self.look(&start.terminal_id).await;
         let _nobody_cancels = locked(&self.starts);
         if *start.cancelled.borrow() {
             return Err(ShareError::cancelled());
         }
-        if shell {
-            return Err(ShareError::new(ErrorCode::NoAgent, "no agent runs in this tab"));
+        match shell {
+            Some(true) => Err(ShareError::new(ErrorCode::NoAgent, "no agent runs in this tab")),
+            None if self.parts.foreground.can_tell() => Err(no_answer()),
+            _ => go(),
         }
-        go()
     }
 
     /// `run`, unless the start is cancelled while somebody else holds it.

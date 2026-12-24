@@ -217,6 +217,28 @@ describe('when the agent quits', () => {
     expect(screen.getByRole('alert').textContent).toBe('공유 일시 중지: Claude' + s.quitText);
   });
 
+  it.each(['rejected', 'false'])('a popped-out window tries a failed status again, until it is closed (%s)', async (how) => {
+    vi.useFakeTimers();
+    const api = createFakeShareApi(live());
+    const publish = vi.spyOn(api, 'publish');
+    const fail = () => { if (how === 'false') publish.mockResolvedValueOnce(false); else publish.mockRejectedValueOnce('no'); };
+    const { unmount } = render(<PoppedOutShareBar terminalId="t1" tabName="Claude" cliType="claude" store={createShareStore(api)} />);
+    await pass(0);
+    fail();
+    await act(async () => { status('t1', { state: 'working' }); });
+    await pass(4_999);
+    expect(publish).toHaveBeenCalledTimes(1);
+    await pass(1);
+    expect(publish.mock.calls).toEqual([1, 2].map(() => [{ terminalId: 't1', status: { state: 'working' } }]));
+    await pass(20_000);
+    expect(publish).toHaveBeenCalledTimes(2);
+    fail();
+    await act(async () => { status('t1', { state: 'done' }); });
+    unmount();
+    await pass(20_000);
+    expect(publish).toHaveBeenCalledTimes(3);
+  });
+
   it('a popped-out window tells its status when the share goes live, and not the replayed ones on the way', async () => {
     const api = createFakeShareApi({ shares: [fakeShare({ state: 'paused', invites: guests })] });
     const publish = vi.spyOn(api, 'publish');
@@ -261,6 +283,21 @@ describe('notices', () => {
     expect(toast.mock.calls.map(([t]) => t.title)).toEqual(['민수 접속', '민수 연결 끊김', s.stateLost]);
     expect(JSON.stringify(toast.mock.calls)).not.toMatch(/bbs_|token=/);
   });
+
+  it.each([['agentQuit', s.quitText], ['agentUnknown', s.unknownText]] as const)(
+    'says why sharing was paused, whatever this window knows itself: %s', async (reason, text) => {
+      const { api, toast } = await setup({ shares: [fakeShare({ invites: guests })] });
+      render(<PoppedOutShareBar terminalId="t1" tabName="Claude" cliType="claude" store={createShareStore(api)} />);
+      await act(async () => {});
+      presence.set('t1', reason === 'agentQuit' ? 'unknown' : 'shell');
+      const { toShareNotice } = await import('./shareApi');
+      // As it comes from the Rust side.
+      const notice = toShareNotice({ kind: 'paused', reason, tab: { terminalId: 't1', shareId: 'share-t1', tabName: 'Claude' } });
+      act(() => api.notify(notice!));
+      expect(toast.mock.calls.map(([t]) => t.text)).toEqual([text]);
+      expect(screen.getByRole('alert').textContent).toBe('공유 일시 중지: Claude' + text);
+    },
+  );
 
   it('notifies once when the window is hidden or minimised, not when it is covered', async () => {
     tauri.on = true;

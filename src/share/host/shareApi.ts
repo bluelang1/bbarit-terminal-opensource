@@ -75,11 +75,14 @@ export type ShareNotice =
   /** Without a reason the guest left by itself. */
   | { kind: 'disconnected'; guest: ShareGuest; reason: EndReason | null }
   | { kind: 'tunnelLost' }
-  /** The agent quit, was killed or suspended. Said once, whether a window or the Rust side saw it. */
-  | { kind: 'paused'; tab: Pick<SharedTab, 'terminalId' | 'shareId' | 'tabName'>; reason: 'agentQuit' };
+  /**
+   * The agent quit, was killed or suspended, or nobody can tell whether it is there. Said once,
+   * whether a window or the Rust side found out.
+   */
+  | { kind: 'paused'; tab: Pick<SharedTab, 'terminalId' | 'shareId' | 'tabName'>; reason: 'agentQuit' | 'agentUnknown' };
 
-/** `agentQuit`: not the host's own doing, so all windows get the `paused` notice. */
-export type SharePauseArgs = { shareId: string; agentQuit?: boolean };
+/** With one of the two reasons it is not the host's own doing, so all windows get the `paused` notice. */
+export type SharePauseArgs = { shareId: string; agentQuit?: boolean; agentUnknown?: boolean };
 
 export interface TunnelCheck {
   installed: boolean;
@@ -101,6 +104,8 @@ export interface ShareApi {
     terminalId: string; tabName: string; cliType: string; guestName: string;
     /** true opens the whole share to the internet, a local one too. false leaves a public one public. */
     tunnel: boolean;
+    /** Only into this share: `notFound` when it has ended, instead of a new one. */
+    shareId?: string;
   }): Promise<NewShareInvite>;
   /** null: made before the app was last started, so nobody has its token any more but the guest. */
   inviteSecret(args: { inviteId: string }): Promise<ShareSecret | null>;
@@ -124,8 +129,8 @@ export interface ShareApi {
 
 export const EMPTY_VIEW: ShareHostView = { ready: false, tunnel: 'off', linkBase: null, unsaved: false, shares: [] };
 
-export type PausedBy = 'restart' | 'host' | 'agentQuit' | 'tunnelLost';
-const PAUSED_BY: readonly unknown[] = ['restart', 'host', 'agentQuit', 'tunnelLost'] satisfies PausedBy[];
+export type PausedBy = 'restart' | 'host' | 'agentQuit' | 'agentUnknown' | 'tunnelLost';
+const PAUSED_BY: readonly unknown[] = ['restart', 'host', 'agentQuit', 'agentUnknown', 'tunnelLost'] satisfies PausedBy[];
 const LIFE_STATES: readonly unknown[] =['live', 'paused', 'lost'] satisfies ShareLifeState[];
 const TUNNEL_STATES: readonly unknown[] = ['off', 'starting', 'on', 'lost'] satisfies TunnelState[];
 
@@ -179,7 +184,7 @@ export function toShareNotice(v: unknown): ShareNotice | null {
   if (!isObject(v)) return null;
   if (v.kind === 'tunnelLost') return { kind: 'tunnelLost' };
   if (v.kind === 'paused') {
-    if (v.reason !== 'agentQuit' || !isObject(v.tab) || !text(v.tab.terminalId)) return null;
+    if ((v.reason !== 'agentQuit' && v.reason !== 'agentUnknown') || !isObject(v.tab) || !text(v.tab.terminalId)) return null;
     const { terminalId, shareId, tabName } = v.tab;
     return { kind: 'paused', tab: { terminalId: text(terminalId), shareId: text(shareId), tabName: text(tabName) }, reason: v.reason };
   }

@@ -92,6 +92,17 @@ describe('starting', () => {
     expect(screen.getByRole('alert').textContent).toContain(s.errorAgentGone);
   });
 
+  it('without a report, another invite is only for the share that is live now', async () => {
+    const { store, calls } = host([live()]);
+    cleanups.push(store.subscribe(() => {}));
+    await pass(0);
+    await store.api.inviteCreate(invite);
+    expect(calls.create).toHaveBeenLastCalledWith(invite);
+    presence = 'unknown';
+    await store.api.inviteCreate(invite);
+    expect(calls.create).toHaveBeenLastCalledWith({ ...invite, shareId: 'share-t1' });
+  });
+
   it('the bar says why, too', async () => {
     presence = 'shell';
     const { store, calls } = host([paused()]);
@@ -105,6 +116,7 @@ describe('starting', () => {
 
 it.each([
   ['agentQuit', s.statePausedQuit, s.pausedQuitText],
+  ['agentUnknown', s.statePausedUnknown, s.pausedUnknownText],
   ['restart', s.statePaused, s.pausedRestartText],
   ['host', s.statePaused, s.pausedText],
   [null, s.statePaused, s.pausedText],
@@ -136,8 +148,21 @@ describe('pausing', () => {
     act(() => api.setView({ shares: [live()] }));
     expect(calls.pause).not.toHaveBeenCalled();
     await pass(1);
-    expect(calls.pause).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-t1', agentQuit: true });
+    // Nobody saw an agent quit.
+    expect(calls.pause).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-t1', agentUnknown: true });
   });
+
+  it.each([['that just went live', false], ['that was live before this window looked', true]])(
+    'after a moment, a share %s in a tab where some command follows the prompt', async (_, before) => {
+      presence = 'left';
+      const { api, calls } = await watching(before ? [live()] : []);
+      if (!before) act(() => api.setView({ shares: [live()] }));
+      await pass(NO_REPORT_MS - 1);
+      expect(calls.pause).not.toHaveBeenCalled();
+      await pass(1);
+      expect(calls.pause).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('one whose saved output ends with a command after the prompt', async () => {
     presence = undefined;
@@ -182,7 +207,7 @@ describe('pausing', () => {
     const { api, calls } = await watching();
     presence = 'shell';
     act(() => api.setView({ shares: [live()] }));
-    expect(calls.pause).toHaveBeenCalledTimes(1);
+    expect(calls.pause).toHaveBeenCalledExactlyOnceWith({ shareId: 'share-t1', agentQuit: true });
   });
 
   it('not a share that was live before this window looked, when its report is not in the saved output', async () => {

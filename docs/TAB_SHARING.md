@@ -45,12 +45,19 @@ must be true:
   [AGENT_STATUS_OSC7501.md](AGENT_STATUS_OSC7501.md)). Claude Code does so from version 2.1.295.
 - On macOS and Linux: a program is in the foreground of the tab's terminal, not the shell.
 
-So a plain shell and an agent without such reports cannot be shared. Neither can a tab whose shell
-runs with job control off (`set +m`), because the app cannot tell its programs from the shell.
+So a plain shell and an agent without such reports cannot be shared. Neither can
+
+- a tab whose shell runs with job control off (`set +m`), because the app cannot tell its programs
+  from the shell, or
+- a tab whose shell was replaced with `exec`, for example `exec claude` or `exec tmux`. The program
+  then is the tab's own process, and looks like its shell to the app.
 
 A share **pauses** by itself, and guests are cut off, when
 
 - the agent quits, crashes, is killed or is suspended with Ctrl-Z, and the tab shows the shell,
+- the app cannot tell whether an agent is still running: no report is there 3 seconds after the
+  start, five looks at the terminal in a row fail or get no answer (macOS and Linux), or the app
+  lost the background process that keeps the terminal,
 - the app restarts,
 - the tunnel breaks (this pauses only the shares that use it), or
 - this computer loses the private address of the share.
@@ -66,8 +73,12 @@ What the app does **not** notice:
 - **Another program that you start by hand in the shared tab**, such as vim, ssh, tmux or a second
   shell. If it follows the agent so quickly that the app does not find the shell twice in between,
   guests go on watching, and see that program. An agent that you started inside a second shell
-  quits back to that shell, which is not noticed either. End the share before you use the tab for
-  something else.
+  quits back to that shell, which is not noticed either. The same goes for a second shell or tmux
+  that your `.zshrc` starts without `exec`: to the app it is a program in the tab, not the tab's
+  shell. End the share before you use the tab for something else.
+- **After an agent was killed, what the tab shows next.** A killed agent does not take its last
+  report back. If the shell has no prompt marks, a tab that shows another program by then can be
+  shared anew, as if the agent were still there.
 - **On Windows, an agent that is killed.** There the app relies on the agent's own reports, the end
   of the terminal's process and the shell's prompt marks
   ([SHELL_PROMPT_OSC133.md](SHELL_PROMPT_OSC133.md)). Without any of these, guests see the shell
@@ -128,7 +139,8 @@ What to know before you use it:
 | "Sharing: connection lost" | The tunnel broke. Press **Reconnect** and send the new link. |
 | A guest's link stopped working after a restart | Every new tunnel has a new address. Press **Start again** and send the new link; the token stays the same. |
 | "The app cannot tell whether an agent is running in this tab" | The agent has sent no status. Update Claude Code to 2.1.295 or newer. If you have that, send the agent a message and try again. |
-| "A tab can be shared only while an agent is running in it" | The tab shows its shell, the agent is suspended (type `fg`), or job control is off in the shell. Start the agent, then try again. |
+| "Sharing paused: cannot tell whether an agent is running" | The app did not see the agent quit, but has no sign of it either. If it is still running, press **Start again** and send the new link. If that is refused, send the agent a message first. |
+| "A tab can be shared only while an agent is running in it" | The tab shows its shell, the agent is suspended (type `fg`), job control is off in the shell, or the agent was started with `exec`. Start the agent in a normal shell, then try again. |
 | "Another program uses the port for sharing" | Port 19995 (19996 in development builds) is taken, for example by a second copy of the app. Quit that program. |
 | "The web page for guests is not built" | Development builds only: run `npm run build:share` once. Release builds contain the page. |
 

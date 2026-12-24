@@ -94,6 +94,7 @@ pub async fn share_invite_create(
     tunnel: Option<bool>,
     reach: Option<String>,
     private_address: Option<String>,
+    share_id: Option<String>,
 ) -> Result<Invitation, ShareError> {
     let new = NewGuest {
         terminal_id: id(terminal_id, "terminalId")?,
@@ -101,6 +102,7 @@ pub async fn share_invite_create(
         cli_type: cli(cli_type)?,
         guest_name: some_name(&guest_name)?,
         reach: wanted_reach(reach.as_deref(), private_address.as_deref(), tunnel)?,
+        only_into: share_id.map(|share_id| id(share_id, "shareId")).transpose()?,
     };
     host.invite(new).await
 }
@@ -134,12 +136,21 @@ pub async fn share_resume(
     host.resume(again).await
 }
 
-/// `agent_quit`: the window saw the agent quit, so every window is told with a notice.
+/// `agent_quit`: the window saw the agent quit. `agent_unknown`: no agent reports there, so the
+/// window cannot tell. Every window is told of both with a notice.
 #[tauri::command]
-pub async fn share_pause(host: Host<'_>, share_id: String, agent_quit: Option<bool>) -> Result<(), ShareError> {
+pub async fn share_pause(
+    host: Host<'_>,
+    share_id: String,
+    agent_quit: Option<bool>,
+    agent_unknown: Option<bool>,
+) -> Result<(), ShareError> {
     let share_id = id(share_id, "shareId")?;
     if agent_quit == Some(true) {
         return host.pause_by(&share_id, PausedBy::AgentQuit).await;
+    }
+    if agent_unknown == Some(true) {
+        return host.pause_by(&share_id, PausedBy::AgentUnknown).await;
     }
     host.pause(&share_id).await
 }

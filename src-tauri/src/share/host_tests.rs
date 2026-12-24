@@ -50,17 +50,36 @@ struct Front {
     looks: AtomicUsize,
     /// Once set, the terminals themselves are asked.
     real: std::sync::OnceLock<TabShells>,
+    /// A look at "t1" panics, or does not return.
+    panics: AtomicBool,
+    stuck: AtomicBool,
+    /// Every other tab shows its shell.
+    others_shell: AtomicBool,
+    /// Like Windows.
+    never_tells: AtomicBool,
 }
 
 impl Foreground for Front {
+    fn can_tell(&self) -> bool {
+        !self.never_tells.load(SeqCst)
+    }
+
+    fn out_of_reach(&self, id: &str) -> bool {
+        self.real.get().is_some_and(|real| real.out_of_reach(id))
+    }
+
     fn shell_in_foreground(&self, id: &str) -> Option<bool> {
         self.looks.fetch_add(1, SeqCst);
         if let Some(real) = self.real.get() {
             return real.shell_in_foreground(id);
         }
+        while id == "t1" && self.stuck.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(id != "t1" || !self.panics.load(SeqCst), "made-up panic of a look");
         let mut says = locked(&self.says);
         match says.len() {
-            _ if id != "t1" => Some(false),
+            _ if id != "t1" => Some(self.others_shell.load(SeqCst)),
             0 => Some(false),
             1 => says[0],
             _ => says.remove(0),
@@ -137,6 +156,8 @@ impl Network {
 impl Drop for Rig {
     fn drop(&mut self) {
         self.host.close();
+        // The runtime waits for every look.
+        self.front.stuck.store(false, SeqCst);
         for terminal in self.terminals.list() {
             let _ = self.terminals.close(&terminal.id);
         }
@@ -202,6 +223,7 @@ fn guest(terminal_id: &str, tunnel: bool) -> NewGuest {
         cli_type: "claude".into(),
         guest_name: "Mina".into(),
         reach: reach(tunnel),
+        only_into: None,
     }
 }
 
@@ -700,9 +722,11 @@ async fn a_tab_that_shows_its_shell_is_neither_shared_nor_resumed() {
     assert!(rig.host.state().shares.is_empty() && rig.host.run.lock().await.is_none());
 
     // A system that cannot tell leaves it to the windows.
+    rig.front.never_tells.store(true, SeqCst);
     rig.front.say(&[None]);
     let invite = rig.invite("t1", false).await.unwrap();
     rig.host.pause(&invite.share_id).await.unwrap();
+    rig.front.never_tells.store(false, SeqCst);
     assert_eq!(rig.share().paused_by, Some(PausedBy::Host));
     assert!(!rig.told_kind("paused"), "the host knows that already");
 
@@ -731,8 +755,8 @@ async fn the_shell_in_front_twice_in_a_row_pauses_a_live_share() {
     let mut client = join(&invite.link, &invite.token).await;
     read_until(&mut client, |m| m["t"] == "history").await;
 
-    // Never twice in a row, and then no answer at all.
-    rig.front.say(&[Some(true), Some(false), Some(true), None, Some(true), None]);
+    // Never twice in a row.
+    rig.front.say(&[Some(true), Some(false), Some(true), None, Some(true), None, Some(false)]);
     let looks = rig.front.looks.load(SeqCst);
     rig.until("more looks", |r| r.front.looks.load(SeqCst) > looks + 10).await;
     assert_eq!(rig.share().state, ShareState::Live);
@@ -763,6 +787,105 @@ async fn the_shell_in_front_twice_in_a_row_pauses_a_live_share() {
     // A window can be first, too; the others hear of it the same way.
     rig.host.pause_by(&other.share_id, PausedBy::AgentQuit).await.unwrap();
     assert_eq!(locked(&rig.told).iter().filter(|news| news["kind"] == "paused").count(), 2);
+}
+
+/// A window that has no fresh report of the agent says which share it means.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_into_a_share_that_ended_starts_no_new_one() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let one = rig.invite("t1", false).await.unwrap();
+    let into = |share_id: &str| NewGuest { only_into: Some(share_id.into()), ..guest("t1", false) };
+    let two = rig.host.invite(into(&one.share_id)).await.unwrap();
+    assert_eq!(two.share_id, one.share_id);
+
+    rig.host.revoke(&one.invite_id).await.unwrap();
+    rig.host.revoke(&two.invite_id).await.unwrap();
+    assert_eq!(rig.host.invite(into(&one.share_id)).await.err().unwrap().code, ErrorCode::NotFound);
+    assert!(rig.host.state().shares.is_empty() && rig.host.run.lock().await.is_none());
+
+    // Not into the next share of the tab either.
+    let next = rig.invite("t1", false).await.unwrap();
+    assert_eq!(rig.host.invite(into(&one.share_id)).await.err().unwrap().code, ErrorCode::NotFound);
+    assert_eq!(rig.share().invites.len(), 1);
+    rig.host.pause(&next.share_id).await.unwrap();
+    assert_eq!(rig.host.invite(into(&next.share_id)).await.err().unwrap().code, ErrorCode::Paused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_cannot_look_at_the_terminal_is_refused() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.terminal("t2", PRINTS);
+    let invite = rig.invite("t1", false).await.unwrap();
+    rig.host.pause(&invite.share_id).await.unwrap();
+
+    rig.front.say(&[None]);
+    assert_eq!(rig.resume(&invite.share_id, false).await.unwrap_err().code, ErrorCode::Internal);
+    rig.front.panics.store(true, SeqCst);
+    assert_eq!(rig.resume(&invite.share_id, false).await.unwrap_err().code, ErrorCode::Internal);
+    rig.front.panics.store(false, SeqCst);
+    // A look that does not end. Other tabs can still be shared.
+    rig.front.say(&[Some(false)]);
+    rig.front.stuck.store(true, SeqCst);
+    let refused = timeout(LOOK_PATIENCE * 4, rig.resume(&invite.share_id, false)).await.expect("no end");
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Internal);
+    rig.invite("t2", false).await.unwrap();
+    assert_eq!(rig.share_of("t1").state, ShareState::Paused);
+    rig.front.stuck.store(false, SeqCst);
+    rig.resume(&invite.share_id, false).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_that_cannot_be_looked_at_is_paused() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.terminal("t2", PRINTS);
+    let invite = rig.invite("t1", false).await.unwrap();
+    rig.invite("t2", false).await.unwrap();
+
+    // Not one more than is allowed, twice.
+    let mut answers = vec![None; UNSURE_LOOKS as usize - 1];
+    answers.push(Some(false));
+    rig.front.say(&answers.repeat(2));
+    let looks = rig.front.looks.load(SeqCst);
+    rig.until("more looks", |r| r.front.looks.load(SeqCst) > looks + 30).await;
+    assert_eq!(rig.share_of("t1").state, ShareState::Live);
+
+    rig.front.say(&[None]);
+    rig.until("a pause without an answer", |r| r.share_of("t1").state == ShareState::Paused).await;
+    assert_eq!(rig.share_of("t1").paused_by, Some(PausedBy::AgentUnknown), "nobody saw it quit");
+    rig.until("the notice", |r| r.told_kind("paused")).await;
+    assert!(locked(&rig.told).iter().any(|news| news["kind"] == "paused" && news["reason"] == "agentUnknown"));
+    rig.front.say(&[Some(false)]);
+    rig.resume(&invite.share_id, false).await.unwrap();
+
+    rig.front.panics.store(true, SeqCst);
+    rig.until("a pause after panics", |r| r.share_of("t1").state == ShareState::Paused).await;
+    rig.front.panics.store(false, SeqCst);
+    rig.resume(&invite.share_id, false).await.unwrap();
+
+    // The other tab is still looked at meanwhile.
+    rig.front.stuck.store(true, SeqCst);
+    rig.front.others_shell.store(true, SeqCst);
+    rig.until("the other's pause", |r| r.share_of("t2").state == ShareState::Paused).await;
+    assert_eq!(rig.share_of("t1").state, ShareState::Live);
+    rig.until("a pause after looks without an end", |r| r.share_of("t1").state == ShareState::Paused).await;
+}
+
+/// On Windows no look ever has an answer, so there only the windows pause.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_system_that_never_tells_pauses_nothing() {
+    let rig = rig();
+    rig.front.never_tells.store(true, SeqCst);
+    rig.front.say(&[None]);
+    rig.terminal("t1", PRINTS);
+    let invite = rig.invite("t1", false).await.unwrap();
+    let looks = rig.front.looks.load(SeqCst);
+    rig.until("more looks", |r| r.front.looks.load(SeqCst) > looks + UNSURE_LOOKS as usize * 3).await;
+    assert_eq!(rig.share().state, ShareState::Live);
+    rig.host.pause_by(&invite.share_id, PausedBy::AgentQuit).await.unwrap();
+    assert_eq!(rig.share().state, ShareState::Paused);
 }
 
 /// The way it is in the app, with a program that a real shell runs.
@@ -841,6 +964,21 @@ async fn a_killed_program_in_a_holders_terminal_pauses_the_share() {
     held.write("t1", "exit\r").unwrap();
     rig.until("the end of the shell", |_| held.pid("t1") == Ok(None) && !held.alive("t1")).await;
     assert_eq!(rig.resume(&invite.share_id, false).await.unwrap_err().code, ErrorCode::NoAgent);
+    assert!(!rig.front.out_of_reach("t1"));
+
+    // Another app takes the holder over. The program may still run there.
+    let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
+    cmd.arg("-i");
+    cmd.env_remove("ENV");
+    let scope_token = "share-holder-test".into();
+    held.spawn(SpawnRequest { terminal_id: "t2".into(), cmd, rows: 24, cols: 80, scope_token, replace: false }).unwrap();
+    rig.terminal("t2", PRINTS);
+    held.write("t2", "sleep 300\r").unwrap();
+    rig.until("the other program", |r| r.front.shell_in_foreground("t2") == Some(false)).await;
+    rig.invite("t2", false).await.unwrap();
+    let _other_app = HolderBackend::connect(&socket).unwrap();
+    rig.until("the other pause", |r| r.share_of("t2").state == ShareState::Paused).await;
+    assert_eq!(rig.share_of("t2").paused_by, Some(PausedBy::AgentUnknown));
     drop(serving);
 }
 
@@ -948,6 +1086,24 @@ mod with_tunnel {
         rig.until("the terminal goes", |r| r.terminals.pid("t1").is_err()).await;
         rig.let_tunnels_open(true);
         assert_eq!(inviting.await.unwrap().err().unwrap().code, ErrorCode::TerminalGone);
+        assert!(rig.host.state().shares.is_empty());
+        rig.assert_all_stopped().await;
+    }
+
+    /// The windows let a second invite pass without a fresh report only because the share is live.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn revoking_the_last_invite_stops_another_one_that_is_still_starting() {
+        let rig = slow_rig();
+        rig.terminal("t1", PRINTS);
+        let (one, two) = (rig.invite("t1", false).await.unwrap(), rig.invite("t1", false).await.unwrap());
+        let inviting = rig.inviting("t1").await;
+        rig.host.revoke(&one.invite_id).await.unwrap();
+        sleep(Duration::from_millis(100)).await;
+        assert!(!inviting.is_finished(), "the share goes on with the other invite");
+
+        rig.host.revoke(&two.invite_id).await.unwrap();
+        let third = timeout(AT_ONCE, inviting).await.expect("it must not wait for the tunnel");
+        assert_eq!(third.unwrap().err().unwrap().code, ErrorCode::Cancelled);
         assert!(rig.host.state().shares.is_empty());
         rig.assert_all_stopped().await;
     }
