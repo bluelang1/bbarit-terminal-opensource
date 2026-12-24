@@ -99,6 +99,20 @@ fn rig() -> Rig {
     rig_with(Arc::default(), None)
 }
 
+fn guest(terminal_id: &str, tunnel: bool) -> NewGuest {
+    NewGuest {
+        terminal_id: terminal_id.into(),
+        tab_name: "api".into(),
+        cli_type: "claude".into(),
+        guest_name: "Mina".into(),
+        tunnel,
+    }
+}
+
+fn again(share_id: &str, tunnel: bool) -> Resume {
+    Resume { share_id: share_id.into(), tab_name: "api".into(), cli_type: "claude".into(), tunnel }
+}
+
 impl Rig {
     fn terminal(&self, id: &str, script: &str) {
         let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
@@ -109,20 +123,21 @@ impl Rig {
     }
 
     async fn invite(&self, terminal_id: &str, tunnel: bool) -> Result<Invitation, ShareError> {
-        let new = NewGuest {
-            terminal_id: terminal_id.into(),
-            tab_name: "api".into(),
-            cli_type: "claude".into(),
-            guest_name: "Mina".into(),
-            tunnel,
-        };
-        self.host.invite(new).await
+        self.host.invite(guest(terminal_id, tunnel)).await
+    }
+
+    async fn resume(&self, share_id: &str, tunnel: bool) -> Result<Resumed, ShareError> {
+        self.host.resume(again(share_id, tunnel)).await
     }
 
     fn share(&self) -> SharedTab {
         let mut shares = self.host.state().shares;
         assert_eq!(shares.len(), 1, "{shares:?}");
         shares.remove(0)
+    }
+
+    fn share_of(&self, terminal_id: &str) -> SharedTab {
+        self.host.state().shares.into_iter().find(|s| s.terminal_id == terminal_id).unwrap()
     }
 
     async fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
@@ -146,6 +161,10 @@ fn origin(link: &str) -> &str {
     link.split_once("/share/").unwrap().0
 }
 
+fn port(link: &str) -> u16 {
+    origin(link).strip_prefix("http://127.0.0.1:").unwrap().parse().unwrap()
+}
+
 async fn listens(origin: &str) -> bool {
     TcpStream::connect(origin.strip_prefix("http://").unwrap()).await.is_ok()
 }
@@ -162,9 +181,15 @@ async fn assert_closed(origin: &str) {
 }
 
 async fn join(link: &str, token: &str) -> Client {
-    let mut request = format!("{link}/ws").replacen("http", "ws", 1).into_client_request().unwrap();
+    join_at(port(link), link, token).await
+}
+
+/// The way cloudflared does it: a connection to our port that names the link's own host.
+async fn join_at(port: u16, link: &str, token: &str) -> Client {
+    let address = format!("ws://{}/ws", link.split_once("://").unwrap().1);
+    let mut request = address.into_client_request().unwrap();
     request.headers_mut().insert("Origin", origin(link).parse().unwrap());
-    let tcp = TcpStream::connect(origin(link).strip_prefix("http://").unwrap()).await.unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut client = tokio_tungstenite::client_async(request, tcp).await.unwrap().0;
     let auth = json!({ "t": "auth", "v": 1, "token": token });
     client.send(Frame::text(auth.to_string())).await.unwrap();
@@ -205,7 +230,7 @@ const PRINTS: &str = "printf 'before\\n'; while :; do sleep 0.1; done";
 async fn invite_watch_revoke_pause_resume_end() {
     let rig = rig();
     rig.terminal("t1", PRINTS);
-    rig.host.set_host_name("Host".into()).await;
+    rig.host.set_host_name("Host".into());
     let (mina, juno) = (rig.invite("t1", false).await.unwrap(), rig.invite("t1", false).await.unwrap());
     assert_eq!(mina.share_id, juno.share_id);
     assert_eq!(rig.share().link.as_deref(), Some(mina.link.as_str()));
@@ -230,7 +255,7 @@ async fn invite_watch_revoke_pause_resume_end() {
     assert_eq!((share.state, share.link), (ShareState::Paused, None));
     assert_eq!(rig.invite("t1", false).await.err().unwrap().code, ErrorCode::Paused);
 
-    let resumed = rig.host.resume(&juno.share_id, false).await.unwrap();
+    let resumed = rig.resume(&juno.share_id, false).await.unwrap();
     let mut two = join(&resumed.link, &juno.token).await;
     let seen = read_until(&mut two, |m| m["t"] == "history").await;
     assert!(screen_text(&seen).contains("before"));
@@ -266,13 +291,7 @@ async fn nothing_listens_unless_something_is_live() {
     assert!(rig.host.run.lock().await.is_none());
     // Refusals start nothing either.
     assert_eq!(rig.invite("t9", false).await.err().unwrap().code, ErrorCode::TerminalGone);
-    let shell = NewGuest {
-        terminal_id: "t1".into(),
-        tab_name: "sh".into(),
-        cli_type: "shell".into(),
-        guest_name: "Mina".into(),
-        tunnel: false,
-    };
+    let shell = NewGuest { cli_type: "shell".into(), ..guest("t1", false) };
     assert_eq!(rig.host.invite(shell).await.err().unwrap().code, ErrorCode::Shell);
     assert_eq!(rig.invite("t1", true).await.err().unwrap().code, ErrorCode::TunnelMissing);
     assert!(rig.host.run.lock().await.is_none(), "the server goes when the tunnel did not come");
@@ -289,6 +308,42 @@ async fn nothing_listens_unless_something_is_live() {
     assert_closed(origin).await;
     // Production uses the fixed port; no test may ever open it.
     assert!(!origin.ends_with(&SHARE_PORT.to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_the_last_invite_ends_the_share() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let invite = rig.invite("t1", false).await.unwrap();
+    let mut client = join(&invite.link, &invite.token).await;
+    read_until(&mut client, |m| m["t"] == "history").await;
+    rig.host.revoke(&invite.invite_id).await.unwrap();
+    assert_eq!(end_reason(&mut client).await, "revoked");
+    assert!(rig.host.state().shares.is_empty());
+    assert!(rig.host.run.lock().await.is_none());
+    assert_closed(origin(&invite.link)).await;
+    assert!(!locked(&rig.store.text).as_ref().unwrap().contains(&invite.share_id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tab_that_became_a_shell_is_not_resumed() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let invite = rig.invite("t1", false).await.unwrap();
+    rig.host.pause(&invite.share_id).await.unwrap();
+    for cli_type in ["shell", ""] {
+        let shell = Resume { cli_type: cli_type.into(), ..again(&invite.share_id, false) };
+        assert_eq!(rig.host.resume(shell).await.unwrap_err().code, ErrorCode::Shell);
+    }
+    let share = rig.share();
+    assert_eq!((share.state, share.cli_type.as_str()), (ShareState::Paused, "claude"));
+    assert!(rig.host.run.lock().await.is_none());
+
+    let other = Resume { tab_name: "web".into(), cli_type: "codex".into(), ..again(&invite.share_id, false) };
+    rig.host.resume(other).await.unwrap();
+    let share = rig.share();
+    assert_eq!((share.tab_name.as_str(), share.cli_type.as_str()), ("web", "codex"));
+    assert_eq!(share.state, ShareState::Live);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -317,26 +372,25 @@ async fn after_a_restart_shares_are_paused_until_their_terminal_runs_and_the_hos
     rig.until("loaded", |r| r.host.state().ready).await;
     let shares = rig.host.state().shares;
     assert_eq!(shares.len(), 2);
-    assert!(shares.iter().all(|s| s.state == ShareState::Paused && s.link.is_none()));
+    assert!(shares.iter().all(|s| s.state == ShareState::Paused && s.link.is_none() && s.local_only));
     assert!(rig.host.secret(&kept.invite_id).is_none(), "the token was never saved");
-    assert_eq!(rig.host.resume(&ended.share_id, false).await.unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(rig.resume(&ended.share_id, false).await.unwrap_err().code, ErrorCode::NotFound);
 
     // Tabs start when they are opened: until then nothing works, and nothing is lost.
-    assert_eq!(rig.host.resume(&unstarted.share_id, false).await.unwrap_err().code, ErrorCode::TerminalGone);
+    assert_eq!(rig.resume(&unstarted.share_id, false).await.unwrap_err().code, ErrorCode::TerminalGone);
     assert_eq!(rig.invite("t2", false).await.err().unwrap().code, ErrorCode::TerminalGone);
     assert!(rig.host.run.lock().await.is_none());
-    let shares = rig.host.state().shares;
-    let share = shares.iter().find(|s| s.share_id == unstarted.share_id).unwrap();
+    let share = rig.share_of("t2");
     assert_eq!(share.state, ShareState::Paused);
     assert_eq!(share.invites.len(), 1);
     assert!(share.invites[0].id == unstarted.invite_id && share.invites[0].revoked_at.is_none());
     assert!(locked(&store.text).as_ref().unwrap().contains(&unstarted.invite_id));
     rig.terminal("t2", PRINTS);
-    let resumed = rig.host.resume(&unstarted.share_id, false).await.unwrap();
+    let resumed = rig.resume(&unstarted.share_id, false).await.unwrap();
     let mut client = join(&resumed.link, &unstarted.token).await;
     read_until(&mut client, |m| m["t"] == "history").await;
 
-    let resumed = rig.host.resume(&kept.share_id, false).await.unwrap();
+    let resumed = rig.resume(&kept.share_id, false).await.unwrap();
     let mut client = join(&resumed.link, &revoked.token).await;
     assert_eq!(end_reason(&mut client).await, "refused");
     let mut client = join(&resumed.link, &kept.token).await;
@@ -366,6 +420,8 @@ mod with_tunnel {
     use super::*;
     use crate::share::tunnel::tests::{runs, GOOD};
 
+    const PUBLIC: &str = "https://two-calm-words.trycloudflare.com";
+
     fn tunnel_pid(rig: &Rig) -> Option<u32> {
         let files = std::fs::read_dir(&rig.dir).unwrap().flatten();
         let file = files.map(|f| f.path()).find(|f| f.extension().is_some_and(|e| e == "json"))?;
@@ -378,6 +434,104 @@ mod with_tunnel {
         request.headers_mut().insert("Origin", format!("https://{host}").parse().unwrap());
         let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         tokio_tungstenite::client_async(request, tcp).await.is_ok()
+    }
+
+    /// A tunnel that gets no address before [`Rig::let_tunnels_open`].
+    fn slow_rig() -> Rig {
+        let script = format!("while [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done\n{GOOD}");
+        rig_with(Arc::default(), Some(&script))
+    }
+
+    impl Rig {
+        fn let_tunnels_open(&self, open: bool) {
+            let go = self.dir.join("go");
+            if open {
+                std::fs::write(go, "").unwrap();
+            } else {
+                std::fs::remove_file(go).unwrap();
+            }
+        }
+
+        /// An invite through a tunnel, on its way until that opens.
+        async fn inviting(&self, terminal_id: &str) -> tokio::task::JoinHandle<Result<Invitation, ShareError>> {
+            let (host, new) = (self.host.clone(), guest(terminal_id, true));
+            let inviting = tokio::spawn(async move { host.invite(new).await });
+            self.until("starting", |r| tunnel_pid(r).is_some()).await;
+            inviting
+        }
+
+        async fn assert_all_stopped(&self) {
+            assert!(self.host.run.lock().await.is_none());
+            assert!(tunnel_pid(self).is_none());
+            let state = self.host.state();
+            assert_eq!((state.tunnel, state.link_base), (TunnelState::Off, None));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tab_that_closes_while_its_tunnel_starts_is_not_shared() {
+        let rig = slow_rig();
+        rig.terminal("t1", PRINTS);
+        let inviting = rig.inviting("t1").await;
+        assert!(!rig.host.end_for_terminal("t1").await.unwrap(), "there is no share yet");
+        rig.let_tunnels_open(true);
+        assert_eq!(inviting.await.unwrap().err().unwrap().code, ErrorCode::Cancelled);
+        assert!(rig.host.state().shares.is_empty());
+        rig.assert_all_stopped().await;
+
+        // The other order. It also shows that the next invite is not affected.
+        rig.invite("t1", true).await.unwrap();
+        assert!(rig.host.end_for_terminal("t1").await.unwrap());
+        assert!(rig.host.state().shares.is_empty());
+        rig.assert_all_stopped().await;
+
+        // And when nobody says that the terminal is gone.
+        rig.let_tunnels_open(false);
+        let inviting = rig.inviting("t1").await;
+        rig.terminals.close("t1").unwrap();
+        rig.until("the terminal goes", |r| r.terminals.pid("t1").is_err()).await;
+        rig.let_tunnels_open(true);
+        assert_eq!(inviting.await.unwrap().err().unwrap().code, ErrorCode::TerminalGone);
+        assert!(rig.host.state().shares.is_empty());
+        rig.assert_all_stopped().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pause_wins_over_a_resume_that_is_still_starting() {
+        let rig = slow_rig();
+        rig.let_tunnels_open(true);
+        rig.terminal("t1", PRINTS);
+        let invite = rig.invite("t1", true).await.unwrap();
+        rig.host.pause(&invite.share_id).await.unwrap();
+        rig.assert_all_stopped().await;
+
+        rig.let_tunnels_open(false);
+        let (host, share) = (rig.host.clone(), again(&invite.share_id, true));
+        let resuming = tokio::spawn(async move { host.resume(share).await });
+        rig.until("starting", |r| tunnel_pid(r).is_some()).await;
+        rig.host.pause(&invite.share_id).await.unwrap();
+        rig.let_tunnels_open(true);
+        assert_eq!(resuming.await.unwrap().unwrap_err().code, ErrorCode::Cancelled);
+        let share = rig.share();
+        assert_eq!((share.state, share.invites.len()), (ShareState::Paused, 1));
+        rig.assert_all_stopped().await;
+        rig.resume(&invite.share_id, true).await.unwrap();
+        assert_eq!(rig.share().state, ShareState::Live);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_host_name_does_not_wait_for_a_tunnel() {
+        let rig = slow_rig();
+        rig.terminal("t1", PRINTS);
+        rig.terminal("t2", PRINTS);
+        let local = rig.invite("t1", false).await.unwrap();
+        let inviting = rig.inviting("t2").await;
+        rig.host.set_host_name("Sora".into());
+        let mut client = join(&local.link, &local.token).await;
+        assert_eq!(read_until(&mut client, |m| m["t"] == "hello").await[0]["host"], "Sora");
+        assert!(!inviting.is_finished());
+        rig.let_tunnels_open(true);
+        inviting.await.unwrap().unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -398,30 +552,61 @@ mod with_tunnel {
         assert!(!runs(pid));
         assert_eq!(rig.host.state().tunnel, TunnelState::Off);
 
-        rig.host.resume(&invite.share_id, true).await.unwrap();
+        rig.resume(&invite.share_id, true).await.unwrap();
         let pid = tunnel_pid(&rig).unwrap();
         rig.host.close();
         assert!(!runs(pid), "the app's exit takes it along");
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_share_without_a_tunnel_is_still_shown_as_public_while_one_is_open() {
+    async fn a_local_share_is_out_of_the_tunnels_reach_and_does_not_keep_it() {
         let rig = rig_with(Arc::default(), Some(GOOD));
         rig.terminal("t1", PRINTS);
         rig.terminal("t2", PRINTS);
-        let base = "https://two-calm-words.trycloudflare.com";
-        rig.invite("t1", true).await.unwrap();
-        let local = rig.invite("t2", false).await.unwrap();
-        let link = format!("{base}/share/{}", local.share_id);
-        assert_eq!(local.link, link);
-
-        rig.host.pause(&local.share_id).await.unwrap();
-        assert_eq!(rig.host.resume(&local.share_id, false).await.unwrap().link, link);
+        let local = rig.invite("t1", false).await.unwrap();
+        assert!(tunnel_pid(&rig).is_none());
+        let port = port(&local.link);
+        let public = rig.invite("t2", true).await.unwrap();
+        assert_eq!(public.link, format!("{PUBLIC}/share/{}", public.share_id));
         let state = rig.host.state();
-        assert_eq!(state.tunnel, TunnelState::On);
-        assert!(state.link_base.as_ref().is_some_and(|b| b.starts_with(base)), "{:?}", state.link_base);
-        let share = state.shares.iter().find(|s| s.share_id == local.share_id).unwrap();
-        assert_eq!(share.link.as_ref(), Some(&link));
+        assert_eq!((state.tunnel, state.link_base.as_deref()), (TunnelState::On, Some(PUBLIC)));
+        let (one, two) = (rig.share_of("t1"), rig.share_of("t2"));
+        assert_eq!((one.local_only, one.link.as_ref()), (true, Some(&local.link)));
+        assert_eq!((two.local_only, two.link.as_ref()), (false, Some(&public.link)));
+
+        // The local link goes on working, and the public address does not lead to that share.
+        let mut here = join(&local.link, &local.token).await;
+        read_until(&mut here, |m| m["t"] == "history").await;
+        let outside = format!("{PUBLIC}/share/{}", local.share_id);
+        assert_eq!(end_reason(&mut join_at(port, &outside, &local.token).await).await, "refused");
+        let mut there = join_at(port, &public.link, &public.token).await;
+        read_until(&mut there, |m| m["t"] == "history").await;
+
+        // The tunnel goes with the last share that uses it; the other one does not notice.
+        let pid = tunnel_pid(&rig).unwrap();
+        rig.host.pause(&public.share_id).await.unwrap();
+        assert_eq!(end_reason(&mut there).await, "closing");
+        assert!(!runs(pid));
+        let state = rig.host.state();
+        assert_eq!((state.tunnel, state.link_base.as_deref()), (TunnelState::Off, Some(origin(&local.link))));
+        assert_eq!(rig.share_of("t1").guests, 1);
+
+        // Every resume decides anew, also for a share that is live.
+        let resumed = rig.resume(&public.share_id, false).await.unwrap();
+        assert_eq!(origin(&resumed.link), origin(&local.link));
+        assert!(rig.share_of("t2").local_only && tunnel_pid(&rig).is_none());
+        assert_eq!(rig.resume(&public.share_id, true).await.unwrap().link, public.link);
+        let pid = tunnel_pid(&rig).unwrap();
+        assert_eq!(rig.resume(&public.share_id, false).await.unwrap().link, resumed.link);
+        assert!(!runs(pid));
+
+        // A tunnel that breaks takes only its own shares with it.
+        rig.resume(&public.share_id, true).await.unwrap();
+        assert_eq!(unsafe { libc::kill(tunnel_pid(&rig).unwrap() as i32, libc::SIGKILL) }, 0);
+        rig.until("lost", |r| r.told_kind("tunnelLost")).await;
+        assert_eq!(rig.host.state().tunnel, TunnelState::Lost);
+        assert_eq!((rig.share_of("t1").state, rig.share_of("t2").state), (ShareState::Live, ShareState::Lost));
+        assert_eq!(rig.share_of("t1").guests, 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -440,7 +625,7 @@ mod with_tunnel {
         sleep(WAIT_FOR_NO_RESTART).await;
         assert!(tunnel_pid(&rig).is_none(), "it must not come back by itself");
 
-        let resumed = rig.host.resume(&invite.share_id, true).await.unwrap();
+        let resumed = rig.resume(&invite.share_id, true).await.unwrap();
         assert!(resumed.link.starts_with("https://"));
         assert_eq!(rig.share().state, ShareState::Live);
         assert_eq!(rig.host.state().tunnel, TunnelState::On);
@@ -451,18 +636,13 @@ mod with_tunnel {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn ending_does_not_wait_for_a_tunnel_that_is_starting() {
-        let rig = rig_with(Arc::default(), Some("while :; do sleep 0.1; done"));
+        let rig = slow_rig();
         rig.terminal("t1", PRINTS);
         rig.terminal("t2", PRINTS);
         let local = rig.invite("t1", false).await.unwrap();
         let mut guest = join(&local.link, &local.token).await;
         read_until(&mut guest, |m| m["t"] == "history").await;
-        let host = rig.host.clone();
-        let starting = tokio::spawn(async move {
-            let (tab_name, cli_type, guest_name) = ("web".into(), "codex".into(), "Juno".into());
-            host.invite(NewGuest { terminal_id: "t2".into(), tab_name, cli_type, guest_name, tunnel: true }).await
-        });
-        rig.until("starting", |r| tunnel_pid(r).is_some()).await;
+        let starting = rig.inviting("t2").await;
 
         let host = rig.host.clone();
         let ending = tokio::spawn(async move { host.end_for_terminal("t1").await });

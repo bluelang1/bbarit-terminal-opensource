@@ -7,7 +7,8 @@
 
 use super::assets::GuestPage;
 use super::host::{
-    ErrorCode, HostView, Invitation, News, NewGuest, Parts, Resumed, Secret, ShareError, ShareHost,
+    ErrorCode, HostView, Invitation, NewGuest, News, Parts, Resume, Resumed, Secret, ShareError,
+    ShareHost,
 };
 use super::registry::{Registry, MAX_NAME_CHARS};
 use super::source::PtyScreens;
@@ -89,8 +90,7 @@ pub async fn share_invite_create(
     let new = NewGuest {
         terminal_id: id(terminal_id, "terminalId")?,
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
-        // Empty means a shell, which the host refuses with a better message.
-        cli_type: if cli_type.trim().is_empty() { cli_type } else { id(cli_type, "cliType")? },
+        cli_type: cli(cli_type)?,
         guest_name: some_name(&guest_name)?,
         tunnel,
     };
@@ -108,8 +108,20 @@ pub async fn share_invite_revoke(host: Host<'_>, invite_id: String) -> Result<()
 }
 
 #[tauri::command]
-pub async fn share_resume(host: Host<'_>, share_id: String, tunnel: bool) -> Result<Resumed, ShareError> {
-    host.resume(&id(share_id, "shareId")?, tunnel).await
+pub async fn share_resume(
+    host: Host<'_>,
+    share_id: String,
+    tab_name: String,
+    cli_type: String,
+    tunnel: bool,
+) -> Result<Resumed, ShareError> {
+    let again = Resume {
+        share_id: id(share_id, "shareId")?,
+        tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
+        cli_type: cli(cli_type)?,
+        tunnel,
+    };
+    host.resume(again).await
 }
 
 #[tauri::command]
@@ -138,15 +150,23 @@ pub fn share_publish(host: Host<'_>, request: Request<'_>) -> Result<bool, Share
     Ok(host.publish(&news.terminal_id, news.status, news.history))
 }
 
-#[tauri::command]
-pub async fn share_set_host_name(host: Host<'_>, name: String) -> Result<(), ShareError> {
-    host.set_host_name(some_name(&name)?).await;
+#[tauri::command(async)]
+pub fn share_set_host_name(host: Host<'_>, name: String) -> Result<(), ShareError> {
+    host.set_host_name(some_name(&name)?);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn share_tunnel_check(host: Host<'_>) -> Result<TunnelCheck, ShareError> {
     Ok(host.check_tunnel().await)
+}
+
+/// Empty means a shell, which the host refuses with a better message.
+fn cli(cli_type: String) -> Result<String, ShareError> {
+    if cli_type.trim().is_empty() {
+        return Ok(cli_type);
+    }
+    id(cli_type, "cliType")
 }
 
 #[derive(Deserialize)]

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use surrealdb::{Connection, Surreal};
 
 /// Only this module touches the entry: the kv commands refuse it for the app's windows
-/// (`bridge_guard::is_host_only_kv_key`), and the bridges for everybody else.
+/// (`bridge_guard::refuse_host_only_kv_key`), and the bridges for everybody else.
 pub const KV_KEY: &str = "octo-share-registry";
 
 const VERSION: u32 = 1;
@@ -98,7 +98,7 @@ mod tests {
     use surrealdb::engine::local::SurrealKv;
 
     fn invite(registry: &Registry, terminal_id: &str) -> super::super::registry::NewInvite {
-        let new = NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name: "Mina" };
+        let new = NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name: "Mina", local_only: false };
         registry.create(new).unwrap()
     }
 

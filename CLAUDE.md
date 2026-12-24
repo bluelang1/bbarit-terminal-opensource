@@ -68,7 +68,8 @@ Build/test gotchas:
   `AppState.pty`), and the frontend calls `share_end_for_terminal` on tab close and pauses or
   ends the share when the agent quits (Rust cannot tell a close from a restart).
   `share_resume` on a tab that has not started yet answers `terminalGone` and the share stays
-  paused with its invites: start the deferred tab, then resume.
+  paused with its invites: start the deferred tab, then resume. `tunnel: false` makes a share
+  `localOnly`: the server refuses it for anything that did not come straight to loopback.
 - tauri-plugin-mcp-bridge is vendored (src-tauri/vendor); upgrade by re-copying
   the crate and re-applying `upgrade_allowed` in websocket.rs.
 - Fork auto-update: `npm run tauri:build:fork` layers src-tauri/tauri.fork.conf.json

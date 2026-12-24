@@ -526,7 +526,26 @@ while :; do sleep 0.1; done";
         let mut other_program = Command::new("/bin/sleep").arg("30").spawn().unwrap();
         let mut ours = spawn(&["tunnel", "--url", "http://127.0.0.1:43210", "--no-autoupdate"]);
         // Before exec, a new process still shows its parent's command line.
-        std::thread::sleep(Duration::from_millis(300));
+        let script = fake.dir.join(PROGRAM);
+        for (pid, program) in [
+            (other_port.id(), script.as_os_str()),
+            (other_program.id(), OsStr::new("/bin/sleep")),
+            (ours.id(), script.as_os_str()),
+        ] {
+            use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+            let pid = Pid::from_u32(pid);
+            let what = ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always);
+            let deadline = Instant::now() + PATIENCE;
+            loop {
+                let mut system = System::new();
+                system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, what);
+                if system.process(pid).is_some_and(|p| p.cmd().iter().any(|arg| arg == program)) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{program:?} did not start");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
 
         for child in [&mut other_port, &mut other_program] {
             record(child.id());
