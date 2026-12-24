@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { routeKeyDuringComposition } from './imeEscape';
+import { TERMINAL_CTRL_CODES, isImeKeyEvent, routeKeyDuringComposition, type KeyChord } from './imeEscape';
+
+const ctrl = (shortcutKey: string, more: Partial<KeyChord> = {}): KeyChord =>
+  ({ ctrlKey: true, altKey: false, metaKey: false, shortcutKey, ...more });
 
 describe('routeKeyDuringComposition', () => {
   it('should_deliver_escape_to_terminal_while_composing', () => {
@@ -21,5 +24,44 @@ describe('routeKeyDuringComposition', () => {
   it('should_route_other_keys_normally_when_not_composing', () => {
     expect(routeKeyDuringComposition('a', false)).toBe('normal');
     expect(routeKeyDuringComposition('Enter', false)).toBe('normal');
+  });
+
+  it.each(Object.keys(TERMINAL_CTRL_CODES))('Ctrl+%s goes to the terminal, composing or not', (k) => {
+    // During composition event.key is a jamo or 'Process'; only the physical key counts.
+    expect(routeKeyDuringComposition('Process', true, ctrl(k))).toBe('ctrl');
+    expect(routeKeyDuringComposition(k, false, ctrl(k))).toBe('ctrl');
+  });
+
+  it('covers every Ctrl+letter except Ctrl+V', () => {
+    const letters = 'abcdefghijklmnopqrstuvwxyz'.split('');
+    expect(letters.filter((k) => !TERMINAL_CTRL_CODES[k])).toEqual(['v']);
+    for (const k of letters.filter((l) => l !== 'v')) {
+      expect(TERMINAL_CTRL_CODES[k]).toBe(String.fromCharCode(k.charCodeAt(0) - 96));
+    }
+  });
+
+  it.each<[string, string, KeyChord]>([
+    ['Ctrl+V (native paste)', 'Process', ctrl('v')],
+    ['a bare Control', 'Control', ctrl('control')],
+    ['Ctrl+Alt = AltGr on Windows and Linux', 'Process', ctrl('e', { altKey: true })],
+    ['Ctrl+Cmd', 'ㅊ', ctrl('c', { metaKey: true })],
+    ['no Ctrl', 'ㅊ', ctrl('c', { ctrlKey: false })],
+    ['Ctrl+Arrow', 'ArrowLeft', ctrl('arrowleft')],
+  ])('%s is not a terminal Ctrl key', (_label, key, chord) => {
+    expect(routeKeyDuringComposition(key, true, chord)).toBe('ime');
+    expect(routeKeyDuringComposition(key, false, chord)).toBe('normal');
+  });
+
+  it('Esc wins over Ctrl', () => {
+    expect(routeKeyDuringComposition('Escape', true, ctrl('escape'))).toBe('esc');
+  });
+});
+
+describe('isImeKeyEvent', () => {
+  it('knows the three ways a browser marks an IME key', () => {
+    expect(isImeKeyEvent({ key: 'a', isComposing: true })).toBe(true);
+    expect(isImeKeyEvent({ key: 'a', keyCode: 229 })).toBe(true);
+    expect(isImeKeyEvent({ key: 'Process' })).toBe(true);
+    expect(isImeKeyEvent({ key: 'a', isComposing: false, keyCode: 65 })).toBe(false);
   });
 });
