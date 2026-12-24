@@ -1,11 +1,15 @@
 // The small pieces that App.tsx and the popped-out terminal window put into their own layout.
-import { useEffect, type CSSProperties } from 'react';
+import { useEffect, useRef, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { emitTo } from '@tauri-apps/api/event';
 import { Radio, Users } from 'lucide-react';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
-import { agentPresenceHere, subscribeAgentPresence, type AgentPresence } from '../../terminal/agentPresence';
+import {
+  agentPresenceHere, PTY_REPLAYED_EVENT, subscribeAgentPresence, type AgentPresence,
+} from '../../terminal/agentPresence';
 import { useTranslation } from '../../i18n';
-import { CollabBar } from './CollabBar';
+import { COLLAB_BAR_HEIGHT, CollabBar } from './CollabBar';
+import { useBriefly } from './useShareAction';
 import { guestStatus } from './sharePublisher';
 import { shareStore, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
 import {
@@ -114,23 +118,72 @@ export function PoppedOutShareBar({ terminalId, tabName, cliType, store = shareS
     return subscribeAgentPresence(tell);
   }, [terminalId]);
   useEffect(() => {
+    /** undefined: nothing was reported here yet. */
+    let status: ReturnType<typeof guestStatus> | undefined;
+    let told: string | undefined;
+    const send = () => {
+      const share = store.shareForTerminal(terminalId);
+      if (share?.state !== 'live') { told = undefined; return; }
+      // Not while old reports are replayed: they would run past the guests one after the other.
+      if (status === undefined || agentPresenceHere(terminalId) === undefined) return;
+      const news = `${share.shareId} ${JSON.stringify(status)}`;
+      if (news === told) return;
+      told = news;
+      const failed = () => { told = undefined; };
+      store.api.publish({ terminalId, status }).then((ok) => { if (!ok) failed(); }, failed);
+    };
     const onStatus = (e: Event) => {
       const d = (e as CustomEvent<AgentStatusEventDetail | undefined>).detail;
-      if (d?.terminalId !== terminalId || store.shareForTerminal(terminalId)?.state !== 'live') return;
-      store.api.publish({ terminalId, status: guestStatus(d) }).catch(() => { /* the next report says it again */ });
+      if (d?.terminalId !== terminalId) return;
+      status = guestStatus(d);
+      send();
     };
+    // Also when the share goes live, and when the replay is over.
+    const unsubscribe = store.subscribe(send);
     window.addEventListener(AGENT_STATUS_EVENT, onStatus);
-    return () => window.removeEventListener(AGENT_STATUS_EVENT, onStatus);
+    window.addEventListener(PTY_REPLAYED_EVENT, send);
+    return () => {
+      unsubscribe();
+      window.removeEventListener(AGENT_STATUS_EVENT, onStatus);
+      window.removeEventListener(PTY_REPLAYED_EVENT, send);
+    };
   }, [store, terminalId]);
   return (
-    <CollabBar
-      terminalId={terminalId}
-      tabName={tabName}
-      cliType={cliType}
-      language={locale}
-      store={store}
-      onManage={() => askMainWindow({ terminalId, what: 'manage' })}
-      onEnd={() => askMainWindow({ terminalId, what: 'end' })}
-    />
+    <>
+      <QuitToast terminalId={terminalId} language={locale} store={store} />
+      <CollabBar
+        terminalId={terminalId}
+        tabName={tabName}
+        cliType={cliType}
+        language={locale}
+        store={store}
+        onManage={() => askMainWindow({ terminalId, what: 'manage' })}
+        onEnd={() => askMainWindow({ terminalId, what: 'end' })}
+      />
+    </>
+  );
+}
+
+const QUIT_TOAST_MS = 10_000;
+const toastStyle: CSSProperties = {
+  position: 'fixed', right: 12, bottom: COLLAB_BAR_HEIGHT + 12, zIndex: 1000, maxWidth: 360, padding: '10px 12px',
+  borderRadius: 6, border: '1px solid var(--border-color, #444)', background: 'var(--bg-secondary, #1e1e1e)',
+  color: 'var(--text-primary, #ccc)', fontSize: 12, lineHeight: 1.5, pointerEvents: 'none',
+};
+
+/** The popped-out window has none of the app's toasts, so it brings the one about its share. */
+function QuitToast({ terminalId, language, store }: { terminalId: string; language: string; store: ShareStore }) {
+  const s = useShareStrings(language);
+  const [tab, show] = useBriefly<string>(QUIT_TOAST_MS);
+  const showRef = useRef(show);
+  showRef.current = show;
+  useEffect(() => store.subscribeNotices((notice) => {
+    if (notice.kind === 'paused' && notice.tab.terminalId === terminalId) showRef.current(notice.tab.tabName);
+  }), [store, terminalId]);
+  if (tab === null) return null;
+  // Not a neighbour of the terminal: the bar looks for that right before itself.
+  return createPortal(
+    <div role="alert" style={toastStyle}><strong>{fill(s.quitTitle, { tab })}</strong><br />{s.quitText}</div>,
+    document.body,
   );
 }

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareEn, shareKo } from '../../i18n/share';
 import { getTranslation } from '../../i18n';
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
-import { reportAgentGone, setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
+import { PTY_REPLAYED_EVENT, reportAgentGone, setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
 import { COLLAB_BAR_HEIGHT } from './CollabBar';
 import { createFakeShareApi, fakeInvite, fakeShare } from './fakeShareApi';
 import type { ShareHostView } from './shareApi';
@@ -211,8 +211,28 @@ describe('when the agent quits', () => {
     expect(publish).toHaveBeenCalledWith({ terminalId: 't1', status: { state: 'working' } });
     fireEvent.click(screen.getByText(s.end));
     expect(tauri.emitTo).toHaveBeenCalledWith('main', 'share-ask-main', { terminalId: 't1', what: 'end' });
+    expect(screen.queryByRole('alert')).toBeNull();
     await act(async () => { reportAgentGone('t1'); });
     expect(pause).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert').textContent).toBe('공유 일시 중지: Claude' + s.quitText);
+  });
+
+  it('a popped-out window tells its status when the share goes live, and not the replayed ones on the way', async () => {
+    const api = createFakeShareApi({ shares: [fakeShare({ state: 'paused', invites: guests })] });
+    const publish = vi.spyOn(api, 'publish');
+    render(<PoppedOutShareBar terminalId="t1" tabName="Claude" cliType="claude" store={createShareStore(api)} />);
+    await act(async () => {});
+    setAgentPresenceHost(() => undefined);
+    act(() => { status('t1', { state: 'done', replaying: true }); });
+    act(() => { status('t1', { state: 'working', replaying: true }); });
+    act(() => api.setView(live()));
+    expect(publish).not.toHaveBeenCalled();
+    setAgentPresenceHost(() => 'running');
+    await act(async () => { window.dispatchEvent(new CustomEvent(PTY_REPLAYED_EVENT, { detail: { terminalId: 't1' } })); });
+    expect(publish.mock.calls).toEqual([[{ terminalId: 't1', status: { state: 'working' } }]]);
+    act(() => api.setView({ shares: [] }));
+    await act(async () => { api.setView({ shares: [fakeShare({ shareId: 'share-new', invites: guests })] }); });
+    expect(publish).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -8,6 +8,7 @@ vi.mock('../../hooks/useKV', () => ({
 import fixture from '../protocolFixture.json';
 import { parseServerMsg } from '../protocol';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
+import { noteAgentPresenceElsewhere, PTY_REPLAYED_EVENT, setAgentPresenceHost } from '../../terminal/agentPresence';
 import { addRequest, dropRequestHistory, recordHostPrompt, type SharedRequest } from '../../terminal/requestHistory';
 import { createFakeShareApi, fakeShare } from './fakeShareApi';
 import type { SharedTab, SharePublishArgs } from './shareApi';
@@ -66,8 +67,27 @@ describe('publisher', () => {
     const publish = vi.spyOn(api, 'publish').mockImplementation(async (args) => { published.push(args); return true; });
     return { setShares: (shares: SharedTab[]) => api.setView({ shares }), publish, store: createShareStore(api) };
   }
-  beforeEach(() => { published = []; vi.useFakeTimers(); });
-  afterEach(() => { dropRequestHistory('t1'); vi.useRealTimers(); });
+  beforeEach(() => { published = []; vi.useFakeTimers(); setAgentPresenceHost(() => 'running'); });
+  afterEach(() => { dropRequestHistory('t1'); vi.useRealTimers(); setAgentPresenceHost(() => undefined); });
+
+  it('leaves the status of a popped-out terminal to its window, until it is back', async () => {
+    const { store } = setup([fakeShare()]);
+    const p = startSharePublisher(store);
+    p.onAgentStatus(report('working'));
+    await settle();
+    setAgentPresenceHost(() => undefined);
+    addRequest(request('r1', 'hi'));
+    noteAgentPresenceElsewhere('t1', 'running');
+    await settle(1_000);
+    expect(published).toHaveLength(2);
+    expect(published[1]).not.toHaveProperty('status');
+    // The same status as before, but the other window has told a different one meanwhile.
+    setAgentPresenceHost(() => 'running');
+    window.dispatchEvent(new CustomEvent(PTY_REPLAYED_EVENT, { detail: { terminalId: 't1' } }));
+    await settle();
+    expect(published[2]).toEqual({ terminalId: 't1', status: { state: 'working' } });
+    p.stop();
+  });
 
   it('sends nothing for a terminal without a live share', async () => {
     const { setShares, store } = setup([fakeShare({ state: 'paused' })]);

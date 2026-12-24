@@ -2,6 +2,7 @@
 // Only for terminals that are shared right now, and only what changed since the last time.
 import { useEffect, useRef } from 'react';
 import { AGENT_STATUS_EVENT, clearedStatusDisplay, type AgentStatusEventDetail } from '../../terminal/agentAlert';
+import { agentPresenceHere, subscribeAgentPresence } from '../../terminal/agentPresence';
 import {
   loadRequestHistory, requestHistoryOf, subscribeRequestHistory, type SharedRequest,
 } from '../../terminal/requestHistory';
@@ -83,7 +84,10 @@ export function startSharePublisher(store: ShareStore, initialHostName = ''): Sh
 
   const send = async (terminalId: string, told: Told) => {
     const status = statuses.get(terminalId) ?? null;
-    const statusKey = JSON.stringify(status);
+    // A terminal that is popped out: its own window tells the status, and what this one heard last
+    // is old. Once the terminal is back here, all of it is told again.
+    const statusKey = agentPresenceHere(terminalId) === undefined ? undefined : JSON.stringify(status);
+    if (statusKey === undefined) told.status = undefined;
     const entries = requestHistoryOf(terminalId);
     const name = hostName;
     const args: SharePublishArgs = { terminalId };
@@ -118,7 +122,7 @@ export function startSharePublisher(store: ShareStore, initialHostName = ''): Sh
   };
   const all = () => { for (const terminalId of shared.keys()) schedule(terminalId); };
 
-  const unsubscribe = [store.subscribe(onShares), subscribeRequestHistory(all)];
+  const unsubscribe = [store.subscribe(onShares), subscribeRequestHistory(all), subscribeAgentPresence(all)];
   onShares();
 
   return {
