@@ -148,6 +148,7 @@ Build/test gotchas:
   injected, snapshot-tested); `create_shell` only builds deps and calls the backend.
   All PTY Tauri commands forward to `AppState.pty: Arc<dyn PtyBackend>`.
   `create_cli_shell` was removed (no caller). Design: docs/PTY_HOLDER_DAEMON.md.
+  Open PTYs only with `pty_backend::open_pty` (sets IUTF8), never `openpty` directly.
 - Per-tab GitHub account: create_shell sets GH_TOKEN from Project.githubAccount >
   ~/.config/octo/github-accounts.json `owners` > owner==gh login (local only); org
   detection (`gh api user/orgs`) runs in the background and caches hits to that file.
