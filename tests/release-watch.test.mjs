@@ -130,6 +130,10 @@ attempt() {
   if [ "$1" -ge 3 ]; then conclusion=success; else conclusion=failure; fi
   echo '{"path":"'"\${FAKE_PATH:-.github/workflows/fork-release.yml}"'","status":"completed","conclusion":"'$conclusion'","run_attempt":'$1',"head_sha":"abc"}'
 }
+echo "$*" >> "$dir/calls"
+if [ -n "$FAKE_ERROR" ] && [ "$(grep -c . "$dir/calls")" -le "\${FAKE_ERROR_CALLS:-999}" ]; then
+  echo "$FAKE_ERROR" >&2; exit "\${FAKE_ERROR_EXIT:-1}"
+fi
 case "$*" in
   "api repos/o/r/actions/runs/42") attempt "$latest" ;;
   "api repos/o/r/actions/runs/42/attempts/"*"/jobs?per_page=100")
@@ -143,22 +147,28 @@ case "$*" in
 esac
 `;
 
-async function withFakeGh(run) {
+async function withFakeGh(run, env = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'release-watch-'));
   const oldPath = process.env.PATH;
   const oldLog = console.log;
+  const oldError = console.error;
   const printed = [];
+  const lines = (name) => readFileSync(path.join(dir, name), 'utf8').split('\n').filter(Boolean);
   writeFileSync(path.join(dir, 'gh'), FAKE_GH, { mode: 0o755 });
-  const reruns = path.join(dir, 'reruns');
-  writeFileSync(reruns, '');
+  writeFileSync(path.join(dir, 'reruns'), '');
+  writeFileSync(path.join(dir, 'calls'), '');
   process.env.PATH = `${dir}:/usr/bin:/bin`;
+  Object.assign(process.env, env);
   console.log = (line) => printed.push(line);
+  console.error = console.log;
   try {
     const code = await run();
-    return { code, printed: printed.join('\n'), reruns: readFileSync(reruns, 'utf8').split('\n').filter(Boolean) };
+    return { code, printed: printed.join('\n'), reruns: lines('reruns'), calls: lines('calls') };
   } finally {
     console.log = oldLog;
+    console.error = oldError;
     process.env.PATH = oldPath;
+    for (const name of Object.keys(env)) delete process.env[name];
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -187,15 +197,30 @@ test('a dry run never re-runs', { skip }, async () => {
 });
 
 test('a run of another workflow is refused', { skip }, async () => {
-  process.env.FAKE_PATH = '.github/workflows/opensource-ci.yml';
-  try {
-    const r = await withFakeGh(async () => {
-      assert.throws(() => dryRun('o/r', '42'), /not \.github\/workflows\/fork-release\.yml/);
-    });
-    assert.deepEqual(r.reruns, []);
-  } finally {
-    delete process.env.FAKE_PATH;
+  const r = await withFakeGh(async () => {
+    assert.throws(() => dryRun('o/r', '42'), /not \.github\/workflows\/fork-release\.yml/);
+  }, { FAKE_PATH: '.github/workflows/opensource-ci.yml' });
+  assert.deepEqual(r.reruns, []);
+});
+
+test('watch stops at the first authentication failure', { skip }, async () => {
+  // Texts and exit codes recorded from gh 2.100.0: a refused token, then no login.
+  for (const env of [
+    { FAKE_ERROR: 'gh: Bad credentials (HTTP 401)' },
+    { FAKE_ERROR: 'To get started with GitHub CLI, please run:  gh auth login', FAKE_ERROR_EXIT: '4' },
+  ]) {
+    const r = await withFakeGh(() => watch('o/r', '42', 12, 1), env);
+    assert.equal(r.code, 1);
+    assert.equal(r.calls.length, 1, r.printed);
+    assert.match(r.printed, /gh is not logged in or its token is not accepted; run `gh auth login`/);
   }
+});
+
+test('watch retries a passing error', { skip }, async () => {
+  const r = await withFakeGh(() => watch('o/r', '42', 12, 1), { FAKE_ERROR: 'gh: Bad Gateway (HTTP 502)', FAKE_ERROR_CALLS: '3' });
+  assert.equal(r.code, 0, r.printed);
+  assert.equal(r.printed.match(/HTTP 502/g).length, 3);
+  assert.equal(r.reruns.length, 2);
 });
 
 test('the CLI exits 2 on a usage error without calling gh', () => {

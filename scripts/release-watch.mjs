@@ -106,11 +106,20 @@ export function parseArgs(argv) {
   return out;
 }
 
+/** gh is not logged in or its token was refused: waiting cannot fix that. */
+export function isAuthFailure(status, message) {
+  return status === 4 || /\bHTTP 401\b|gh auth login/.test(message);
+}
+
 function gh(args) {
   const result = spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    throw new Error(`gh ${args.join(' ')}: ${(result.stderr || result.stdout).trim() || `exit ${result.status}`}`);
+    const message = (result.stderr || result.stdout).trim() || `exit ${result.status}`;
+    if (isAuthFailure(result.status, message)) {
+      throw Object.assign(new Error(`gh is not logged in or its token is not accepted; run \`gh auth login\` and start again.\n${message}`), { fatal: true });
+    }
+    throw new Error(`gh ${args.join(' ')}: ${message}`);
   }
   return result.stdout;
 }

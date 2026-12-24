@@ -109,7 +109,10 @@ test('the draft is created after the audit and before the build, the upload come
   ].map((name) => workflow.indexOf(`      - name: ${name}\n`));
   assert.ok(order.every((at) => at !== -1), String(order));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
-  assert.equal(workflow.match(/gh release create/g).length, 1);
+  // Run once, in the create step; the other mention is in its error message.
+  const creates = (text) => text.split('\n').filter((line) => line.includes('gh release create') && !/^\s*(#|echo )/.test(line)).length;
+  assert.equal(creates(workflow), 1);
+  assert.equal(creates(stepScript(CREATE)), 1);
   assert.ok(stepLines(CHECK).includes('        id: release'));
   assert.ok(stepLines(CREATE).includes("        if: steps.release.outputs.draft != 'true'"));
 });
@@ -128,7 +131,7 @@ test('check: a draft of the same commit is reused', { skip }, () => {
 
 test('check: another commit, a published release and an API error stop', { skip }, () => {
   for (const [release, message] of [
-    ['true:other-commit', /targets other-commit, not commit-being-built/],
+    ['true:other-commit', /made for commit other-commit, but this run builds commit-being-built[\s\S]*gh release delete v1\.2\.3 --yes -R o\/r/],
     [`false:${SHA}`, /already published/],
     ['error', /HTTP 502[\s\S]*Could not check whether release/],
   ]) {
@@ -147,11 +150,12 @@ test('create: makes a draft on this commit, with notes and without assets', { sk
   assert.equal(r.notes, '- entry\n\ninstall guide\n');
 });
 
-test('create: a 403 fails the step and says to dispatch again', { skip }, () => {
+test('create: a 403 fails the step and names both ways out', { skip }, () => {
   const r = runStep(CREATE, 'none', { FAKE_CREATE_ERROR: 'HTTP 403: Resource not accessible by integration' });
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /^HTTP 403: Resource not accessible by integration$/m);
-  assert.match(r.out, /::error::Could not create the draft release v1\.2\.3.*dispatch a new run from main/);
+  assert.match(r.out, /::error::Could not create the draft release v1\.2\.3.*a plain re-run fails again/);
+  assert.match(r.out, /::error::Either dispatch a new run from main.*gh release create v1\.2\.3 --draft .*--target commit-being-built -R o\/r/);
 });
 
 test('upload: replaces the assets of the draft of this commit', { skip }, () => {
@@ -160,9 +164,10 @@ test('upload: replaces the assets of the draft of this commit', { skip }, () => 
   assert.match(r.calls, /\nrelease upload v1\.2\.3 release-out\/latest\.json --clobber --repo o\/r\n$/);
 });
 
-test('upload: a missing, foreign or published release gets no assets', { skip }, () => {
+test('upload: a missing, unreadable, foreign or published release gets no assets', { skip }, () => {
   for (const [release, message] of [
     ['none', /Could not read the draft release/],
+    ['error', /Could not read the draft release/],
     ['true:other-commit', /now targets other-commit/],
     [`false:${SHA}`, /already published/],
   ]) {

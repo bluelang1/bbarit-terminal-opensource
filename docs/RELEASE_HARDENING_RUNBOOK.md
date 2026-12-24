@@ -212,15 +212,46 @@ gh api -X DELETE "repos/$R/branches/main/protection"
 | 있는 것 | 재실행하거나 새로 실행하면 |
 |---|---|
 | 같은 커밋의 초안 | 그 초안을 그대로 쓰고, 올라가 있던 파일은 새 파일로 바꾼다 |
-| 다른 커밋의 초안 | 멈춘다. 초안을 지우고 다시 실행한다 |
-| 게시된 릴리스 | 멈춘다. 버전을 올린다 |
+| 다른 커밋의 초안 | 멈추고 초안의 커밋과 이번 커밋을 보여 준다. 초안을 지우고(아래) 새로 실행한다 |
+| 게시된 릴리스 | 멈춘다. 버전을 올린다(빈 초안을 실수로 게시했다면 아래 복구 절차) |
+
+빌드가 실패해도 초안은 남는다. 그 뒤 main 의 더 새로운 커밋에서 같은 태그로 실행하면 "다른 커밋의 초안" 으로
+멈추므로, 먼저 지운다. 이 명령은 게시된 릴리스도 지우니, 첫 명령이 `true` 일 때만 둘째를 실행한다.
+
+```sh
+gh release view vX.Y.Z -R "$R" --json isDraft -q .isDraft
+gh release delete vX.Y.Z --yes -R "$R"
+```
+
+**파일이 없는 초안을 너무 일찍 게시했을 때.** 설치된 앱의 업데이트 확인이 `latest.json` 404 로 실패하고, 업로드
+단계도 게시된 릴리스라며 거부한다. 바로 초안으로 되돌린다.
+
+```sh
+gh release edit vX.Y.Z --draft=true -R "$R"
+```
+
+그러면 이전 릴리스가 다시 최신이 된다. 실행이 아직 돌고 있으면 그대로 두고, 이미 실패했으면
+`gh run rerun <실행 번호> --failed -R "$R"` 로 다시 돌린다. 성공으로 끝난 뒤 게시한다.
 
 **릴리스 실행이 대기 중이거나 도는 동안에는 `.github/workflows` 를 바꾸는 PR 을 머지하지 않는다.** 실행은 시작할
 때의 커밋을 빌드하는데, 그 커밋의 워크플로 파일이 main 과 달라지면 GitHub 이 작업 토큰(`GITHUB_TOKEN`)의
 릴리스 만들기를 `HTTP 403: Resource not accessible by integration` 으로 거부하는 것으로 보인다. 2026-12-22 의
 v1.1.74 가 47분 빌드한 뒤 이렇게 실패했고, 그사이 워크플로를 바꾼 #120 과 #121 이 머지돼 있었다. 지금은
-빌드 전 "Create the draft release before the long build" 단계에서 바로 드러난다. 재실행은 같은 커밋을 다시
-쓰므로 소용없고, main 에서 새로 실행한다.
+빌드 전 "Create the draft release before the long build" 단계에서 바로 드러난다. 그냥 재실행하면 같은 이유로 또
+실패하므로 둘 중 하나를 고른다.
+
+- **main 에서 새로 실행한다.** main 의 지금 커밋이 나가므로 그사이 머지된 변경도 모두 들어간다. 버전과 CHANGELOG
+  가 그 내용과 맞는지 먼저 확인한다.
+- **같은 커밋을 그대로 낸다.** 소유자 계정으로 초안을 직접 만들고 실패한 실행을 다시 돌린다. v1.1.74 가 이렇게
+  나갔다. `--target` 에는 실행의 커밋을 **40자 전체**로 넣는다. 글자 그대로 비교하므로 짧은 SHA 나 브랜치
+  이름은 "다른 커밋의 초안" 으로 멈춘다. 본문은 직접 만든 초안의 것이 그대로 쓰인다.
+
+  ```sh
+  SHA="$(gh run view <실행 번호> -R "$R" --json headSha -q .headSha)"
+  { node scripts/changelog-section.mjs vX.Y.Z; echo; cat .github/release/notes-header.md; } > /tmp/release-notes.md
+  gh release create vX.Y.Z --draft --title vX.Y.Z --notes-file /tmp/release-notes.md --generate-notes --target "$SHA" -R "$R"
+  gh run rerun <실행 번호> --failed -R "$R"
+  ```
 
 ## 이 설정으로 막지 못하는 것
 

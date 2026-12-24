@@ -82,7 +82,9 @@ Build/test gotchas:
   on a draft of another commit (delete it first) or a published release. Publish only
   after the run is green: until then the draft has no `latest.json`. Do not merge
   `.github/workflows` changes while a release run is queued or running: GITHUB_TOKEN then
-  gets HTTP 403 on creating the draft, and only a new dispatch from main helps.
+  gets HTTP 403 on creating the draft and a plain re-run fails again. Then either dispatch
+  anew from main (ships main's current commit) or create the draft by hand with `--target
+  <full SHA of the run>` and re-run (docs/RELEASE_HARDENING_RUNBOOK.md).
 - After dispatching, `npm run release:watch -- <run-id>` (`--max 12`, `--dry-run`) re-runs
   the attempts that never got a macOS runner and stops on any other failure.
 - fork-release.yml runs `cargo audit` inside src-tauri/ before the build and stops on a
