@@ -14,14 +14,25 @@ use base64::Engine as _;
 use rand::RngCore as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, watch};
 
 /// Usable (not revoked) invites per tab.
 pub const MAX_INVITES: usize = 20;
 const MAX_NAME_CHARS: usize = 60;
 const EVENT_CAPACITY: usize = 256;
+
+/// How often one invite may connect: each time costs a full copy of the screen.
+pub const MAX_CONNECTS: usize = 6;
+const CONNECT_WINDOW: Duration = Duration::from_secs(60);
+
+/// What a guest gets of the request history: the newest items, long texts cut.
+pub const MAX_HISTORY_ITEMS: usize = 200;
+pub const MAX_HISTORY_TEXT_CHARS: usize = 2_000;
+/// Ids and the status kind are short words of ours.
+const MAX_WORD_CHARS: usize = 64;
 
 /// A shared tab, in the form that is saved. It holds token hashes, never tokens.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -34,8 +45,8 @@ pub struct Share {
     pub invites: Vec<Invite>,
 }
 
-/// One person's access to one tab.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One person's access to one tab. For storage only; everybody else gets an [`InviteView`].
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Invite {
     pub id: String,
@@ -46,6 +57,18 @@ pub struct Invite {
     /// Milliseconds since the epoch.
     pub created_at: i64,
     pub revoked_at: Option<i64>,
+}
+
+impl std::fmt::Debug for Invite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invite")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("token_hash", &"[hidden]")
+            .field("created_at", &self.created_at)
+            .field("revoked_at", &self.revoked_at)
+            .finish()
+    }
 }
 
 /// A plain token. `Debug` hides it; there is no `Display` and no `Serialize`.
@@ -103,9 +126,14 @@ impl std::fmt::Display for CreateError {
     }
 }
 
-/// The token does not open this share. Deliberately says nothing about why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Refused;
+pub enum Refused {
+    /// The token does not open this share. Deliberately says nothing about why.
+    Token,
+    /// A valid token, but it connected [`MAX_CONNECTS`] times within a minute. The connection it
+    /// may already have stays.
+    TooOften,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuestRef {
@@ -116,23 +144,38 @@ pub struct GuestRef {
 }
 
 /// What the host is told. Per invite, `Connected` and `Disconnected` always alternate;
-/// `Replaced` comes in between and means "still connected, but from a new connection".
+/// `Replaced` comes in between and means "still connected, but from a new connection"; it is
+/// reported once a minute per invite at most.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShareEvent {
     Connected(GuestRef),
     Replaced(GuestRef),
     /// `reason` is empty when the guest left by itself or broke the protocol.
     Disconnected(GuestRef, Option<EndReason>),
-    /// Something that is saved changed: read [`Registry::stored`] again.
+    /// Shares or invites changed: read [`Registry::stored`] and [`Registry::states`] again.
     Changed,
 }
 
-#[derive(Clone, Debug)]
-pub struct ShareState {
-    pub share: Share,
+/// A share as the UI and commands may see it: no tokens and no hashes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareView {
+    pub terminal_id: String,
+    pub share_id: String,
+    pub tab_name: String,
+    pub cli_type: String,
     pub paused: bool,
-    /// Ids of the invites with an open connection.
-    pub connected: Vec<String>,
+    pub invites: Vec<InviteView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteView {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub revoked_at: Option<i64>,
+    pub connected: bool,
 }
 
 struct Entry {
@@ -140,6 +183,8 @@ struct Entry {
     paused: bool,
     status: watch::Sender<Option<Status>>,
     history: watch::Sender<Arc<Vec<HistoryItem>>>,
+    /// Changes when the app says the terminal started (again).
+    started: watch::Sender<()>,
 }
 
 impl Entry {
@@ -149,8 +194,17 @@ impl Entry {
             paused,
             status: watch::channel(None).0,
             history: watch::channel(Arc::default()).0,
+            started: watch::channel(()).0,
         }
     }
+}
+
+/// What one invite did lately.
+#[derive(Default)]
+struct Recent {
+    /// Accepted connections inside the window.
+    connects: VecDeque<Instant>,
+    replaced_told: Option<Instant>,
 }
 
 struct Live {
@@ -166,6 +220,8 @@ struct Inner {
     live: HashMap<String, Live>,
     /// Plain tokens by invite id, only for invites created in this run.
     tokens: HashMap<String, Token>,
+    /// By invite id, for usable invites that connected before.
+    recent: HashMap<String, Recent>,
     next_connection: u64,
 }
 
@@ -218,23 +274,29 @@ impl Registry {
         self.lock().shares.values().map(|e| e.share.clone()).collect()
     }
 
-    pub fn states(&self) -> Vec<ShareState> {
+    /// Everything a UI needs to show.
+    pub fn states(&self) -> Vec<ShareView> {
         let inner = self.lock();
-        inner
-            .shares
-            .values()
-            .map(|e| ShareState {
-                share: e.share.clone(),
-                paused: e.paused,
-                connected: e
-                    .share
-                    .invites
-                    .iter()
-                    .filter(|i| inner.live.contains_key(&i.id))
-                    .map(|i| i.id.clone())
-                    .collect(),
-            })
-            .collect()
+        let view = |e: &Entry| ShareView {
+            terminal_id: e.share.terminal_id.clone(),
+            share_id: e.share.share_id.clone(),
+            tab_name: e.share.tab_name.clone(),
+            cli_type: e.share.cli_type.clone(),
+            paused: e.paused,
+            invites: e
+                .share
+                .invites
+                .iter()
+                .map(|i| InviteView {
+                    id: i.id.clone(),
+                    name: i.name.clone(),
+                    created_at: i.created_at,
+                    revoked_at: i.revoked_at,
+                    connected: inner.live.contains_key(&i.id),
+                })
+                .collect(),
+        };
+        inner.shares.values().map(view).collect()
     }
 
     /// Invites one person to a tab, and starts sharing the tab if it is not shared yet.
@@ -296,15 +358,31 @@ impl Registry {
         self.lock().tokens.get(invite_id).cloned()
     }
 
-    /// Makes a share loaded from storage live. False when there is no such paused share.
+    /// Makes a paused share live again. False when there is no such paused share.
     pub fn resume(&self, share_id: &str) -> bool {
-        match self.lock().shares.get_mut(share_id) {
-            Some(entry) if entry.paused => {
-                entry.paused = false;
-                true
+        self.set_paused(share_id, false)
+    }
+
+    /// Cuts every guest with `closing` and refuses new ones until [`Registry::resume`]. The
+    /// invites stay valid. False when there is no such live share.
+    pub fn pause(&self, share_id: &str) -> bool {
+        self.set_paused(share_id, true)
+    }
+
+    fn set_paused(&self, share_id: &str, paused: bool) -> bool {
+        let mut inner = self.lock();
+        let Some(entry) = inner.shares.get_mut(share_id).filter(|e| e.paused != paused) else {
+            return false;
+        };
+        entry.paused = paused;
+        if paused {
+            let invites: Vec<_> = entry.share.invites.iter().map(|i| i.id.clone()).collect();
+            for invite_id in invites {
+                inner.cut(&invite_id, EndReason::Closing);
             }
-            _ => false,
         }
+        self.emit(ShareEvent::Changed);
+        true
     }
 
     /// Invalidates one invite and cuts its connection. False when there was nothing to revoke.
@@ -319,6 +397,7 @@ impl Registry {
         };
         invite.revoked_at = Some(now_ms());
         inner.tokens.remove(invite_id);
+        inner.recent.remove(invite_id);
         inner.cut(invite_id, EndReason::Revoked);
         self.emit(ShareEvent::Changed);
         true
@@ -326,24 +405,48 @@ impl Registry {
 
     /// Ends the whole share: every token stops working and every guest is cut.
     pub fn end(&self, share_id: &str) -> bool {
+        self.end_locked(&mut self.lock(), share_id)
+    }
+
+    /// The same for the tab with this terminal, live or paused. False when it was not shared.
+    pub fn end_for_terminal(&self, terminal_id: &str) -> bool {
         let mut inner = self.lock();
+        let share_id = inner.of_terminal(terminal_id).map(|e| e.share.share_id.clone());
+        share_id.is_some_and(|id| self.end_locked(&mut inner, &id))
+    }
+
+    fn end_locked(&self, inner: &mut Inner, share_id: &str) -> bool {
         let Some(entry) = inner.shares.remove(share_id) else {
             return false;
         };
         for invite in &entry.share.invites {
             inner.tokens.remove(&invite.id);
+            inner.recent.remove(&invite.id);
             inner.cut(&invite.id, EndReason::Ended);
         }
         self.emit(ShareEvent::Changed);
         true
     }
 
+    /// Tell this whenever a terminal starts or restarts, whether it is shared or not. Guests who
+    /// are waiting for it look at once; without this call they only look for a few seconds after
+    /// the old one ended. False when it is not shared.
+    pub fn terminal_started(&self, terminal_id: &str) -> bool {
+        let inner = self.lock();
+        inner.of_terminal(terminal_id).map(|e| e.started.send_replace(())).is_some()
+    }
+
     /// Checks a token and, in the same step, registers the connection. An older connection of the
     /// same invite is told `replaced` and cut. Dropping the [`Guest`] ends the registration.
     pub fn authenticate(&self, share_id: &str, token: &str) -> Result<Guest, Refused> {
+        self.authenticate_at(share_id, token, Instant::now())
+    }
+
+    fn authenticate_at(&self, share_id: &str, token: &str, now: Instant) -> Result<Guest, Refused> {
         let hashed = hash(token);
         let mut inner = self.lock();
-        let entry = inner.shares.get(share_id).filter(|e| !e.paused).ok_or(Refused)?;
+        let Inner { shares, live, recent, next_connection, .. } = &mut *inner;
+        let entry = shares.get(share_id).filter(|e| !e.paused).ok_or(Refused::Token)?;
         // Every hash is compared, so the time does not tell which one was close.
         let mut found = None;
         for invite in &entry.share.invites {
@@ -351,7 +454,13 @@ impl Registry {
                 found = Some(invite);
             }
         }
-        let invite = found.ok_or(Refused)?;
+        let invite = found.ok_or(Refused::Token)?;
+        let recent = recent.entry(invite.id.clone()).or_default();
+        recent.connects.retain(|at| now.saturating_duration_since(*at) < CONNECT_WINDOW);
+        if recent.connects.len() >= MAX_CONNECTS {
+            return Err(Refused::TooOften);
+        }
+        recent.connects.push_back(now);
         let who = GuestRef {
             terminal_id: entry.share.terminal_id.clone(),
             share_id: share_id.to_string(),
@@ -361,17 +470,21 @@ impl Registry {
         let (kill, killed) = watch::channel(None);
         let (tab_name, cli_type) = (entry.share.tab_name.clone(), entry.share.cli_type.clone());
         let (status, history) = (entry.status.subscribe(), entry.history.subscribe());
+        let started = entry.started.subscribe();
 
-        inner.next_connection += 1;
-        let connection = inner.next_connection;
-        let older = inner.live.insert(who.invite_id.clone(), Live { connection, kill });
-        self.emit(match older {
+        *next_connection += 1;
+        let connection = *next_connection;
+        match live.insert(who.invite_id.clone(), Live { connection, kill }) {
             Some(older) => {
                 older.kill.send_replace(Some(EndReason::Replaced));
-                ShareEvent::Replaced(who.clone())
+                let told = recent.replaced_told;
+                if told.is_none_or(|at| now.saturating_duration_since(at) >= CONNECT_WINDOW) {
+                    recent.replaced_told = Some(now);
+                    self.emit(ShareEvent::Replaced(who.clone()));
+                }
             }
-            None => ShareEvent::Connected(who.clone()),
-        });
+            None => self.emit(ShareEvent::Connected(who.clone())),
+        }
         Ok(Guest {
             who,
             tab_name,
@@ -379,29 +492,84 @@ impl Registry {
             killed,
             status,
             history,
+            started,
             reason: None,
             connection,
             registry: self.clone(),
         })
     }
 
-    /// Only the newest value is kept; a guest who joins later gets it too. False when the
-    /// terminal is not shared.
-    pub fn publish_status(&self, terminal_id: &str, status: Option<Status>) -> bool {
+    /// Only the newest value is kept; a guest who joins later gets it too. Guests hear about it
+    /// only when it differs from the last one. False when the terminal is not shared.
+    pub fn publish_status(&self, terminal_id: &str, mut status: Option<Status>) -> bool {
+        if let Some(kind) = status.as_mut().and_then(|s| s.kind.as_mut()) {
+            cut_chars(kind, MAX_WORD_CHARS);
+        }
         let inner = self.lock();
-        let entry = inner.shares.values().find(|e| e.share.terminal_id == terminal_id);
-        entry.map(|e| e.status.send_replace(status)).is_some()
+        inner.of_terminal(terminal_id).map(|e| replace_if_new(&e.status, status)).is_some()
     }
 
-    /// The whole list each time, with the same rules as [`Registry::publish_status`].
+    /// The whole list each time, with the same rules as [`Registry::publish_status`]. Only the
+    /// newest [`MAX_HISTORY_ITEMS`] are kept, in the order given, and texts longer than
+    /// [`MAX_HISTORY_TEXT_CHARS`] are cut and marked `truncated`.
     pub fn publish_history(&self, terminal_id: &str, items: Vec<HistoryItem>) -> bool {
+        let items = Arc::new(trim_history(items));
         let inner = self.lock();
-        let entry = inner.shares.values().find(|e| e.share.terminal_id == terminal_id);
-        entry.map(|e| e.history.send_replace(Arc::new(items))).is_some()
+        inner.of_terminal(terminal_id).map(|e| replace_if_new(&e.history, items)).is_some()
+    }
+}
+
+fn replace_if_new<T: PartialEq>(channel: &watch::Sender<T>, value: T) {
+    channel.send_if_modified(|current| {
+        let new = *current != value;
+        if new {
+            *current = value;
+        }
+        new
+    });
+}
+
+fn trim_history(mut items: Vec<HistoryItem>) -> Vec<HistoryItem> {
+    if items.len() > MAX_HISTORY_ITEMS {
+        let mut times: Vec<i64> = items.iter().map(|i| i.at).collect();
+        times.sort_unstable_by(|a, b| b.cmp(a));
+        let oldest = times[MAX_HISTORY_ITEMS - 1];
+        items.retain(|i| i.at >= oldest);
+        // Several may share the oldest time; those are the ones to drop, wherever they are.
+        let mut extra = items.len().saturating_sub(MAX_HISTORY_ITEMS);
+        items.retain(|i| {
+            let drop = extra > 0 && i.at == oldest;
+            extra -= usize::from(drop);
+            !drop
+        });
+    }
+    for item in &mut items {
+        cut_chars(&mut item.id, MAX_WORD_CHARS);
+        cut_chars(&mut item.name, MAX_NAME_CHARS);
+        if cut_chars(&mut item.text, MAX_HISTORY_TEXT_CHARS) {
+            item.truncated = Some(true);
+        }
+    }
+    items
+}
+
+/// True when something was cut off.
+fn cut_chars(text: &mut String, max: usize) -> bool {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => {
+            // Not `truncate`, which would keep the memory of the long text.
+            *text = text[..end].to_string();
+            true
+        }
+        None => false,
     }
 }
 
 impl Inner {
+    fn of_terminal(&self, terminal_id: &str) -> Option<&Entry> {
+        self.shares.values().find(|e| e.share.terminal_id == terminal_id)
+    }
+
     /// The slot itself is freed by the connection when it is really gone (see `Guest::drop`).
     fn cut(&self, invite_id: &str, reason: EndReason) {
         if let Some(live) = self.live.get(invite_id) {
@@ -419,6 +587,7 @@ pub struct Guest {
     pub killed: watch::Receiver<Option<EndReason>>,
     pub status: watch::Receiver<Option<Status>>,
     pub history: watch::Receiver<Arc<Vec<HistoryItem>>>,
+    pub started: watch::Receiver<()>,
     /// Set by the server before it lets go, for `ShareEvent::Disconnected`.
     pub reason: Option<EndReason>,
     connection: u64,
@@ -603,13 +772,155 @@ mod tests {
         assert_eq!(*second.killed.borrow(), None);
         drop(first);
         assert!(events.try_recv().is_err());
-        assert_eq!(registry.states()[0].connected, [invite.invite_id.clone()]);
+        assert!(registry.states()[0].invites[0].connected);
 
         registry.end(&invite.share_id);
         assert_eq!(events.try_recv().unwrap(), ShareEvent::Changed);
         second.reason = Some(EndReason::Ended);
         drop(second);
         assert_eq!(events.try_recv().unwrap(), ShareEvent::Disconnected(who, Some(EndReason::Ended)));
+    }
+
+    #[test]
+    fn one_invite_may_connect_six_times_a_minute_and_is_reported_replaced_once() {
+        let registry = Registry::new();
+        let invite = registry.create(new_share("t1", "Mina")).unwrap();
+        let other = registry.create(new_share("t1", "Joon")).unwrap();
+        let mut events = registry.subscribe();
+        let start = Instant::now();
+        let connect = |after: u64| {
+            let now = start + Duration::from_secs(after);
+            registry.authenticate_at(&invite.share_id, invite.token.expose(), now)
+        };
+        let guests: Vec<_> = (0..6).map(|i| connect(i).unwrap()).collect();
+        assert_eq!(connect(59).err(), Some(Refused::TooOften));
+        // The refused one did not push out the connection that is there.
+        assert_eq!(*guests[5].killed.borrow(), None);
+        assert!(registry.authenticate(&other.share_id, other.token.expose()).is_ok());
+        // One slot at a time comes back, and refused tries do not count.
+        let _seventh = connect(60).unwrap();
+        assert_eq!(connect(60).err(), Some(Refused::TooOften));
+        let _eighth = connect(61).unwrap();
+
+        let replaced = std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|e| matches!(e, ShareEvent::Replaced(_)))
+            .count();
+        assert_eq!(replaced, 2, "once in the first minute, once in the second");
+    }
+
+    #[test]
+    fn pause_cuts_guests_but_keeps_their_invites() {
+        let registry = Registry::new();
+        let invite = registry.create(new_share("t1", "Mina")).unwrap();
+        let guest = registry.authenticate(&invite.share_id, invite.token.expose()).unwrap();
+        assert!(!registry.pause("no-such-share"));
+        assert!(registry.pause(&invite.share_id));
+        assert!(!registry.pause(&invite.share_id));
+        assert_eq!(*guest.killed.borrow(), Some(EndReason::Closing));
+        assert!(registry.states()[0].paused);
+        assert!(refused(&registry, &invite.share_id, invite.token.expose()));
+        assert!(registry.token(&invite.invite_id).is_some());
+        assert!(registry.resume(&invite.share_id));
+        assert!(!refused(&registry, &invite.share_id, invite.token.expose()));
+    }
+
+    #[test]
+    fn closing_a_tab_ends_its_share_even_when_paused() {
+        let registry = Registry::new();
+        let one = registry.create(new_share("t1", "Mina")).unwrap();
+        let two = registry.create(new_share("t2", "Mina")).unwrap();
+        let guest = registry.authenticate(&one.share_id, one.token.expose()).unwrap();
+        registry.pause(&two.share_id);
+        assert!(!registry.end_for_terminal("t3"));
+        assert!(registry.end_for_terminal("t1"));
+        assert_eq!(*guest.killed.borrow(), Some(EndReason::Ended));
+        assert!(refused(&registry, &one.share_id, one.token.expose()));
+        assert_eq!(registry.states().len(), 1);
+        assert!(registry.end_for_terminal("t2"));
+        assert!(!registry.end_for_terminal("t2"));
+        assert!(registry.states().is_empty() && registry.token(&two.invite_id).is_none());
+    }
+
+    #[test]
+    fn published_values_are_capped_and_equal_ones_are_not_repeated() {
+        let registry = Registry::new();
+        let invite = registry.create(new_share("t1", "Mina")).unwrap();
+        let mut guest = registry.authenticate(&invite.share_id, invite.token.expose()).unwrap();
+        let item = |at: i64, text: &str| HistoryItem {
+            id: format!("r{at}"),
+            at,
+            name: "Host".into(),
+            host: true,
+            automatic: None,
+            text: text.into(),
+            truncated: None,
+        };
+        let limit = MAX_HISTORY_ITEMS as i64;
+
+        // Newest first or last, the newest ones stay and the order does too.
+        for newest_first in [true, false] {
+            let mut items: Vec<_> = (0..limit + 50).map(|at| item(at, "x")).collect();
+            if newest_first {
+                items.reverse();
+            }
+            registry.publish_history("t1", items);
+            let mut times: Vec<_> = guest.history.borrow_and_update().iter().map(|i| i.at).collect();
+            if newest_first {
+                times.reverse();
+            }
+            assert_eq!(times, (50..limit + 50).collect::<Vec<_>>());
+        }
+
+        let fits = "가".repeat(MAX_HISTORY_TEXT_CHARS);
+        let list = vec![item(1, &fits), item(2, &format!("{fits}나"))];
+        registry.publish_history("t1", list.clone());
+        let got = guest.history.borrow_and_update().clone();
+        assert_eq!((got[0].text == fits, got[0].truncated), (true, None));
+        assert_eq!((got[1].text == fits, got[1].truncated), (true, Some(true)));
+        registry.publish_history("t1", list);
+        assert!(!guest.history.has_changed().unwrap());
+
+        let status = Status { state: super::super::StatusKind::Blocked, kind: Some("k".repeat(5_000)) };
+        registry.publish_status("t1", Some(status.clone()));
+        let kind = guest.status.borrow_and_update().clone().unwrap().kind.unwrap();
+        assert_eq!(kind.len(), MAX_WORD_CHARS);
+        registry.publish_status("t1", Some(status));
+        assert!(!guest.status.has_changed().unwrap());
+    }
+
+    #[test]
+    fn simultaneous_connections_leave_one_and_a_revoke_leaves_none() {
+        for round in 0..200 {
+            let registry = Registry::new();
+            let invite = registry.create(new_share("t1", "Mina")).unwrap();
+            let gate = std::sync::Barrier::new(5);
+            let connect = || {
+                gate.wait();
+                registry.authenticate(&invite.share_id, invite.token.expose()).ok()
+            };
+            let guests: Vec<Guest> = std::thread::scope(|scope| {
+                let tries: Vec<_> = (0..4).map(|_| scope.spawn(connect)).collect();
+                gate.wait();
+                if round % 2 == 1 {
+                    registry.revoke(&invite.share_id, &invite.invite_id);
+                }
+                tries.into_iter().filter_map(|t| t.join().unwrap()).collect()
+            });
+            let alive = guests.iter().filter(|g| g.killed.borrow().is_none()).count();
+            assert_eq!(alive, if round % 2 == 1 { 0 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn views_and_debug_output_have_no_hash() {
+        let registry = Registry::new();
+        let invite = registry.create(new_share("t1", "Mina")).unwrap();
+        let hashed = hash(invite.token.expose());
+        let shown = serde_json::to_string(&registry.states()).unwrap()
+            + &format!("{:?} {:?}", registry.states(), registry.stored());
+        assert!(shown.contains("Mina"));
+        assert!(!shown.contains(&hashed) && !shown.contains(&invite.token.expose()[4..]));
+        assert!(!serde_json::to_string(&registry.states()).unwrap().to_lowercase().contains("hash"));
     }
 
     #[test]

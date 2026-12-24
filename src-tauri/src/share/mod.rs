@@ -8,6 +8,7 @@
 //! change, which removes the `dead_code` allowance below.
 #![allow(dead_code)]
 
+mod connection;
 pub mod registry;
 pub mod server;
 
@@ -57,9 +58,10 @@ pub enum EndReason {
     Revoked,
     /// The same invite connected again somewhere else.
     Replaced,
-    /// The server is stopping (the app quits, the last share ended).
+    /// The server is stopping (the app quits, the last share ended) or the host paused the share.
+    /// The token stays valid.
     Closing,
-    /// The guest could not keep up with the output.
+    /// The guest could not keep up with the output, or reconnected too often.
     Slow,
     /// No valid token.
     Refused,
@@ -97,34 +99,45 @@ mod tests {
     fn fixture_round_trips_and_has_one_sample_per_message() {
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
 
-        let mut kinds = Vec::new();
-        for sample in fixture["server"].as_array().unwrap() {
+        let server = fixture["server"].as_object().unwrap();
+        for (kind, sample) in server {
+            assert_eq!(&sample["t"], kind);
             let msg: ServerMsg = serde_json::from_value(sample.clone()).unwrap();
             assert_eq!(&serde_json::to_value(&msg).unwrap(), sample);
-            kinds.push(sample["t"].as_str().unwrap());
         }
-        assert_eq!(kinds, ["hello", "snapshot", "out", "size", "status", "history", "end"]);
+        let mut kinds: Vec<_> = server.keys().map(String::as_str).collect();
+        kinds.sort_unstable();
+        assert_eq!(kinds, ["end", "hello", "history", "out", "size", "snapshot", "status"]);
 
-        let client = fixture["client"].as_array().unwrap();
+        let client = fixture["client"].as_object().unwrap();
         assert_eq!(client.len(), 1);
-        let msg: ClientMsg = serde_json::from_value(client[0].clone()).unwrap();
-        assert_eq!(serde_json::to_value(&msg).unwrap(), client[0]);
+        let msg: ClientMsg = serde_json::from_value(client["auth"].clone()).unwrap();
+        assert_eq!(serde_json::to_value(&msg).unwrap(), client["auth"]);
     }
 
     #[test]
-    fn end_reasons_and_null_status_use_the_agreed_words() {
-        let words: Vec<Value> = [
+    fn states_and_reasons_are_the_fixture_words() {
+        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+        // Word to variant and back, then variant to word, so neither side has an extra one.
+        for word in fixture["statusStates"].as_array().unwrap() {
+            let state: StatusKind = serde_json::from_value(word.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(state).unwrap(), word);
+        }
+        for word in fixture["endReasons"].as_array().unwrap() {
+            let reason: EndReason = serde_json::from_value(word.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(reason).unwrap(), word);
+        }
+        let states = [StatusKind::Working, StatusKind::Blocked, StatusKind::Done, StatusKind::Idle];
+        assert_eq!(serde_json::to_value(states).unwrap(), fixture["statusStates"]);
+        let reasons = [
             EndReason::Ended,
             EndReason::Revoked,
             EndReason::Replaced,
             EndReason::Closing,
             EndReason::Slow,
             EndReason::Refused,
-        ]
-        .iter()
-        .map(|r| serde_json::to_value(r).unwrap())
-        .collect();
-        assert_eq!(words, ["ended", "revoked", "replaced", "closing", "slow", "refused"]);
+        ];
+        assert_eq!(serde_json::to_value(reasons).unwrap(), fixture["endReasons"]);
         assert_eq!(
             serde_json::to_string(&ServerMsg::Status { status: None }).unwrap(),
             r#"{"t":"status","status":null}"#

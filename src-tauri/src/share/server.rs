@@ -6,25 +6,30 @@
 //! also watches for "cut this guest" and for input from the guest, so a socket whose client
 //! stopped reading can still be ended at once.
 
-use super::registry::{Guest, Registry};
+use super::connection::{Conn, GuardedListener};
+use super::registry::{Guest, Refused, Registry};
 use super::{ClientMsg, EndReason, ServerMsg, PROTOCOL_VERSION};
+use axum::body::Bytes;
+use axum::extract::rejection::PathRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::serve::ListenerExt as _;
 use axum::Router;
 use futures::stream::{SplitSink, SplitStream};
-use futures::{SinkExt as _, StreamExt as _};
+use futures::{FutureExt as _, SinkExt as _, StreamExt as _};
 use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::future::{pending, poll_fn};
 use std::sync::{Arc, RwLock};
+use std::task::Poll;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
-use tokio::time::{interval_at, sleep_until, timeout, Instant};
+use tokio::time::{interval_at, sleep_until, timeout, timeout_at, Instant};
 
 /// Loopback port of the share server (debug builds use their own, like the other bridges).
 #[cfg(debug_assertions)]
@@ -34,13 +39,24 @@ pub const SHARE_PORT: u16 = 19995;
 
 /// The largest message a guest may send. The token message is under 100 bytes.
 const MAX_INBOUND_BYTES: usize = 4 * 1024;
+/// Read and write buffer of a WebSocket. The library's default is 128 KB each.
+const SOCKET_BUFFER_BYTES: usize = 8 * 1024;
+
+/// The most output in one message; more is split.
+const MAX_OUT_BYTES: usize = 64 * 1024;
+/// Of a longer snapshot only the end is sent.
+const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
+const MAX_MODES: usize = 64;
+/// Output waiting for one guest. A guest further behind than this starts over from a snapshot.
+const MAX_BACKLOG_BYTES: usize = 4 * 1024 * 1024;
+/// What an event costs besides its text, so that very many tiny ones count too.
+const EVENT_OVERHEAD_BYTES: usize = 64;
+
+const MAX_REWATCH_DELAY: Duration = Duration::from_secs(2);
 
 const CLOSE_NORMAL: u16 = 1000;
 const CLOSE_GOING_AWAY: u16 = 1001;
 const CLOSE_POLICY: u16 = 1008;
-
-const CSP: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; \
-    style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// How the server sees terminals: it can look, and nothing else.
 pub trait ScreenSource: Send + Sync + 'static {
@@ -49,6 +65,9 @@ pub trait ScreenSource: Send + Sync + 'static {
     fn watch(&self, terminal_id: &str) -> Result<ScreenWatch, String>;
 }
 
+/// The server does not rely on any size in here: it cuts a snapshot to its last 1 MiB, splits
+/// output over 64 KiB, and takes events out of the channel as they come, keeping at most 4 MiB
+/// per guest. The channel may have any depth.
 pub struct ScreenWatch {
     /// Recent raw output.
     pub snapshot: String,
@@ -56,8 +75,7 @@ pub struct ScreenWatch {
     pub modes: Vec<u16>,
     pub cols: u16,
     pub rows: u16,
-    /// A guest that falls behind sees `RecvError::Lagged` here. The channel's capacity is the
-    /// bound on what is queued for one guest; 256 events is the intended size.
+    /// `RecvError::Lagged` here and too much waiting output are handled alike: a new snapshot.
     pub events: broadcast::Receiver<ScreenEvent>,
 }
 
@@ -75,12 +93,13 @@ pub enum ShareFile {
     Style,
 }
 
-/// The three files of the guest page. `None` is answered with 404.
-pub trait ShareAssets: Send + Sync + 'static {
+/// The three files of the guest page (share.html, share.js and share.css of dist/share-assets).
+/// Each is read once, when the server starts. `None` is answered with 404.
+pub trait ShareAssets {
     fn read(&self, file: ShareFile) -> Option<Vec<u8>>;
 }
 
-impl<F: Fn(ShareFile) -> Option<Vec<u8>> + Send + Sync + 'static> ShareAssets for F {
+impl<F: Fn(ShareFile) -> Option<Vec<u8>>> ShareAssets for F {
     fn read(&self, file: ShareFile) -> Option<Vec<u8>> {
         self(file)
     }
@@ -88,41 +107,87 @@ impl<F: Fn(ShareFile) -> Option<Vec<u8>> + Send + Sync + 'static> ShareAssets fo
 
 #[derive(Clone, Copy)]
 struct Limits {
-    /// Sockets that have not shown a valid token yet.
+    /// TCP connections of any kind.
+    connections: usize,
+    /// For a connection that is not (yet) a WebSocket, from accept to the end of the response.
+    http_time: Duration,
+    /// All WebSockets, until their task is over.
+    sockets: usize,
+    /// Those of them that have not been through the token check and the first snapshot yet.
     unauthenticated: usize,
     auth_timeout: Duration,
+    /// Pings and pongs a guest may send in `control_window`. Answering our pings takes three a
+    /// minute.
+    control_frames: usize,
+    control_window: Duration,
     /// One message that takes longer than this ends the guest.
     send_timeout: Duration,
     ping_every: Duration,
     /// The n-th lag inside the window ends the guest; earlier ones get a fresh snapshot.
     max_lags: usize,
     lag_window: Duration,
-    /// Wait before looking for a restarted terminal; doubles on each try.
+    /// Wait before looking for a restarted terminal; doubles on each try, up to
+    /// `MAX_REWATCH_DELAY`.
     rewatch_delay: Duration,
+    /// All those waits together.
     rewatch_for: Duration,
+    /// A terminal that lived this long gets the full `rewatch_for` again when it ends. One that
+    /// keeps dying sooner does not, so a crash loop is not followed forever.
+    settled_after: Duration,
     /// To deliver the last message and the close handshake.
     close_grace: Duration,
 }
 
 const LIMITS: Limits = Limits {
+    connections: 128,
+    http_time: Duration::from_secs(10),
+    sockets: 64,
     unauthenticated: 32,
     auth_timeout: Duration::from_secs(10),
+    control_frames: 20,
+    control_window: Duration::from_secs(60),
     send_timeout: Duration::from_secs(10),
     ping_every: Duration::from_secs(20),
     max_lags: 3,
     lag_window: Duration::from_secs(60),
     rewatch_delay: Duration::from_millis(250),
     rewatch_for: Duration::from_secs(10),
+    settled_after: Duration::from_secs(5),
     close_grace: Duration::from_secs(1),
 };
+
+/// How the outside reaches us.
+struct Front {
+    tunnel_host: Option<String>,
+    csp: HeaderValue,
+}
+
+impl Front {
+    /// The policy names the WebSocket too, because older Safari does not count it as `'self'`.
+    fn new(tunnel_host: Option<String>, port: u16) -> Result<Self, String> {
+        let socket = match &tunnel_host {
+            Some(host) => format!("wss://{host}"),
+            None => format!("ws://127.0.0.1:{port}"),
+        };
+        let csp = format!(
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+             connect-src 'self' {socket}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        );
+        let csp = HeaderValue::from_str(&csp).map_err(|_| "not a host name")?;
+        Ok(Self { tunnel_host, csp })
+    }
+}
 
 struct Shared {
     registry: Registry,
     source: Arc<dyn ScreenSource>,
-    assets: Arc<dyn ShareAssets>,
+    page: Option<Bytes>,
+    script: Option<Bytes>,
+    style: Option<Bytes>,
     port: u16,
-    tunnel_host: RwLock<Option<String>>,
+    front: RwLock<Front>,
     host_name: RwLock<String>,
+    all_sockets: Arc<Semaphore>,
     unauthenticated: Arc<Semaphore>,
     limits: Limits,
     /// True once the server stops.
@@ -143,12 +208,12 @@ pub async fn bind() -> Option<TcpListener> {
     crate::browser_bridge::bind_with_retry(&format!("127.0.0.1:{SHARE_PORT}"), "share").await
 }
 
-/// Starts serving. Must be called inside a tokio runtime.
+/// Starts serving. Must be called inside a tokio runtime. Reads the assets before it returns.
 pub fn serve(
     listener: TcpListener,
     registry: Registry,
     source: Arc<dyn ScreenSource>,
-    assets: Arc<dyn ShareAssets>,
+    assets: &dyn ShareAssets,
 ) -> std::io::Result<ShareServer> {
     serve_with(listener, registry, source, assets, LIMITS)
 }
@@ -157,27 +222,29 @@ fn serve_with(
     listener: TcpListener,
     registry: Registry,
     source: Arc<dyn ScreenSource>,
-    assets: Arc<dyn ShareAssets>,
+    assets: &dyn ShareAssets,
     limits: Limits,
 ) -> std::io::Result<ShareServer> {
+    let port = listener.local_addr()?.port();
     let shared = Arc::new(Shared {
         registry,
         source,
-        assets,
-        port: listener.local_addr()?.port(),
-        tunnel_host: RwLock::new(None),
+        page: assets.read(ShareFile::Page).map(Bytes::from),
+        script: assets.read(ShareFile::Script).map(Bytes::from),
+        style: assets.read(ShareFile::Style).map(Bytes::from),
+        port,
+        front: RwLock::new(Front::new(None, port).map_err(std::io::Error::other)?),
         host_name: RwLock::new(String::new()),
+        all_sockets: Arc::new(Semaphore::new(limits.sockets)),
         unauthenticated: Arc::new(Semaphore::new(limits.unauthenticated)),
         limits,
         closing: watch::channel(false).0,
         sockets: watch::channel(0).0,
     });
-    let app = router(shared.clone());
+    let app = router(shared.clone()).into_make_service_with_connect_info::<Conn>();
     let mut closing = shared.closing.subscribe();
-    let listener = listener.tap_io(|tcp| {
-        // Terminal output is many small messages; do not hold them back.
-        let _ = tcp.set_nodelay(true);
-    });
+    let listener =
+        GuardedListener::new(listener, limits.connections, limits.http_time, closing.clone());
     let task = tokio::spawn(async move {
         let stop = async move { stopping(&mut closing).await };
         if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(stop).await {
@@ -193,7 +260,8 @@ impl ShareServer {
     }
 
     /// The public host name of the tunnel, without scheme or path. From then on WebSockets are
-    /// accepted only for that host. `None` accepts only loopback on this port.
+    /// accepted only for that host, and the page may only connect there. `None` means loopback on
+    /// this port.
     pub fn set_tunnel_host(&self, host: Option<&str>) -> Result<(), String> {
         let host = host.map(|h| h.trim().to_ascii_lowercase());
         if let Some(host) = &host {
@@ -202,7 +270,8 @@ impl ShareServer {
                 return Err("not a host name".into());
             }
         }
-        *self.shared.tunnel_host.write().unwrap_or_else(|e| e.into_inner()) = host;
+        let front = Front::new(host, self.shared.port)?;
+        *self.shared.front.write().unwrap_or_else(|e| e.into_inner()) = front;
         Ok(())
     }
 
@@ -226,7 +295,7 @@ impl ShareServer {
 
 /// Resolves once the server stops. The lock guard `wait_for` returns is dropped in here, since it
 /// may not be held across an await.
-async fn stopping(closing: &mut watch::Receiver<bool>) {
+pub(super) async fn stopping(closing: &mut watch::Receiver<bool>) {
     let _ = closing.wait_for(|closing| *closing).await;
 }
 
@@ -244,19 +313,21 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/share/{id}/ws", get(socket))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
-        .with_state(shared)
-        .layer(axum::middleware::map_response(add_headers))
+        .with_state(shared.clone())
+        .layer(axum::middleware::map_response_with_state(shared, add_headers))
 }
 
-async fn add_headers(mut response: Response) -> Response {
-    const HEADERS: [(HeaderName, &str); 4] = [
-        (header::REFERRER_POLICY, "no-referrer"),
-        (header::CACHE_CONTROL, "no-store"),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::CONTENT_SECURITY_POLICY, CSP),
-    ];
-    for (name, value) in HEADERS {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+async fn add_headers(State(shared): State<Arc<Shared>>, mut response: Response) -> Response {
+    let csp = shared.front.read().unwrap_or_else(|e| e.into_inner()).csp.clone();
+    let upgraded = response.status() == StatusCode::SWITCHING_PROTOCOLS;
+    let headers = response.headers_mut();
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, csp);
+    if !upgraded {
+        // One request per connection, so none is cut by its time limit while it is reused.
+        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
     response
 }
@@ -267,47 +338,57 @@ async fn not_found() -> StatusCode {
 
 /// The same bytes for every id, so the page does not tell which shares exist.
 async fn page(State(shared): State<Arc<Shared>>) -> Response {
-    asset(&shared, ShareFile::Page, "text/html; charset=utf-8")
+    asset(&shared.page, "text/html; charset=utf-8")
 }
 
 async fn script(State(shared): State<Arc<Shared>>) -> Response {
-    asset(&shared, ShareFile::Script, "text/javascript; charset=utf-8")
+    asset(&shared.script, "text/javascript; charset=utf-8")
 }
 
 async fn style(State(shared): State<Arc<Shared>>) -> Response {
-    asset(&shared, ShareFile::Style, "text/css; charset=utf-8")
+    asset(&shared.style, "text/css; charset=utf-8")
 }
 
-fn asset(shared: &Shared, file: ShareFile, content_type: &'static str) -> Response {
-    match shared.assets.read(file) {
-        Some(bytes) => ([(header::CONTENT_TYPE, content_type)], bytes).into_response(),
+fn asset(file: &Option<Bytes>, content_type: &'static str) -> Response {
+    match file {
+        Some(bytes) => ([(header::CONTENT_TYPE, content_type)], bytes.clone()).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
 async fn socket(
     State(shared): State<Arc<Shared>>,
-    Path(share_id): Path<String>,
+    ConnectInfo(conn): ConnectInfo<Conn>,
+    share_id: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    let tunnel = shared.tunnel_host.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let Ok(Path(share_id)) = share_id else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let tunnel = shared.front.read().unwrap_or_else(|e| e.into_inner()).tunnel_host.clone();
     if !same_origin(&headers, tunnel.as_deref(), shared.port) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(upgrade) = upgrade else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // Held until the guest shows a valid token or the socket is gone.
-    let Ok(permit) = shared.unauthenticated.clone().try_acquire_owned() else {
+    let slot = shared.all_sockets.clone().try_acquire_owned();
+    let permit = shared.unauthenticated.clone().try_acquire_owned();
+    let (Ok(slot), Ok(permit)) = (slot, permit) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     upgrade
+        .read_buffer_size(SOCKET_BUFFER_BYTES)
+        .write_buffer_size(SOCKET_BUFFER_BYTES)
         .max_message_size(MAX_INBOUND_BYTES)
         .max_frame_size(MAX_INBOUND_BYTES)
         .on_upgrade(move |socket| async move {
+            // Until the socket is closed and everything below is gone.
+            let _slot = slot;
             let _open = OpenSocket::new(&shared);
-            guest_connection(socket, &shared, &share_id, permit).await;
+            conn.is_guest();
+            guest_connection(socket, conn, &shared, &share_id, permit).await;
         })
 }
 
@@ -359,16 +440,91 @@ enum Stop {
 }
 
 type Outbound = SplitSink<WebSocket, Message>;
-type Inbound = SplitStream<WebSocket>;
+
+/// What the guest sends, with pings and pongs counted and left out.
+struct Inbound {
+    frames: SplitStream<WebSocket>,
+    conn: Conn,
+    limits: Limits,
+    control_frames: usize,
+    counting_since: Instant,
+}
+
+enum Received {
+    Text(Utf8Bytes),
+    /// Anything else we never want: binary, too large, unfinished, too many pings, not WebSocket.
+    Unwanted,
+    Gone,
+}
+
+impl Inbound {
+    async fn next(&mut self) -> Received {
+        loop {
+            let (frames, conn) = (&mut self.frames, &self.conn);
+            let frame = poll_fn(|cx| match frames.poll_next_unpin(cx) {
+                // The library waits for the rest of a message; we do not.
+                Poll::Pending if conn.unwanted_frame() => Poll::Ready(Err(())),
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(frame) => Poll::Ready(frame.transpose().map_err(|_| ())),
+            })
+            .await;
+            match frame {
+                Ok(Some(Message::Ping(_) | Message::Pong(_))) => {
+                    if self.counting_since.elapsed() >= self.limits.control_window {
+                        self.counting_since = Instant::now();
+                        self.control_frames = 0;
+                    }
+                    self.control_frames += 1;
+                    if self.control_frames > self.limits.control_frames {
+                        return Received::Unwanted;
+                    }
+                }
+                Ok(Some(Message::Text(text))) => return Received::Text(text),
+                Ok(Some(Message::Binary(_))) | Err(()) => return Received::Unwanted,
+                Ok(Some(Message::Close(_)) | None) => return Received::Gone,
+            }
+        }
+    }
+
+    /// The token, when the first message is the one message we accept. The parse error is
+    /// dropped on purpose: its text could quote the token.
+    async fn token(&mut self) -> Option<String> {
+        let Received::Text(text) = self.next().await else {
+            return None;
+        };
+        let ClientMsg::Auth { v, token } = serde_json::from_str(&text).ok()?;
+        (v == PROTOCOL_VERSION).then_some(token)
+    }
+
+    /// Resolves when the guest sends anything (which ends it) or leaves.
+    async fn unwanted(&mut self) -> Stop {
+        match self.next().await {
+            Received::Text(_) | Received::Unwanted => Stop::Input,
+            Received::Gone => Stop::Gone,
+        }
+    }
+
+    /// Reads on until the guest has closed too: closing with unread input would reset the
+    /// connection and could lose our last message. Not for somebody who keeps sending.
+    async fn drain(&mut self) {
+        for _ in 0..1_000 {
+            if !matches!(self.frames.next().await, Some(Ok(_))) {
+                return;
+            }
+        }
+    }
+}
 
 async fn guest_connection(
     socket: WebSocket,
+    conn: Conn,
     shared: &Arc<Shared>,
     share_id: &str,
     permit: OwnedSemaphorePermit,
 ) {
     let limits = shared.limits;
-    let (mut tx, mut rx) = socket.split();
+    let (mut tx, frames) = socket.split();
+    let mut rx = Inbound { frames, conn, limits, control_frames: 0, counting_since: Instant::now() };
     let mut closing = shared.closing.subscribe();
 
     let token = tokio::select! {
@@ -376,45 +532,45 @@ async fn guest_connection(
         _ = stopping(&mut closing) => {
             return finish(tx, rx, Stop::End(EndReason::Closing), limits.close_grace).await;
         }
-        token = timeout(limits.auth_timeout, first_message(&mut rx)) => token.ok().flatten(),
+        token = timeout(limits.auth_timeout, rx.token()) => token.ok().flatten(),
     };
-    let guest = token.and_then(|token| shared.registry.authenticate(share_id, &token).ok());
-    let Some(mut guest) = guest else {
-        return finish(tx, rx, Stop::End(EndReason::Refused), limits.close_grace).await;
+    let guest = match token {
+        Some(token) => shared.registry.authenticate(share_id, &token),
+        None => Err(Refused::Token),
     };
-    drop(permit);
+    let mut guest = match guest {
+        Ok(guest) => guest,
+        Err(refused) => {
+            let reason = match refused {
+                Refused::Token => EndReason::Refused,
+                // Not `refused`: the guest page would throw its good token away.
+                Refused::TooOften => EndReason::Slow,
+            };
+            return finish(tx, rx, Stop::End(reason), limits.close_grace).await;
+        }
+    };
 
     let mut wire = Wire {
         tx: &mut tx,
         rx: &mut rx,
         cut: Cut { killed: guest.killed.clone(), closing },
+        feed: Feed::default(),
         send_timeout: limits.send_timeout,
     };
-    let Err(stop) = show_terminal(&mut wire, &mut guest, shared).await;
+    let Err(stop) = show_terminal(&mut wire, &mut guest, shared, permit).await;
+    drop(wire);
     if let Stop::End(reason) = &stop {
         guest.reason = Some(*reason);
     }
     finish(tx, rx, stop, limits.close_grace).await;
 }
 
-/// The token, when the first message is the one message we accept. The parse error is dropped on
-/// purpose: its text could quote the token.
-async fn first_message(rx: &mut Inbound) -> Option<String> {
-    loop {
-        match rx.next().await?.ok()? {
-            Message::Ping(_) | Message::Pong(_) => {}
-            Message::Text(text) => {
-                let ClientMsg::Auth { v, token } = serde_json::from_str(&text).ok()?;
-                return (v == PROTOCOL_VERSION).then_some(token);
-            }
-            Message::Binary(_) | Message::Close(_) => return None,
-        }
-    }
-}
-
 /// Last words, then the close handshake, all within `grace`. Dropping the socket afterwards
 /// closes it even when the client never read any of this.
 async fn finish(mut tx: Outbound, mut rx: Inbound, stop: Stop, grace: Duration) {
+    let until = Instant::now() + grace;
+    // A replaced connection makes room at once: it is told only if nothing is stuck before that.
+    let patient = !matches!(stop, Stop::End(EndReason::Replaced));
     let (end, code) = match stop {
         Stop::Gone => return,
         Stop::Input => (None, CLOSE_POLICY),
@@ -427,16 +583,21 @@ async fn finish(mut tx: Outbound, mut rx: Inbound, stop: Stop, grace: Duration) 
             (Some(ServerMsg::End { reason }), code)
         }
     };
-    let _ = timeout(grace, async {
+    let last_words = async {
         if let Some(end) = end {
             tx.send(encode(&end)).await?;
         }
-        tx.send(Message::Close(Some(CloseFrame { code, reason: "".into() }))).await?;
-        // Closing with unread input would reset the connection and could lose the message above.
-        while let Some(Ok(_)) = rx.next().await {}
-        Ok::<_, axum::Error>(())
-    })
-    .await;
+        tx.send(Message::Close(Some(CloseFrame { code, reason: "".into() }))).await
+    };
+    let sent = if patient {
+        timeout_at(until, last_words).await.ok()
+    } else {
+        // Unconstrained, or a used-up task budget would look like a stuck socket.
+        tokio::task::unconstrained(last_words).now_or_never()
+    };
+    if matches!(sent, Some(Ok(()))) {
+        let _ = timeout_at(until, rx.drain()).await;
+    }
 }
 
 fn encode(msg: &ServerMsg) -> Message {
@@ -466,23 +627,109 @@ impl Cut {
     }
 }
 
-/// Resolves when the guest sends anything (which ends it) or leaves. Pongs are fine.
-async fn unwanted_input(rx: &mut Inbound) -> Stop {
-    loop {
-        match rx.next().await {
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-            Some(Ok(Message::Text(_) | Message::Binary(_))) => return Stop::Input,
-            Some(Ok(Message::Close(_))) | None => return Stop::Gone,
-            // Too large or not WebSocket framing; on a dead connection the close just fails.
-            Some(Err(_)) => return Stop::Input,
+/// The terminal's events on their way to one guest. They leave the shared channel at once and
+/// wait here, where they can be counted in bytes.
+#[derive(Default)]
+struct Feed {
+    /// `None` when nothing more will come.
+    events: Option<broadcast::Receiver<ScreenEvent>>,
+    backlog: VecDeque<ScreenEvent>,
+    bytes: usize,
+    lagged: bool,
+}
+
+enum FeedStep {
+    Event(ScreenEvent),
+    /// Something was lost. Only a new feed continues.
+    Lagged,
+}
+
+impl Feed {
+    fn new(events: broadcast::Receiver<ScreenEvent>) -> Self {
+        Self { events: Some(events), ..Self::default() }
+    }
+
+    /// Waits forever once the terminal has ended.
+    async fn next(&mut self) -> FeedStep {
+        loop {
+            if self.lagged {
+                return FeedStep::Lagged;
+            }
+            if let Some(event) = self.backlog.pop_front() {
+                self.bytes -= weight(&event);
+                return FeedStep::Event(event);
+            }
+            self.receive().await;
         }
     }
+
+    /// Keeps receiving while the guest is busy with something else. Never done.
+    async fn fill(&mut self) -> Infallible {
+        loop {
+            self.receive().await;
+        }
+    }
+
+    /// Loses nothing when it is dropped half way: it waits in one place, before it has an event.
+    async fn receive(&mut self) {
+        let Some(events) = &mut self.events else {
+            return pending().await;
+        };
+        let event = match events.recv().await {
+            Ok(event) => event,
+            Err(RecvError::Closed) => ScreenEvent::Exited,
+            Err(RecvError::Lagged(_)) => return self.lose(),
+        };
+        if matches!(event, ScreenEvent::Exited) {
+            self.events = None;
+        }
+        self.bytes += weight(&event);
+        if self.bytes > MAX_BACKLOG_BYTES {
+            return self.lose();
+        }
+        self.backlog.push_back(event);
+    }
+
+    fn lose(&mut self) {
+        *self = Self { lagged: true, ..Self::default() };
+    }
+}
+
+fn weight(event: &ScreenEvent) -> usize {
+    let text = match event {
+        ScreenEvent::Output(data) => data.len(),
+        ScreenEvent::Size(..) | ScreenEvent::Exited => 0,
+    };
+    text + EVENT_OVERHEAD_BYTES
+}
+
+/// Cuts text into pieces of at most `max` bytes, between characters.
+fn pieces(mut text: &str, max: usize) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let mut end = max.min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (piece, rest) = text.split_at(end);
+        text = rest;
+        (!piece.is_empty()).then_some(piece)
+    })
+}
+
+/// The last `max` bytes, or a little less to start at a character.
+fn tail(mut text: String, max: usize) -> String {
+    let mut start = text.len().saturating_sub(max);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text.split_off(start)
 }
 
 struct Wire<'a> {
     tx: &'a mut Outbound,
     rx: &'a mut Inbound,
     cut: Cut,
+    feed: Feed,
     send_timeout: Duration,
 }
 
@@ -491,17 +738,25 @@ impl Wire<'_> {
         tokio::select! {
             biased;
             stop = self.cut.wait() => Err(stop),
-            stop = unwanted_input(self.rx) => Err(stop),
+            stop = self.rx.unwanted() => Err(stop),
             sent = timeout(self.send_timeout, self.tx.send(msg)) => match sent {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(_)) => Err(Stop::Gone),
                 Err(_) => Err(Stop::End(EndReason::Slow)),
             },
+            never = self.feed.fill() => match never {},
         }
     }
 
     async fn say(&mut self, msg: ServerMsg) -> Result<(), Stop> {
         self.send(encode(&msg)).await
+    }
+
+    async fn say_output(&mut self, data: &str) -> Result<(), Stop> {
+        for piece in pieces(data, MAX_OUT_BYTES) {
+            self.say(ServerMsg::Out { data: piece.to_string() }).await?;
+        }
+        Ok(())
     }
 
     async fn say_status(&mut self, guest: &mut Guest) -> Result<(), Stop> {
@@ -514,72 +769,70 @@ impl Wire<'_> {
         self.say(ServerMsg::History { items }).await
     }
 
-    /// Watches the terminal and sends its snapshot. `None` when there is no terminal.
+    /// Watches the terminal and sends its snapshot. False when there is no terminal.
     async fn open_screen(
         &mut self,
         source: &Arc<dyn ScreenSource>,
         terminal_id: &str,
-    ) -> Result<Option<broadcast::Receiver<ScreenEvent>>, Stop> {
+    ) -> Result<bool, Stop> {
+        self.feed = Feed::default();
         let (source, id) = (source.clone(), terminal_id.to_string());
         let watching = tokio::task::spawn_blocking(move || source.watch(&id));
         let watched = tokio::select! {
             biased;
             stop = self.cut.wait() => return Err(stop),
-            stop = unwanted_input(self.rx) => return Err(stop),
+            stop = self.rx.unwanted() => return Err(stop),
             watched = watching => watched,
         };
         let Ok(Ok(screen)) = watched else {
-            return Ok(None);
+            return Ok(false);
         };
-        let ScreenWatch { snapshot, modes, cols, rows, events } = screen;
-        self.say(ServerMsg::Snapshot { cols, rows, decset: modes, data: snapshot }).await?;
-        Ok(Some(events))
+        let ScreenWatch { snapshot, mut modes, cols, rows, events } = screen;
+        self.feed = Feed::new(events);
+        modes.truncate(MAX_MODES);
+        let data = tail(snapshot, MAX_SNAPSHOT_BYTES);
+        self.say(ServerMsg::Snapshot { cols, rows, decset: modes, data }).await?;
+        Ok(true)
     }
 }
 
-/// Where the terminal's output comes from right now.
+/// What the guest is looking at right now.
+#[derive(Clone, Copy)]
 enum Screen {
-    Live(broadcast::Receiver<ScreenEvent>),
+    Live { since: Instant },
     /// The terminal ended; look for a restarted one at this time.
     Retry(Instant),
-    /// It did not come back. The guest stays connected and sees nothing new.
+    /// It did not come back in time. The guest stays connected and sees nothing new until
+    /// [`Registry::terminal_started`].
     Gone,
 }
 
-enum ScreenStep {
-    Event(Result<ScreenEvent, RecvError>),
-    Retry,
-}
-
 impl Screen {
-    async fn next(&mut self) -> ScreenStep {
+    async fn retry(self) {
         match self {
-            Self::Live(events) => ScreenStep::Event(events.recv().await),
-            Self::Retry(at) => {
-                sleep_until(*at).await;
-                ScreenStep::Retry
-            }
-            Self::Gone => std::future::pending().await,
+            Self::Retry(at) => sleep_until(at).await,
+            Self::Live { .. } | Self::Gone => pending().await,
         }
     }
 }
 
 /// Looking for a restarted terminal, with growing pauses and an end.
 struct Rewatch {
-    until: Instant,
+    /// Only time spent looking; a terminal that was there for a moment does not use it up.
+    waited: Duration,
     delay: Duration,
 }
 
 fn look_again(rewatch: &mut Option<Rewatch>, limits: &Limits) -> Screen {
-    let now = Instant::now();
     let rewatch = rewatch
-        .get_or_insert(Rewatch { until: now + limits.rewatch_for, delay: limits.rewatch_delay });
-    let at = now + rewatch.delay;
-    rewatch.delay *= 2;
-    if at > rewatch.until {
+        .get_or_insert(Rewatch { waited: Duration::ZERO, delay: limits.rewatch_delay });
+    let delay = rewatch.delay;
+    rewatch.waited += delay;
+    rewatch.delay = (delay * 2).min(MAX_REWATCH_DELAY);
+    if rewatch.waited > limits.rewatch_for {
         Screen::Gone
     } else {
-        Screen::Retry(at)
+        Screen::Retry(Instant::now() + delay)
     }
 }
 
@@ -588,7 +841,8 @@ async fn show_terminal(
     wire: &mut Wire<'_>,
     guest: &mut Guest,
     shared: &Shared,
-) -> Result<std::convert::Infallible, Stop> {
+    permit: OwnedSemaphorePermit,
+) -> Result<Infallible, Stop> {
     let limits = shared.limits;
     let terminal_id = guest.who.terminal_id.clone();
     let host = shared.host_name.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -603,10 +857,13 @@ async fn show_terminal(
 
     let mut rewatch = None;
     let mut lags = VecDeque::new();
-    let mut screen = match wire.open_screen(&shared.source, &terminal_id).await? {
-        Some(events) => Screen::Live(events),
-        None => look_again(&mut rewatch, &limits),
+    let mut screen = if wire.open_screen(&shared.source, &terminal_id).await? {
+        Screen::Live { since: Instant::now() }
+    } else {
+        look_again(&mut rewatch, &limits)
     };
+    // The costly part is over.
+    drop(permit);
     wire.say_status(guest).await?;
     wire.say_history(guest).await?;
 
@@ -616,7 +873,7 @@ async fn show_terminal(
         let step = tokio::select! {
             biased;
             stop = wire.cut.wait() => return Err(stop),
-            stop = unwanted_input(wire.rx) => return Err(stop),
+            stop = wire.rx.unwanted() => return Err(stop),
             _ = ping.tick() => {
                 wire.send(Message::Ping(Default::default())).await?;
                 continue;
@@ -631,39 +888,54 @@ async fn show_terminal(
                 wire.say_history(guest).await?;
                 continue;
             }
-            step = screen.next() => step,
-        };
-        let reopen = match step {
-            ScreenStep::Event(Ok(ScreenEvent::Output(data))) => {
+            started = guest.started.changed() => {
+                started.map_err(|_| Stop::End(EndReason::Ended))?;
                 rewatch = None;
-                wire.say(ServerMsg::Out { data: data.to_string() }).await?;
-                false
+                if matches!(screen, Screen::Live { .. }) {
+                    // Already on the new one, or the end of the old one is still to come.
+                    continue;
+                }
+                None
             }
-            ScreenStep::Event(Ok(ScreenEvent::Size(cols, rows))) => {
+            _ = screen.retry() => None,
+            step = wire.feed.next() => Some(step),
+        };
+        match step {
+            Some(FeedStep::Event(ScreenEvent::Output(data))) => {
+                wire.say_output(&data).await?;
+                continue;
+            }
+            Some(FeedStep::Event(ScreenEvent::Size(cols, rows))) => {
                 wire.say(ServerMsg::Size { cols, rows }).await?;
-                false
+                continue;
             }
-            ScreenStep::Event(Ok(ScreenEvent::Exited) | Err(RecvError::Closed)) => {
+            Some(FeedStep::Event(ScreenEvent::Exited)) => {
+                if matches!(screen, Screen::Live { since } if since.elapsed() >= limits.settled_after) {
+                    rewatch = None;
+                }
                 screen = look_again(&mut rewatch, &limits);
-                false
+                continue;
             }
-            ScreenStep::Event(Err(RecvError::Lagged(_))) => {
+            Some(FeedStep::Lagged) => {
                 let now = Instant::now();
                 lags.retain(|at| now.duration_since(*at) < limits.lag_window);
                 lags.push_back(now);
                 if lags.len() >= limits.max_lags {
                     return Err(Stop::End(EndReason::Slow));
                 }
-                true
             }
-            ScreenStep::Retry => true,
-        };
-        if reopen {
-            screen = match wire.open_screen(&shared.source, &terminal_id).await? {
-                Some(events) => Screen::Live(events),
-                None => look_again(&mut rewatch, &limits),
-            };
+            None => {}
         }
+        // A lag is the same terminal, so it does not start the clock again.
+        let since = match screen {
+            Screen::Live { since } => since,
+            Screen::Retry(_) | Screen::Gone => Instant::now(),
+        };
+        screen = if wire.open_screen(&shared.source, &terminal_id).await? {
+            Screen::Live { since }
+        } else {
+            look_again(&mut rewatch, &limits)
+        };
     }
 }
 
@@ -674,10 +946,13 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpStream;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
+    use tokio_tungstenite::tungstenite::protocol::frame::Frame as RawFrame;
     use tokio_tungstenite::tungstenite::{self, Message as Frame};
     use tokio_tungstenite::WebSocketStream;
 
@@ -691,8 +966,9 @@ mod tests {
         events: broadcast::Sender<ScreenEvent>,
     }
 
+    /// The terminals, and how often one was looked for.
     #[derive(Default)]
-    struct FakeSource(Mutex<HashMap<String, FakeTerminal>>);
+    struct FakeSource(Mutex<HashMap<String, FakeTerminal>>, AtomicUsize);
 
     impl FakeSource {
         fn start(&self, id: &str, snapshot: &str, capacity: usize) -> broadcast::Sender<ScreenEvent> {
@@ -710,6 +986,7 @@ mod tests {
 
     impl ScreenSource for FakeSource {
         fn watch(&self, terminal_id: &str) -> Result<ScreenWatch, String> {
+            self.1.fetch_add(1, Relaxed);
             let terminals = self.0.lock().unwrap();
             let terminal = terminals.get(terminal_id).ok_or("no such terminal")?;
             Ok(ScreenWatch {
@@ -743,7 +1020,7 @@ mod tests {
         let events = registry.subscribe();
         let source = Arc::new(FakeSource::default());
         let server =
-            serve_with(listener, registry.clone(), source.clone(), Arc::new(fake_assets), limits).unwrap();
+            serve_with(listener, registry.clone(), source.clone(), &fake_assets, limits).unwrap();
         server.set_host_name("Host");
         Rig { server, registry, source, events }
     }
@@ -861,12 +1138,35 @@ mod tests {
         assert_eq!(rest(client).await, (vec![json!({ "t": "end", "reason": reason })], Some(code)));
     }
 
-    /// More than the socket buffers of both sides can hold.
-    fn flood(events: &broadcast::Sender<ScreenEvent>) {
+    /// More than the socket buffers of both sides can hold, slowly enough that the guest is not
+    /// behind until its socket is full.
+    async fn flood(events: &broadcast::Sender<ScreenEvent>) {
         let megabyte: Arc<str> = "x".repeat(1024 * 1024).into();
-        for _ in 0..64 {
-            events.send(ScreenEvent::Output(megabyte.clone())).unwrap();
+        for _ in 0..24 {
+            let _ = events.send(ScreenEvent::Output(megabyte.clone()));
+            tokio::time::sleep(Duration::from_millis(40)).await;
         }
+    }
+
+    /// The start of a text message that never ends.
+    fn unfinished() -> Frame {
+        Frame::Frame(RawFrame::message("l", OpCode::Data(Data::Text), false))
+    }
+
+    /// Nothing of the server is left: no task, no connection.
+    async fn assert_all_gone(shared: std::sync::Weak<Shared>) {
+        let gone = async {
+            while shared.strong_count() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(PATIENCE, gone).await.expect("a task still holds the server");
+    }
+
+    async fn half_a_request(port: u16) -> TcpStream {
+        let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        tcp.write_all(b"GET /share/s1 HTTP/1.1\r\nHost: x\r\n").await.unwrap();
+        tcp
     }
 
     /// Overruns a small channel. The test runtime has one thread, so the guest's task cannot run
@@ -1098,9 +1398,8 @@ mod tests {
         let invite = rig.invite("t1");
         let _client = rig.watching(&invite).await;
         rig.event().await;
-        flood(&output);
         // Until the server is stuck in a send.
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        flood(&output).await;
         assert!(rig.events.try_recv().is_err(), "the guest must still be connected");
 
         let asked = Instant::now();
@@ -1118,7 +1417,7 @@ mod tests {
         let invite = rig.invite("t1");
         let _client = rig.watching(&invite).await;
         rig.event().await;
-        flood(&output);
+        flood(&output).await;
         assert_eq!(rig.event().await, ShareEvent::Disconnected(who(&invite, "t1"), Some(EndReason::Slow)));
     }
 
@@ -1308,13 +1607,19 @@ mod tests {
                 "referrer-policy: no-referrer".into(),
                 "cache-control: no-store".into(),
                 "x-content-type-options: nosniff".into(),
-                format!("content-security-policy: {CSP}"),
+                csp(&format!("ws://127.0.0.1:{}", rig.server.port())),
+                "connection: close".into(),
             ] {
                 assert!(response.contains(&format!("\r\n{line}\r\n")), "{path}: no {line}");
             }
             assert!(!response.contains("access-control-"), "{path}");
         }
-        assert!(CSP.starts_with("default-src 'none';"));
+
+        // The policy follows the tunnel, not the request (which still says 127.0.0.1).
+        rig.server.set_tunnel_host(Some("quiet-river.trycloudflare.com")).unwrap();
+        let response = rig.request("GET", "/share/s1").await;
+        assert!(response.contains(&csp("wss://quiet-river.trycloudflare.com")), "{response}");
+        rig.server.set_tunnel_host(None).unwrap();
 
         for path in [
             "/",
@@ -1332,14 +1637,303 @@ mod tests {
             "/share-assets/",
             "/share-assets/other.js",
             "/share-assets/../web",
+            "/share/%FF/ws",
         ] {
             let response = rig.request("GET", path).await;
             assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+            assert_guarded(&response);
         }
         for path in ["/share/s1", "/share/s1/ws", "/share-assets/share.js", "/api/invoke"] {
-            let response = rig.request("POST", path).await;
-            assert!(response.starts_with("HTTP/1.1 404"), "POST {path}: {response}");
+            for method in ["POST", "OPTIONS"] {
+                let response = rig.request(method, path).await;
+                assert!(response.starts_with("HTTP/1.1 404"), "{method} {path}: {response}");
+                assert_guarded(&response);
+            }
         }
+        // HEAD is GET without the body.
+        let head = rig.request("HEAD", "/share/s1").await;
+        assert!(head.starts_with("HTTP/1.1 200") && head.ends_with("\r\n\r\n"), "{head}");
+        assert_guarded(&head);
+        assert!(rig.request("HEAD", "/web").await.starts_with("HTTP/1.1 404"));
+        let refused = rig.request("GET", "/share/s1/ws").await;
+        assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+        assert_guarded(&refused);
+    }
+
+    fn csp(socket: &str) -> String {
+        format!(
+            "content-security-policy: default-src 'none'; script-src 'self'; \
+             style-src 'self' 'unsafe-inline'; connect-src 'self' {socket}; base-uri 'none'; \
+             form-action 'none'; frame-ancestors 'none'"
+        )
+    }
+
+    fn assert_guarded(response: &str) {
+        for name in ["content-security-policy: ", "referrer-policy: ", "x-content-type-options: "] {
+            assert!(response.contains(&format!("\r\n{name}")), "no {name}in {response}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_token_cannot_pile_up_sockets_or_screen_copies() {
+        let mut rig = rig().await;
+        rig.source.start("t1", "screen", 256);
+        let invite = rig.invite("t1");
+        let host = format!("127.0.0.1:{}", rig.server.port());
+        let origin = format!("http://{host}");
+        let (mut clients, mut full, mut most) = (Vec::new(), 0, 0);
+        for _ in 0..300 {
+            match rig.open_with(&invite.share_id, &host, Some(&origin)).await {
+                Ok(mut client) => {
+                    client.send(auth(invite.token.expose())).await.unwrap();
+                    clients.push(client);
+                }
+                Err(tungstenite::Error::Http(response)) => {
+                    assert_eq!(response.status(), 503);
+                    full += 1;
+                }
+                Err(other) => panic!("{other}"),
+            }
+            most = most.max(*rig.server.shared.sockets.borrow());
+        }
+        assert!(most <= LIMITS.sockets, "{most} sockets");
+        assert_eq!(full + clients.len(), 300);
+
+        // Six got in and pushed each other out; the rest never cost a look at the terminal.
+        let (mut slow, mut replaced, mut alive) = (0, 0, 0);
+        for client in &mut clients {
+            let last = loop {
+                match timeout(Duration::from_millis(500), client.next()).await {
+                    Ok(Some(Ok(Frame::Text(text)))) if text.contains("\"end\"") => break Some(text),
+                    Ok(Some(Ok(_))) => {}
+                    Ok(_) => panic!("closed without a reason"),
+                    Err(_) => break None,
+                }
+            };
+            match last {
+                Some(text) if text.contains("slow") => slow += 1,
+                Some(text) if text.contains("replaced") => replaced += 1,
+                Some(other) => panic!("{other}"),
+                None => alive += 1,
+            }
+        }
+        assert_eq!((alive, replaced, slow), (1, 5, clients.len() - 6));
+        assert!(rig.source.1.load(Relaxed) <= 6);
+        assert_eq!(rig.event().await, ShareEvent::Connected(who(&invite, "t1")));
+        assert_eq!(rig.event().await, ShareEvent::Replaced(who(&invite, "t1")));
+        assert!(rig.events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn there_is_a_limit_for_all_guests_together() {
+        let rig = rig_with(Limits { sockets: 2, ..LIMITS }).await;
+        rig.source.start("t1", "", 256);
+        let mut first = rig.watching(&rig.invite("t1")).await;
+        let _second = rig.watching(&rig.invite("t1")).await;
+        let host = format!("127.0.0.1:{}", rig.server.port());
+        let origin = format!("http://{host}");
+        let third = rig.open_with("s1", &host, Some(&origin)).await;
+        assert!(matches!(third, Err(tungstenite::Error::Http(r)) if r.status() == 503));
+        first.close(None).await.unwrap();
+        rest(&mut first).await;
+        let mut sockets = rig.server.shared.sockets.subscribe();
+        timeout(PATIENCE, sockets.wait_for(|open| *open == 1)).await.unwrap().unwrap();
+        rig.watching(&rig.invite("t1")).await;
+        assert_eq!((LIMITS.sockets, LIMITS.connections), (64, 128));
+    }
+
+    #[tokio::test]
+    async fn a_stuck_connection_is_gone_as_soon_as_it_is_replaced() {
+        let limits = Limits { close_grace: Duration::from_secs(60), ..LIMITS };
+        let rig = rig_with(limits).await;
+        let output = rig.source.start("t1", "", 256);
+        let invite = rig.invite("t1");
+        let _stuck = rig.watching(&invite).await;
+        flood(&output).await;
+        let _new = rig.watching(&invite).await;
+        let mut sockets = rig.server.shared.sockets.subscribe();
+        timeout(PATIENCE, sockets.wait_for(|open| *open == 1)).await.expect("two sockets").unwrap();
+    }
+
+    #[tokio::test]
+    async fn too_many_pings_end_the_connection() {
+        let rig = rig().await;
+        rig.source.start("t1", "", 256);
+        let mut waiting = rig.open("s1").await;
+        let mut watching = rig.watching(&rig.invite("t1")).await;
+        for _ in 0..LIMITS.control_frames + 1 {
+            waiting.send(Frame::Ping(Default::default())).await.unwrap();
+            watching.send(Frame::Pong(Default::default())).await.unwrap();
+        }
+        assert_ends(&mut waiting, "refused", CLOSE_POLICY).await;
+        assert_eq!(rest(&mut watching).await, (vec![], Some(CLOSE_POLICY)));
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_message_ends_the_connection_at_once() {
+        let rig = rig().await;
+        rig.source.start("t1", "", 256);
+        let invite = rig.invite("t1");
+        let mut client = rig.watching(&invite).await;
+        client.send(unfinished()).await.unwrap();
+        assert_eq!(rest(&mut client).await, (vec![], Some(CLOSE_POLICY)));
+
+        let mut client = rig.open(&invite.share_id).await;
+        client.send(unfinished()).await.unwrap();
+        assert_ends(&mut client, "refused", CLOSE_POLICY).await;
+    }
+
+    #[tokio::test]
+    async fn half_a_request_is_cut_and_only_so_many_connections_are_open() {
+        let limits = Limits { http_time: Duration::from_millis(300), connections: 1, ..LIMITS };
+        let rig = rig_with(limits).await;
+        let mut half = half_a_request(rig.server.port()).await;
+        let started = Instant::now();
+        // Served, but only after the first connection has used up its time.
+        assert!(rig.request("GET", "/share/s1").await.starts_with("HTTP/1.1 200"));
+        assert!(started.elapsed() >= Duration::from_millis(200), "{:?}", started.elapsed());
+        let mut left = Vec::new();
+        let _ = timeout(PATIENCE, half.read_to_end(&mut left)).await.expect("still open");
+
+        // A guest is not an HTTP request: it outlives that time.
+        rig.source.start("t1", "", 256);
+        let mut client = rig.watching(&rig.invite("t1")).await;
+        assert!(timeout(Duration::from_millis(600), client.next()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn stopping_leaves_no_task_behind() {
+        for polite in [true, false] {
+            let rig = rig().await;
+            rig.source.start("t1", "", 256);
+            let shared = Arc::downgrade(&rig.server.shared);
+            let _half = half_a_request(rig.server.port()).await;
+            let _waiting = rig.open("s1").await;
+            let _watching = rig.watching(&rig.invite("t1")).await;
+            if polite {
+                rig.server.shutdown().await;
+            } else {
+                drop(rig.server);
+            }
+            assert_all_gone(shared).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn sizes_from_the_source_are_not_trusted() {
+        let rig = rig().await;
+        // One byte off, so that a cut falls inside a character.
+        let long = format!("x{}", "가".repeat(MAX_SNAPSHOT_BYTES / 3));
+        let output = rig.source.start("t1", &long, 1024);
+        let mut client = rig.join(&rig.invite("t1")).await;
+        assert_eq!(message(&mut client).await["t"], "hello");
+        let snapshot = message(&mut client).await["data"].as_str().unwrap().to_string();
+        assert!(snapshot.len() <= MAX_SNAPSHOT_BYTES && snapshot.len() > MAX_SNAPSHOT_BYTES - 4);
+        assert!(long.ends_with(&snapshot));
+        message(&mut client).await;
+        message(&mut client).await;
+
+        output.send(ScreenEvent::Output(long[..200_000 + 2].into())).unwrap();
+        let mut got = String::new();
+        while got.len() < 200_002 {
+            let piece = message(&mut client).await;
+            let piece = piece["data"].as_str().unwrap();
+            assert!(!piece.is_empty() && piece.len() <= MAX_OUT_BYTES);
+            got += piece;
+        }
+        assert_eq!(got, long[..200_002]);
+
+        // Too much for the backlog in one event: a new snapshot instead.
+        output.send(ScreenEvent::Output("x".repeat(MAX_BACKLOG_BYTES).into())).unwrap();
+        assert_eq!(message(&mut client).await["t"], "snapshot");
+    }
+
+    #[tokio::test]
+    async fn waiting_output_is_limited_in_bytes() {
+        // The PTY tap: 1024 events of 64 KB, 64 MB in all. And the opposite, events of one byte.
+        for (size, limit) in [(64 * 1024, 63), (1, MAX_BACKLOG_BYTES / 65)] {
+            let (events, _keep) = broadcast::channel(1024);
+            let mut feed = Feed::new(events.subscribe());
+            let text: Arc<str> = "x".repeat(size).into();
+            let mut sent = 0;
+            while !feed.lagged {
+                events.send(ScreenEvent::Output(text.clone())).unwrap();
+                sent += 1;
+                feed.receive().await;
+                assert!(feed.bytes <= MAX_BACKLOG_BYTES);
+            }
+            assert_eq!(sent, limit + 1);
+            assert!(feed.backlog.is_empty() && feed.backlog.capacity() == 0);
+            assert!(matches!(feed.next().await, FeedStep::Lagged));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_restart_after_a_quiet_while_is_followed_too() {
+        let limits = Limits {
+            rewatch_delay: Duration::from_millis(20),
+            rewatch_for: Duration::from_millis(50),
+            settled_after: Duration::from_millis(100),
+            ..LIMITS
+        };
+        let rig = rig_with(limits).await;
+        rig.source.start("t1", "0", 256);
+        let mut client = rig.watching(&rig.invite("t1")).await;
+        for round in 1..=4 {
+            rig.source.stop("t1");
+            // All its output is in the snapshot; nothing comes after it.
+            rig.source.start("t1", &round.to_string(), 256);
+            assert_eq!(message(&mut client).await["data"], round.to_string());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_restart_is_followed_once_the_app_says_so() {
+        let limits = Limits {
+            rewatch_delay: Duration::from_millis(10),
+            rewatch_for: Duration::from_millis(50),
+            ..LIMITS
+        };
+        let rig = rig_with(limits).await;
+        rig.source.start("t1", "old", 256);
+        let mut client = rig.watching(&rig.invite("t1")).await;
+        // While it is there, this changes nothing.
+        assert!(rig.registry.terminal_started("t1"));
+        assert!(!rig.registry.terminal_started("t2"));
+        rig.source.stop("t1");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        rig.source.start("t1", "new", 256);
+        assert!(timeout(Duration::from_millis(200), client.next()).await.is_err());
+        rig.registry.terminal_started("t1");
+        assert_eq!(message(&mut client).await["data"], "new");
+
+        // A terminal that keeps dying at once is given up on, until the app says otherwise.
+        let mut snapshots = 0;
+        loop {
+            rig.source.stop("t1");
+            rig.source.start("t1", "again", 256);
+            match timeout(Duration::from_millis(200), client.next()).await {
+                Ok(_) => snapshots += 1,
+                Err(_) => break,
+            }
+            assert!(snapshots < 10, "followed forever");
+        }
+        rig.registry.terminal_started("t1");
+        assert_eq!(message(&mut client).await["data"], "again");
+    }
+
+    #[tokio::test]
+    async fn without_a_terminal_a_guest_gets_everything_but_a_snapshot() {
+        let limits = Limits { rewatch_for: Duration::ZERO, ..LIMITS };
+        let rig = rig_with(limits).await;
+        let mut client = rig.join(&rig.invite("t1")).await;
+        for kind in ["hello", "status", "history"] {
+            assert_eq!(message(&mut client).await["t"], kind);
+        }
+        rig.source.start("t1", "here now", 256);
+        rig.registry.terminal_started("t1");
+        assert_eq!(message(&mut client).await["data"], "here now");
     }
 
     #[tokio::test]
