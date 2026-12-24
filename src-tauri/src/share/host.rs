@@ -887,7 +887,8 @@ impl ShareHost {
         }
     }
 
-    /// `None` when the lookup failed or did not end in time.
+    /// `None` when the lookup panicked or did not end in time. A lookup the system refused comes
+    /// back empty, see `network::private_addresses`.
     async fn private_addresses(&self) -> Option<HashSet<Ipv4Addr>> {
         let list = self.parts.private_addresses.clone();
         let look = move || list().into_iter().map(|found| found.address).collect();

@@ -122,8 +122,8 @@ What the app does:
 - A request that names another host, comes from a page of another origin or was passed on by a
   proxy is refused.
 - When this computer loses the address (VPN off, another network), the share pauses, usually
-  within 1 to 2 seconds. The same happens after a few seconds in which the system does not tell
-  its addresses at all. The share does not start again by itself.
+  within 1 to 2 seconds. The same happens when the system fails to list its addresses even once,
+  or does not answer for a few seconds. The share does not start again by itself.
 - A live share keeps its way. To change it, pause the share and start it again in the new way. The
   tokens stay the same, the link does not.
 

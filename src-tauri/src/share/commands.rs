@@ -186,10 +186,18 @@ pub async fn share_tunnel_check(host: Host<'_>) -> Result<TunnelCheck, ShareErro
 }
 
 /// The addresses a share with `reach: "private"` can use now, VPNs first.
-#[tauri::command(async)]
-pub fn share_private_addresses() -> Vec<PrivateAddress> {
-    private_addresses()
+/// Empty when the system does not answer in time: the dialog then offers nothing and a refresh,
+/// and a lookup that hangs holds a blocking thread, not a worker of the runtime.
+#[tauri::command]
+pub async fn share_private_addresses() -> Vec<PrivateAddress> {
+    let lookup = tokio::task::spawn_blocking(private_addresses);
+    match tokio::time::timeout(ADDRESS_LIST_PATIENCE, lookup).await {
+        Ok(Ok(found)) => found,
+        _ => Vec::new(),
+    }
 }
+
+const ADDRESS_LIST_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Nothing is guessed: a missing or misspelt way must never open a share wider than asked. The
 /// host checks whether this computer has the address.

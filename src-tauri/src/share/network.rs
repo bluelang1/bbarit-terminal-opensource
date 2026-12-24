@@ -45,7 +45,8 @@ fn kind(interface: &str) -> NetworkKind {
 }
 
 /// What this computer has right now, VPNs first. Asks the system, so not on the main thread.
-/// Empty when the system does not say.
+/// Empty when the system does not say: a lookup that fails looks like a computer without private
+/// addresses, so one failed lookup pauses the private shares at once (the safe side).
 pub fn private_addresses() -> Vec<PrivateAddress> {
     let interfaces = sysinfo::Networks::new_with_refreshed_list();
     let all = interfaces.iter().flat_map(|(name, interface)| {
