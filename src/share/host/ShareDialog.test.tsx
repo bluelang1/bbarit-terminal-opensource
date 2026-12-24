@@ -99,7 +99,7 @@ describe('ShareDialog: inviting', () => {
   it('starts the share and shows the link and the token', async () => {
     const { calls, store, container } = await setup();
     await invite(' 민수 ');
-    expect(calls.create).toHaveBeenCalledWith({ terminalId: 't1', tabName: 'Claude', cliType: 'claude', guestName: '민수', tunnel: true });
+    expect(calls.create).toHaveBeenCalledWith({ terminalId: 't1', tabName: 'Claude', cliType: 'claude', guestName: '민수', reach: 'tunnel' });
     expect(screen.getByText(LINK)).toBeTruthy();
     expect(screen.getByText('tok-of-inv-new-1')).toBeTruthy();
     expect(guestField().value).toBe('');
@@ -155,11 +155,11 @@ describe('ShareDialog: inviting', () => {
     const { calls } = await setup();
     fireEvent.click(screen.getByRole('checkbox'));
     await invite('민수');
-    expect(calls.create.mock.calls[0][0].tunnel).toBe(false);
+    expect(calls.create.mock.calls[0][0].reach).toBe('local');
     expect(screen.getByText(s.addressLocal)).toBeTruthy();
     // The next one stays local unless the box is cleared.
     await invite('지영');
-    expect(calls.create.mock.calls[1][0].tunnel).toBe(false);
+    expect(calls.create.mock.calls[1][0].reach).toBe('local');
   });
 });
 
@@ -226,7 +226,7 @@ describe('ShareDialog: states', () => {
     expect(document.activeElement).toBe(button(s.close));
     expect(button(s.copyLink).disabled).toBe(true);
     await click(action);
-    expect(calls.resume).toHaveBeenCalledWith({ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', tunnel: true });
+    expect(calls.resume).toHaveBeenCalledWith({ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', reach: 'tunnel' });
     expect(screen.getByText('인터넷 주소: https://quiet-river.example')).toBeTruthy();
     expect(guestField().disabled).toBe(false);
   });
@@ -272,7 +272,22 @@ describe('ShareDialog: states', () => {
 
   const box = () => screen.getByRole('checkbox') as HTMLInputElement;
   const answer = (label: string) => act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByText(label)); });
-  const local = (more: Partial<SharedTab> = {}) => fakeShare({ localOnly: true, invites: [fakeInvite('민수')], ...more });
+  const local = (more: Partial<SharedTab> = {}) => fakeShare({ reach: 'local', invites: [fakeInvite('민수')], ...more });
+  const PRIVATE = { reach: 'private', privateAddress: '100.64.0.7' } as const;
+
+  it('a private share stays at its address, for another invite and for starting again', async () => {
+    const { calls, api } = await setup([fakeShare({ ...PRIVATE, invites: [fakeInvite('민수')] })]);
+    await invite('지영');
+    expect(calls.create.mock.calls).toEqual([[{ terminalId: 't1', tabName: 'Claude', cliType: 'claude', guestName: '지영', ...PRIVATE }]]);
+    act(() => api.setView({ shares: [fakeShare({ ...PRIVATE, state: 'paused', invites: [fakeInvite('민수')] })] }));
+    await click(s.resume);
+    expect(calls.resume.mock.calls).toEqual([[{ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', ...PRIVATE }]]);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    // Nor does the next share go to the internet because this one is gone.
+    act(() => api.setView({ shares: [] }));
+    await invite('지영');
+    expect(calls.create.mock.calls[1][0]).toMatchObject(PRIVATE);
+  });
 
   it('a public share stays public: no "this computer only", and it says why', async () => {
     const { calls } = await setup([fakeShare({ invites: [fakeInvite('민수')] })]);
@@ -280,7 +295,7 @@ describe('ShareDialog: states', () => {
     expect(screen.queryByText(s.localBadge)).toBeNull();
     expect(screen.getByText(s.alreadyPublic)).toBeTruthy();
     await invite('지영');
-    expect(calls.create.mock.calls[0][0].tunnel).toBe(true);
+    expect(calls.create.mock.calls[0][0].reach).toBe('tunnel');
   });
 
   it.each([undefined, 'live', 'lost'] as const)('a local share stays local next to a public one that is %s', async (state) => {
@@ -292,7 +307,7 @@ describe('ShareDialog: states', () => {
     expect(h.writeText).toHaveBeenLastCalledWith(`${LOCAL_BASE}/share/share-t1`);
     expect(box().checked).toBe(true);
     await invite('지영');
-    expect(calls.create.mock.calls[0][0].tunnel).toBe(false);
+    expect(calls.create.mock.calls[0][0].reach).toBe('local');
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
@@ -306,7 +321,7 @@ describe('ShareDialog: states', () => {
     expect(guestField().value).toBe('지영');
     await click(s.inviteCreate);
     await answer(s.goPublicOk);
-    expect(calls.create.mock.calls[0][0]).toMatchObject({ guestName: '지영', tunnel: true });
+    expect(calls.create.mock.calls[0][0]).toMatchObject({ guestName: '지영', reach: 'tunnel' });
     expect(screen.queryByText(s.localBadge)).toBeNull();
     expect(screen.getByText(s.alreadyPublic)).toBeTruthy();
   });
@@ -314,7 +329,7 @@ describe('ShareDialog: states', () => {
   it('starts a local share again as it was, or on the internet after a question', async () => {
     const { calls, unmount } = await setup([local({ state: 'paused' })]);
     await click(s.resume);
-    expect(calls.resume.mock.calls[0][0].tunnel).toBe(false);
+    expect(calls.resume.mock.calls[0][0].reach).toBe('local');
     expect(screen.getByText(s.localBadge)).toBeTruthy();
     unmount();
     const again = await setup([local({ state: 'paused' })]);
@@ -322,7 +337,7 @@ describe('ShareDialog: states', () => {
     await click(s.resume);
     expect(again.calls.resume).not.toHaveBeenCalled();
     await answer(s.goPublicOk);
-    expect(again.calls.resume.mock.calls[0][0].tunnel).toBe(true);
+    expect(again.calls.resume.mock.calls[0][0].reach).toBe('tunnel');
   });
 
   it('can start a paused public share again on this computer only', async () => {
@@ -330,7 +345,7 @@ describe('ShareDialog: states', () => {
     expect(box().checked).toBe(false);
     fireEvent.click(box());
     await click(s.resume);
-    expect(calls.resume.mock.calls[0][0].tunnel).toBe(false);
+    expect(calls.resume.mock.calls[0][0].reach).toBe('local');
     expect(screen.getByText(s.localBadge)).toBeTruthy();
   });
 
@@ -346,7 +361,7 @@ describe('ShareDialog: states', () => {
     expect(document.activeElement).toBe(guestField());
     // The next share is not public just because this one is gone.
     await invite('지영');
-    expect(calls.create.mock.calls[0][0].tunnel).toBe(false);
+    expect(calls.create.mock.calls[0][0].reach).toBe('local');
   });
 
   it('drops an open question when its share is gone', async () => {

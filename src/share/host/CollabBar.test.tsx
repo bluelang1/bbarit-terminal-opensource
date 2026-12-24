@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setAgentPresenceHost } from '../../terminal/agentPresence';
 import { COLLAB_BAR_HEIGHT, CollabBar } from './CollabBar';
 import { createFakeShareApi, fakeInvite, fakeShare, type FakeOptions } from './fakeShareApi';
-import type { ShareHostView } from './shareApi';
+import type { ShareHostView, ShareWay } from './shareApi';
 import { ShareMark, useShareRowTitle } from './ShareMark';
 import { createShareStore } from './shareStore';
 import { SHARE_STRINGS } from './strings';
@@ -42,22 +42,33 @@ describe('CollabBar', () => {
     expect(screen.queryByText(s.localBadge)).toBeNull();
     // Whatever the tunnel does for other tabs.
     for (const tunnel of ['off', 'on', 'lost'] as const) {
-      act(() => api.setView({ tunnel, shares: [fakeShare({ invites: guests, localOnly: true })] }));
+      act(() => api.setView({ tunnel, shares: [fakeShare({ invites: guests, reach: 'local' })] }));
       expect(screen.getByText(s.localBadge)).toBeTruthy();
       expect(said()).toBe('');
       expect(bar()!.dataset.state).toBe('live');
     }
   });
 
-  it.each([false, true])('paused: names the guests and starts again as it was (local: %s)', async (localOnly) => {
-    const { bar, api } = await setup({ shares: [fakeShare({ state: 'paused', localOnly, cliType: 'codex', invites: guests })] });
+  it.each<ShareWay>([
+    { reach: 'tunnel' }, { reach: 'private', privateAddress: '100.64.0.7' }, { reach: 'local' },
+  ])('paused: names the guests and starts again as it was: %j', async (way) => {
+    const { bar, api } = await setup({ shares: [fakeShare({ state: 'paused', ...way, cliType: 'codex', invites: guests })] });
     const resume = vi.spyOn(api, 'resume');
     expect(bar()!.textContent).toContain('공유 일시 중지 · 민수, 지영');
     await act(async () => { fireEvent.click(screen.getByText(s.resume)); });
     // With what runs in the tab now, not what was shared.
-    expect(resume).toHaveBeenCalledWith({ shareId: 'share-t1', tabName: 'My tab', cliType: 'claude', tunnel: !localOnly });
+    expect(resume.mock.calls).toEqual([[{ shareId: 'share-t1', tabName: 'My tab', cliType: 'claude', ...way }]]);
     expect(bar()!.dataset.state).toBe('live');
-    expect(!!screen.queryByText(s.localBadge)).toBe(localOnly);
+    expect(!!screen.queryByText(s.localBadge)).toBe(way.reach === 'local');
+    expect(said() === s.barOn).toBe(way.reach === 'tunnel');
+  });
+
+  it('never opens a private share in another way when its address is not known', async () => {
+    const { api } = await setup({ shares: [fakeShare({ state: 'paused', reach: 'private' })] });
+    const resume = vi.spyOn(api, 'resume');
+    await act(async () => { fireEvent.click(screen.getByText(s.resume)); });
+    // The Rust side refuses that.
+    expect(resume.mock.calls).toEqual([[{ shareId: 'share-t1', tabName: 'My tab', cliType: 'claude', reach: 'private' }]]);
   });
 
   it('says quietly that a start was stopped', async () => {

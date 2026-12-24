@@ -6,8 +6,8 @@ import { useDialogFocus } from '../../a11y/dialogFocus';
 import { copyText } from './copyText';
 import { cleanName, guestNameProblem, NAME_MAX, nameLength } from './guestName';
 import {
-  linkWithToken, type ShareApi, type SharedTab, type ShareError, type ShareErrorCode, type ShareHostView,
-  type ShareInviteView,
+  linkWithToken, wayOf, type ShareApi, type SharedTab, type ShareError, type ShareErrorCode, type ShareHostView,
+  type ShareInviteView, type ShareWay,
 } from './shareApi';
 import { isRevoked, shareStore, useAgentProblem, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
 import { ShareConfirm } from './ShareConfirm';
@@ -189,7 +189,8 @@ function ShareSettings({
   const [made, setMade] = useState<MadeInvite | null>(null);
   const [guestName, setGuestName] = useState('');
   const [nameProblem, setNameProblem] = useState<ShareStringKey | null>(null);
-  const [localChoice, setLocalChoice] = useState<boolean | null>(null);
+  /** null: as the share is, or over the internet for a tab that is not shared. */
+  const [choice, setChoice] = useState<ShareWay | null>(null);
   // Getting a tunnel takes seconds; cutting somebody off must not wait for it.
   const opening = useShareAction();
   const cutting = useShareAction();
@@ -203,17 +204,19 @@ function ShareSettings({
     before.current = share;
     if (!ended || ended.shareId === share?.shareId) return;
     setMade(null);
-    setLocalChoice(share ? null : ended.localOnly);
+    setChoice(share ? null : wayOf(ended));
   }, [share]);
 
   const live = share?.state === 'live';
-  // Another invite cannot take back that the tab is on the internet.
-  const alreadyPublic = live && !share.localOnly;
-  const localOnly = !alreadyPublic && (localChoice ?? share?.localOnly ?? false);
+  // Guests have the link of a live share, so another invite cannot change where it is open. Only
+  // one that nobody else can reach may be opened.
+  const fixed = live && share.reach !== 'local';
+  const now: ShareWay = share ? wayOf(share) : { reach: 'tunnel' };
+  const way = fixed ? now : choice ?? now;
   const canInvite = !share || live;
-  /** Asks first when `go` opens a local share to the internet. */
+  /** Asks first when `go` opens to the internet what was not open to it. */
   const orAsk = (go: () => void) => {
-    if (!share?.localOnly || localOnly) { go(); return; }
+    if (!share || share.reach === 'tunnel' || way.reach !== 'tunnel') { go(); return; }
     onAsk({ title: s.goPublic, message: s.goPublicText, confirmLabel: s.goPublicOk, onConfirm: go });
   };
 
@@ -232,7 +235,7 @@ function ShareSettings({
     if (!problem && canInvite && view.ready) orAsk(() => { void create(name); });
   };
   const create = async (name: string) => {
-    const done = await opening.run(() => api.inviteCreate({ terminalId, tabName, cliType, guestName: name, tunnel: !localOnly }));
+    const done = await opening.run(() => api.inviteCreate({ terminalId, tabName, cliType, guestName: name, ...way }));
     if (!done) return;
     const { inviteId, link, token } = done.value;
     setMade({ id: inviteId, name, link, token, createdAt: Date.now(), revokedAt: null, connected: false });
@@ -241,7 +244,7 @@ function ShareSettings({
 
   const resume = () => {
     if (!share) return;
-    orAsk(() => { void opening.run(() => api.resume({ shareId: share.shareId, tabName, cliType, tunnel: !localOnly })); });
+    orAsk(() => { void opening.run(() => api.resume({ shareId: share.shareId, tabName, cliType, ...way })); });
   };
 
   const revoke = ({ id: inviteId, name }: ShareInviteView) => onAsk({
@@ -300,9 +303,9 @@ function ShareSettings({
             : !canInvite ? s.inviteNeedsLive
               : opening.busy ? s.inviteCreating : s.guestNameHint}
         </p>
-        {alreadyPublic ? <p className="share-host-note">{s.alreadyPublic}</p> : (
+        {fixed ? way.reach === 'tunnel' && <p className="share-host-note">{s.alreadyPublic}</p> : (
           <label className="share-host-check">
-            <input type="checkbox" checked={localOnly} disabled={opening.busy} onChange={(e) => { setLocalChoice(e.target.checked); opening.clearProblem(); }} />
+            <input type="checkbox" checked={way.reach === 'local'} disabled={opening.busy} onChange={(e) => { setChoice({ reach: e.target.checked ? 'local' : 'tunnel' }); opening.clearProblem(); }} />
             <span>{s.localOnly}<small>{s.localOnlyHint}</small></span>
           </label>
         )}
@@ -369,15 +372,17 @@ interface StateLineProps {
   onResume(): void;
 }
 
-function StateLine({ share: { state, pausedBy, localOnly }, view: { linkBase }, s, busy, canResume, onResume }: StateLineProps) {
+function StateLine({ share: { state, pausedBy, reach, privateAddress }, view: { linkBase }, s, busy, canResume, onResume }: StateLineProps) {
   const lost = state === 'lost';
+  const localOnly = reach === 'local';
+  const address = reach === 'tunnel' ? fill(s.addressOn, { address: linkBase ?? '' }) : localOnly ? s.addressLocal : privateAddress;
   const label = lost ? s.stateLost : state === 'paused' ? s.statePaused : s.stateLive;
   const pausedText = pausedBy === 'agentQuit' ? s.pausedQuitText
     : pausedBy === 'agentUnknown' ? s.pausedUnknownText
       : pausedBy === 'restart' ? s.pausedRestartText : s.pausedText;
   const detail = lost ? s.lostText
     : state === 'paused' ? pausedText
-      : localOnly ? s.addressLocal : fill(s.addressOn, { address: linkBase ?? '' });
+      : address;
   return (
     <div className="share-host-state" data-state={state}>
       <div role="status">

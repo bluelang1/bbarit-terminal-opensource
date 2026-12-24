@@ -24,7 +24,7 @@ const guests = [
 ];
 const away = guests.map((g) => ({ ...g, connected: false }));
 const live = [fakeShare({ invites: guests })];
-const local = [fakeShare({ invites: guests, localOnly: true })];
+const local = [fakeShare({ invites: guests, reach: 'local' })];
 const paused = [fakeShare({ invites: away, state: 'paused' })];
 
 const STATES: Record<string, FakeOptions & { view?: Partial<ShareHostView> }> = {
@@ -40,7 +40,7 @@ const STATES: Record<string, FakeOptions & { view?: Partial<ShareHostView> }> = 
     view: { shares: [...local, fakeShare({ terminalId: 't2', shareId: 'share-t2', state: 'lost' })] },
   },
   'live, one invite left': { view: { shares: [fakeShare({ invites: guests.slice(1) })] } },
-  'paused, this computer only': { view: { shares: [fakeShare({ invites: away, state: 'paused', localOnly: true })] } },
+  'paused, this computer only': { view: { shares: [fakeShare({ invites: away, state: 'paused', reach: 'local' })] } },
   'paused, stopped while starting': { view: { shares: paused }, fails: 'cancelled' },
   'paused, a shell by now': { view: { shares: paused }, fails: 'shell' },
   'live, invites from before a restart': { view: { shares: [fakeShare({ invites: away })] }, restarted: true },

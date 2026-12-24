@@ -34,9 +34,9 @@ function host(shares: SharedTab[] = [], ready = true) {
   const calls = { create: vi.spyOn(api, 'inviteCreate'), resume: vi.spyOn(api, 'resume'), pause: vi.spyOn(api, 'pause') };
   return { api, calls, store: createShareStore(api) };
 }
-const invite = { terminalId: 't1', tabName: 'Claude', cliType: 'claude', guestName: '민수', tunnel: false };
-const paused = () => fakeShare({ state: 'paused', localOnly: true, invites: [fakeInvite('민수')] });
-const live = () => fakeShare({ localOnly: true, invites: [fakeInvite('민수')] });
+const invite = { terminalId: 't1', tabName: 'Claude', cliType: 'claude', guestName: '민수', reach: 'local' as const };
+const paused = () => fakeShare({ state: 'paused', reach: 'local', invites: [fakeInvite('민수')] });
+const live = () => fakeShare({ reach: 'local', invites: [fakeInvite('민수')] });
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const says = (name: string, detail: Record<string, unknown> = {}) =>
   act(async () => { window.dispatchEvent(new CustomEvent(name, { detail: { terminalId: 't1', ...detail } })); });
@@ -49,7 +49,7 @@ describe('starting', () => {
       await pass(0);
       presence = now;
       await expect(store.api.inviteCreate(invite)).rejects.toMatchObject({ code });
-      await expect(store.api.resume({ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', tunnel: false })).rejects.toMatchObject({ code });
+      await expect(store.api.resume({ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', reach: 'local' as const })).rejects.toMatchObject({ code });
       expect(calls.create).not.toHaveBeenCalled();
       expect(calls.resume).not.toHaveBeenCalled();
     },

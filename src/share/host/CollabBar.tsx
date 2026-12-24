@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { errorText, fill, noticeText, useShareStrings, type GuestNotice, type ShareStrings } from './strings';
-import type { SharedTab } from './shareApi';
+import { wayOf, type SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
 import { ShareConfirm } from './ShareConfirm';
 import { useBriefly, useShareAction } from './useShareAction';
@@ -46,7 +46,7 @@ function barText(share: SharedTab, s: ShareStrings): { label: string; detail: st
 function Bar({ share, store, terminalId, tabName, cliType, language, onManage, onEnd }: CollabBarProps & { share: SharedTab; store: ShareStore }) {
   const s = useShareStrings(language);
   const { api } = store;
-  const { shareId, state, localOnly } = share;
+  const { shareId, state, reach } = share;
   const [notice, showNotice] = useBriefly<GuestNotice>(NOTICE_MS);
   const [confirming, setConfirming] = useState(false);
   const action = useShareAction();
@@ -77,7 +77,7 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
   const { problem } = action;
   // News takes the place of the numbers: a narrow bar has no room for both.
   const news = problem ? errorText(problem.code, s) : notice ? noticeText(notice, s) : '';
-  const message = news || (state === 'live' && !localOnly ? s.barOn : '');
+  const message = news || (state === 'live' && reach === 'tunnel' ? s.barOn : '');
   const summary = news || !detail ? label : `${label} · ${detail}`;
 
   return (
@@ -85,7 +85,7 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
       <span className="share-bar-dot" aria-hidden="true" />
       {/* Both can be cut off in a narrow bar, the message first. */}
       <span className="share-bar-label" title={summary}><strong>{label}</strong>{summary.slice(label.length)}</span>
-      {localOnly && <span className="share-host-badge">{s.localBadge}</span>}
+      {reach === 'local' && <span className="share-host-badge">{s.localBadge}</span>}
       <span
         className={`share-bar-message ${problem && problem.code !== 'cancelled' ? 'share-host-bad' : ''}`}
         role="status"
@@ -97,8 +97,8 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
         <button
           type="button"
           disabled={action.busy}
-          // As it was: only the dialog opens a local share to the internet, after a question.
-          onClick={() => { void action.run(() => api.resume({ shareId, tabName, cliType, tunnel: !localOnly })); }}
+          // As it was: only the dialog opens a share to more people, after a question.
+          onClick={() => { void action.run(() => api.resume({ shareId, tabName, cliType, ...wayOf(share) })); }}
         >
           {action.busy ? s.working : state === 'lost' ? s.reconnect : s.resume}
         </button>
