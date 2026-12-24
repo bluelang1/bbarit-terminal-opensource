@@ -141,15 +141,16 @@ const MAX_LINK_TEXT_CELLS = 4096;
 /**
  * What the reader sees at the OSC 8 hyperlink at a cell: the unbroken run of cells with the
  * target `uri`, and the non-blank cells touching it on both sides (a word can be made of
- * several links and plain text). Goes on across rows at the edge of the screen. Null when
- * the link at the cell is not (or no longer) `uri` or cannot be read.
+ * several links and plain text). A program may break a long link into rows itself, with an
+ * indent or inside a frame, so the run goes on in the next row when nothing else is shown
+ * between the two parts. Null when the link at the cell is not (or no longer) `uri` or
+ * cannot be read.
  */
 export function oscLinkText(term: Terminal, cell: { x: number; y: number }, uri: string): LinkText | null {
   const { cols } = term;
   const buf = term.buffer.active;
-  const inLink = (pos: number) => pos >= 0 && oscLinkAt(term, { x: (pos % cols) + 1, y: Math.floor(pos / cols) + 1 }) === uri;
-  const start = (cell.y - 1) * cols + cell.x - 1;
-  if (!inLink(start)) return null;
+  const inLink = (x: number, row: number) => x >= 0 && x < cols && oscLinkAt(term, { x: x + 1, y: row + 1 }) === uri;
+  if (!inLink(cell.x - 1, cell.y - 1)) return null;
   // '' for cells that show nothing of their own, ' ' for blank ones.
   const shownAt = (pos: number): string => {
     if (pos < 0) return ' ';
@@ -162,12 +163,51 @@ export function oscLinkText(term: Terminal, cell: { x: number; y: number }, uri:
     const next = pos % cols === cols - 1 ? buf.getLine(row + 1) : undefined;
     return next?.isWrapped && next.getCell(0)?.getWidth() === 2 ? '' : ' ';
   };
-  let first = start;
-  let last = start;
-  while (last - first < MAX_LINK_TEXT_CELLS && inLink(first - 1)) first--;
-  while (last - first < MAX_LINK_TEXT_CELLS && inLink(last + 1)) last++;
-  let link = '';
-  for (let pos = first; pos <= last; pos++) link += shownAt(pos);
+  const rowText = (row: number, from: number, to: number) => {
+    let text = '';
+    for (let x = from; x <= to; x++) text += shownAt(row * cols + x);
+    return text;
+  };
+  /** First and last column of a row that show something; the lines of a frame do not count. */
+  const shownEnds = (row: number) => {
+    const shows = (x: number) => !/^[\s\u2500-\u257f]*$/.test(shownAt(row * cols + x));
+    let from = 0;
+    let to = cols - 1;
+    while (from < cols && !shows(from)) from++;
+    while (to > from && !shows(to)) to--;
+    return from < cols ? { from, to } : null;
+  };
+  const runAt = (x: number, row: number) => {
+    let from = x;
+    let to = x;
+    while (inLink(from - 1, row)) from--;
+    while (inLink(to + 1, row)) to++;
+    return { row, from, to };
+  };
+
+  let first = runAt(cell.x - 1, cell.y - 1);
+  let last = first;
+  let link = rowText(first.row, first.from, first.to);
+  while (link.length < MAX_LINK_TEXT_CELLS) {
+    const here = shownEnds(first.row);
+    const above = shownEnds(first.row - 1);
+    if (!here || !above || here.from < first.from || here.from > first.to || !inLink(above.to, first.row - 1)) break;
+    const run = runAt(above.to, first.row - 1);
+    link = buf.getLine(first.row)?.isWrapped
+      ? rowText(run.row, run.from, cols - 1) + rowText(first.row, 0, first.from - 1) + link
+      : `${rowText(run.row, run.from, above.to)}\n${link.trimStart()}`;
+    first = run;
+  }
+  while (link.length < MAX_LINK_TEXT_CELLS) {
+    const here = shownEnds(last.row);
+    const below = shownEnds(last.row + 1);
+    if (!here || !below || here.to > last.to || here.to < last.from || !inLink(below.from, last.row + 1)) break;
+    const run = runAt(below.from, last.row + 1);
+    link = buf.getLine(run.row)?.isWrapped
+      ? link + rowText(last.row, last.to + 1, cols - 1) + rowText(run.row, 0, run.to)
+      : `${link.trimEnd()}\n${rowText(run.row, below.from, run.to)}`;
+    last = run;
+  }
   const wordFrom = (pos: number, step: 1 | -1): string => {
     let text = '';
     for (let n = 0; n < MAX_LINK_TEXT_CELLS; n++, pos += step) {
@@ -177,7 +217,7 @@ export function oscLinkText(term: Terminal, cell: { x: number; y: number }, uri:
     }
     return text;
   };
-  return { before: wordFrom(first - 1, -1), link, after: wordFrom(last + 1, 1) };
+  return { before: wordFrom(first.row * cols + first.from - 1, -1), link, after: wordFrom(last.row * cols + last.to + 1, 1) };
 }
 
 export type TerminalLinkHit =

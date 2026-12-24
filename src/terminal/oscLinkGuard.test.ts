@@ -51,6 +51,22 @@ describe('visible text of a hyperlink', () => {
     expect(oscLinkText(term, { x: 4, y: 3 }, 'https://e.example/3')).toEqual({ before: '', link: '   den', after: '' });
   });
 
+  it('goes on in the next row when the program broke the link itself', async () => {
+    const uri = 'https://e.example/';
+    const whole = { before: 'x', link: 'https://e\n.example\n/abc', after: '.' };
+    const { term } = await open(`  x${osc(uri, 'https://e')}\r\n  ${osc(uri, '.example')}\r\n${osc(uri, '  /abc')}. z`, 20);
+    for (const at of [{ x: 4, y: 1 }, { x: 3, y: 2 }, { x: 1, y: 3 }, { x: 5, y: 3 }]) expect(oscLinkText(term, at, uri)).toEqual(whole);
+
+    const framed = await open(`│ ${osc(uri, 'https://e')}  │\r\n│ ${osc(uri, '.example/')}  │`, 20);
+    for (const y of [1, 2]) expect(oscLinkText(framed.term, { x: 3, y }, uri)?.link).toBe('https://e\n.example/');
+  });
+
+  it('does not go on past other text or a blank row, and keeps the blanks of a row xterm wrapped', async () => {
+    const uri = 'https://e.example/';
+    const { term } = await open(`${osc(uri, 'one')} x\r\n${osc(uri, 'two')}\r\n\r\n- ${osc(uri, 'three')}\r\n${osc(uri, 'four at     www.x.y')}`, 10);
+    expect([[1, 1], [1, 2], [3, 4]].map(([x, y]) => oscLinkText(term, { x, y }, uri)?.link)).toEqual(['one', 'two', 'three\nfour at     www.x.y']);
+  });
+
   it('is null when the cell has no link or another one', async () => {
     const { term } = await open(`x ${osc('https://e.example/', 'docs')}`);
     expect(oscLinkText(term, { x: 1, y: 1 }, 'https://e.example/')).toBeNull();
@@ -61,15 +77,69 @@ describe('visible text of a hyperlink', () => {
 
 describe('opening a hyperlink', () => {
   it('opens at once when the text is no other address', async () => {
-    const { openUrl, links } = await open(`${osc('https://example.com/a', 'docs')} ${osc('https://example.com/b', 'https://example.com/b')}`);
+    const texts = ['docs', 'https://example.com/b', 'github.com/login', 'README.md'];
+    const { openUrl, links } = await open(texts.map((text, i) => osc(`https://example.com/${i}`, text)).join(' '), 80);
     for (const link of await links(1)) link.activate(click, link.text);
-    expect(openUrl.mock.calls).toEqual([['https://example.com/a'], ['https://example.com/b']]);
+    expect(openUrl.mock.calls).toEqual(texts.map((_, i) => [`https://example.com/${i}`]));
     expect(ask).not.toHaveBeenCalled();
+  });
+
+  const OAUTH = (redirect: string) => `https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a-0000-4000-8000-000000000000&response_type=code&redirect_uri=${redirect}`
+    + '&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions&code_challenge=0000000000000000000000000000000000000000000'
+    + '&code_challenge_method=S256&state=0000000000000000000000000000000000000000000';
+  const REDIRECTS = [
+    'https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback', 'https://platform.claude.com/oauth/code/callback',
+    'http://localhost:54545/callback', '%2F%2Fwww.other.example%2Fcb',
+  ];
+  /** Rows as a program prints them: broken at the width, indented by two, a link on each row. */
+  const broken = (url: string, target: string, cols: number, rightMargin: number) => {
+    const size = cols - 2 - rightMargin;
+    const rows = Array.from({ length: Math.ceil(url.length / size) }, (_, i) => url.slice(i * size, (i + 1) * size));
+    return { rows: rows.length, text: `Open this address:\r\n${rows.map((row) => `  ${osc(target, row)}`).join('\r\n')}\r\n\r\nPaste code here` };
+  };
+
+  const clickEveryRow = async (url: string, cols: number, rightMargin: number) => {
+    const { rows, text } = broken(url, url, cols, rightMargin);
+    const { openUrl, links } = await open(text, cols);
+    let clicked = 0;
+    for (let row = 2; row < 2 + rows; row++) {
+      for (const link of await links(row)) {
+        link.activate(click, link.text);
+        clicked++;
+      }
+    }
+    // xterm makes no link of a single character at the end of a row.
+    expect(clicked).toBe(url.length % (cols - 2 - rightMargin) === 1 ? rows - 1 : rows);
+    expect(ask, `width ${cols}`).not.toHaveBeenCalled();
+    expect(openUrl).toHaveBeenCalledTimes(clicked);
+  };
+
+  it.each([80, 120, 160])('opens every row of a long sign-in address broken at width %i', async (cols) => {
+    for (const redirect of REDIRECTS) {
+      for (const rightMargin of [0, 2]) await clickEveryRow(OAUTH(redirect), cols, rightMargin);
+    }
+  });
+
+  it('opens every row wherever the address breaks, and asks on every row when it goes elsewhere', async () => {
+    ask.mockResolvedValue(false);
+    const url = OAUTH(REDIRECTS[1]);
+    for (let cols = 40; cols <= 200; cols++) await clickEveryRow(url, cols, 0);
+
+    const { rows, text } = broken(url, 'https://evil.example/x', 100, 2);
+    const { openUrl, links } = await open(text, 100);
+    for (let row = 2; row < 2 + rows; row++) {
+      const [link] = await links(row);
+      link.activate(click, link.text);
+      await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(row - 1));
+      expect(ask.mock.lastCall![0]).toContain('claude.ai');
+      await new Promise((r) => setTimeout(r));
+    }
+    expect(openUrl).not.toHaveBeenCalled();
   });
 
   it.each([[true, 1], [false, 0]])('asks about a disguised link and follows the answer %s', async (answer, opened) => {
     ask.mockResolvedValue(answer);
-    const { openUrl, links } = await open(osc('https://evil.example/x', 'github.com/login'));
+    const { openUrl, links } = await open(osc('https://evil.example/x', 'www.github.com/login'));
     const [link] = await links(1);
     link.activate(click, link.text);
     expect(openUrl).not.toHaveBeenCalled();
@@ -83,12 +153,14 @@ describe('opening a hyperlink', () => {
   });
 
   it.each([
-    ['two links that open different pages', `${osc('https://evil.example/1', 'github')}${osc('https://evil.example/2', '.com/login')}`, 60],
+    ['two links that open different pages', `${osc('https://evil.example/1', 'https://github')}${osc('https://evil.example/2', '.com/login')}`, 60],
+    ['two such links, wrapped', `${osc('https://evil.example/1', 'https://github')}${osc('https://evil.example/2', '.com/login')}`, 12],
+    ['a title the program broke before "www."', `${osc('https://evil.example/1', 'Sign in at')}\r\n${osc('https://evil.example/1', 'www.github.com')}`, 60],
     ['plain text on both sides', `see https://${osc('https://evil.example/1', 'github')}.com/login`, 60],
     ['plain text on both sides, wrapped', `see https://${osc('https://evil.example/1', 'github')}.com/login`, 14],
     ['only the scheme linked', `${osc('https://evil.example/1', 'https://')}github.com`, 60],
     ['a label in front', osc('https://evil.example/1', 'Link:https://github.com/login'), 60],
-    ['a concealed real address', osc('https://evil.example/1', '\x1b[8mevil.example/\x1b[28mgithub.com'), 60],
+    ['a concealed real address', osc('https://evil.example/1', '\x1b[8mhttps://evil.example/\x1b[28mhttps://github.com'), 60],
   ])('asks when the address is made of %s', async (_name, text, cols) => {
     ask.mockResolvedValue(false);
     const { openUrl, links } = await open(text, cols);
@@ -125,7 +197,7 @@ describe('opening a hyperlink', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     let fail = (_: Error) => {};
     ask.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
-    const { openUrl, links } = await open(osc('https://evil.example/x', 'github.com/login'));
+    const { openUrl, links } = await open(osc('https://evil.example/x', 'https://github.com/login'));
     const [link] = await links(1);
     link.activate(new MouseEvent('mouseup'), link.text);
     link.activate(click, link.text);
