@@ -1,0 +1,26 @@
+{
+  "server": [
+    { "t": "hello", "v": 1, "guest": "Mina", "host": "Host", "tab": "api server", "cli": "claude" },
+    { "t": "snapshot", "cols": 120, "rows": 40, "decset": [1049, 2004], "data": "\u001b[1mhello\u001b[0m\r\n" },
+    { "t": "out", "data": "building...\r\n" },
+    { "t": "size", "cols": 100, "rows": 30 },
+    { "t": "status", "status": { "state": "blocked", "kind": "permission" } },
+    {
+      "t": "history",
+      "items": [
+        { "id": "r1", "at": 1766534400000, "name": "Host", "host": true, "text": "run the tests" },
+        {
+          "id": "r2",
+          "at": 1766534460000,
+          "name": "Host",
+          "host": true,
+          "automatic": true,
+          "text": "a long request",
+          "truncated": true
+        }
+      ]
+    },
+    { "t": "end", "reason": "ended" }
+  ],
+  "client": [{ "t": "auth", "v": 1, "token": "tok-of-t1" }]
+}

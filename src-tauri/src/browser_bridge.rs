@@ -47,6 +47,8 @@ use crate::web_terminal::{self, NgrokState, WebTerminalState};
 /// - 19982 LAN discovery beacons (UDP, broadcast)
 /// - 19985/19986 design server (`design_http.rs`)
 /// - 19990 collab host (`collab.rs`, also the CollabPanel default)
+/// - 19995/19996 view-only tab sharing (`share/server.rs`; meant for its own tunnel, nothing
+///   binds it yet)
 /// - 9223/9323 tauri-plugin-mcp-bridge WebSocket (release: opt-in via
 ///   browser Origins are refused by the vendored plugin)
 /// - 9666 WebView2 CDP, Windows only (off with `BBARIT_NO_CDP`)
@@ -182,7 +184,7 @@ pub async fn start_browser_bridge(
 /// Bind a loopback listener with a short retry (a briefly-lingering socket after
 /// an unclean shutdown), and mark it non-inheritable so a later PTY/WebView2
 /// child can't keep the port open as a zombie LISTENING socket.
-async fn bind_with_retry(addr: &str, label: &str) -> Option<tokio::net::TcpListener> {
+pub(crate) async fn bind_with_retry(addr: &str, label: &str) -> Option<tokio::net::TcpListener> {
     let mut attempt = 0;
     let listener = loop {
         match tokio::net::TcpListener::bind(addr).await {

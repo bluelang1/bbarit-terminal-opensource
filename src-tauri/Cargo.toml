@@ -144,6 +144,11 @@ objc2-foundation-02 = { package = "objc2-foundation", version = "0.2", default-f
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_System_Memory"] }
 
+# WebSocket client for the share server tests (share/server.rs). 0.28 is the version axum
+# already pulls in, so the lock only gains an edge.
+[dev-dependencies]
+tokio-tungstenite = "0.28"
+
 [profile.release]
 panic = "abort"
 codegen-units = 1
