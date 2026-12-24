@@ -43,6 +43,7 @@ mod pet;
 mod pty_backend;
 #[cfg(unix)]
 mod pty_holder;
+mod pty_modes;
 mod db;
 mod db_import;
 mod webview_browser;

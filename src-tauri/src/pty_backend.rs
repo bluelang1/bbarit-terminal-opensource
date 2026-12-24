@@ -10,13 +10,15 @@
 //! everything AppHandle-bound or non-deterministic injected via `ShellEnvDeps`,
 //! so the resulting argv/cwd/env can be snapshot-tested.
 
+use crate::pty_modes::{ModeTracker, Modes};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use tokio::sync::broadcast;
 
 // Prevent unbounded memory growth when the frontend can't keep up with PTY output.
 // 1024 queued chunks is enough for bursty CLIs while keeping multi-harness memory bounded.
@@ -24,6 +26,9 @@ const PTY_OUTPUT_QUEUE_CAPACITY: usize = 1024;
 // Limit how much we return per read to avoid huge allocations and renderer stalls
 // on bursty long-running output.
 const PTY_READ_MAX_BYTES: usize = 64 * 1024;
+// Events a watcher may fall behind before it is reported as lagging (same depth as the
+// frontend's queue). Only a lagging watcher makes the channel hold on to output.
+const WATCH_CAPACITY: usize = PTY_OUTPUT_QUEUE_CAPACITY;
 
 pub(crate) const PTY_NOT_FOUND: &str = "PTY not found";
 pub(crate) const PTY_DISCONNECTED: &str = "PTY disconnected";
@@ -54,6 +59,54 @@ pub struct TerminalInfo {
     pub scope_token: String,
 }
 
+/// What a watcher receives after its snapshot, in the order it happened.
+// The payloads are read by the share server (collab stage 2); no caller yet.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchEvent {
+    /// Decoded output, cut exactly like the chunks the frontend's queue gets (never inside
+    /// a UTF-8 character).
+    Output(Arc<str>),
+    /// The terminal is being resized to (cols, rows). What the program draws for the new
+    /// size always comes after this; output it had already written for the old size may too.
+    Size(u16, u16),
+    /// The program ended, or the terminal was closed or restarted under the same id.
+    /// Always the last event.
+    Exited,
+    /// The app lost the PTY holder that runs this terminal, or let go of it (quitting). The
+    /// program may still be running there; this app no longer hears from it. Always the last
+    /// event.
+    Lost,
+}
+
+/// A second reader of one terminal, next to the frontend (`PtyBackend::watch`).
+///
+/// `snapshot` plus every `Output` on `rx` is one unbroken piece of the output: no gap, no
+/// repeat. To show it on a fresh terminal, in this order: set the
+/// size, switch on `modes_at_start`, write `snapshot`, write the events (nothing else in
+/// between: the snapshot can end inside an escape sequence).
+///
+/// The producer never waits for a watcher. `RecvError::Lagged` (fell `WATCH_CAPACITY`
+/// events behind) and `RecvError::Closed` without a preceding `Exited` or `Lost` (output
+/// was lost on the way to the app) both mean the same: throw the screen away and call
+/// `watch` again.
+#[allow(dead_code)]
+#[derive(Debug)]
+pub struct OutputWatch {
+    /// The replay buffer (`PtyBackend::tail`), or the part of it after the last place where
+    /// output is missing. Trimmed at a character, not at a sequence: like `tail` it can start
+    /// inside an escape sequence, whose second half then shows up as text. If that sequence
+    /// switched a mode, `modes_at_start` does not have it (until a later trim drops the rest).
+    pub snapshot: String,
+    /// Modes on BEFORE the first byte of `snapshot`, set by output that was trimmed off its
+    /// front (none while nothing was trimmed). Not the current modes: `snapshot` still
+    /// contains every later change.
+    pub modes_at_start: Modes,
+    pub cols: u16,
+    pub rows: u16,
+    pub rx: broadcast::Receiver<WatchEvent>,
+}
+
 /// Every operation the PTY Tauri commands need. Error strings are part of the
 /// frontend contract ("PTY not found", "PTY disconnected").
 pub trait PtyBackend: Send + Sync {
@@ -74,6 +127,10 @@ pub trait PtyBackend: Send + Sync {
     /// the same lock, so `read()` afterwards returns only output produced after this copy
     /// (nothing renders twice). Only the frontend's replay path calls it.
     fn attach_snapshot(&self, id: &str) -> Result<String, String>;
+    /// Follow the output without touching the frontend's queue. A terminal whose program
+    /// already ended gives its last screen and `Exited` (`Lost` if the holder went away).
+    #[allow(dead_code)] // called by the share server (collab stage 2)
+    fn watch(&self, id: &str) -> Result<OutputWatch, String>;
     fn idle_ms(&self, id: &str) -> Result<u64, String>;
     /// Shell pid; Err("PTY not found") for an unknown id, Ok(None) if the OS gave none.
     fn pid(&self, id: &str) -> Result<Option<u32>, String>;
@@ -331,6 +388,9 @@ impl PtyBackend for PtySelection {
     fn attach_snapshot(&self, id: &str) -> Result<String, String> {
         self.resolved().ok_or_else(not_found)?.attach_snapshot(id)
     }
+    fn watch(&self, id: &str) -> Result<OutputWatch, String> {
+        self.resolved().ok_or_else(not_found)?.watch(id)
+    }
     fn idle_ms(&self, id: &str) -> Result<u64, String> {
         self.resolved().ok_or_else(not_found)?.idle_ms(id)
     }
@@ -353,9 +413,10 @@ struct PtyInstance {
     master: Box<dyn portable_pty::MasterPty + Send>,
     child: Box<dyn portable_pty::Child + Send>,
     alive: Arc<AtomicBool>,
-    /// Accumulated output buffer — keeps a copy of all PTY output for later retrieval.
-    /// Used by orchestra plan to read output even though XTerminal consumes the channel.
-    output_buffer: Arc<Mutex<String>>,
+    /// Accumulated output — keeps a copy of all PTY output for later retrieval.
+    /// Used by orchestra plan to read output even though XTerminal consumes the channel,
+    /// and by watchers.
+    log: Arc<Mutex<OutputLog>>,
     /// Wall-clock time of the most recent PTY output. The broker uses idle-debounce
     /// ("no output for N ms") as a model-agnostic readiness / turn-complete signal,
     /// instead of fragile banner/prompt regex. Exposed via `pty_idle_ms`.
@@ -400,15 +461,15 @@ impl PtyBackend for InProcessBackend {
         // Thread to read output
         let (queue, rx) = new_output_channel();
         let alive = Arc::new(AtomicBool::new(true));
-        let output_buffer = Arc::new(Mutex::new(String::new()));
+        let log = Arc::new(Mutex::new(OutputLog::new(rows, cols)));
         let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
 
         spawn_utf8_reader_thread(
             reader,
             queue,
             Arc::clone(&alive),
-            Some(Arc::clone(&output_buffer)),
-            Some(Arc::clone(&last_output_at)),
+            Arc::clone(&log),
+            Arc::clone(&last_output_at),
         );
 
         let instance = PtyInstance {
@@ -417,12 +478,15 @@ impl PtyBackend for InProcessBackend {
             master: pty_pair.master,
             child,
             alive,
-            output_buffer,
+            log,
             last_output_at,
             scope_token,
         };
 
-        self.ptys.lock().unwrap().insert(terminal_id, instance);
+        let replaced = self.ptys.lock().unwrap().insert(terminal_id, instance);
+        if let Some(old) = replaced {
+            lock_log(&old.log).end();
+        }
 
         Ok(())
     }
@@ -453,15 +517,20 @@ impl PtyBackend for InProcessBackend {
     fn resize(&self, id: &str, rows: u16, cols: u16) -> Result<(), String> {
         let ptys = self.ptys.lock().unwrap();
         if let Some(instance) = ptys.get(id) {
-            instance
-                .master
-                .resize(PtySize {
-                    rows,
-                    cols,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                })
-                .map_err(|e| e.to_string())?;
+            // Logged first: what the program draws for the new size then always comes after
+            // it, without holding the output lock across the OS call. `ptys` keeps resizes
+            // in order.
+            let (old_rows, old_cols) = lock_log(&instance.log).set_size(rows, cols);
+            let resized = instance.master.resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            });
+            if let Err(e) = resized {
+                lock_log(&instance.log).set_size(old_rows, old_cols);
+                return Err(e.to_string());
+            }
             Ok(())
         } else {
             Err(PTY_NOT_FOUND.to_string())
@@ -470,6 +539,8 @@ impl PtyBackend for InProcessBackend {
 
     fn close(&self, id: &str) -> Result<(), String> {
         if let Some(mut instance) = self.ptys.lock().unwrap().remove(id) {
+            // Watchers must not see the dying program's last output as the next one's.
+            lock_log(&instance.log).end();
             // Best-effort terminate the child process to prevent orphaned shells and memory leaks.
             // Do this on a background thread so the invoke call doesn't block the UI thread.
             let pid = instance.child.process_id();
@@ -499,10 +570,7 @@ impl PtyBackend for InProcessBackend {
     fn tail(&self, id: &str) -> Result<String, String> {
         let ptys = self.ptys.lock().unwrap();
         match ptys.get(id) {
-            Some(instance) => {
-                let buf = instance.output_buffer.lock().unwrap();
-                Ok(buf.clone())
-            }
+            Some(instance) => Ok(lock_log(&instance.log).text().to_string()),
             None => Err(PTY_NOT_FOUND.to_string()),
         }
     }
@@ -514,9 +582,17 @@ impl PtyBackend for InProcessBackend {
         };
         // The reader appends and queues under this lock, so every chunk is either in the
         // copy (and drained here) or arrives through read() afterwards.
-        let buf = instance.output_buffer.lock().unwrap();
+        let log = lock_log(&instance.log);
         while instance.output_rx.try_recv().is_ok() {}
-        Ok(buf.clone())
+        Ok(log.text().to_string())
+    }
+
+    fn watch(&self, id: &str) -> Result<OutputWatch, String> {
+        let ptys = self.ptys.lock().unwrap();
+        match ptys.get(id) {
+            Some(instance) => Ok(lock_log(&instance.log).watch()),
+            None => Err(PTY_NOT_FOUND.to_string()),
+        }
     }
 
     fn idle_ms(&self, id: &str) -> Result<u64, String> {
@@ -552,22 +628,167 @@ impl PtyBackend for InProcessBackend {
     }
 }
 
-/// `output_buffer` cap (below 1 MB): long-running terminals don't retain too much
-/// history just for orchestra-side inspection. Shared with the holder client's tail copy.
-pub(crate) const OUTPUT_BUFFER_MAX: usize = 768 * 1024;
+/// What a terminal has shown so far, and whoever follows it (`watch`). One per terminal in
+/// both backends. The owner's lock covers appending here and queueing for the frontend, so
+/// a snapshot and the events after it never miss or repeat a chunk.
+pub(crate) struct OutputLog {
+    /// Also what the frontend re-attaches from (`tail`, `attach_snapshot`): watchers adapt to
+    /// it, never the other way round.
+    buffer: String,
+    /// Where in `buffer` the snapshots of watchers start: 0, unless output is missing in the
+    /// middle of it (`mark_gap`).
+    watch_from: usize,
+    /// Has seen everything before `watch_from`, so it knows the modes on there. Fed only
+    /// when the buffer is trimmed: an unwatched terminal pays for that scan (2-16 us per
+    /// 4 KB, in one go for each half buffer dropped) and nothing per chunk.
+    start: ModeTracker,
+    rows: u16,
+    cols: u16,
+    /// None unless somebody watches: checked once per chunk.
+    watchers: Option<broadcast::Sender<WatchEvent>>,
+    /// The last event (`Exited` or `Lost`), once there is one.
+    ended: Option<WatchEvent>,
+}
 
-/// Append to an output buffer; past `OUTPUT_BUFFER_MAX`, trim the front half (at a
-/// char boundary) so the most recent output (usually the final JSON plan) is kept.
-pub(crate) fn append_output_buffer(buf: &mut String, data: &str) {
-    buf.push_str(data);
-    if buf.len() > OUTPUT_BUFFER_MAX {
-        let trim_at = buf.len() / 2;
-        // Find a safe UTF-8 boundary
-        let safe_trim = buf.ceil_char_boundary(trim_at);
-        let trimmed = buf.split_off(safe_trim);
-        *buf = trimmed;
+impl OutputLog {
+    pub(crate) fn new(rows: u16, cols: u16) -> Self {
+        OutputLog {
+            buffer: String::new(),
+            watch_from: 0,
+            start: ModeTracker::default(),
+            rows,
+            cols,
+            watchers: None,
+            ended: None,
+        }
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.buffer
+    }
+
+    /// Decoded output, on its way to the frontend's queue as well.
+    pub(crate) fn push(&mut self, data: &str) {
+        // Also when empty (a reconnect that brought nothing new): one large TAIL can leave
+        // the buffer over its cap, and the next delivery trims it again.
+        self.record(data);
+        if !data.is_empty() {
+            self.publish(|| WatchEvent::Output(Arc::from(data)));
+        }
+    }
+
+    /// Output from before this app attached: part of the snapshot, never an event.
+    ///
+    /// Past `OUTPUT_BUFFER_MAX` the front half is dropped, so the most recent output (usually
+    /// the final JSON plan) is kept.
+    pub(crate) fn record(&mut self, data: &str) {
+        self.buffer.push_str(data);
+        if self.buffer.len() <= OUTPUT_BUFFER_MAX {
+            return;
+        }
+        // Find a safe UTF-8 boundary. An escape sequence may be cut in two: the tracker then
+        // waits for its other half, which the next trim drops.
+        let cut = self.buffer.ceil_char_boundary(self.buffer.len() / 2);
+        if self.watch_from < cut {
+            self.start.feed(&self.buffer.as_bytes()[self.watch_from..cut]);
+        }
+        self.watch_from = self.watch_from.saturating_sub(cut);
+        self.buffer = self.buffer.split_off(cut);
+    }
+
+    /// Output is missing between what was logged so far and what comes next, which starts
+    /// with `modes` on. The buffer keeps both; snapshots for watchers start after the gap.
+    /// The screens of current watchers are no longer right, so their channel closes (without
+    /// `Exited`) and they `watch` again.
+    #[cfg(unix)]
+    pub(crate) fn mark_gap(&mut self, modes: &Modes) {
+        self.watch_from = self.buffer.len();
+        self.start = ModeTracker::starting_with(modes);
+        self.watchers = None;
+    }
+
+    /// Returns the size before, as (rows, cols).
+    pub(crate) fn set_size(&mut self, rows: u16, cols: u16) -> (u16, u16) {
+        let old = (self.rows, self.cols);
+        if old != (rows, cols) {
+            (self.rows, self.cols) = (rows, cols);
+            self.publish(|| WatchEvent::Size(cols, rows));
+        }
+        old
+    }
+
+    /// The program is over (or this terminal is being replaced): `Exited` is the last event.
+    pub(crate) fn end(&mut self) {
+        self.end_with(WatchEvent::Exited);
+    }
+
+    /// The holder is gone; the program may not be: `Lost` is the last event.
+    #[cfg(unix)]
+    pub(crate) fn lose(&mut self) {
+        self.end_with(WatchEvent::Lost);
+    }
+
+    /// Connected to the holder again after all: `watch` works again.
+    #[cfg(unix)]
+    pub(crate) fn found_again(&mut self) {
+        if self.ended == Some(WatchEvent::Lost) {
+            self.ended = None;
+        }
+    }
+
+    /// Only the first ending counts.
+    fn end_with(&mut self, last: WatchEvent) {
+        if self.ended.is_none() {
+            self.publish(|| last.clone());
+            self.watchers = None;
+            self.ended = Some(last);
+        }
+    }
+
+    pub(crate) fn watch(&mut self) -> OutputWatch {
+        let rx = if let Some(last) = &self.ended {
+            let (tx, rx) = broadcast::channel(1);
+            let _ = tx.send(last.clone());
+            rx
+        } else {
+            self.watchers
+                .get_or_insert_with(|| broadcast::channel(WATCH_CAPACITY).0)
+                .subscribe()
+        };
+        OutputWatch {
+            snapshot: self.buffer[self.watch_from..].to_string(),
+            modes_at_start: self.start.snapshot(),
+            cols: self.cols,
+            rows: self.rows,
+            rx,
+        }
+    }
+
+    /// Never blocks: a watcher that falls behind loses the oldest events and is told so.
+    /// `event` is not even built when nobody watches.
+    fn publish(&mut self, event: impl FnOnce() -> WatchEvent) {
+        let Some(tx) = &self.watchers else { return };
+        if tx.receiver_count() == 0 || tx.send(event()).is_err() {
+            self.watchers = None; // the last watcher left
+        }
     }
 }
+
+/// A dropped terminal (closed, or replaced under the same id) is over for its watchers.
+impl Drop for OutputLog {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Usable even if a thread panicked while holding it: at worst one chunk is missing.
+fn lock_log(log: &Mutex<OutputLog>) -> MutexGuard<'_, OutputLog> {
+    log.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Replay buffer cap (below 1 MB): long-running terminals don't retain too much
+/// history just for orchestra-side inspection.
+pub(crate) const OUTPUT_BUFFER_MAX: usize = 768 * 1024;
 
 /// Turns a byte stream into UTF-8 strings: an incomplete trailing sequence waits for
 /// the next push, invalid bytes are dropped. One per terminal.
@@ -715,8 +936,8 @@ fn spawn_utf8_reader_thread(
     mut reader: Box<dyn Read + Send>,
     mut queue: OutputQueue,
     alive: Arc<AtomicBool>,
-    output_buffer: Option<Arc<Mutex<String>>>,
-    last_output_at: Option<Arc<Mutex<std::time::Instant>>>,
+    log: Arc<Mutex<OutputLog>>,
+    last_output_at: Arc<Mutex<std::time::Instant>>,
 ) {
     thread::spawn(move || {
         let mut buf = [0u8; 4096];
@@ -729,21 +950,14 @@ fn spawn_utf8_reader_thread(
 
             // Idle-debounce readiness: stamp the time of the most recent output so the
             // broker can tell "settled / turn complete" from "still streaming".
-            if let Some(ref ts) = last_output_at {
-                if let Ok(mut t) = ts.lock() {
-                    *t = std::time::Instant::now();
-                }
+            if let Ok(mut t) = last_output_at.lock() {
+                *t = std::time::Instant::now();
             }
 
-            // Also append to the output buffer if provided. Queue under the same lock so
+            // Also log it (replay buffer, watchers). Queue under the same lock so
             // attach_snapshot never sees a chunk in the buffer that is still on its way.
-            if let Some(ref buf_arc) = output_buffer {
-                if let Ok(mut buf) = buf_arc.lock() {
-                    append_output_buffer(&mut buf, &data);
-                    return queue.send(data);
-                }
-            }
-
+            let mut log = lock_log(&log);
+            log.push(&data);
             queue.send(data)
         };
 
@@ -765,6 +979,7 @@ fn spawn_utf8_reader_thread(
 
         // Signal that the PTY process has exited
         alive.store(false, Ordering::Relaxed);
+        lock_log(&log).end();
     });
 }
 
@@ -987,6 +1202,402 @@ fn apply_shell_env(cmd: &mut CommandBuilder, spec: &ShellSpawnSpec, deps: &Shell
         for (key, value) in &deps.github_env {
             cmd.env(key, value);
         }
+    }
+}
+
+/// `watch` scenarios with real programs, run against both backends (here and in
+/// pty_holder/integration_tests.rs).
+#[cfg(all(test, not(target_os = "windows")))]
+pub(crate) mod watch_test {
+    use super::*;
+    use std::time::{Duration, Instant};
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    type Rx = broadcast::Receiver<WatchEvent>;
+
+    const WAIT: Duration = Duration::from_secs(30);
+
+    /// Everything received so far. Panics when the watcher lagged.
+    pub(crate) fn drain(rx: &mut Rx) -> Vec<WatchEvent> {
+        let mut out = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(e) => out.push(e),
+                Err(TryRecvError::Lagged(n)) => panic!("lagged by {n}"),
+                Err(TryRecvError::Empty | TryRecvError::Closed) => return out,
+            }
+        }
+    }
+
+    fn text_of(events: &[WatchEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                WatchEvent::Output(s) => Some(&**s),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn text(rx: &mut Rx) -> String {
+        text_of(&drain(rx))
+    }
+
+    /// Events until `done` says so (the whole list is passed).
+    fn until(rx: &mut Rx, what: &str, done: impl Fn(&[WatchEvent]) -> bool) -> Vec<WatchEvent> {
+        let deadline = Instant::now() + WAIT;
+        let mut events = Vec::new();
+        while !done(&events) {
+            assert!(Instant::now() < deadline, "no {what}; got {events:?}");
+            events.extend(drain(rx));
+            thread::sleep(Duration::from_millis(5));
+        }
+        events
+    }
+
+    pub(crate) fn until_text(rx: &mut Rx, needle: &str) -> Vec<WatchEvent> {
+        until(rx, needle, |e| text_of(e).contains(needle))
+    }
+
+    fn until_exited(rx: &mut Rx) -> Vec<WatchEvent> {
+        until(rx, "Exited", |e| e.last() == Some(&WatchEvent::Exited))
+    }
+
+    fn start(b: &dyn PtyBackend, id: &str, script: &str, replace: bool) {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.arg("-c");
+        cmd.arg(script);
+        b.spawn(SpawnRequest {
+            terminal_id: id.into(),
+            cmd,
+            rows: 24,
+            cols: 80,
+            scope_token: "test-scope".into(),
+            replace,
+        })
+        .unwrap();
+    }
+
+    fn wait_tail(b: &dyn PtyBackend, id: &str, needle: &str) {
+        let deadline = Instant::now() + WAIT;
+        while !b.tail(id).unwrap().contains(needle) {
+            assert!(Instant::now() < deadline, "no {needle:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The frontend's reads until the program is gone, calling `each` between them.
+    fn read_all(b: &dyn PtyBackend, id: &str, mut each: impl FnMut()) -> String {
+        let deadline = Instant::now() + WAIT;
+        let mut out = String::new();
+        loop {
+            assert!(Instant::now() < deadline, "{id} never ended");
+            each();
+            match b.read(id) {
+                Ok(Some(c)) => out.push_str(&c),
+                Ok(None) => thread::sleep(Duration::from_millis(2)),
+                Err(e) => {
+                    assert_eq!(e, PTY_DISCONNECTED);
+                    return out;
+                }
+            }
+        }
+    }
+
+    /// `append_output_buffer` as it was before watchers existed, copied: the reference for
+    /// the buffer the frontend re-attaches from. Do not "fix" it along with the real one.
+    pub(crate) fn append_as_before_watchers(buf: &mut String, data: &str) {
+        buf.push_str(data);
+        if buf.len() > OUTPUT_BUFFER_MAX {
+            let trim_at = buf.len() / 2;
+            let safe_trim = buf.ceil_char_boundary(trim_at);
+            let trimmed = buf.split_off(safe_trim);
+            *buf = trimmed;
+        }
+    }
+
+    /// Endless terminal output of every kind, the same for the same seed, cut anywhere
+    /// (inside characters and escape sequences too).
+    pub(crate) struct MixedStream {
+        state: u64,
+        pending: Vec<u8>,
+    }
+
+    impl MixedStream {
+        pub(crate) fn new(seed: u64) -> Self {
+            MixedStream { state: seed, pending: Vec::new() }
+        }
+
+        /// 0..n (xorshift64).
+        pub(crate) fn below(&mut self, n: usize) -> usize {
+            self.state ^= self.state << 13;
+            self.state ^= self.state >> 7;
+            self.state ^= self.state << 17;
+            (self.state % n as u64) as usize
+        }
+
+        /// 1 to `max` bytes.
+        pub(crate) fn chunk(&mut self, max: usize) -> Vec<u8> {
+            let len = 1 + self.below(max);
+            while self.pending.len() < len {
+                let piece = match self.below(14) {
+                    0 => "\x1b[?1049h".into(),
+                    1 => "\x1b[?1049l".into(),
+                    2 => "\x1b[?1000;1006h".into(),
+                    3 => "\x1b[?1000l\x1b[?2004h".into(),
+                    4 => "\x1b[>1u\x1b[=4;2u".into(),
+                    5 => "\x1b[<u".into(),
+                    6 => "\x1b]0;a title 제목\x07".into(),
+                    7 => "\x1b".into(),
+                    // A sequence that does not end for a long while.
+                    8 => format!("\x1b[{}", "한".repeat(self.below(200))),
+                    9 if self.below(50) == 0 => "\x1bc".into(),
+                    10 => "\x1b[31m빨강\x1b[0m\r\n".into(),
+                    11 => "é 😀 ".repeat(1 + self.below(20)),
+                    _ => "plain text ".repeat(1 + self.below(30)),
+                };
+                self.pending.extend_from_slice(piece.as_bytes());
+            }
+            let rest = self.pending.split_off(len);
+            std::mem::replace(&mut self.pending, rest)
+        }
+    }
+
+    const RACE_CHUNKS: usize = 200_000;
+    const RACE_CHUNK_LEN: usize = 8;
+
+    /// `produce` pushes the numbered chunks it is given through a backend's output path on
+    /// one thread while others call `watch` in a tight loop. Whatever the interleaving,
+    /// snapshot + stream must be a piece of the numbered sequence: a chunk logged and
+    /// published in two steps shows up twice, or not at all.
+    pub(crate) fn race_watchers(
+        produce: impl FnOnce(&mut dyn Iterator<Item = Vec<u8>>) + Send,
+        watch: impl Fn() -> OutputWatch + Sync,
+    ) {
+        let all: String = (0..RACE_CHUNKS).map(|i| format!("{i:07}\n")).collect();
+        let check = |w: &OutputWatch, streamed: &str| {
+            let got = format!("{}{streamed}", w.snapshot);
+            // A trimmed buffer starts anywhere in a chunk: the next full one tells where.
+            let start = match got.find('\n') {
+                Some(nl) if got.len() >= nl + RACE_CHUNK_LEN => {
+                    let next: usize = got[nl + 1..nl + RACE_CHUNK_LEN].parse().unwrap();
+                    next * RACE_CHUNK_LEN - (nl + 1)
+                }
+                _ => 0,
+            };
+            if all[start..].starts_with(&got) {
+                return start + got.len();
+            }
+            let at = w.snapshot.len();
+            let around = &got[at.saturating_sub(24)..(at + 24).min(got.len())];
+            panic!("gap or repeat where the stream joins the snapshot: {around:?}");
+        };
+        /// Says so even when the producer panics, or the watchers would wait forever.
+        struct SetWhenDone<'a>(&'a AtomicBool);
+        impl Drop for SetWhenDone<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let over = AtomicBool::new(false);
+        let is_over = || over.load(Ordering::SeqCst);
+        let join_until_over = || {
+            let mut joined = 0;
+            while !is_over() {
+                let mut w = watch();
+                // One chunk is enough: the seam between snapshot and stream is what counts.
+                let streamed = loop {
+                    match w.rx.try_recv() {
+                        Ok(WatchEvent::Output(s)) => break Some(s),
+                        Err(TryRecvError::Empty) if !is_over() => std::hint::spin_loop(),
+                        // Over, or this thread was off the CPU for a whole queue's worth.
+                        _ => break None,
+                    }
+                };
+                if let Some(streamed) = streamed {
+                    check(&w, &streamed);
+                    joined += 1;
+                }
+            }
+            joined
+        };
+        thread::scope(|s| {
+            // Several at once, so that somebody is always waiting for the lock.
+            let watchers: Vec<_> = (0..4).map(|_| s.spawn(&join_until_over)).collect();
+            s.spawn(|| {
+                let _done = SetWhenDone(&over);
+                produce(&mut (0..RACE_CHUNKS).map(|i| format!("{i:07}\n").into_bytes()));
+            });
+            let joined: usize = watchers.into_iter().map(|w| w.join().unwrap()).sum();
+            assert!(joined >= 50, "only {joined} watchers joined the running output");
+            assert_eq!(check(&watch(), ""), all.len(), "the end is missing");
+        });
+    }
+
+    /// macOS terminals now and then turn a newline into `\r\r\n` under load: two runs of the
+    /// same program are only equal without that.
+    pub(crate) fn plain_newlines(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            if c == '\n' {
+                out.truncate(out.trim_end_matches('\r').len());
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    /// Watchers joining at any moment of a running output each see all of it exactly once,
+    /// and the frontend reads the same bytes as when nobody watches.
+    pub(crate) fn snapshot_and_stream_are_the_full_output(b: &dyn PtyBackend) {
+        // Fewer chunks than either queue holds, with pauses so watchers join in between.
+        let script = "i=0; while [ $i -lt 400 ]; do \
+            printf '%s 한글 é 😀 ................................................\\n' $i; \
+            i=$((i+1)); [ $((i%40)) = 0 ] && sleep 0.05; done; exit 0";
+        start(b, "alone", script, false);
+        let alone = read_all(b, "alone", || {});
+        assert!(alone.contains("0 한글 é 😀") && alone.contains("\n399 한글 é 😀"), "{alone:?}");
+
+        start(b, "watched", script, false);
+        let mut watches = Vec::new();
+        let read = read_all(b, "watched", || {
+            if watches.len() < 100 {
+                watches.push(b.watch("watched").unwrap());
+            }
+        });
+        assert_eq!(
+            plain_newlines(&read),
+            plain_newlines(&alone),
+            "a watcher must not change what the frontend reads"
+        );
+        // Within one run, everybody has the very same bytes.
+        assert_eq!(b.tail("watched").unwrap(), read);
+        let mut midway = 0;
+        for w in &mut watches {
+            let events = until_exited(&mut w.rx);
+            let streamed = text_of(&events);
+            assert_eq!(format!("{}{streamed}", w.snapshot), read);
+            assert_eq!(events.iter().filter(|e| **e == WatchEvent::Exited).count(), 1);
+            midway += usize::from(!w.snapshot.is_empty() && !streamed.is_empty());
+        }
+        assert!(midway > 0, "no watcher joined while output was running");
+        // Too late for the stream: the last screen, and that it is over.
+        let mut late = b.watch("watched").unwrap();
+        assert_eq!(late.snapshot, read);
+        assert_eq!(drain(&mut late.rx), vec![WatchEvent::Exited]);
+        b.close("alone").unwrap();
+        b.close("watched").unwrap();
+    }
+
+    /// A watcher that never reads costs the program nothing; it is told that it lagged and
+    /// a new watch has the current screen.
+    pub(crate) fn a_stuck_watcher_only_hurts_itself(b: &dyn PtyBackend) {
+        start(b, "stuck", "read l; yes 0123456789 | head -c 8000000; echo DONE; read l", false);
+        let mut stuck = b.watch("stuck").unwrap();
+        b.write("stuck", "\n").unwrap();
+        // The program gets to its end, and the frontend's queue still works after that.
+        wait_tail(b, "stuck", "DONE");
+        assert!(matches!(stuck.rx.try_recv(), Err(TryRecvError::Lagged(_))));
+        let again = b.watch("stuck").unwrap();
+        assert!(again.snapshot.contains("DONE"));
+        assert!(again.snapshot.len() <= OUTPUT_BUFFER_MAX);
+        while let Ok(Some(_)) = b.read("stuck") {}
+        b.write("stuck", "bye\n").unwrap();
+        assert!(read_all(b, "stuck", || {}).contains("bye"));
+        b.close("stuck").unwrap();
+    }
+
+    /// A character split across two reads reaches a watcher whole, like the frontend.
+    pub(crate) fn a_split_character_arrives_whole(b: &dyn PtyBackend) {
+        start(b, "split", "printf 'x\\303'; read l; printf '\\251y'; read l", false);
+        wait_tail(b, "split", "x");
+        let mut w = b.watch("split").unwrap();
+        assert_eq!(w.snapshot, "x");
+        b.write("split", "\n").unwrap();
+        // The terminal's echo of our newline cuts the character: both sides drop the same.
+        let streamed = text_of(&until_text(&mut w.rx, "y"));
+        assert_eq!(format!("x{streamed}"), b.tail("split").unwrap());
+        let mut read = String::new();
+        while let Ok(Some(c)) = b.read("split") {
+            read.push_str(&c);
+        }
+        assert_eq!(read, format!("x{streamed}"));
+        b.close("split").unwrap();
+
+        // Without the echo it stays whole. The second half waits for the watcher.
+        let script = "stty -echo; printf 'x\\303'; read l; printf '\\251y'; read l";
+        start(b, "split2", script, false);
+        wait_tail(b, "split2", "x");
+        let mut w = b.watch("split2").unwrap();
+        b.write("split2", "\n").unwrap();
+        let streamed = text_of(&until_text(&mut w.rx, "y"));
+        assert_eq!((w.snapshot.as_str(), streamed.as_str()), ("x", "éy"));
+        b.close("split2").unwrap();
+    }
+
+    /// The new size comes before what the program draws for it. (It is logged when the resize
+    /// is sent, so output still on its way for the old size could follow it; here the program
+    /// is quiet by then.) Resizing to the same size is no event.
+    pub(crate) fn resizes_keep_their_place_in_the_output(b: &dyn PtyBackend) {
+        let script = "trap 'printf \"SIZE \"; stty size' WINCH; printf READY; \
+            while :; do sleep 0.05; done";
+        start(b, "size", script, false);
+        let mut w = b.watch("size").unwrap();
+        assert_eq!((w.cols, w.rows), (80, 24));
+        let ready = until(&mut w.rx, "READY", |e| {
+            format!("{}{}", w.snapshot, text_of(e)).contains("READY")
+        });
+        assert!(!ready.iter().any(|e| matches!(e, WatchEvent::Size(..))), "{ready:?}");
+        b.resize("size", 40, 120).unwrap();
+        b.resize("size", 40, 120).unwrap();
+        let events = until_text(&mut w.rx, "SIZE 40 120");
+        assert_eq!(events[0], WatchEvent::Size(120, 40), "{events:?}");
+        assert_eq!(events.iter().filter(|e| matches!(e, WatchEvent::Size(..))).count(), 1);
+        let now = b.watch("size").unwrap();
+        assert_eq!((now.cols, now.rows), (120, 40));
+        b.close("size").unwrap();
+    }
+
+    /// Closing or replacing a terminal ends its watchers; the same id can be watched again
+    /// and shows the new program only.
+    pub(crate) fn a_restart_ends_watchers_and_starts_clean(b: &dyn PtyBackend) {
+        assert_eq!(b.watch("again").err().as_deref(), Some(PTY_NOT_FOUND));
+        start(b, "again", "echo FIRST; read l", false);
+        wait_tail(b, "again", "FIRST");
+        let mut first = b.watch("again").unwrap();
+        b.close("again").unwrap();
+        assert_eq!(drain(&mut first.rx).last(), Some(&WatchEvent::Exited));
+        assert_eq!(first.rx.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(b.watch("again").err().as_deref(), Some(PTY_NOT_FOUND));
+
+        start(b, "again", "echo SECOND; read l", false);
+        wait_tail(b, "again", "SECOND");
+        let mut second = b.watch("again").unwrap();
+        assert!(!second.snapshot.contains("FIRST"), "{:?}", second.snapshot);
+
+        // Replaced without a close in between.
+        start(b, "again", "echo THIRD; read l", true);
+        assert_eq!(until_exited(&mut second.rx).last(), Some(&WatchEvent::Exited));
+        wait_tail(b, "again", "THIRD");
+        let mut third = b.watch("again").unwrap();
+        assert!(!third.snapshot.contains("SECOND"), "{:?}", third.snapshot);
+        // This one ends by itself: its last output comes before Exited.
+        b.write("again", "bye\n").unwrap();
+        let events = until_exited(&mut third.rx);
+        assert!(text_of(&events).contains("bye"), "{events:?}");
+        b.close("again").unwrap();
+    }
+
+    /// Leaves `full` running a full-screen program whose "enter alternate screen" is no
+    /// longer in the replay buffer; a watcher still learns about it.
+    pub(crate) fn modes_survive_a_trimmed_buffer(b: &dyn PtyBackend) {
+        let script = "printf '\\033[?1049h\\033[?2004h\\033[>1u'; \
+            yes 0123456789 | head -c 1500000; echo DONE; read l";
+        start(b, "full", script, false);
+        wait_tail(b, "full", "DONE");
+        let w = b.watch("full").unwrap();
+        assert!(!w.snapshot.contains("\x1b["), "the buffer still has the start");
+        assert_eq!(w.modes_at_start, Modes { decset: vec![1049, 2004], kitty_keyboard: 1 });
     }
 }
 
@@ -1357,6 +1968,254 @@ mod tests {
         assert!(!out.contains("one"), "{out:?}");
         assert_eq!(b.attach_snapshot("nope"), Err("PTY not found".to_string()));
         b.close("t3").unwrap();
+    }
+
+    // ─── watch ───
+
+    #[test]
+    fn watch_snapshot_and_stream_are_the_full_output() {
+        watch_test::snapshot_and_stream_are_the_full_output(&InProcessBackend::default());
+    }
+
+    #[test]
+    fn watch_a_stuck_watcher_only_hurts_itself() {
+        watch_test::a_stuck_watcher_only_hurts_itself(&InProcessBackend::default());
+    }
+
+    #[test]
+    fn watch_a_split_character_arrives_whole() {
+        watch_test::a_split_character_arrives_whole(&InProcessBackend::default());
+    }
+
+    #[test]
+    fn watch_resizes_keep_their_place_in_the_output() {
+        watch_test::resizes_keep_their_place_in_the_output(&InProcessBackend::default());
+    }
+
+    #[test]
+    fn watch_a_restart_ends_watchers_and_starts_clean() {
+        watch_test::a_restart_ends_watchers_and_starts_clean(&InProcessBackend::default());
+    }
+
+    #[test]
+    fn watch_modes_survive_a_trimmed_buffer() {
+        let b = InProcessBackend::default();
+        watch_test::modes_survive_a_trimmed_buffer(&b);
+        b.close("full").unwrap();
+    }
+
+    #[test]
+    fn watch_through_the_selection() {
+        let sel = PtySelection::new(None);
+        assert_eq!(sel.watch("x").err().as_deref(), Some("PTY not found"));
+        watch_test::a_split_character_arrives_whole(&{
+            sel.resolve();
+            sel
+        });
+    }
+
+    /// Hands out the given chunks one read at a time, like a PTY.
+    struct ChunkReader(mpsc::Receiver<Vec<u8>>);
+
+    impl Read for ChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Ok(chunk) = self.0.recv() else { return Ok(0) };
+            buf[..chunk.len()].copy_from_slice(&chunk);
+            Ok(chunk.len())
+        }
+    }
+
+    #[test]
+    fn watchers_racing_the_reader_miss_and_repeat_nothing() {
+        let log = Arc::new(Mutex::new(OutputLog::new(24, 80)));
+        let alive = Arc::new(AtomicBool::new(true));
+        let (queue, _rx) = new_output_channel();
+        let (chunks, reader) = mpsc::sync_channel(4096);
+        spawn_utf8_reader_thread(
+            Box::new(ChunkReader(reader)),
+            queue,
+            Arc::clone(&alive),
+            Arc::clone(&log),
+            Arc::new(Mutex::new(Instant::now())),
+        );
+        watch_test::race_watchers(
+            |all| {
+                for chunk in all {
+                    chunks.send(chunk).unwrap();
+                }
+                drop(chunks);
+                while alive.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            },
+            || lock_log(&log).watch(),
+        );
+    }
+
+    #[test]
+    fn modes_at_start_are_those_before_the_first_byte_of_the_snapshot() {
+        let modes = |decset: &[u16]| Modes { decset: decset.to_vec(), kitty_keyboard: 0 };
+        let filler = "x".repeat(OUTPUT_BUFFER_MAX * 3 / 4);
+        let mut log = OutputLog::new(24, 80);
+        // Untrimmed: the switch is in the snapshot, and the shell history before it must be
+        // drawn on the main screen.
+        log.push("$ vim\r\n\x1b[?1049h\x1b[?1000h");
+        assert_eq!(log.watch().modes_at_start, modes(&[]));
+        log.push(&filler);
+        assert_eq!(log.watch().modes_at_start, modes(&[]));
+        // Trimmed past it.
+        log.push(&filler);
+        let w = log.watch();
+        assert!(w.snapshot.starts_with('x'));
+        assert_eq!(w.modes_at_start, modes(&[1000, 1049]));
+        // A change still in the buffer is left to the snapshot...
+        log.push("\x1b[?1049l$ \x1b[?2004h");
+        assert_eq!(log.watch().modes_at_start, modes(&[1000, 1049]));
+        // ...until a second trim drops it as well.
+        log.push(&filler);
+        log.push(&filler);
+        let w = log.watch();
+        assert!(!w.snapshot.contains('\x1b'));
+        assert_eq!(w.modes_at_start, modes(&[1000, 2004]));
+    }
+
+    #[test]
+    fn a_mode_switch_cut_in_two_counts_once_its_rest_is_dropped() {
+        let sequence = "\x1b[?1049h";
+        for inside in 1..sequence.len() {
+            let mut log = OutputLog::new(24, 80);
+            // One push of exactly two halves, the cut `inside` bytes into the sequence.
+            let half = OUTPUT_BUFFER_MAX / 2 + 1;
+            let before = "a".repeat(half - inside);
+            let after = "b".repeat(half + inside - sequence.len());
+            log.push(&format!("{before}{sequence}{after}"));
+            let w = log.watch();
+            assert_eq!(w.snapshot, format!("{}{after}", &sequence[inside..]));
+            assert_eq!(w.modes_at_start, Modes::default(), "cut at {inside}");
+            log.push(&"c".repeat(half));
+            assert_eq!(log.watch().modes_at_start.decset, vec![1049], "cut at {inside}");
+        }
+    }
+
+    /// The buffer is what the frontend re-attaches from: it must be exactly what it was
+    /// before there were watchers, whatever the output looks like.
+    #[test]
+    fn the_replay_buffer_is_trimmed_as_before() {
+        let mut stream = watch_test::MixedStream::new(7);
+        let mut decoder = Utf8Reassembler::default();
+        let mut log = OutputLog::new(24, 80);
+        let mut expected = String::new();
+        // Everything so far, and the modes after the part that is no longer in the buffer.
+        let (mut all, mut fed, mut before) = (String::new(), 0, ModeTracker::default());
+        let mut trims = 0;
+        for step in 0..700 {
+            let bytes = stream.chunk(16 * 1024);
+            decoder.push(&bytes, &mut |s| {
+                let len = expected.len();
+                watch_test::append_as_before_watchers(&mut expected, &s);
+                trims += usize::from(expected.len() < len);
+                log.push(&s);
+                all.push_str(&s);
+                true
+            });
+            assert!(log.text() == expected, "step {step}: the buffer differs");
+            let w = log.watch();
+            assert!(w.snapshot == expected, "step {step}: the snapshot differs");
+            let start = all.len() - expected.len();
+            before.feed(&all.as_bytes()[fed..start]);
+            fed = start;
+            assert_eq!(w.modes_at_start, before.snapshot(), "step {step}");
+        }
+        assert!(trims >= 5, "only {trims} trims");
+
+        // The cut lands right after `ESC [`, and nothing after it ends that sequence.
+        let half = OUTPUT_BUFFER_MAX / 2 + 3;
+        let data = format!("{}\x1b[{}", "a".repeat(half - 2), "한".repeat(half / 3));
+        let (mut log, mut expected) = (OutputLog::new(24, 80), String::new());
+        log.push(&data);
+        watch_test::append_as_before_watchers(&mut expected, &data);
+        assert!(log.text() == expected && expected.len() >= OUTPUT_BUFFER_MAX / 2);
+    }
+
+    /// A terminal the OS refuses to resize.
+    struct StuckMaster;
+
+    impl portable_pty::MasterPty for StuckMaster {
+        fn resize(&self, _: PtySize) -> Result<(), anyhow::Error> {
+            Err(anyhow::anyhow!("no resize"))
+        }
+        fn get_size(&self) -> Result<PtySize, anyhow::Error> {
+            Ok(PtySize::default())
+        }
+        fn try_clone_reader(&self) -> Result<Box<dyn Read + Send>, anyhow::Error> {
+            Err(anyhow::anyhow!("no reader"))
+        }
+        fn take_writer(&self) -> Result<Box<dyn Write + Send>, anyhow::Error> {
+            Err(anyhow::anyhow!("no writer"))
+        }
+        fn process_group_leader(&self) -> Option<libc::pid_t> {
+            None
+        }
+        fn as_raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_failed_resize_is_taken_back() {
+        let b = InProcessBackend::default();
+        spawn(&b, "rs", "read l");
+        // Kept open, so the program does not see a hangup.
+        let _real = std::mem::replace(
+            &mut b.ptys.lock().unwrap().get_mut("rs").unwrap().master,
+            Box::new(StuckMaster),
+        );
+        let mut w = b.watch("rs").unwrap();
+        assert_eq!(b.resize("rs", 40, 120), Err("no resize".to_string()));
+        assert_eq!(
+            watch_test::drain(&mut w.rx),
+            vec![WatchEvent::Size(120, 40), WatchEvent::Size(80, 24)]
+        );
+        let now = b.watch("rs").unwrap();
+        assert_eq!((now.cols, now.rows), (80, 24));
+        b.close("rs").unwrap();
+    }
+
+    #[test]
+    fn an_unwatched_terminal_builds_no_events() {
+        let mut log = OutputLog::new(24, 80);
+        let unbuilt = || -> WatchEvent { panic!("event built for nobody") };
+        log.push("a");
+        assert!(log.watchers.is_none());
+        log.publish(unbuilt);
+        let w = log.watch();
+        log.push("b");
+        assert!(log.watchers.is_some());
+        // The last watcher left: the next event is not built and the channel goes away.
+        drop(w);
+        log.publish(unbuilt);
+        assert!(log.watchers.is_none());
+        assert_eq!(log.text(), "ab");
+        log.end();
+        assert_eq!(watch_test::drain(&mut log.watch().rx), vec![WatchEvent::Exited]);
+        assert!(log.watchers.is_none());
+    }
+
+    #[test]
+    fn a_watcher_lags_only_past_the_channel_capacity() {
+        use tokio::sync::broadcast::error::TryRecvError;
+        let mut log = OutputLog::new(24, 80);
+        let mut slow = log.watch();
+        let mut fast = log.watch();
+        for i in 0..WATCH_CAPACITY {
+            log.push(&format!("{i};"));
+            assert_eq!(watch_test::text(&mut fast.rx), format!("{i};"));
+        }
+        let mut other = log.watch();
+        log.push("x");
+        assert_eq!(slow.rx.try_recv(), Err(TryRecvError::Lagged(1)));
+        assert_eq!(watch_test::text(&mut fast.rx), "x", "others are unaffected");
+        assert_eq!(watch_test::text(&mut other.rx), "x");
     }
 
     #[test]

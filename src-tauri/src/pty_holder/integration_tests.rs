@@ -4,8 +4,9 @@
 use super::client::HolderBackend;
 use super::multi::HolderSet;
 use super::proto::{self, Frame};
-use super::server::{self, Config, Holder, ModeTracker, TailRing, TAIL_BYTES};
-use crate::pty_backend::{PtyBackend, SpawnRequest};
+use super::server::{self, Config, Holder, TailRing, TAIL_BYTES};
+use crate::pty_backend::{watch_test, PtyBackend, SpawnRequest, WatchEvent};
+use crate::pty_modes::ModeTracker;
 use portable_pty::CommandBuilder;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -432,13 +433,21 @@ fn peer_uid_is_checked() {
         Duration::from_secs(60),
         server::current_uid().wrapping_add(1),
     );
-    let mut r = Raw::hello(&th.socket, &proto::Hello::current());
-    let err = proto::read_frame(&mut r.stream).unwrap_err();
+    let mut stream = UnixStream::connect(&th.socket).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let hello = serde_json::to_vec(&proto::Hello::current()).unwrap();
+    let err = match proto::write_frame(&mut stream, proto::HELLO, 0, &hello) {
+        Ok(()) => proto::read_frame(&mut stream).unwrap_err(),
+        // It does not wait for our HELLO: already closed is refused too.
+        Err(e) => e,
+    };
     // macOS reports EOF; Linux AF_UNIX may reset (our HELLO was unread when it closed).
     assert!(
         matches!(
             err.kind(),
-            std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+            std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::BrokenPipe
         ),
         "{err:?}"
     );
@@ -725,6 +734,121 @@ fn holder_backend_end_to_end_without_duplicates() {
     b2.close("h1").unwrap();
     assert_eq!(b2.read("h1"), Err("PTY not found".to_string()));
     wait_gone(pid, "released shell");
+}
+
+/// Runs one of the shared `watch` scenarios against a fresh holder.
+fn watch_scenario(scenario: fn(&dyn PtyBackend)) {
+    let th = TestHolder::default();
+    scenario(&HolderBackend::connect(&th.socket).unwrap());
+}
+
+#[test]
+fn watch_snapshot_and_stream_are_the_full_output() {
+    watch_scenario(watch_test::snapshot_and_stream_are_the_full_output);
+}
+
+#[test]
+fn watch_a_stuck_watcher_only_hurts_itself() {
+    watch_scenario(watch_test::a_stuck_watcher_only_hurts_itself);
+}
+
+#[test]
+fn watch_a_split_character_arrives_whole() {
+    watch_scenario(watch_test::a_split_character_arrives_whole);
+}
+
+#[test]
+fn watch_resizes_keep_their_place_in_the_output() {
+    watch_scenario(watch_test::resizes_keep_their_place_in_the_output);
+}
+
+#[test]
+fn watch_a_restart_ends_watchers_and_starts_clean() {
+    watch_scenario(watch_test::a_restart_ends_watchers_and_starts_clean);
+}
+
+#[test]
+fn watch_modes_survive_a_trimmed_buffer_and_an_app_restart() {
+    let th = TestHolder::default();
+    let app = HolderBackend::connect(&th.socket).unwrap();
+    watch_test::modes_survive_a_trimmed_buffer(&app);
+    app.goodbye("quit");
+    // The next app gets a TAIL that starts after the switch: the holder's modes count.
+    let next = HolderBackend::connect(&th.socket).unwrap();
+    assert!(next.recovered()[0].dropped_bytes > 0, "the TAIL still has the start");
+    let mut w = next.watch("full").unwrap();
+    assert!(w.snapshot.contains("DONE") && !w.snapshot.contains("\x1b["));
+    assert_eq!(w.modes_at_start, proto::Modes { decset: vec![1049, 2004], kitty_keyboard: 1 });
+    assert_eq!((w.cols, w.rows), (80, 24));
+    // Output from before this app is in the snapshot only; what follows is streamed.
+    assert!(watch_test::drain(&mut w.rx).is_empty());
+    next.write("full", "bye\n").unwrap();
+    watch_test::until_text(&mut w.rx, "bye");
+    next.close("full").unwrap();
+}
+
+#[test]
+fn watch_survives_reconnects_without_gap_or_repeat() {
+    let th = TestHolder::default();
+    let backend = HolderBackend::connect(&th.socket).unwrap();
+    let b: &dyn PtyBackend = &backend;
+    // Keeps printing on its own, so every reconnect finds output produced meanwhile.
+    b.spawn(spawn_req(
+        "w1",
+        "i=0; while [ $i -lt 100 ]; do echo \"line $i.\"; i=$((i+1)); sleep 0.01; done; printf DONE; read l",
+    ))
+    .unwrap();
+    let mut w = b.watch("w1").unwrap();
+    for round in 1..4 {
+        thread::sleep(Duration::from_millis(150));
+        th.holder.kick_client();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while backend.live_connection() != Some(round + 1) {
+            assert!(Instant::now() < deadline, "never reconnected");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let events = watch_test::until_text(&mut w.rx, "DONE");
+    assert!(
+        events.iter().all(|e| matches!(e, WatchEvent::Output(_))),
+        "a reconnect is neither an exit nor a resize: {events:?}"
+    );
+    let mut seen = w.snapshot.clone();
+    for e in &events {
+        if let WatchEvent::Output(s) = e {
+            seen.push_str(s);
+        }
+    }
+    let want: String = (0..100).map(|i| format!("line {i}.\n")).collect();
+    assert_eq!(watch_test::plain_newlines(&seen), format!("{want}DONE"));
+    let mut read = String::new();
+    read_until(b, "w1", "DONE", &mut read);
+    assert_eq!(read, seen);
+    b.close("w1").unwrap();
+}
+
+#[test]
+fn watch_reaches_a_terminal_in_an_older_holder() {
+    let old_v = proto::PROTOCOL_VERSION;
+    let new_v = old_v + 1;
+    let old = TestHolder::start_version(Duration::from_secs(60), server::current_uid(), old_v);
+    let new = TestHolder::start_version(Duration::from_secs(60), server::current_uid(), new_v);
+    let set = set_with_an_older_holder(&old, old_v, &new, new_v);
+    let mut w = set.watch("old1").unwrap();
+    assert!(w.snapshot.contains("OLD-READY"), "{:?}", w.snapshot);
+    set.close("old1").unwrap();
+    assert_eq!(watch_test::drain(&mut w.rx).last(), Some(&WatchEvent::Exited));
+    assert!(set.watch("old1").is_err());
+}
+
+#[test]
+fn modes_keep_their_wire_format() {
+    // Apps and holders of different builds exchange this (WELCOME): field names and order
+    // must not change with the type's home.
+    let modes = proto::Modes { decset: vec![1049, 2004], kitty_keyboard: 1 };
+    let json = r#"{"decset":[1049,2004],"kitty_keyboard":1}"#;
+    assert_eq!(serde_json::to_string(&modes).unwrap(), json);
+    assert_eq!(serde_json::from_str::<proto::Modes>(json).unwrap(), modes);
 }
 
 #[test]
