@@ -20,6 +20,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebglAddon } from 'xterm-addon-webgl';
 import { SearchAddon, type ISearchResultChangeEvent } from '@xterm/addon-search';
 import { createTerminalLinkProvider, linkAtCell, linkModifierChanged } from './terminal/terminalLinks';
+import { hideLinkHint, oscLinkGuard } from './terminal/oscLinkGuard';
 import { useTerminalMenu } from './terminal/useTerminalMenu';
 import {
   bufferCellAt,
@@ -1847,6 +1848,11 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     };
   }, []);
 
+  // A hidden tab stays mounted and gets no mouse event that would end its link hint.
+  useEffect(() => {
+    if (!isActive) hideLinkHint(termRef.current);
+  }, [isActive]);
+
   // Line buffer for skill detection in CLI terminals (claude/codex/kimi)
   const lineBufferRef = useRef('');
   // Line typed so far, for auto-saving prompts to the library
@@ -3098,7 +3104,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       const isWindows = navigator.platform?.startsWith('Win') || navigator.userAgent.includes('Windows');
       term = new Terminal({
         // OSC 8 hyperlinks (Claude Code's URLs): same Cmd/Ctrl+click as plain-text URLs.
-        linkHandler: createOscLinkHandler({ isMac: isMacOrIos(), openUrl: openTerminalUrl }),
+        // Shows the real target on hover; asks first when the text names another website.
+        linkHandler: createOscLinkHandler({ isMac: isMacOrIos(), openUrl: openTerminalUrl, ...oscLinkGuard(() => term) }),
         cols: 80,
         rows: 24,
         fontSize: fontSize,
@@ -6456,9 +6463,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       else void writeClipboardTextSafe(link.url);
     } else if (item.kind === 'reveal') {
       revealTerminalPath(link.path);
-    } else if (item.kind === 'edit') {
+    } else if (item.kind === 'edit' || item.kind === 'open-default') {
       window.dispatchEvent(new CustomEvent('octo-open-terminal-path', {
-        detail: { path: link.path, line: link.line, workDir },
+        detail: { path: link.path, line: link.line, workDir, defaultApp: item.kind === 'open-default' },
       }));
     } else {
       void writeClipboardTextSafe(link.path);
@@ -6473,6 +6480,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       case 'copy': return t('terminal.linkCopy');
       case 'reveal': return t(isMacOrIos() ? 'terminal.pathShowInFinder' : isWindows() ? 'terminal.pathShowInExplorer' : 'terminal.pathShowInFileManager');
       case 'edit': return t('terminal.pathOpenInEditor');
+      case 'open-default': return t('terminal.pathOpenDefault');
       case 'copy-path': return t('terminal.pathCopy');
     }
   };

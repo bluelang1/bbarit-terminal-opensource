@@ -338,12 +338,15 @@ describe('menu', () => {
     ]);
   });
 
-  it('offers the editor for files it opens, not for folders or binary files', () => {
+  it('offers the editor or the default app by file type, neither for folders, archives and programs', () => {
     const chrome = [{ id: 'chrome', name: 'Google Chrome' }];
     const kinds = (kind: 'file' | 'dir', path: string) => linkMenuItems({ kind, path }, chrome).map((i) => i.kind);
     expect(kinds('file', '/w/src/App.tsx')).toEqual(['reveal', 'edit', 'copy-path']);
-    expect(kinds('file', '/w/shot.png')).toEqual(['reveal', 'copy-path']);
+    expect(kinds('file', '/w/shot.png')).toEqual(['reveal', 'open-default', 'copy-path']);
+    expect(kinds('file', '/w/scan.tiff')).toEqual(['reveal', 'edit', 'open-default', 'copy-path']); // has a viewer in the app
+    expect(kinds('file', '/w/a.zip')).toEqual(['reveal', 'copy-path']);
     expect(kinds('dir', '/w/src')).toEqual(['reveal', 'copy-path']);
+    expect(kinds('dir', '/w/photos.png')).toEqual(['reveal', 'copy-path']);
   });
 
   it('shows no browsers when the lookup fails', async () => {

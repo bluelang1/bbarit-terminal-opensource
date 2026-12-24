@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { IBufferRange, ILinkHandler, Terminal } from 'xterm';
 import { isLocalWorkDir } from './claudeSessionDir';
-import { resolveTerminalClickPath } from './openTerminalPath';
+import { opensWithDefaultApp, resolveTerminalClickPath } from './openTerminalPath';
 
 // Opening URLs and paths printed in a terminal: validation, the Cmd/Ctrl+click rule,
 // the link under the pointer (for the right-click menu) and the menu's items. Both are
@@ -76,12 +76,21 @@ export function bufferCellAt(term: Terminal, e: Pick<MouseEvent, 'clientX' | 'cl
 export function createOscLinkHandler(options: {
   isMac: boolean;
   openUrl: (url: string) => void;
+  /** Asked before a link opens; true opens it at once. See oscLinkGuard.ts. */
+  mayOpen?: (url: string, range: IBufferRange) => true | Promise<boolean>;
+  hover?: ILinkHandler['hover'];
+  leave?: ILinkHandler['leave'];
 }): ILinkHandler {
   return {
     allowNonHttpProtocols: false,
-    activate: (event, text) => {
-      if (isLinkActivation(event, options.isMac) && safeHttpUrl(text)) options.openUrl(text);
+    activate: (event, text, range) => {
+      if (!isLinkActivation(event, options.isMac) || !safeHttpUrl(text)) return;
+      const answer = options.mayOpen?.(text, range) ?? true;
+      if (answer === true) options.openUrl(text);
+      else void answer.then((yes) => { if (yes) options.openUrl(text); });
     },
+    hover: options.hover,
+    leave: options.leave,
   };
 }
 
@@ -101,6 +110,7 @@ export type LinkMenuItem =
   | { kind: 'copy' }
   | { kind: 'reveal' }
   | { kind: 'edit' }
+  | { kind: 'open-default' }
   | { kind: 'copy-path' };
 
 export function linkMenuItems(target: LinkMenuTarget, browsers: InstalledBrowser[]): LinkMenuItem[] {
@@ -113,9 +123,11 @@ export function linkMenuItems(target: LinkMenuTarget, browsers: InstalledBrowser
   }
   // Images, archives and the like are not opened in the editor (openTerminalPath.ts).
   const editable = target.kind === 'file' && !resolveTerminalClickPath(target.path)?.osOpen;
+  const defaultApp = target.kind === 'file' && opensWithDefaultApp(target.path);
   return [
     { kind: 'reveal' },
     ...(editable ? [{ kind: 'edit' } as const] : []),
+    ...(defaultApp ? [{ kind: 'open-default' } as const] : []),
     { kind: 'copy-path' },
   ];
 }

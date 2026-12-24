@@ -49,6 +49,7 @@ import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, f
 import { claudeSubmitKey, claudeSubmitSpec, refreshClaudeSubmitKey, submitKeyForTerminal, type ClaudeKeybindings } from './terminal/claudeSubmitKey';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { resolveTerminalClickPath } from './terminal/openTerminalPath';
+import { openWithDefaultApp, pathOpenFailureText } from './terminal/defaultAppOpen';
 import { withBbaritAgentLanguageFlags } from './terminal/bbaritAgentLanguage';
 import { parkAncestorTitles, restoreParkedTitles } from './tooltipTitles';
 import { buildBbaritPersonaProfile, findBbaritPersonaProfile, type BbaritPersonaEntry, type BbaritPersonaProfile } from './terminal/bbaritAgentPersonaProfile';
@@ -5822,8 +5823,8 @@ Office project scaffold created by BBARIT Terminal.
     title: string;
     prompt: string;
     duration: string;
-    /** blocked = OSC 7501 입력 대기 알림(완료 말풍선 재사용). 없으면 완료 토스트. */
-    kind?: 'done' | 'blocked';
+    /** blocked = OSC 7501 입력 대기 알림(완료 말풍선 재사용). notice = 탭과 무관한 안내. 없으면 완료 토스트. */
+    kind?: 'done' | 'blocked' | 'notice';
     leaving?: boolean;
   };
   type CompletedTaskTarget = Pick<TaskToast, 'id' | 'projectId' | 'terminalId' | 'title'>;
@@ -8005,18 +8006,27 @@ Office project scaffold created by BBARIT Terminal.
   // hand binary/media files to the OS default app.
   useEffect(() => {
     const handler = (ev: Event) => {
-      const detail = (ev as CustomEvent).detail as { path?: string; line?: number; workDir?: string } | undefined;
+      const detail = (ev as CustomEvent).detail as { path?: string; line?: number; workDir?: string; defaultApp?: boolean } | undefined;
       const target = resolveTerminalClickPath(detail?.path || '', detail?.workDir, detail?.line);
       if (!target) return;
-      if (target.osOpen) {
-        void invoke('plugin:shell|open', { path: target.path }).catch(() => {});
+      if (target.osOpen || detail?.defaultApp) {
+        void openWithDefaultApp(target.path, detail?.workDir || '').then((failure) => {
+          if (!failure) return;
+          const text = pathOpenFailureText(failure, tLatestRef.current);
+          const id = 'terminal-path-open';
+          window.clearTimeout(taskToastTimersRef.current[id]);
+          setTaskToasts((prev) => [...prev.filter((x) => x.id !== id), {
+            id, terminalId: '', title: text.title, prompt: text.detail, duration: '', kind: 'notice' as const,
+          }].slice(-4));
+          taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 9000);
+        });
         return;
       }
       void openCodeSearchResult(target.path, target.line);
     };
     window.addEventListener('octo-open-terminal-path', handler as EventListener);
     return () => window.removeEventListener('octo-open-terminal-path', handler as EventListener);
-  }, [openCodeSearchResult]);
+  }, [openCodeSearchResult, dismissTaskToast]);
 
   // Dev-only bridge so the dev:screen CLI can open files by absolute path for UI tests.
   useEffect(() => {
@@ -25819,26 +25829,26 @@ Office project scaffold created by BBARIT Terminal.
               key={toast.id}
               className={`task-bubble ${toast.leaving ? 'leaving' : ''}`}
               role="status"
-              title={toast.kind === 'blocked' ? 'Go to waiting agent' : 'Go to completed project'}
+              title={toast.kind === 'notice' ? `${toast.title}\n${toast.prompt}` : toast.kind === 'blocked' ? 'Go to waiting agent' : 'Go to completed project'}
               onClick={() => openTaskCompleteTarget(toast)}
             >
               <div className="task-bubble-body">
                 <div className="task-bubble-title">{toast.title}</div>
-                {toast.prompt && <div className="task-bubble-prompt">{toast.prompt}</div>}
-                <div className="task-bubble-meta">
+                {toast.prompt && <div className="task-bubble-prompt" style={toast.kind === 'notice' ? { whiteSpace: 'pre-line', overflowWrap: 'anywhere' } : undefined}>{toast.prompt}</div>}
+                {toast.kind !== 'notice' && <div className="task-bubble-meta">
                   <span className="task-bubble-done">{toast.kind === 'blocked' ? '입력 대기' : 'Task complete'}</span>
                   {toast.duration && <span className="task-bubble-duration">⏱ {toast.duration}</span>}
-                </div>
+                </div>}
               </div>
               <div className="task-bubble-actions">
-                <button
+                {toast.kind !== 'notice' && <button
                   className="task-bubble-jump"
                   title="Go to project"
                   aria-label="Go to project"
                   onClick={(e) => { e.stopPropagation(); openTaskCompleteTarget(toast); }}
                 >
                   <LucideIcons.ArrowRightToLine size={12} />
-                </button>
+                </button>}
                 <button
                   className="task-bubble-close"
                   title="Dismiss"

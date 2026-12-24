@@ -1,4 +1,5 @@
 import type { Terminal, IBufferRange, ILink, ILinkProvider } from 'xterm';
+import type { LinkText } from './disguisedLink';
 import { isLinkActivation, rangeContains, safeHttpUrl } from './linkMenu';
 
 // iTerm2-style Cmd/Ctrl+click link provider: detects URLs and local file paths
@@ -133,6 +134,96 @@ function oscLinkAt(term: Terminal, cell: { x: number; y: number }): string | nul
   } catch {
     return null;
   }
+}
+
+const MAX_LINK_TEXT_CELLS = 4096;
+
+/**
+ * What the reader sees at the OSC 8 hyperlink at a cell: the unbroken run of cells with the
+ * target `uri`, and the non-blank cells touching it on both sides (a word can be made of
+ * several links and plain text). A program may break a long link into rows itself, with an
+ * indent or inside a frame, so the run goes on in the next row when nothing else is shown
+ * between the two parts. Null when the link at the cell is not (or no longer) `uri`, cannot
+ * be read or is too long to read whole.
+ */
+export function oscLinkText(term: Terminal, cell: { x: number; y: number }, uri: string): LinkText | null {
+  const { cols } = term;
+  const buf = term.buffer.active;
+  const inLink = (x: number, row: number) => x >= 0 && x < cols && oscLinkAt(term, { x: x + 1, y: row + 1 }) === uri;
+  if (!inLink(cell.x - 1, cell.y - 1)) return null;
+  // '' for cells that show nothing of their own, ' ' for blank ones.
+  const shownAt = (pos: number): string => {
+    if (pos < 0) return ' ';
+    const row = Math.floor(pos / cols);
+    const data = buf.getLine(row)?.getCell(pos % cols);
+    if (!data || data.isInvisible()) return ' ';
+    if (!data.getWidth()) return ''; // second half of a wide character
+    if (data.getChars()) return data.getChars();
+    // A wide character that did not fit leaves the last column empty and wraps.
+    const next = pos % cols === cols - 1 ? buf.getLine(row + 1) : undefined;
+    return next?.isWrapped && next.getCell(0)?.getWidth() === 2 ? '' : ' ';
+  };
+  const rowText = (row: number, from: number, to: number) => {
+    let text = '';
+    for (let x = from; x <= to; x++) text += shownAt(row * cols + x);
+    return text;
+  };
+  /** First and last column of a row that show something; the lines of a frame do not count. */
+  const shownEnds = (row: number) => {
+    const shows = (x: number) => !/^[\s\u2500-\u257f]*$/.test(shownAt(row * cols + x));
+    let from = 0;
+    let to = cols - 1;
+    while (from < cols && !shows(from)) from++;
+    while (to > from && !shows(to)) to--;
+    return from < cols ? { from, to } : null;
+  };
+  const runAt = (x: number, row: number) => {
+    let from = x;
+    let to = x;
+    while (inLink(from - 1, row)) from--;
+    while (inLink(to + 1, row)) to++;
+    return { row, from, to };
+  };
+
+  let first = runAt(cell.x - 1, cell.y - 1);
+  let last = first;
+  let link = rowText(first.row, first.from, first.to);
+  while (link.length < MAX_LINK_TEXT_CELLS) {
+    const here = shownEnds(first.row);
+    const above = shownEnds(first.row - 1);
+    if (!here || !above || here.from < first.from || here.from > first.to || !inLink(above.to, first.row - 1)) break;
+    const run = runAt(above.to, first.row - 1);
+    link = buf.getLine(first.row)?.isWrapped
+      ? rowText(run.row, run.from, cols - 1) + rowText(first.row, 0, first.from - 1) + link
+      : `${rowText(run.row, run.from, above.to)}\n${link.trimStart()}`;
+    first = run;
+  }
+  while (link.length < MAX_LINK_TEXT_CELLS) {
+    const here = shownEnds(last.row);
+    const below = shownEnds(last.row + 1);
+    if (!here || !below || here.to > last.to || here.to < last.from || !inLink(below.from, last.row + 1)) break;
+    const run = runAt(below.from, last.row + 1);
+    link = buf.getLine(run.row)?.isWrapped
+      ? link + rowText(last.row, last.to + 1, cols - 1) + rowText(run.row, 0, run.to)
+      : `${link.trimEnd()}\n${rowText(run.row, below.from, run.to)}`;
+    last = run;
+  }
+  if (link.length >= MAX_LINK_TEXT_CELLS) return null;
+  const wordFrom = (pos: number, step: 1 | -1): string | null => {
+    let text = '';
+    for (let n = 0; n < MAX_LINK_TEXT_CELLS; n++, pos += step) {
+      // Into another row only where xterm wrapped the line; other rows are not one word.
+      const enters = pos % cols === (step > 0 ? 0 : cols - 1);
+      if (enters && !buf.getLine(Math.floor(pos / cols) + (step > 0 ? 0 : 1))?.isWrapped) return text;
+      const chars = shownAt(pos);
+      if (chars.trim() !== chars || chars === ' ') return text;
+      text = step > 0 ? text + chars : chars + text;
+    }
+    return null;
+  };
+  const before = wordFrom(first.row * cols + first.from - 1, -1);
+  const after = wordFrom(last.row * cols + last.to + 1, 1);
+  return before === null || after === null ? null : { before, link, after };
 }
 
 export type TerminalLinkHit =
