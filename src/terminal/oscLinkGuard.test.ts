@@ -123,7 +123,10 @@ describe('opening a hyperlink', () => {
   it('opens every row wherever the address breaks, and asks on every row when it goes elsewhere', async () => {
     ask.mockResolvedValue(false);
     const url = OAUTH(REDIRECTS[1]);
-    for (let cols = 40; cols <= 200; cols++) await clickEveryRow(url, cols, 0);
+    for (let cols = 40; cols <= 200; cols++) {
+      await clickEveryRow(url, cols, 0);
+      await clickEveryRow(OAUTH(REDIRECTS[3]), cols, 0);
+    }
 
     const { rows, text } = broken(url, 'https://evil.example/x', 100, 2);
     const { openUrl, links } = await open(text, 100);
@@ -172,6 +175,51 @@ describe('opening a hyperlink', () => {
       expect(ask.mock.lastCall![0]).toContain('github.com');
       await new Promise((r) => setTimeout(r));
     }
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  const SITE = 'https://github.com/a';
+  const EVIL = 'https://evil.example/';
+  it.each([
+    ['the same address on two rows', `${osc(SITE, 'https://github.com')}\r\n${osc(SITE, 'https://github.com')}`, 60],
+    ['the same address on two rows of a frame', `│ ${osc(SITE, 'https://github.com')} │\r\n│ ${osc(SITE, 'https://github.com')} │`, 60],
+    ['an address and a word below', `${osc(SITE, 'https://github.com')}\r\n${osc(SITE, 'docs')}`, 60],
+    ['an address up to the last column, plain text below', `${osc(SITE, 'https://github.com')}\r\ndocs`, 18],
+    ['an address up to the last column, a link to another page below', `${osc(SITE, 'https://github.com')}\r\n${osc(`${SITE}/b`, 'docs')}`, 18],
+    ['plain text up to the last column above', `https://gitlab.com\r\n${osc(SITE, 'docs')}`, 18],
+  ])('opens every link of %s', async (_name, text, cols) => {
+    const { openUrl, links } = await open(text, cols);
+    const all = [...await links(1), ...await links(2)];
+    for (const link of all) link.activate(click, link.text);
+    expect(all.length).toBeGreaterThan(0);
+    expect(ask).not.toHaveBeenCalled();
+    expect(openUrl).toHaveBeenCalledTimes(all.length);
+  });
+
+  it.each(['https://github.com/login', 'www.github.com'])('asks about %s below a row with the real address', async (text) => {
+    ask.mockResolvedValue(false);
+    const { openUrl, links } = await open(`${osc(EVIL, EVIL)}\r\n${osc(EVIL, text)}`);
+    const [link] = await links(2);
+    link.activate(click, link.text);
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    expect(ask.mock.lastCall![0]).toContain('github.com');
+    await new Promise((r) => setTimeout(r));
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['link', osc(SITE, 'x'.repeat(5000))],
+    ['word before it', `${'x'.repeat(5000)}${osc(SITE, 'docs')}`],
+    ['word after it', `${osc(SITE, 'docs')}${'x'.repeat(5000)}`],
+  ])('asks when the %s is too long to read whole', async (_name, text) => {
+    ask.mockResolvedValue(false);
+    const { term, openUrl, links } = await open(text, 100);
+    const all: ILink[] = [];
+    for (let row = 1; row <= term.buffer.active.length && !all.length; row++) all.push(...await links(row));
+    all[0].activate(click, all[0].text);
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    expect(ask.mock.lastCall![0]).toContain('could not be checked');
+    await new Promise((r) => setTimeout(r));
     expect(openUrl).not.toHaveBeenCalled();
   });
 

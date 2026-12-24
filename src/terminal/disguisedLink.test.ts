@@ -25,7 +25,8 @@ describe('disguisedLink', () => {
     'https://git\u200bhub.com', '\u2066https://github.com\u2069', 'https://github.com\ufe0f/', 'https://github.com\u2800', 'https://github\u3002com',
     'https://\uff47ithub.com', '\uff48ttps\uff1a\uff0f\uff0fgithub.com',
     // Broken into rows.
-    'https://git\nhub.com/login', 'ht\ntps://github.com', 'Sign in at\nwww.github.com', 'https://\nwww.github.com',
+    'https://evil.example/\nhttps://github.com/login', 'https://evil.example/\nwww.github.com', 'https://github.com。次', 'https://github.com次。',
+    'www。github。com', 'https://git\nhub.com/login', 'ht\ntps://github.com', 'Sign in at\nwww.github.com', 'https://\nwww.github.com',
   ])('%j shows github.com', (text) => {
     expect(shown(text)).toBe('github.com');
   });
@@ -49,7 +50,20 @@ describe('disguisedLink', () => {
     ['https://example.com', 'https://www.example.com/'],
     ['https://example.com.', 'https://example.com/'],
     ['https://example.com에서', 'https://example.com/'],
+    ['http://localhost에서', 'http://localhost/'],
+    ['http://127.0.0.1에서', 'http://127.0.0.1/'],
+    ['http://192.168.0.1로', 'http://192.168.0.1/'],
+    ['https://example.com。次', 'https://example.com/'],
+    ['https://example.com。', 'https://example.com/'],
+    ['https://docs.example。com', 'https://docs.example.com/'],
     ['https://github.com@example.com/', 'https://example.com/'],
+    // One target on several rows.
+    ['https://example.com\nhttps://example.com', 'https://example.com/a'],
+    ['https://example.com\ndocs', 'https://example.com/a'],
+    ['docs\nhttps://example.com\ndocs', 'https://example.com/a'],
+    ['https://exam\nple.com\ndocs', 'https://example.com/a'],
+    ['https://example.com/cb?u=%2F%2F\nwww.github.com%2Fcb', 'https://example.com/cb'],
+    ['https://example.com/cb?u=\nhttps://github.com/', 'https://example.com/cb'],
     // Later addresses of the same word are query values and the like.
     ['https://example.com/cb?u=https://github.com/&v=www.github.com', 'https://example.com/cb'],
     ['https://example.com/cb?u=\nwww.github.com', 'https://example.com/cb'],

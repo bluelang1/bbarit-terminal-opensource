@@ -143,8 +143,8 @@ const MAX_LINK_TEXT_CELLS = 4096;
  * target `uri`, and the non-blank cells touching it on both sides (a word can be made of
  * several links and plain text). A program may break a long link into rows itself, with an
  * indent or inside a frame, so the run goes on in the next row when nothing else is shown
- * between the two parts. Null when the link at the cell is not (or no longer) `uri` or
- * cannot be read.
+ * between the two parts. Null when the link at the cell is not (or no longer) `uri`, cannot
+ * be read or is too long to read whole.
  */
 export function oscLinkText(term: Terminal, cell: { x: number; y: number }, uri: string): LinkText | null {
   const { cols } = term;
@@ -208,16 +208,22 @@ export function oscLinkText(term: Terminal, cell: { x: number; y: number }, uri:
       : `${link.trimEnd()}\n${rowText(run.row, below.from, run.to)}`;
     last = run;
   }
-  const wordFrom = (pos: number, step: 1 | -1): string => {
+  if (link.length >= MAX_LINK_TEXT_CELLS) return null;
+  const wordFrom = (pos: number, step: 1 | -1): string | null => {
     let text = '';
     for (let n = 0; n < MAX_LINK_TEXT_CELLS; n++, pos += step) {
+      // Into another row only where xterm wrapped the line; other rows are not one word.
+      const enters = pos % cols === (step > 0 ? 0 : cols - 1);
+      if (enters && !buf.getLine(Math.floor(pos / cols) + (step > 0 ? 0 : 1))?.isWrapped) return text;
       const chars = shownAt(pos);
-      if (chars.trim() !== chars || chars === ' ') break;
+      if (chars.trim() !== chars || chars === ' ') return text;
       text = step > 0 ? text + chars : chars + text;
     }
-    return text;
+    return null;
   };
-  return { before: wordFrom(first.row * cols + first.from - 1, -1), link, after: wordFrom(last.row * cols + last.to + 1, 1) };
+  const before = wordFrom(first.row * cols + first.from - 1, -1);
+  const after = wordFrom(last.row * cols + last.to + 1, 1);
+  return before === null || after === null ? null : { before, link, after };
 }
 
 export type TerminalLinkHit =
