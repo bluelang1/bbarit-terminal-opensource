@@ -505,6 +505,39 @@ async fn a_private_share_needs_an_address_this_computer_has() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_share_is_paused_when_its_private_address_is_gone() {
+    let rig = rig();
+    for id in ["t1", "t2", "t3"] {
+        rig.terminal(id, PRINTS);
+    }
+    let gone = rig.invite_private("t1", VPN).await.unwrap();
+    let (kept, local) = (rig.invite_private("t2", LAN).await.unwrap(), rig.invite("t3", false).await.unwrap());
+    let mut there = join_at(door(&gone.link), &gone.link, &gone.token).await;
+    read_until(&mut there, |m| m["t"] == "history").await;
+    sleep(LOOK_EVERY * 5).await;
+    assert_eq!(rig.share_of("t1").state, ShareState::Live, "the address is there");
+
+    *locked(&rig.network.addresses) = vec![LAN];
+    assert_eq!(end_reason(&mut there).await, "closing");
+    assert_closed(&door_origin(&gone.link)).await;
+    let share = serde_json::to_value(rig.share_of("t1")).unwrap();
+    assert_eq!((&share["state"], &share["pausedBy"]), (&json!("paused"), &json!("addressGone")));
+    rig.until("the notice", |r| r.told_kind("paused")).await;
+    let told: Vec<_> = locked(&rig.told).iter().filter(|news| news["kind"] == "paused").cloned().collect();
+    let tab = json!({ "terminalId": "t1", "shareId": gone.share_id, "tabName": "api" });
+    assert_eq!(told, [json!({ "kind": "paused", "tab": tab, "reason": "addressGone" })]);
+
+    // The others go on, and the address alone brings nothing back.
+    *locked(&rig.network.addresses) = vec![VPN, LAN];
+    sleep(LOOK_EVERY * 5).await;
+    assert_eq!(rig.share_of("t1").state, ShareState::Paused);
+    assert!(listens(&door_origin(&kept.link)).await && listens(origin(&local.link)).await);
+    assert_eq!((rig.share_of("t2").state, rig.share_of("t3").state), (ShareState::Live, ShareState::Live));
+    let resumed = rig.resume_private(&gone.share_id, VPN).await.unwrap();
+    assert!(listens(&door_origin(&resumed.link)).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_closed_tab_or_app_does_not_wait_for_a_private_address() {
     let rig = rig();
     rig.terminal("t1", PRINTS);

@@ -146,6 +146,8 @@ pub enum PausedBy {
     /// The agent quit, was killed or suspended: guests would see the shell.
     AgentQuit,
     TunnelLost,
+    /// This computer no longer has the share's private address.
+    AddressGone,
 }
 
 /// Everything the UI shows. No tokens and no hashes.
@@ -195,7 +197,7 @@ pub enum Notice {
     /// `reason` is empty when the guest left by itself.
     Disconnected { guest: GuestView, reason: Option<EndReason> },
     TunnelLost,
-    /// Not by the host: `reason` is always `agentQuit`.
+    /// Not by the host: `reason` is `agentQuit` or `addressGone`.
     Paused { tab: TabView, reason: PausedBy },
 }
 
@@ -421,6 +423,7 @@ impl ShareHost {
             sleep(self.parts.look_every).await;
             let mut shares = self.registry.states();
             shares.retain(|s| !s.paused);
+            self.pause_without_address(&shares).await;
             let foreground = self.parts.foreground.clone();
             let look = move || {
                 shares.retain(|s| foreground.shell_in_foreground(&s.terminal_id) == Some(true));
@@ -697,7 +700,7 @@ impl ShareHost {
             }
             shown.paused.insert(share.share_id.clone(), by);
         }
-        if by == PausedBy::AgentQuit {
+        if matches!(by, PausedBy::AgentQuit | PausedBy::AddressGone) {
             self.tell_state();
             let ShareView { terminal_id, share_id, tab_name, .. } = share.clone();
             let tab = TabView { terminal_id, share_id, tab_name };
@@ -767,6 +770,27 @@ impl ShareHost {
         shown.closed = true;
         for listening in shown.private.values() {
             listening.closing.send_replace(true);
+        }
+    }
+
+    /// Pauses the live shares whose private address this computer has lost. One look is enough:
+    /// the next network may give it the same address again, with other people in it.
+    async fn pause_without_address(self: &Arc<Self>, live: &[ShareView]) {
+        if live.iter().all(|s| s.reach.private_address().is_none()) {
+            return;
+        }
+        let ours = self.private_addresses().await;
+        let lost = |s: &&ShareView| s.reach.private_address().is_some_and(|address| !ours.contains(&address));
+        let mut paused = false;
+        for share in live.iter().filter(lost) {
+            // Unless it was resumed at another address meanwhile.
+            if self.share(&share.share_id).is_ok_and(|now| now.reach == share.reach) {
+                paused |= self.pause_now(share, PausedBy::AddressGone);
+            }
+        }
+        if paused {
+            let me = self.clone();
+            tokio::spawn(async move { me.settle().await });
         }
     }
 
