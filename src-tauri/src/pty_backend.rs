@@ -669,11 +669,12 @@ impl OutputLog {
 
     /// Decoded output, on its way to the frontend's queue as well.
     pub(crate) fn push(&mut self, data: &str) {
-        if data.is_empty() {
-            return;
-        }
+        // Also when empty (a reconnect that brought nothing new): one large TAIL can leave
+        // the buffer over its cap, and the next delivery trims it again.
         self.record(data);
-        self.publish(|| WatchEvent::Output(Arc::from(data)));
+        if !data.is_empty() {
+            self.publish(|| WatchEvent::Output(Arc::from(data)));
+        }
     }
 
     /// Output from before this app attached: part of the snapshot, never an event.

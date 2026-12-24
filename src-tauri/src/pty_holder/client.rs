@@ -1381,40 +1381,72 @@ mod tests {
         assert_eq!(last(w), vec![WatchEvent::Exited], "kill_all");
     }
 
-    /// The tail copy as it was before there were watchers.
-    #[derive(Default)]
-    struct OldTailCopy {
+    /// The tail copy and the read queue as they were before there were watchers.
+    struct OldTerm {
         decoder: Utf8Reassembler,
         buffer: String,
+        queue: OutputQueue,
+        rx: Receiver<String>,
         next_seq: u64,
     }
 
-    impl OldTailCopy {
+    impl OldTerm {
+        fn new() -> Self {
+            let (queue, rx) = new_output_channel();
+            let decoder = Utf8Reassembler::default();
+            OldTerm { decoder, buffer: String::new(), queue, rx, next_seq: 0 }
+        }
+
         fn deliver(&mut self, bytes: &[u8]) {
             self.next_seq += bytes.len() as u64;
-            let OldTailCopy { decoder, buffer, .. } = self;
+            let OldTerm { decoder, buffer, queue, .. } = self;
             decoder.push(bytes, &mut |s: String| {
                 watch_test::append_as_before_watchers(buffer, &s);
+                queue.send(s);
                 true
             });
         }
 
         fn catch_up(&mut self, seq_start: u64, bytes: &[u8]) {
-            self.next_seq = self.next_seq.max(seq_start);
+            if self.next_seq < seq_start {
+                self.queue.mark_truncated();
+                self.next_seq = seq_start;
+            }
             let skip = (self.next_seq - seq_start).min(bytes.len() as u64) as usize;
             self.deliver(&bytes[skip..]);
         }
     }
 
-    /// What the frontend re-attaches from must not change with watchers, reconnects and
-    /// gaps included.
     #[test]
-    fn the_tail_copy_is_the_same_as_before_watchers() {
+    fn a_reconnect_with_nothing_new_still_trims_the_tail_copy() {
+        let mut shared = Shared::default();
+        let mut old = OldTerm::new();
+        let before = "o".repeat(700 * 1024);
+        let after_gap = "x".repeat(1024 * 1024);
+        // One trim leaves the second one over the cap; the third brings nothing new.
+        let mut lengths = Vec::new();
+        for (seq_start, bytes) in [(0, &before), (9_000_000, &after_gap), (9_000_000, &after_gap)] {
+            apply_welcome(
+                &mut shared,
+                &welcome(vec![entry("t", 1, false)]),
+                vec![tail(1, seq_start, bytes.as_bytes())],
+            );
+            old.catch_up(seq_start, bytes.as_bytes());
+            assert!(shared.terms["t"].log.text() == old.buffer, "after {lengths:?}");
+            lengths.push(old.buffer.len());
+        }
+        assert_eq!(lengths, vec![700 * 1024, 882_688, 441_344]);
+    }
+
+    /// What the frontend re-attaches from and what it reads must not change with watchers,
+    /// reconnects and gaps included.
+    #[test]
+    fn the_tail_copy_and_the_queue_are_the_same_as_before_watchers() {
         use crate::pty_holder::server::{TailRing, TAIL_BYTES};
         let mut stream = watch_test::MixedStream::new(11);
         let mut ring = TailRing::new(TAIL_BYTES);
         let mut shared = Shared::default();
-        let mut old = OldTailCopy::default();
+        let mut old = OldTerm::new();
         apply_welcome(&mut shared, &welcome(vec![entry("t", 1, false)]), vec![tail(1, 0, b"")]);
         let (mut connected, mut reconnects, mut gaps) = (true, 0, 0);
         for step in 0..1200 {
@@ -1430,16 +1462,28 @@ mod tests {
                 let contents = ring.contents();
                 gaps += usize::from(old.next_seq < ring.seq_start());
                 reconnects += 1;
-                apply_welcome(
-                    &mut shared,
-                    &welcome(vec![entry("t", 1, false)]),
-                    vec![tail(1, ring.seq_start(), &contents)],
-                );
-                old.catch_up(ring.seq_start(), &contents);
+                // Every other time the connection drops again before anything new came.
+                for _ in 0..1 + reconnects % 2 {
+                    apply_welcome(
+                        &mut shared,
+                        &welcome(vec![entry("t", 1, false)]),
+                        vec![tail(1, ring.seq_start(), &contents)],
+                    );
+                    old.catch_up(ring.seq_start(), &contents);
+                }
                 connected = true;
             }
             let term = shared.terms.get_mut("t").unwrap();
-            assert!(term.log.text() == old.buffer, "step {step}: the tail copy differs");
+            assert!(
+                term.log.text() == old.buffer,
+                "step {step}: the tail copy differs ({} B, was {} B)",
+                term.log.text().len(),
+                old.buffer.len()
+            );
+            // The frontend reads in bursts and sometimes falls behind.
+            if step % 100 < 50 {
+                assert!(drain_output(&term.rx) == drain_output(&old.rx), "step {step}: read differs");
+            }
             assert!(old.buffer.ends_with(&term.log.watch().snapshot), "step {step}");
         }
         assert!(gaps >= 5 && reconnects >= gaps + 5, "{gaps} gaps in {reconnects} reconnects");
