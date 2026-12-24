@@ -554,6 +554,60 @@ async fn a_killed_program_pauses_the_share_of_its_terminal() {
     assert_eq!(rig.resume(&invite.share_id, false).await.unwrap_err().code, ErrorCode::NoAgent);
 }
 
+/// The same when a holder process has the terminals, as in release builds. Here it is a thread. The
+/// app's own backend only stands in for the screen, which this is not about.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_program_in_a_holders_terminal_pauses_the_share() {
+    use crate::pty_holder::{client::HolderBackend, new_instance_id, proto, server};
+
+    struct Serving(Arc<server::Holder>, PathBuf);
+    impl Drop for Serving {
+        fn drop(&mut self) {
+            self.0.kill_all_for_test();
+            let _ = std::fs::remove_dir_all(&self.1);
+        }
+    }
+    // Short, because the path of a socket has a limit.
+    let dir = PathBuf::from(format!("/tmp/bbsh-{}", new_instance_id()));
+    let socket = dir.join("h.sock");
+    let listener = server::bind(&socket).unwrap();
+    let holder = server::Holder::new(server::Config {
+        idle_exit: Duration::from_secs(60),
+        allowed_uid: server::current_uid(),
+        instance: "share-test".into(),
+        version: proto::PROTOCOL_VERSION,
+    });
+    let serving = Serving(holder.clone(), dir);
+    std::thread::spawn(move || holder.serve(listener));
+    let held = Arc::new(HolderBackend::connect(&socket).unwrap());
+    let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
+    cmd.arg("-i");
+    cmd.env_remove("ENV");
+    let scope_token = "share-holder-test".into();
+    held.spawn(SpawnRequest { terminal_id: "t1".into(), cmd, rows: 24, cols: 80, scope_token, replace: false }).unwrap();
+
+    let rig = rig();
+    let _ = rig.front.real.set(TabShells(held.clone()));
+    rig.terminal("t1", PRINTS);
+    assert_eq!(rig.invite("t1", false).await.err().unwrap().code, ErrorCode::NoAgent);
+    let ended = rig.dir.join("end");
+    let program = format!("/bin/sh -c 'while [ ! -e \"{}\" ]; do sleep 0.02; done; kill -9 $$'\r", ended.display());
+    held.write("t1", &program).unwrap();
+    rig.until("the program", |r| r.front.shell_in_foreground("t1") == Some(false)).await;
+    let invite = rig.invite("t1", false).await.unwrap();
+    sleep(LOOK_EVERY * 10).await;
+    assert_eq!(rig.share().state, ShareState::Live);
+    std::fs::write(ended, "").unwrap();
+    rig.until("the pause", |r| r.share().paused_by == Some(PausedBy::AgentQuit)).await;
+
+    // The holder forgets the pid of a shell that ended.
+    held.write("t1", "exit\r").unwrap();
+    rig.until("the end of the shell", |_| held.pid("t1") == Ok(None) && !held.alive("t1")).await;
+    assert_eq!(rig.resume(&invite.share_id, false).await.unwrap_err().code, ErrorCode::NoAgent);
+    drop(serving);
+}
+
 mod with_tunnel {
     use super::*;
     use crate::share::tunnel::tests::{runs, GOOD};
