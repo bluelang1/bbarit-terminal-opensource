@@ -7,6 +7,8 @@ export type ShareState =
   /** No usable token: ask for one. `reason` = why the last one stopped working. */
   | { phase: 'token'; reason?: 'refused' | 'revoked' }
   | { phase: 'connecting' }
+  /** The host answered, but its terminal is not running. Tried again like a lost connection. */
+  | { phase: 'waiting' }
   | { phase: 'live' }
   /** The connection was lost; it is tried again without the user doing anything. */
   | { phase: 'reconnecting' }

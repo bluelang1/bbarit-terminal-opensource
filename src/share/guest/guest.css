@@ -52,7 +52,7 @@
   flex-shrink: 0;
   white-space: nowrap;
 }
-.share-status::before {
+.share-status[data-status]::before {
   content: "";
   display: inline-block;
   width: 8px;
@@ -69,6 +69,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 12px;
+}
+.share-notice[data-shown] {
   padding: 8px 12px;
   background: rgba(245, 158, 11, 0.18);
 }

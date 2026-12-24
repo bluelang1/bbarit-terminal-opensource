@@ -46,7 +46,7 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
     old?.close();
   };
 
-  const connect = (phase: 'connecting' | 'reconnecting') => {
+  const connect = (phase: 'connecting' | 'waiting' | 'reconnecting') => {
     drop();
     if (!token) {
       report({ phase: 'token' });
@@ -56,21 +56,23 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
     report({ phase });
     const ws = createSocket(url);
     socket = ws;
+    let greeted = false;
+    let waiting = false;
     let liveSince: number | null = null;
 
-    const lost = () => {
+    const retry = (reason: 'waiting' | 'reconnecting') => {
       if (socket !== ws) return;
       drop();
       if (liveSince !== null && Date.now() - liveSince >= STABLE_MS) attempt = 0;
-      report({ phase: 'reconnecting' });
-      timer = setTimeout(() => connect('reconnecting'), retryDelay(attempt++));
+      report({ phase: reason });
+      timer = setTimeout(() => connect(reason), retryDelay(attempt++));
     };
-    timer = setTimeout(lost, CONNECT_TIMEOUT_MS);
+    timer = setTimeout(() => retry(greeted ? 'waiting' : 'reconnecting'), CONNECT_TIMEOUT_MS);
 
     ws.onopen = () => {
       if (socket === ws) ws.send(JSON.stringify(auth));
     };
-    ws.onclose = lost;
+    ws.onclose = () => retry('reconnecting');
     ws.onmessage = event => {
       if (socket !== ws) return;
       const msg = parseServerMsg(event.data);
@@ -79,6 +81,12 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
         drop();
         end(msg.reason);
         return;
+      }
+      if (msg.t === 'hello') greeted = true;
+      // The server sends the screen before these two, unless the host has no such terminal.
+      if ((msg.t === 'status' || msg.t === 'history') && liveSince === null && !waiting) {
+        waiting = true;
+        report({ phase: 'waiting' });
       }
       if (msg.t === 'snapshot' && liveSince === null) {
         liveSince = Date.now();

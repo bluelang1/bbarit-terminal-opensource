@@ -16,5 +16,7 @@
   },
   "client": {
     "auth": { "t": "auth", "v": 1, "token": "tok-of-t1" }
-  }
+  },
+  "statusStates": ["working", "blocked", "done", "idle"],
+  "endReasons": ["ended", "revoked", "replaced", "closing", "slow", "refused"]
 }

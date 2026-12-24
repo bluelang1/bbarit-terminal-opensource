@@ -55,14 +55,20 @@ test('no file points at another site', () => {
 });
 
 test('it holds only the guest module and its libraries, nothing of the app or Tauri', () => {
-  const modules = Object.keys(output.find(file => file.type === 'chunk').modules)
-    .map(id => id.replaceAll('\\', '/').replaceAll('\0', ''));
   const root = repoRoot.replaceAll('\\', '/');
-  const own = modules.filter(id => id.startsWith(`${root}src/`)).map(id => id.slice(root.length));
+  const packages = new Set();
+  const own = [];
+  for (const id of Object.keys(output.find(file => file.type === 'chunk').modules)) {
+    const file = id.replaceAll('\\', '/').replaceAll('\0', '').replace(/\?.*$/, '');
+    const inPackage = /.*\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(file);
+    if (inPackage) packages.add(inPackage[1]);
+    else own.push(file.startsWith(root) ? file.slice(root.length) : file);
+  }
+  assert.deepEqual([...packages].sort(), ['@xterm/addon-unicode11', 'react', 'react-dom', 'scheduler', 'xterm']);
   assert.ok(own.includes('src/share/guest/main.tsx'));
-  assert.deepEqual(own.filter(id => !id.startsWith('src/share/')), []);
-  assert.deepEqual(own.filter(id => /\/dev\.tsx|Fixture/.test(id)), []);
-  assert.deepEqual(modules.filter(id => id.includes('@tauri-apps')), []);
+  const allowed = id => id === 'share.html' || id === 'src/share/protocol.ts'
+    || (id.startsWith('src/share/guest/') && id !== 'src/share/guest/dev.tsx');
+  assert.deepEqual(own.filter(id => !allowed(id)), []);
   assert.doesNotMatch(text['share.js'], /@tauri-apps|__TAURI/);
 });
 

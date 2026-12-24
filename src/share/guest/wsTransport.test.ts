@@ -17,7 +17,7 @@ class FakeSocket {
   receive(msg: unknown) { this.onmessage?.({ data: JSON.stringify(msg) }); }
 }
 
-const { hello, snapshot, out, size } = fixture.server;
+const { hello, snapshot, out, size, status, history } = fixture.server;
 /** Device attributes, cursor position, colours, window size, mode reports. */
 const QUERIES = '\u001b[c\u001b[>c\u001b[6n\u001b]10;?\u0007\u001b]11;?\u0007\u001b[18t\u001b[?1$p';
 
@@ -134,6 +134,59 @@ describe('createWsTransport', () => {
     expect(state()).toEqual({ phase: 'reconnecting' });
     vi.advanceTimersByTime(RETRY_MAX_MS);
     expect(sockets.length).toBeGreaterThan(1);
+  });
+
+  it('says that the terminal is not running when the host answers without a screen, and keeps trying', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+    const { last, sockets, state, states, messages } = setup();
+    last().onopen?.();
+    last().receive(hello);
+    expect(state()).toEqual({ phase: 'connecting' });
+    last().receive(status);
+    last().receive(history);
+    expect(state()).toEqual({ phase: 'waiting' });
+    expect(messages).toEqual(['hello', 'status', 'history']);
+    vi.advanceTimersByTime(CONNECT_TIMEOUT_MS);
+    expect(state()).toEqual({ phase: 'waiting' });
+    vi.advanceTimersByTime(1_000);
+    expect(sockets).toHaveLength(2);
+    expect(state()).toEqual({ phase: 'waiting' });
+    // Only a greeting this time: the same message once the wait is over, and a longer pause.
+    last().onopen?.();
+    last().receive(hello);
+    vi.advanceTimersByTime(CONNECT_TIMEOUT_MS + 1_999);
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(3);
+    expect(states.map(s => s.phase)).not.toContain('reconnecting');
+    // The terminal is back.
+    last().receive(hello);
+    last().receive(status);
+    last().receive(snapshot);
+    expect(state()).toEqual({ phase: 'live' });
+    // Now a real loss.
+    last().onclose?.();
+    expect(state()).toEqual({ phase: 'reconnecting' });
+  });
+
+  it('is not disturbed by late events of a connection it has replaced', () => {
+    const { transport, goLive, last, sockets, state, stored, messages } = setup();
+    goLive();
+    const old = last();
+    transport.submitToken('tok-of-t2');
+    const seen = messages.length;
+    old.receive(out);
+    old.receive({ t: 'end', reason: 'replaced' });
+    old.receive({ t: 'end', reason: 'revoked' });
+    old.onclose?.();
+    expect(state()).toEqual({ phase: 'connecting' });
+    expect(stored()).toBe('tok-of-t2');
+    expect(messages).toHaveLength(seen);
+    goLive();
+    vi.advanceTimersByTime(600_000);
+    expect(state()).toEqual({ phase: 'live' });
+    expect(sockets).toHaveLength(2);
+    expect(old.sent).toHaveLength(1);
   });
 
   it.each(['refused', 'revoked'] as const)('%s: forgets the token, asks for one, never retries', reason => {

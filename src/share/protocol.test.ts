@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseServerMsg } from './protocol';
+import { GUEST_STRINGS } from './guest/strings';
 import fixture from './protocolFixture.json';
 
 const parse = (value: unknown) => parseServerMsg(JSON.stringify(value));
@@ -14,11 +15,21 @@ describe('parseServerMsg', () => {
     expect(parse(sample)).toEqual(sample);
   });
 
-  it('reads an empty status and every end reason', () => {
+  it('reads an empty status, and every status state and end reason of the fixture', () => {
     expect(parse({ t: 'status', status: null })).toEqual({ t: 'status', status: null });
-    for (const reason of ['ended', 'revoked', 'replaced', 'closing', 'slow', 'refused']) {
+    for (const state of fixture.statusStates) {
+      expect(parse({ t: 'status', status: { state } })).toEqual({ t: 'status', status: { state } });
+    }
+    for (const reason of fixture.endReasons) {
       expect(parse({ t: 'end', reason })).toEqual({ t: 'end', reason });
     }
+  });
+
+  it('lists every state and reason the types know in the fixture', () => {
+    // The compiler keeps these two tables complete.
+    const { status: states, end: reasons } = GUEST_STRINGS.en;
+    expect([...fixture.statusStates].sort()).toEqual(Object.keys(states).sort());
+    expect([...fixture.endReasons].sort()).toEqual(Object.keys(reasons).sort());
   });
 
   it('shows no status for a state it does not know, instead of keeping the old one', () => {

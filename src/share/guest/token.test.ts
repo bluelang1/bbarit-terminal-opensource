@@ -10,6 +10,8 @@ describe('shareIdFromPath', () => {
   it('reads the id and nothing else', () => {
     expect(shareIdFromPath('/share/7f3a')).toBe('7f3a');
     expect(shareIdFromPath('/share/7f3a/')).toBe('7f3a');
+    expect(shareIdFromPath(`/share/${'a'.repeat(64)}`)).toBe('a'.repeat(64));
+    expect(shareIdFromPath(`/share/${'a'.repeat(65)}`)).toBeNull();
     expect(shareIdFromPath('/share/')).toBeNull();
     expect(shareIdFromPath('/share/7f3a/ws')).toBeNull();
     expect(shareIdFromPath('/')).toBeNull();

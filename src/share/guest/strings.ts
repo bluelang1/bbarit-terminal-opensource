@@ -8,6 +8,8 @@ export interface GuestStrings {
   loadingTitle: string;
   status: Record<AgentState, string>;
   connecting: string;
+  /** Connected, but the host has no such terminal running. */
+  waiting: string;
   reconnecting: string;
   /** Shown while reconnecting: why it may never succeed. */
   reconnectingHint: string;
@@ -33,6 +35,7 @@ const ko: GuestStrings = {
   loadingTitle: '공유 터미널',
   status: { working: '작업 중', blocked: '승인 대기 중', done: '완료', idle: '대기 중' },
   connecting: '연결하는 중…',
+  waiting: '공유한 사람의 터미널이 실행 중이 아닙니다. 다시 켜지기를 기다리는 중…',
   reconnecting: '연결이 끊겼습니다. 다시 연결하는 중…',
   reconnectingHint: '계속 연결되지 않으면 공유한 사람에게 새 링크를 받으세요.',
   end: {
@@ -64,6 +67,7 @@ const en: GuestStrings = {
   loadingTitle: 'Shared terminal',
   status: { working: 'Working', blocked: 'Waiting for approval', done: 'Done', idle: 'Idle' },
   connecting: 'Connecting…',
+  waiting: "The host's terminal is not running. Waiting for it to start…",
   reconnecting: 'Connection lost. Reconnecting…',
   reconnectingHint: 'If this does not succeed, ask the person who shared it for a new link.',
   end: {

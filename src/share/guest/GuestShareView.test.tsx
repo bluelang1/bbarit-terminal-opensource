@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Terminal } from 'xterm';
 import type { ServerMsg } from '../protocol';
 import fixture from '../protocolFixture.json';
 import { GuestShareView, historyTime } from './GuestShareView';
@@ -51,7 +52,7 @@ describe('GuestShareView', () => {
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('희성의 Claude (보기)');
     expect(rowCount()).toBe(40);
     expect(screen.getByText('보기 전용입니다')).toBeTruthy();
-    expect(container.querySelector('.share-notice')).toBeNull();
+    expect(container.querySelector('.share-notice')?.textContent).toBe('');
     expect(container.querySelector('input')).toBeNull();
   });
 
@@ -71,7 +72,7 @@ describe('GuestShareView', () => {
   it('shows the agent status, and nothing when it is unknown or the connection is gone', () => {
     const { message, state, container } = setup();
     state({ phase: 'live' });
-    const shown = () => container.querySelector('.share-status')?.textContent ?? null;
+    const shown = () => container.querySelector('.share-status')?.textContent || null;
     for (const [name, label] of [['working', '작업 중'], ['blocked', '승인 대기 중'], ['done', '완료'], ['idle', '대기 중']]) {
       message({ t: 'status', status: { state: name } });
       expect(shown()).toBe(label);
@@ -132,6 +133,64 @@ describe('GuestShareView', () => {
     await waitFor(() => expect(rows()).not.toContain('secret screen'));
     expect(container.querySelector('.share-request')).toBeNull();
     expect(container.textContent).not.toContain('희성');
+  });
+
+  /** What xterm does once 50 MB of output is waiting. */
+  const fallBehind = () => vi.spyOn(Terminal.prototype, 'write').mockImplementation(() => {
+    throw new Error('write data discarded, use flow control to avoid losing data');
+  });
+
+  it.each([
+    ['out', { t: 'out', data: 'lost' }],
+    ['size', { t: 'size', cols: 90, rows: 25 }],
+    ['snapshot', { ...snapshot, data: 'lost' }],
+  ])('starts over with a fresh screen when %s no longer fits the queue', async (_name, msg) => {
+    const { message, state, transport, rows, container } = setup();
+    state({ phase: 'live' });
+    message({ ...snapshot, data: 'garbled screen' });
+    await waitFor(() => expect(rows()).toContain('garbled screen'));
+    const write = fallBehind();
+    message(msg);
+    expect(transport.reconnect).toHaveBeenCalledOnce();
+    expect(rows()).not.toContain('garbled screen');
+    expect(container.querySelectorAll('.xterm')).toHaveLength(1);
+    write.mockRestore();
+    message({ ...snapshot, data: 'new screen' });
+    await waitFor(() => expect(rows()).toContain('new screen'));
+    expect(transport.reconnect).toHaveBeenCalledOnce();
+  });
+
+  it.each(['refused', 'revoked'] as const)('%s: removes everything at once even when xterm takes no more output', async reason => {
+    const { message, state, rows, container } = setup();
+    message(hello);
+    message(history);
+    message({ ...snapshot, data: 'secret screen' });
+    await waitFor(() => expect(rows()).toContain('secret screen'));
+    fallBehind();
+    state({ phase: 'token', reason });
+    expect(container.textContent).not.toContain('secret screen');
+    expect(container.textContent).not.toContain('희성');
+    expect(container.querySelector('.share-request')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe(ko.end[reason]);
+  });
+
+  it('says that the terminal of the host is not running', () => {
+    const { state } = setup();
+    state({ phase: 'waiting' });
+    expect(screen.getByText(ko.waiting)).toBeTruthy();
+  });
+
+  it('keeps the announced elements and changes only their text', () => {
+    const { state, message, container } = setup();
+    const regions = [...container.querySelectorAll('[role="status"]')];
+    expect(regions).toHaveLength(2);
+    state({ phase: 'live' });
+    message({ t: 'status', status: { state: 'working' } });
+    state({ phase: 'reconnecting' });
+    state({ phase: 'ended', reason: 'slow' });
+    expect([...container.querySelectorAll('[role="status"]')]).toEqual(regions);
+    expect(regions.map(el => el.textContent)).toEqual(['', ko.end.slow]);
+    expect(regions.every(el => el.isConnected)).toBe(true);
   });
 
   it('takes a pasted link in the token field, and refuses what is not a token', () => {
@@ -214,6 +273,37 @@ describe('createGuestTerminal', () => {
     await written(terminal);
     expect(terminal.term.buffer.active.type).toBe('normal');
     expect(terminal.term.modes.bracketedPasteMode).toBe(false);
+    terminal.dispose();
+  });
+
+  it('starts a snapshot with a visible steady block cursor, whatever the last screen did to it', async () => {
+    const terminal = open();
+    const core = (terminal.term as any)._core;
+    const cursor = () => [core.coreService.isCursorHidden, terminal.term.options.cursorStyle, terminal.term.options.cursorBlink];
+    terminal.show({ t: 'out', data: '\u001b[?25l\u001b[5 q' });
+    await written(terminal);
+    expect(cursor()).toEqual([true, 'bar', true]);
+    terminal.show({ t: 'snapshot', cols: 80, rows: 24, decset: [], data: '$ ' });
+    await written(terminal);
+    expect(cursor()).toEqual([false, 'block', false]);
+    terminal.dispose();
+  });
+
+  it('still finds the xterm internals it relies on', () => {
+    // Private: when an xterm upgrade fails here, check the cursor before the first click and
+    // that dragging over a scaled terminal selects the text under the pointer.
+    const plain = new Terminal();
+    plain.open(document.body.appendChild(document.createElement('div')));
+    const original = (plain as any)._core;
+    expect(typeof original._showCursor).toBe('function');
+    expect(typeof original._mouseService.getCoords).toBe('function');
+    expect(original.coreService.isCursorInitialized).toBe(false);
+    expect(Object.hasOwn(original._mouseService, 'getCoords')).toBe(false);
+
+    const terminal = open();
+    const core = (terminal.term as any)._core;
+    expect(core.coreService.isCursorInitialized).toBe(true);
+    expect(Object.hasOwn(core._mouseService, 'getCoords')).toBe(true);
     terminal.dispose();
   });
 

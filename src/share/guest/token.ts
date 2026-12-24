@@ -13,7 +13,7 @@ const HASH_PARAM = /[#&]token=([^&\s]*)/;
 
 /** `/share/<id>` → id. */
 export function shareIdFromPath(pathname: string): string | null {
-  return /^\/share\/([A-Za-z0-9_-]+)\/?$/.exec(pathname)?.[1] ?? null;
+  return /^\/share\/([A-Za-z0-9_-]{1,64})\/?$/.exec(pathname)?.[1] ?? null;
 }
 
 /** A token as typed or pasted: the token alone, or the whole `link#token=…` line. */

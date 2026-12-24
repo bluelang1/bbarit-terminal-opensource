@@ -17,9 +17,8 @@ export type ScreenMsg = Extract<ServerMsg, { t: 'snapshot' | 'out' | 'size' }>;
 
 export interface GuestTerminal {
   term: Terminal;
+  /** Throws when xterm is so far behind (50 MB) that it drops output: the screen is then wrong. */
   show(msg: ScreenMsg): void;
-  /** Empties the screen (the guest may no longer see it). */
-  clear(): void;
   setLook(look: GuestTerminalLook): void;
   /** Scales the picture to the area it is in. */
   fit(): void;
@@ -30,8 +29,9 @@ export interface GuestTerminal {
 const SCROLLBAR_LANE = 14;
 
 // In band, so output that is still queued cannot land on the new screen. CAN ends a sequence
-// that was cut off, RIS resets everything except changed colours, which OSC 104/110-112 do.
-const RESET = '\x18\x1bc\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07';
+// that was cut off; RIS resets all but changed colours (OSC 104, 110-112) and the cursor
+// (shown, steady block) in xterm 5.3.
+const RESET = '\x18\x1bc\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07\x1b[?25h\x1b[2 q';
 
 /** `area` is the element to fill, `mount` an absolutely positioned child of it. */
 export function createGuestTerminal(area: HTMLElement, mount: HTMLElement, look: GuestTerminalLook): GuestTerminal {
@@ -118,7 +118,6 @@ export function createGuestTerminal(area: HTMLElement, mount: HTMLElement, look:
         term.write(msg.decset.map(mode => `\x1b[?${mode}h`).join('') + msg.data);
       }
     },
-    clear: () => term.write(RESET),
     setLook(next) {
       term.options.fontFamily = next.fontFamily;
       term.options.fontSize = next.fontSize;

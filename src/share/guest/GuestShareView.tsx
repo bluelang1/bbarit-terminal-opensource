@@ -28,6 +28,17 @@ export function historyTime(at: number, now: Date = new Date()): string {
   return d.toDateString() === now.toDateString() ? time : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
 }
 
+/** The line above the terminal: why the screen is not live. */
+function noticeText(state: ShareState, strings: GuestStrings): string {
+  switch (state.phase) {
+    case 'connecting': return strings.connecting;
+    case 'waiting': return strings.waiting;
+    case 'reconnecting': return `${strings.reconnecting} ${strings.reconnectingHint}`;
+    case 'ended': return strings.end[state.reason];
+    default: return '';
+  }
+}
+
 function HistoryRow({ item, strings }: { item: HistoryItem; strings: GuestStrings }) {
   // Like the History tab in the app: what the app typed itself carries no person's name.
   const sender = item.automatic
@@ -78,6 +89,8 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
   const areaRef = useRef<HTMLDivElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<GuestTerminal | null>(null);
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
   const [state, setState] = useState<ShareState>({ phase: 'connecting' });
   const [hello, setHello] = useState<Hello | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
@@ -85,29 +98,43 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
 
   useEffect(() => {
     if (!areaRef.current || !mountRef.current) return;
-    const terminal = createGuestTerminal(areaRef.current, mountRef.current, theme);
-    terminalRef.current = terminal;
+    const area = areaRef.current;
+    const mount = mountRef.current;
+    /** An empty screen that does not wait for output still queued in the old one. */
+    const freshTerminal = () => {
+      terminalRef.current?.dispose();
+      terminalRef.current = createGuestTerminal(area, mount, themeRef.current);
+    };
+    freshTerminal();
     const close = transport.open({
       onState(next) {
         setState(next);
         if (next.phase !== 'live') setStatus(null); // unknown until the next connection says it
         if (next.phase === 'token') {
-          // No longer allowed to watch: do not leave the last screen behind the form.
-          terminal.clear();
+          // No longer allowed to watch: do not leave anything behind the form.
           setHello(null);
           setHistory([]);
+          freshTerminal();
         }
       },
       onMessage(msg) {
         if (msg.t === 'hello') setHello(msg);
         else if (msg.t === 'status') setStatus(msg.status);
         else if (msg.t === 'history') setHistory(msg.items);
-        else terminal.show(msg);
+        else {
+          try {
+            terminalRef.current?.show(msg);
+          } catch {
+            // Too far behind, output is missing: start over from the screen as it is now.
+            freshTerminal();
+            transport.reconnect();
+          }
+        }
       },
     });
     return () => {
       close();
-      terminal.dispose();
+      terminalRef.current?.dispose();
       terminalRef.current = null;
     };
   }, [transport]);
@@ -115,6 +142,7 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
   useEffect(() => { terminalRef.current?.setLook(theme); }, [theme]);
 
   const asksToken = state.phase === 'token';
+  const notice = noticeText(state, strings);
   const newestFirst = [...history].sort((a, b) => b.at - a.at);
   const canReconnect = state.phase === 'ended' && (state.reason === 'replaced' || state.reason === 'slow');
 
@@ -129,18 +157,15 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
         <main className="share-main">
           <header className="share-header">
             <h1>{hello ? strings.title(hello.host, hello.tab) : strings.loadingTitle}</h1>
-            {status && (
-              <span className="share-status" data-status={status.state} role="status">{strings.status[status.state]}</span>
-            )}
+            {/* Both role="status" elements stay mounted: screen readers announce changed text only. */}
+            <span className="share-status" data-status={status?.state} role="status">
+              {status && strings.status[status.state]}
+            </span>
           </header>
-          {state.phase !== 'live' && state.phase !== 'token' && (
-            <div className="share-notice" role="status">
-              {state.phase === 'connecting' && strings.connecting}
-              {state.phase === 'reconnecting' && `${strings.reconnecting} ${strings.reconnectingHint}`}
-              {state.phase === 'ended' && strings.end[state.reason]}
-              {canReconnect && <button type="button" onClick={() => transport.reconnect()}>{strings.reconnect}</button>}
-            </div>
-          )}
+          <div className="share-notice" data-shown={notice ? true : undefined}>
+            <span role="status">{notice}</span>
+            {canReconnect && <button type="button" onClick={() => transport.reconnect()}>{strings.reconnect}</button>}
+          </div>
           <div className="share-screen" ref={areaRef}>
             <div className="share-screen-scaled" ref={mountRef} />
           </div>
