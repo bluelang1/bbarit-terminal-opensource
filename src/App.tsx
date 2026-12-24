@@ -215,6 +215,7 @@ import { applyConfigPatch, readConfigForAgent } from './config/configSecrets';
 import { telegramErrorText } from './components/settings/telegramSettingsModel';
 import { advanceTelegramCursor, isTelegramChatId, liveTelegramCursor, migrateTelegramAccess, saveTelegramLinkChat, type TelegramCursor, telegramCommandUpdates, telegramLinkNotice, telegramMigrationDue, telegramMirrorTarget, telegramRetryDelayMs, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
 import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type SlackGetMessagesOutput } from './terminal/chatAccess';
+import { chatErrorText } from './components/settings/chatSettingsModel';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
@@ -2670,7 +2671,7 @@ function App() {
 
   const [showGlobalSettings, setShowGlobalSettings] = useState(false);
   // Set by the guide's keep-running step; cleared when settings closes.
-  const [settingsInitialTab, setSettingsInitialTab] = useState<{ tab: 'terminal' | 'agent'; nonce: number } | undefined>(undefined);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<{ tab: 'terminal' | 'agent' | 'channels'; nonce: number } | undefined>(undefined);
   const [themePickerTerminalId, setThemePickerTerminalId] = useState<string | null>(null);
   const [projectThemePickerPosition, setProjectThemePickerPosition] = useState<{ top: number; left: number } | null>(null);
   // Poll for BBARIT instances on the same LAN while the SSH project form is open.
@@ -2915,6 +2916,9 @@ function App() {
   const telegramRetryRef = useRef({ token: '', failures: 0, at: 0 });
   /** Why the last read failed (shown in Settings); null = it works. */
   const [telegramReceiveError, setTelegramReceiveError] = useState<string | null>(null);
+  /** Why the last round of reading a service's channels failed (without the bot token), for the status in Settings. */
+  const [discordReceiveError, setDiscordReceiveError] = useState<string | null>(null);
+  const [slackReceiveError, setSlackReceiveError] = useState<string | null>(null);
   const discordCursorsRef = useRef(createChatCursors('discord'));
   const discordPollInFlightRef = useRef<boolean>(false);
   const slackCursorsRef = useRef(createChatCursors('slack'));
@@ -7603,6 +7607,13 @@ Office project scaffold created by BBARIT Terminal.
         document.querySelector('[data-guide="pty-holder"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       }, 250);
     },
+    openSettingsRemote: () => {
+      setSettingsInitialTab({ tab: 'channels', nonce: Date.now() });
+      setShowGlobalSettings(true);
+      window.setTimeout(() => {
+        document.querySelector('[data-guide="chat-remote"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      }, 250);
+    },
     projectCount: guideCounts.projects,
     agentTabCount: guideCounts.agentTabs,
     statusTabCount: agentStatus.size,
@@ -11400,6 +11411,7 @@ Office project scaffold created by BBARIT Terminal.
       if (cancelled) return;
       if (discordPollInFlightRef.current) return;
       discordPollInFlightRef.current = true;
+      let failed: string | null = null;
 
       try {
         const channelIds = discordCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds());
@@ -11412,6 +11424,10 @@ Office project scaffold created by BBARIT Terminal.
             // command here come back; the others get no reply either.
             const messages = await discordCursorsRef.current.read(channelId, () => getConfigSnapshot().agent, (cursor) => (
               invoke<DiscordGetMessagesOutput>('discord_get_messages', { botToken: discordBotToken, channelId, afterMessageId: cursor })
+                .catch((err) => {
+                  failed ??= `${channelId}: ${chatErrorText(err, discordBotToken)}`;
+                  throw err;
+                })
             ));
             // From refs, so that a project change does not restart the polling.
             const projects = projectsRef.current;
@@ -11596,6 +11612,7 @@ Office project scaffold created by BBARIT Terminal.
         // Ignore polling errors
       } finally {
         discordPollInFlightRef.current = false;
+        if (!cancelled) setDiscordReceiveError(failed);
       }
     };
 
@@ -11682,6 +11699,7 @@ Office project scaffold created by BBARIT Terminal.
       if (cancelled) return;
       if (slackPollInFlightRef.current) return;
       slackPollInFlightRef.current = true;
+      let failed: string | null = null;
 
       try {
         const channelIds = slackCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds());
@@ -11694,6 +11712,10 @@ Office project scaffold created by BBARIT Terminal.
             // command here come back; the others get no reply either.
             const messages = await slackCursorsRef.current.read(channelId, () => getConfigSnapshot().agent, (cursor) => (
               invoke<SlackGetMessagesOutput>('slack_get_messages', { botToken: slackBotToken, channel: channelId, oldestTs: cursor })
+                .catch((err) => {
+                  failed ??= `${channelId}: ${chatErrorText(err, slackBotToken)}`;
+                  throw err;
+                })
             ));
             // From refs, so that a project change does not restart the polling.
             const projects = projectsRef.current;
@@ -11936,6 +11958,7 @@ Office project scaffold created by BBARIT Terminal.
         // Ignore polling errors
       } finally {
         slackPollInFlightRef.current = false;
+        if (!cancelled) setSlackReceiveError(failed);
       }
     };
 
@@ -25653,8 +25676,17 @@ Office project scaffold created by BBARIT Terminal.
           setAgentSettingsState((prev) => ({ ...prev, telegramRemoteControl: !active && getConfigSnapshot().agent.telegramRemoteControl }));
         }}
         telegramReceiveError={telegramReceiveError}
-        onDiscordBotTokenChange={(tok) => setDiscordBotToken((tok || '').trim())}
-        onSlackBotTokenChange={(tok) => setSlackBotToken((tok || '').trim())}
+        onDiscordBotTokenChange={(tok) => {
+          setDiscordReceiveError(null);
+          setDiscordBotToken((tok || '').trim());
+        }}
+        onSlackBotTokenChange={(tok) => {
+          setSlackReceiveError(null);
+          setSlackBotToken((tok || '').trim());
+        }}
+        onChatSwitchesChange={(switches) => setAgentSettingsState((prev) => ({ ...prev, ...switches }))}
+        discordReceiveError={discordReceiveError}
+        slackReceiveError={slackReceiveError}
         onOpenFile={(p) => {
           // Settings can be opened while in terminal-only mode; switch to split/editor view so opened file is visible.
           if (viewMode === 'terminal' || viewMode === 'project-terminal' || viewMode === 'kanban' || viewMode === 'pm2' || viewMode === 'hub') setViewMode('default');
@@ -25662,7 +25694,7 @@ Office project scaffold created by BBARIT Terminal.
           setShowGlobalSettings(false);
         }}
         activeProjectId={activeProjectId}
-        projects={projects.map(p => ({ id: p.id, displayName: p.displayName, workDir: p.workDir, icon: p.icon, styleIndex: p.styleIndex, fontIndex: p.fontIndex, customFontFamily: p.customFontFamily, linearTeamId: p.linearTeamId, linearProjectId: p.linearProjectId, telegramChatId: p.telegramChatId, discordChannelId: p.discordChannelId, slackChannelId: p.slackChannelId, githubRepo: p.githubRepo }))}
+        projects={projects.map(p => ({ id: p.id, displayName: p.displayName, workDir: p.workDir, icon: p.icon, styleIndex: p.styleIndex, fontIndex: p.fontIndex, customFontFamily: p.customFontFamily, linearTeamId: p.linearTeamId, linearProjectId: p.linearProjectId, telegramChatId: p.telegramChatId, discordChannelId: p.discordChannelId, slackChannelId: p.slackChannelId, tabs: (p.terminals || []).map((tm) => ({ name: tm.name, discordChannelId: tm.discordChannelId, slackChannelId: tm.slackChannelId })), githubRepo: p.githubRepo }))}
         onProjectUpdate={updateProject}
         onProjectReorder={(fromIndex, toIndex) => {
           setProjects(prev => {

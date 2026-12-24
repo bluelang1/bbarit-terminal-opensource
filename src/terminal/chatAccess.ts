@@ -108,6 +108,12 @@ function idText(raw: unknown, shape: RegExp): string {
   return shape.test(id) ? id : '';
 }
 
+export const isChatChannelId = (service: ChatService, id: string): boolean => idText(id, SERVICES[service].channelId) !== '';
+export const isChatUserId = (service: ChatService, id: string): boolean => idText(id, SERVICES[service].userId) !== '';
+
+/** May anybody send commands from this channel? Only such a channel is read. */
+export const hasCommander = (row: ChatAllowedChannel): boolean => row.commands && row.allowedUserIds.length > 0;
+
 /** Read a list from the config file: bad rows and ids are dropped, and only an explicit `true` allows commands. */
 export function normalizeAllowedChannels(service: ChatService, raw: unknown): ChatAllowedChannel[] {
   const { channelId: channelShape, userId: userShape } = SERVICES[service];
@@ -179,7 +185,7 @@ export function createChatCursors<S extends ChatService>(service: S, now: () => 
     channels(access: ChatAccessConfig, linked: readonly string[]): string[] {
       const read = linked.filter((id) => {
         const row = findChannel(service, access, id);
-        return !!row?.commands && row.allowedUserIds.length > 0;
+        return !!row && hasCommander(row);
       });
       for (const id of cursors.keys()) if (!read.includes(id)) cursors.delete(id);
       return read;

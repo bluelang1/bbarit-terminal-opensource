@@ -2078,6 +2078,8 @@ struct SlackGetMessagesOutput {
 struct SlackVerifyOutput {
     ok: bool,
     user_id: String,
+    /// The bot's name.
+    user: String,
     team: String,
 }
 
@@ -2381,9 +2383,16 @@ async fn slack_verify_token(bot_token: String) -> Result<SlackVerifyOutput, Stri
         .unwrap_or_default()
         .to_string();
 
+    let user = body
+        .get("user")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+
     Ok(SlackVerifyOutput {
         ok: true,
         user_id,
+        user,
         team,
     })
 }

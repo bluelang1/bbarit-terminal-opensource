@@ -256,7 +256,8 @@ describe('who may change the lists', () => {
       expect(keepProtectedConfig<unknown>({ agent: { [key]: [] } }, { agent: { [key]: [{ channelId: CH }] } })).toEqual({ agent: { [key]: [] } });
     }
     expect(keepChatAccess(access, { ...DEFAULT_CHAT_ACCESS, claudeModel: 'new' })).toEqual({ ...access, claudeModel: 'new' });
-    expect(readFileSync('src/components/SettingsPanel.tsx', 'utf8')).toContain('agent: keepChatAccess(prev.agent, persistedAgent),');
+    // keepChatSettings (chatSettingsModel.ts) = keepChatAccess + the switches.
+    expect(readFileSync('src/components/SettingsPanel.tsx', 'utf8')).toContain('agent: keepChatSettings(prev.agent, persistedAgent),');
   });
 });
 

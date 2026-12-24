@@ -31,6 +31,7 @@ export interface GuideHostInput {
   debugBuild: () => boolean;
   t: (key: string) => string;
   openSettingsTerminal: () => void;
+  openSettingsRemote: () => void;
   /** State the auto-ticks watch; an increase marks the step. */
   projectCount: number;
   agentTabCount: number;
@@ -156,12 +157,13 @@ export function useGuideHost(input: GuideHostInput): GuideHost {
         if (step.action === 'pet-tour') {
           void invoke('pet_start_tour').catch((err) => console.warn('[guide] pet tour failed:', err));
           mark('pet');
-        } else if (step.action === 'open-settings-terminal') {
+        } else {
           // The click came from the guide window: bring the main window forward.
           const main = getCurrentWindow();
           void main.unminimize().catch(() => {}).then(() => main.setFocus()).catch(() => {});
-          latest.current.openSettingsTerminal();
-          mark('keep-running');
+          if (step.action === 'open-settings-remote') latest.current.openSettingsRemote();
+          else latest.current.openSettingsTerminal();
+          mark(step.id);
         }
       }),
       listen<{ stepId?: string }>('guide-next', (e) => {

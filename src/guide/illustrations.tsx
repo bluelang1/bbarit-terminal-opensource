@@ -2,7 +2,7 @@
 // step, animated in src/pages/GuidePage.css (motion stops under
 // prefers-reduced-motion). Phase 2 may swap these for recorded clips.
 import type { ReactNode } from 'react';
-import { ExternalLink, Gauge, Hourglass, Layers, Pin } from 'lucide-react';
+import { ExternalLink, Gauge, Hourglass, Layers, MessageSquare, Pin, SquareTerminal, UserCheck } from 'lucide-react';
 import type { GuideStepId } from './steps';
 
 function WindowFrame({ children, className = '' }: { children: ReactNode; className?: string }) {
@@ -197,6 +197,21 @@ function TeamStatusIllustration() {
   );
 }
 
+function ChatRemoteIllustration() {
+  return (
+    <div className="gi-hints">
+      <div className="gi-hints-list">
+        {[MessageSquare, UserCheck, SquareTerminal].map((Icon, i) => (
+          <div key={i} className="gi-hints-row gi-hints-picked">
+            <b className="gi-hints-badge"><Icon size={12} strokeWidth={2.5} style={{ display: 'block' }} /></b>
+            <span className="gi-git-file" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // 8x8 pixel octopus, two frames for the walk cycle.
 const OCTO_BODY = [
   '..oooo..',
@@ -249,6 +264,7 @@ export function StepIllustration({ id }: { id: GuideStepId }) {
     case 'hints': return <HintsIllustration />;
     case 'window-pin': return <WindowPinIllustration />;
     case 'team-status': return <TeamStatusIllustration />;
+    case 'chat-remote': return <ChatRemoteIllustration />;
     case 'pet': return <PetIllustration />;
   }
 }

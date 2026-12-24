@@ -304,10 +304,10 @@ Build/test gotchas:
   container, never DROP/TRUNCATE. Server tables change only through Settings
   "Create / upgrade tables". Dev builds use `agent-board.dev.{db,secret}` and
   `agent-board-kept.dev/`.
-- Settings tab ids differ from on-screen labels (`channels` shows as "Remote"/"원격": Telegram, then
-  the secretary gateway); tell users the label for their `language` in ~/.config/octo/config.json.
-  i18n keys and state can outlive removed UI (Discord/Slack have no settings JSX): confirm the JSX
-  renders before saying a screen exists.
+- Settings tab ids differ from on-screen labels (`channels` shows as "Remote"/"원격": Telegram,
+  Discord, Slack, then the secretary gateway); tell users the label for their `language` in
+  ~/.config/octo/config.json. i18n keys and state can outlive removed UI: confirm the JSX renders
+  before saying a screen exists.
 
 The source allowlist is opensource/manifest.json. The exporter creates fresh
 source directories and archives without Git history. It does not publish.
