@@ -72,8 +72,18 @@ export interface SharePublisher {
 export function startSharePublisher(store: ShareStore, initialHostName = ''): SharePublisher {
   let hostName = initialHostName;
   // Kept for every terminal: a share can start long after the last report.
-  const statuses = new Map<string, Status | null>();
+  // undefined: the terminal was away since, and nothing was reported here yet.
+  const statuses = new Map<string, Status | null | undefined>();
   const shared = new Map<string, Told>();
+  /** Popped out, so its own window tells the status; or its saved output is being written again. */
+  const away = new Set<string>();
+
+  /** What was heard before the terminal went away is old: its window may have told something newer. */
+  const isAway = (terminalId: string): boolean => {
+    if (agentPresenceHere(terminalId) !== undefined) { away.delete(terminalId); return false; }
+    if (!away.has(terminalId)) { away.add(terminalId); statuses.set(terminalId, undefined); }
+    return true;
+  };
 
   const schedule = (terminalId: string, delay = PUBLISH_DELAY_MS) => {
     const told = shared.get(terminalId);
@@ -83,10 +93,11 @@ export function startSharePublisher(store: ShareStore, initialHostName = ''): Sh
   };
 
   const send = async (terminalId: string, told: Told) => {
-    const status = statuses.get(terminalId) ?? null;
-    // A terminal that is popped out: its own window tells the status, and what this one heard last
-    // is old. Once the terminal is back here, all of it is told again.
-    const statusKey = agentPresenceHere(terminalId) === undefined ? undefined : JSON.stringify(status);
+    const elsewhere = isAway(terminalId);
+    const status = statuses.has(terminalId) ? statuses.get(terminalId) : null;
+    // Without one the guests keep what they have. The next report is told even if it is the same
+    // as the last one from here.
+    const statusKey = elsewhere || status === undefined ? undefined : JSON.stringify(status);
     if (statusKey === undefined) told.status = undefined;
     const entries = requestHistoryOf(terminalId);
     const name = hostName;
@@ -120,7 +131,7 @@ export function startSharePublisher(store: ShareStore, initialHostName = ''): Sh
       schedule(terminalId);
     }
   };
-  const all = () => { for (const terminalId of shared.keys()) schedule(terminalId); };
+  const all = () => { for (const terminalId of shared.keys()) { isAway(terminalId); schedule(terminalId); } };
 
   const unsubscribe = [store.subscribe(onShares), subscribeRequestHistory(all), subscribeAgentPresence(all)];
   onShares();
@@ -128,6 +139,8 @@ export function startSharePublisher(store: ShareStore, initialHostName = ''): Sh
   return {
     onAgentStatus(detail) {
       if (!detail?.terminalId) return;
+      // First, or a report in the saved output would be forgotten with the old ones.
+      isAway(detail.terminalId);
       statuses.set(detail.terminalId, guestStatus(detail));
       schedule(detail.terminalId);
     },

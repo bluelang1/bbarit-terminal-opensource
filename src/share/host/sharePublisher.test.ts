@@ -81,11 +81,49 @@ describe('publisher', () => {
     await settle(1_000);
     expect(published).toHaveLength(2);
     expect(published[1]).not.toHaveProperty('status');
-    // The same status as before, but the other window has told a different one meanwhile.
+    // Back, but the saved output had no report. The other window may have told a newer status.
+    setAgentPresenceHost(() => 'unknown');
+    window.dispatchEvent(new CustomEvent(PTY_REPLAYED_EVENT, { detail: { terminalId: 't1' } }));
+    addRequest(request('r2', 'again'));
+    await settle(1_000);
+    expect(published).toHaveLength(3);
+    expect(published[2]).not.toHaveProperty('status');
+    // The same status as before counts, too.
+    p.onAgentStatus(report('working'));
+    await settle();
+    expect(published[3]).toEqual({ terminalId: 't1', status: { state: 'working' } });
+    p.stop();
+  });
+
+  it('forgets the status that a terminal clears when it moves to another window', async () => {
+    const { store } = setup([fakeShare()]);
+    const p = startSharePublisher(store);
+    p.onAgentStatus(report('working'));
+    await settle();
+    p.onAgentStatus(report('idle', { cleared: true }));
+    setAgentPresenceHost(() => undefined);
+    await settle(1_000);
+    setAgentPresenceHost(() => 'unknown');
+    window.dispatchEvent(new CustomEvent(PTY_REPLAYED_EVENT, { detail: { terminalId: 't1' } }));
+    await settle(1_000);
+    expect(published).toHaveLength(1);
+    p.stop();
+  });
+
+  it('tells a status from the saved output once that is all written', async () => {
+    const { store } = setup([fakeShare()]);
+    const p = startSharePublisher(store);
+    p.onAgentStatus(report('working'));
+    await settle();
+    setAgentPresenceHost(() => undefined);
+    p.onAgentStatus(report('working', { replaying: true }));
+    p.onAgentStatus(report('done', { replaying: true }));
+    await settle(1_000);
+    expect(published).toHaveLength(1);
     setAgentPresenceHost(() => 'running');
     window.dispatchEvent(new CustomEvent(PTY_REPLAYED_EVENT, { detail: { terminalId: 't1' } }));
     await settle();
-    expect(published[2]).toEqual({ terminalId: 't1', status: { state: 'working' } });
+    expect(published[1]).toEqual({ terminalId: 't1', status: { state: 'done' } });
     p.stop();
   });
 
