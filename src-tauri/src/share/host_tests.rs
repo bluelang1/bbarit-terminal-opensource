@@ -166,6 +166,7 @@ fn guest(terminal_id: &str, tunnel: bool) -> NewGuest {
         cli_type: "claude".into(),
         guest_name: "Mina".into(),
         tunnel,
+        only_into: None,
     }
 }
 
@@ -485,9 +486,11 @@ async fn a_tab_that_shows_its_shell_is_neither_shared_nor_resumed() {
     assert!(rig.host.state().shares.is_empty() && rig.host.run.lock().await.is_none());
 
     // A system that cannot tell leaves it to the windows.
+    rig.front.never_tells.store(true, SeqCst);
     rig.front.say(&[None]);
     let invite = rig.invite("t1", false).await.unwrap();
     rig.host.pause(&invite.share_id).await.unwrap();
+    rig.front.never_tells.store(false, SeqCst);
     assert_eq!(rig.share().paused_by, Some(PausedBy::Host));
     assert!(!rig.told_kind("paused"), "the host knows that already");
 
@@ -548,6 +551,53 @@ async fn the_shell_in_front_twice_in_a_row_pauses_a_live_share() {
     // A window can be first, too; the others hear of it the same way.
     rig.host.pause_by(&other.share_id, PausedBy::AgentQuit).await.unwrap();
     assert_eq!(locked(&rig.told).iter().filter(|news| news["kind"] == "paused").count(), 2);
+}
+
+/// A window that has no fresh report of the agent says which share it means.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_into_a_share_that_ended_starts_no_new_one() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let one = rig.invite("t1", false).await.unwrap();
+    let into = |share_id: &str| NewGuest { only_into: Some(share_id.into()), ..guest("t1", false) };
+    let two = rig.host.invite(into(&one.share_id)).await.unwrap();
+    assert_eq!(two.share_id, one.share_id);
+
+    rig.host.revoke(&one.invite_id).await.unwrap();
+    rig.host.revoke(&two.invite_id).await.unwrap();
+    assert_eq!(rig.host.invite(into(&one.share_id)).await.err().unwrap().code, ErrorCode::NotFound);
+    assert!(rig.host.state().shares.is_empty() && rig.host.run.lock().await.is_none());
+
+    // Not into the next share of the tab either.
+    let next = rig.invite("t1", false).await.unwrap();
+    assert_eq!(rig.host.invite(into(&one.share_id)).await.err().unwrap().code, ErrorCode::NotFound);
+    assert_eq!(rig.share().invites.len(), 1);
+    rig.host.pause(&next.share_id).await.unwrap();
+    assert_eq!(rig.host.invite(into(&next.share_id)).await.err().unwrap().code, ErrorCode::Paused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_cannot_look_at_the_terminal_is_refused() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.terminal("t2", PRINTS);
+    let invite = rig.invite("t1", false).await.unwrap();
+    rig.host.pause(&invite.share_id).await.unwrap();
+
+    rig.front.say(&[None]);
+    assert_eq!(rig.resume(&invite.share_id, false).await.unwrap_err().code, ErrorCode::Internal);
+    rig.front.panics.store(true, SeqCst);
+    assert_eq!(rig.resume(&invite.share_id, false).await.unwrap_err().code, ErrorCode::Internal);
+    rig.front.panics.store(false, SeqCst);
+    // A look that does not end. Other tabs can still be shared.
+    rig.front.say(&[Some(false)]);
+    rig.front.stuck.store(true, SeqCst);
+    let refused = timeout(LOOK_PATIENCE * 4, rig.resume(&invite.share_id, false)).await.expect("no end");
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Internal);
+    rig.invite("t2", false).await.unwrap();
+    assert_eq!(rig.share_of("t1").state, ShareState::Paused);
+    rig.front.stuck.store(false, SeqCst);
+    rig.resume(&invite.share_id, false).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

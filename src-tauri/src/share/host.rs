@@ -261,6 +261,9 @@ pub struct NewGuest {
     /// False shares the tab on this computer only. It cannot take back that the tab is shared
     /// through the tunnel already; true does open a local share to it.
     pub tunnel: bool,
+    /// The share this is for, when the window has no fresh report of the agent. It must not start
+    /// a new one then.
+    pub only_into: Option<String>,
 }
 
 /// What the tab is now: another program may run in it than when it was paused.
@@ -587,17 +590,19 @@ impl ShareHost {
             return Err(CreateError::Shell.into());
         }
         let start = self.starting(&new.terminal_id);
-        self.unless_cancelled(&start, || Ok(())).await?;
-        if self.registry.states().iter().any(|s| s.terminal_id == new.terminal_id && s.paused) {
-            return Err(CreateError::Paused.into());
-        }
+        self.unless_cancelled(&start, || self.may_invite(&new)).await?;
         let mut run = self.run_for(&start).await?;
         let created = async {
             self.unless_cancelled(&start, || Ok(())).await?;
             self.start(&mut run, new.tunnel, &start).await?;
-            let NewGuest { terminal_id, tab_name, cli_type, guest_name, tunnel } = &new;
+            let NewGuest { terminal_id, tab_name, cli_type, guest_name, tunnel, .. } = &new;
             let share = NewShare { terminal_id, tab_name, cli_type, guest_name, local_only: !tunnel };
-            self.unless_cancelled(&start, || Ok(self.registry.create(share)?)).await
+            let go = || {
+                // Again: from here on a revoke waits, see `revoke_now`.
+                self.may_invite(&new)?;
+                Ok(self.registry.create(share)?)
+            };
+            self.unless_cancelled(&start, go).await
         }
         .await;
         self.stop_if_idle(&mut run).await;
@@ -608,6 +613,17 @@ impl ShareHost {
             invite_id: created.invite_id,
             token: created.token.expose().to_string(),
         })
+    }
+
+    fn may_invite(&self, new: &NewGuest) -> Result<(), ShareError> {
+        let share = self.registry.states().into_iter().find(|s| s.terminal_id == new.terminal_id);
+        if new.only_into.is_some() && new.only_into.as_ref() != share.as_ref().map(|s| &s.share_id) {
+            return Err(ShareError::not_found());
+        }
+        if share.is_some_and(|s| s.paused) {
+            return Err(CreateError::Paused.into());
+        }
+        Ok(())
     }
 
     /// The link and token of an invite once more, `None` when it is from an earlier run.
@@ -805,27 +821,29 @@ impl ShareHost {
     }
 
     /// Runs `go` if the terminal is there, does not show its shell, and nobody ended or paused
-    /// its share meanwhile.
+    /// its share meanwhile. Not either when the system should know about the shell and does not
+    /// answer in time.
     async fn unless_cancelled<T>(
         &self,
         start: &Start,
         go: impl FnOnce() -> Result<T, ShareError>,
     ) -> Result<T, ShareError> {
-        let (exists, foreground) = (self.parts.terminal_exists.clone(), self.parts.foreground.clone());
-        let id = start.terminal_id.clone();
-        let look = move || (exists(&id), foreground.shell_in_foreground(&id) == Some(true));
-        let (exists, shell) = tokio::task::spawn_blocking(look).await.unwrap_or((false, false));
-        if !exists {
+        let no_answer = || ShareError::new(ErrorCode::Internal, "the app cannot tell what runs in this tab now");
+        let (exists, id) = (self.parts.terminal_exists.clone(), start.terminal_id.clone());
+        let exists = timeout(LOOK_PATIENCE, tokio::task::spawn_blocking(move || exists(&id))).await;
+        if !exists.map_err(|_| no_answer())?.unwrap_or(false) {
             return Err(ShareError::new(ErrorCode::TerminalGone, "this terminal does not run"));
         }
+        let (shell, _) = self.look(&start.terminal_id).await;
         let _nobody_cancels = locked(&self.starts);
         if *start.cancelled.borrow() {
             return Err(ShareError::cancelled());
         }
-        if shell {
-            return Err(ShareError::new(ErrorCode::NoAgent, "no agent runs in this tab"));
+        match shell {
+            Some(true) => Err(ShareError::new(ErrorCode::NoAgent, "no agent runs in this tab")),
+            None if self.parts.foreground.can_tell() => Err(no_answer()),
+            _ => go(),
         }
-        go()
     }
 
     /// `run`, unless the start is cancelled while somebody else holds it.

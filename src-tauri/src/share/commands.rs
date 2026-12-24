@@ -89,6 +89,7 @@ pub async fn share_invite_create(
     cli_type: String,
     guest_name: String,
     tunnel: bool,
+    share_id: Option<String>,
 ) -> Result<Invitation, ShareError> {
     let new = NewGuest {
         terminal_id: id(terminal_id, "terminalId")?,
@@ -96,6 +97,7 @@ pub async fn share_invite_create(
         cli_type: cli(cli_type)?,
         guest_name: some_name(&guest_name)?,
         tunnel,
+        only_into: share_id.map(|share_id| id(share_id, "shareId")).transpose()?,
     };
     host.invite(new).await
 }

@@ -104,6 +104,8 @@ export interface ShareApi {
     terminalId: string; tabName: string; cliType: string; guestName: string;
     /** true opens the whole share to the internet, a local one too. false leaves a public one public. */
     tunnel: boolean;
+    /** Only into this share: `notFound` when it has ended, instead of a new one. */
+    shareId?: string;
   }): Promise<NewShareInvite>;
   /** null: made before the app was last started, so nobody has its token any more but the guest. */
   inviteSecret(args: { inviteId: string }): Promise<ShareSecret | null>;

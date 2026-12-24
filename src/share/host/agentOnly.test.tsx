@@ -92,6 +92,17 @@ describe('starting', () => {
     expect(screen.getByRole('alert').textContent).toContain(s.errorAgentGone);
   });
 
+  it('without a report, another invite is only for the share that is live now', async () => {
+    const { store, calls } = host([live()]);
+    cleanups.push(store.subscribe(() => {}));
+    await pass(0);
+    await store.api.inviteCreate(invite);
+    expect(calls.create).toHaveBeenLastCalledWith(invite);
+    presence = 'unknown';
+    await store.api.inviteCreate(invite);
+    expect(calls.create).toHaveBeenLastCalledWith({ ...invite, shareId: 'share-t1' });
+  });
+
   it('the bar says why, too', async () => {
     presence = 'shell';
     const { store, calls } = host([paused()]);
