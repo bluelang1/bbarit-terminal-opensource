@@ -74,6 +74,7 @@ impl GuardedListener {
         Self { tcp, private, slots: Arc::new(Semaphore::new(connections)), http_time, closing }
     }
 }
+
 impl Listener for GuardedListener {
     type Io = GuardedIo;
     type Addr = SocketAddr;
