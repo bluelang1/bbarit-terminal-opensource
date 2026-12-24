@@ -211,6 +211,7 @@ import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, 
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
 import { isProtectedConfigPath, keepProtectedConfig, protectedConfigRefusal, readBoardModeSetting, redactProtectedConfig } from './terminal/agentBoardStorage';
 import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
+import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type SlackGetMessagesOutput } from './terminal/chatAccess';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
@@ -2906,9 +2907,9 @@ function App() {
   const promptLibraryFlushingRef = useRef<Set<string>>(new Set());
   const telegramOffsetRef = useRef<number>(0);
   const telegramPollInFlightRef = useRef<boolean>(false);
-  const discordLastMessageIdsRef = useRef<Record<string, string>>({});
+  const discordCursorsRef = useRef(createChatCursors('discord'));
   const discordPollInFlightRef = useRef<boolean>(false);
-  const slackLastTsRef = useRef<Record<string, string>>({});
+  const slackCursorsRef = useRef(createChatCursors('slack'));
   const slackPollInFlightRef = useRef<boolean>(false);
   const [terminalHeight, setTerminalHeight] = useState(450);
   const [isResizing, setIsResizing] = useState(false);
@@ -9695,7 +9696,7 @@ Office project scaffold created by BBARIT Terminal.
     if (!agentSettings.discordEnabled) return;
     const t = (text || '').trim();
     if (!t) return;
-    const channel = (channelId || '').trim();
+    const channel = chatSendTarget('discord', getConfigSnapshot().agent, channelId);
     if (!channel) return;
     invoke('discord_send_message', {
       botToken: discordBotToken,
@@ -9708,7 +9709,7 @@ Office project scaffold created by BBARIT Terminal.
     if (!agentSettings.slackEnabled) return;
     const t = (text || '').trim();
     if (!t) return;
-    const channel = (channelId || '').trim();
+    const channel = chatSendTarget('slack', getConfigSnapshot().agent, channelId);
     if (!channel) return;
     invoke('slack_send_message', {
       botToken: slackBotToken,
@@ -11343,26 +11344,18 @@ Office project scaffold created by BBARIT Terminal.
 
   // Discord remote control (polling)
   useEffect(() => {
-    if (!agentSettings.discordEnabled) return;
-    if (!agentSettings.discordRemoteControl) return;
-    if (!discordBotToken) return;
+    // The Broker Harness window mounts this App too (see Telegram above).
+    if (isHarnessWindowRef.current) return;
+    const remoteOn = agentSettings.discordEnabled && agentSettings.discordRemoteControl && !!discordBotToken;
+    discordCursorsRef.current.sync(remoteOn ? discordBotToken : null);
+    if (!remoteOn) return;
 
     let cancelled = false;
-
-    type DiscordIncoming = {
-      message_id: string;
-      channel_id: string;
-      author_id: string;
-      author_username: string;
-      author_is_bot: boolean;
-      content: string;
-    };
-    type DiscordGetMessagesOutput = { messages: DiscordIncoming[]; last_message_id: string };
 
     // Collect all Discord channel IDs to poll
     const getChannelIds = (): string[] => {
       const ids = new Set<string>();
-      for (const proj of projects) {
+      for (const proj of projectsRef.current) {
         if (proj.discordChannelId) ids.add(proj.discordChannelId);
         for (const t of (proj.terminals || [])) {
           if (t.discordChannelId) ids.add(t.discordChannelId);
@@ -11377,22 +11370,20 @@ Office project scaffold created by BBARIT Terminal.
       discordPollInFlightRef.current = true;
 
       try {
-        const channelIds = getChannelIds();
+        const channelIds = discordCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds());
         if (channelIds.length === 0) return;
 
         for (const channelId of channelIds) {
           if (cancelled) break;
           try {
-            const afterId = discordLastMessageIdsRef.current[channelId] || '';
-            const res = await invoke<DiscordGetMessagesOutput>('discord_get_messages', {
-              botToken: discordBotToken,
-              channelId,
-              afterMessageId: afterId || null,
-            });
-
-            if (res?.last_message_id) {
-              discordLastMessageIdsRef.current[channelId] = res.last_message_id;
-            }
+            // Access check first (src/terminal/chatAccess.ts): only new messages from people who may
+            // command here come back; the others get no reply either.
+            const messages = await discordCursorsRef.current.read(channelId, () => getConfigSnapshot().agent, (cursor) => (
+              invoke<DiscordGetMessagesOutput>('discord_get_messages', { botToken: discordBotToken, channelId, afterMessageId: cursor })
+            ));
+            // From refs, so that a project change does not restart the polling.
+            const projects = projectsRef.current;
+            const activeProjectId = activeProjectIdLatestRef.current;
 
             // Build channel->binding map
             const boundByChannel = new Map<string, { project: Project; terminal: TerminalInstance }>();
@@ -11405,7 +11396,7 @@ Office project scaffold created by BBARIT Terminal.
               }
             }
 
-            for (const msg of (res?.messages || [])) {
+            for (const msg of messages) {
               const raw = (msg.content || '').trim();
               if (!raw) continue;
               const normalized = raw.replace(/\s+/g, ' ').trim();
@@ -11588,21 +11579,19 @@ Office project scaffold created by BBARIT Terminal.
     agentSettings.discordEnabled,
     agentSettings.discordRemoteControl,
     discordBotToken,
-    activeProjectId,
-    projects,
     discordSend,
   ]);
 
   // Slack remote control (polling)
   useEffect(() => {
-    if (!agentSettings.slackEnabled) return;
-    if (!agentSettings.slackRemoteControl) return;
-    if (!slackBotToken) return;
+    // The Broker Harness window mounts this App too (see Telegram above).
+    if (isHarnessWindowRef.current) return;
+    const remoteOn = agentSettings.slackEnabled && agentSettings.slackRemoteControl && !!slackBotToken;
+    slackCursorsRef.current.sync(remoteOn ? slackBotToken : null);
+    if (!remoteOn) return;
 
     let cancelled = false;
 
-    type SlackIncoming = { ts: string; channel: string; user: string; text: string };
-    type SlackGetMessagesOutput = { messages: SlackIncoming[]; latest_ts: string };
     type SlackCliType = NonNullable<TerminalInstance['cliType']>;
     const SLACK_AGENT_TYPES: SlackCliType[] = [
       'claude', 'codex', 'cursor', 'opencode', 'kimi', 'gemini', 'bbarit-oss',
@@ -11618,6 +11607,7 @@ Office project scaffold created by BBARIT Terminal.
     };
 
     const findSlackProject = (projectName: string): Project | undefined => {
+      const projects = projectsRef.current;
       const num = parseInt(projectName, 10);
       if (Number.isFinite(num) && num >= 1 && num <= projects.length) return projects[num - 1];
       return projects.find(p =>
@@ -11647,7 +11637,7 @@ Office project scaffold created by BBARIT Terminal.
 
     const getChannelIds = (): string[] => {
       const ids = new Set<string>();
-      for (const proj of projects) {
+      for (const proj of projectsRef.current) {
         if (proj.slackChannelId) ids.add(proj.slackChannelId);
         for (const t of (proj.terminals || [])) {
           if (t.slackChannelId) ids.add(t.slackChannelId);
@@ -11662,22 +11652,20 @@ Office project scaffold created by BBARIT Terminal.
       slackPollInFlightRef.current = true;
 
       try {
-        const channelIds = getChannelIds();
+        const channelIds = slackCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds());
         if (channelIds.length === 0) return;
 
         for (const channelId of channelIds) {
           if (cancelled) break;
           try {
-            const oldestTs = slackLastTsRef.current[channelId] || '';
-            const res = await invoke<SlackGetMessagesOutput>('slack_get_messages', {
-              botToken: slackBotToken,
-              channel: channelId,
-              oldestTs: oldestTs || null,
-            });
-
-            if (res?.latest_ts) {
-              slackLastTsRef.current[channelId] = res.latest_ts;
-            }
+            // Access check first (src/terminal/chatAccess.ts): only new messages from people who may
+            // command here come back; the others get no reply either.
+            const messages = await slackCursorsRef.current.read(channelId, () => getConfigSnapshot().agent, (cursor) => (
+              invoke<SlackGetMessagesOutput>('slack_get_messages', { botToken: slackBotToken, channel: channelId, oldestTs: cursor })
+            ));
+            // From refs, so that a project change does not restart the polling.
+            const projects = projectsRef.current;
+            const activeProjectId = activeProjectIdLatestRef.current;
 
             const boundByChannel = new Map<string, { project: Project; terminal: TerminalInstance }>();
             for (const proj of projects) {
@@ -11689,7 +11677,7 @@ Office project scaffold created by BBARIT Terminal.
               }
             }
 
-            for (const msg of (res?.messages || [])) {
+            for (const msg of messages) {
               const raw = (msg.text || '').trim();
               if (!raw) continue;
               let normalized = raw.replace(/\s+/g, ' ').trim();
@@ -11930,8 +11918,6 @@ Office project scaffold created by BBARIT Terminal.
     agentSettings.slackEnabled,
     agentSettings.slackRemoteControl,
     slackBotToken,
-    activeProjectId,
-    projects,
     queuePromptLibraryCommand,
     slackSend,
   ]);

@@ -23,6 +23,7 @@ import {
 } from '../integrations/linear';
 import { useConfig, getConfigSnapshot } from '../config/ConfigContext';
 import { keepTelegramAccess } from '../terminal/telegramAccess';
+import { keepChatAccess } from '../terminal/chatAccess';
 import { HINT_SIZES, HINT_STYLES, normalizeHintsConfig } from '../config/schema';
 import { useTranslation } from '../i18n';
 import type { TranslationKey } from '../i18n/en';
@@ -1896,7 +1897,7 @@ export function SettingsPanel({
     // Persist all settings to config (file-backed)
     updateConfig(prev => ({
       ...prev,
-      agent: persistedAgent,
+      agent: keepChatAccess(prev.agent, persistedAgent),
       terminal: terminalSettings,
       editor: editorSettings,
       stt: persistedStt,
