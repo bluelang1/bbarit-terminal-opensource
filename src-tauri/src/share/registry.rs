@@ -133,6 +133,8 @@ pub enum Refused {
     /// A valid token, but it connected [`MAX_CONNECTS`] times within a minute. The connection it
     /// may already have stays.
     TooOften,
+    /// A valid token, but the host paused the share.
+    Paused,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -429,11 +431,16 @@ impl Registry {
     }
 
     /// Tell this whenever a terminal starts or restarts, whether it is shared or not. Guests who
-    /// are waiting for it look at once; without this call they only look for a few seconds after
-    /// the old one ended. False when it is not shared.
+    /// are waiting for it look within a second; without this call they only look for a few seconds
+    /// after the old one ended, and never after it was lost. False when it is not shared.
     pub fn terminal_started(&self, terminal_id: &str) -> bool {
         let inner = self.lock();
         inner.of_terminal(terminal_id).map(|e| e.started.send_replace(())).is_some()
+    }
+
+    /// Is there such a share, and not paused?
+    pub fn is_live(&self, share_id: &str) -> bool {
+        self.lock().shares.get(share_id).is_some_and(|e| !e.paused)
     }
 
     /// Checks a token and, in the same step, registers the connection. An older connection of the
@@ -446,7 +453,7 @@ impl Registry {
         let hashed = hash(token);
         let mut inner = self.lock();
         let Inner { shares, live, recent, next_connection, .. } = &mut *inner;
-        let entry = shares.get(share_id).filter(|e| !e.paused).ok_or(Refused::Token)?;
+        let entry = shares.get(share_id).ok_or(Refused::Token)?;
         // Every hash is compared, so the time does not tell which one was close.
         let mut found = None;
         for invite in &entry.share.invites {
@@ -455,6 +462,9 @@ impl Registry {
             }
         }
         let invite = found.ok_or(Refused::Token)?;
+        if entry.paused {
+            return Err(Refused::Paused);
+        }
         let recent = recent.entry(invite.id.clone()).or_default();
         recent.connects.retain(|at| now.saturating_duration_since(*at) < CONNECT_WINDOW);
         if recent.connects.len() >= MAX_CONNECTS {
@@ -817,8 +827,11 @@ mod tests {
         assert!(registry.pause(&invite.share_id));
         assert!(!registry.pause(&invite.share_id));
         assert_eq!(*guest.killed.borrow(), Some(EndReason::Closing));
-        assert!(registry.states()[0].paused);
-        assert!(refused(&registry, &invite.share_id, invite.token.expose()));
+        assert!(registry.states()[0].paused && !registry.is_live(&invite.share_id));
+        // Only somebody with a valid token learns that it is paused.
+        let answer = |token: &str| registry.authenticate(&invite.share_id, token).err();
+        assert_eq!(answer(invite.token.expose()), Some(Refused::Paused));
+        assert_eq!(answer("tok-of-t1"), Some(Refused::Token));
         assert!(registry.token(&invite.invite_id).is_some());
         assert!(registry.resume(&invite.share_id));
         assert!(!refused(&registry, &invite.share_id, invite.token.expose()));

@@ -1,5 +1,5 @@
 // Development only (share-dev.html): the guest view with made-up output, no server needed.
-// ?state=token|refused|revoked|connecting|waiting|reconnecting|ended|replaced|closing|slow  ?lang=ko|en
+// ?state=token|refused|revoked|connecting|waiting|reconnecting|ended|replaced|closing|slow|busy  ?lang=ko|en
 
 import { createRoot } from 'react-dom/client';
 import './page.css';
@@ -17,7 +17,7 @@ function wantedState(name: string | null): ShareState {
     case 'token': return { phase: 'token' };
     case 'refused': case 'revoked': return { phase: 'token', reason: name };
     case 'connecting': case 'waiting': case 'reconnecting': return { phase: name };
-    case 'ended': case 'replaced': case 'closing': case 'slow': return { phase: 'ended', reason: name };
+    case 'ended': case 'replaced': case 'closing': case 'slow': case 'busy': return { phase: 'ended', reason: name };
     default: return { phase: 'live' };
   }
 }

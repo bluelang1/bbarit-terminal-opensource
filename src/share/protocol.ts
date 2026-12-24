@@ -19,7 +19,12 @@ export interface HistoryItem {
   truncated?: boolean;
 }
 
-export type EndReason = 'ended' | 'revoked' | 'replaced' | 'closing' | 'slow' | 'refused';
+/**
+ * `slow`: this guest could not keep up with the output. `busy`: it connected too often, or there
+ * are too many guests; worth trying again in a minute. `closing`: the host paused or quit, and the
+ * token stays valid.
+ */
+export type EndReason = 'ended' | 'revoked' | 'replaced' | 'closing' | 'slow' | 'refused' | 'busy';
 
 export type ServerMsg =
   | { t: 'hello'; v: 1; guest: string; host: string; tab: string; cli: string }
@@ -37,7 +42,7 @@ export type ClientMsg = { t: 'auth'; v: 1; token: string };
 export const PROTOCOL_VERSION = 1;
 
 const AGENT_STATES: readonly string[] = ['working', 'blocked', 'done', 'idle'];
-const END_REASONS: readonly string[] = ['ended', 'revoked', 'replaced', 'closing', 'slow', 'refused'];
+const END_REASONS: readonly string[] = ['ended', 'revoked', 'replaced', 'closing', 'slow', 'refused', 'busy'];
 /** A larger grid is not a real terminal, and allocating it would hang the page. */
 const MAX_GRID = 2000;
 /** Largest time a Date can hold. */

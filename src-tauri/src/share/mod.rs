@@ -9,6 +9,7 @@
 #![allow(dead_code)]
 
 mod connection;
+mod lobby;
 pub mod registry;
 pub mod server;
 
@@ -61,8 +62,11 @@ pub enum EndReason {
     /// The server is stopping (the app quits, the last share ended) or the host paused the share.
     /// The token stays valid.
     Closing,
-    /// The guest could not keep up with the output, or reconnected too often.
+    /// The guest could not keep up with the output.
     Slow,
+    /// This invite connected too often, or there are too many guests. Worth trying again in a
+    /// minute; the token stays valid.
+    Busy,
     /// No valid token.
     Refused,
 }
@@ -136,6 +140,7 @@ mod tests {
             EndReason::Closing,
             EndReason::Slow,
             EndReason::Refused,
+            EndReason::Busy,
         ];
         assert_eq!(serde_json::to_value(reasons).unwrap(), fixture["endReasons"]);
         assert_eq!(

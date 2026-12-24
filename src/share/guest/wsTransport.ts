@@ -11,6 +11,14 @@ export const RETRY_MAX_MS = 30_000;
 export const CONNECT_TIMEOUT_MS = 20_000;
 /** A connection that lasted this long was a good one: the next retry starts from the short wait. */
 export const STABLE_MS = 10_000;
+/** After `closing`: how often to look whether the host shares again. */
+export const PAUSED_RETRY_MS = 30_000;
+/** After `busy`: the server counts connections per minute. */
+export const BUSY_RETRY_MS = 60_000;
+
+/** What to show while a connection is being made. A paused share keeps its message meanwhile. */
+type TryingState = Extract<ShareState, { phase: 'connecting' | 'waiting' | 'reconnecting' }> | typeof PAUSED;
+const PAUSED = { phase: 'ended', reason: 'closing' } as const;
 
 /** `attempt` counts from 0. Half of the wait is random so guests do not all return at once. */
 export function retryDelay(attempt: number, random: () => number = Math.random): number {
@@ -46,26 +54,31 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
     old?.close();
   };
 
-  const connect = (phase: 'connecting' | 'waiting' | 'reconnecting') => {
+  const connect = (trying: TryingState) => {
     drop();
     if (!token) {
       report({ phase: 'token' });
       return;
     }
     const auth: ClientMsg = { t: 'auth', v: PROTOCOL_VERSION, token };
-    report({ phase });
+    report(trying);
     const ws = createSocket(url);
     socket = ws;
     let greeted = false;
     let waiting = false;
     let liveSince: number | null = null;
 
-    const retry = (reason: 'waiting' | 'reconnecting') => {
+    const retry = (phase: 'waiting' | 'reconnecting') => {
       if (socket !== ws) return;
       drop();
+      if (trying === PAUSED && !greeted) {
+        // Still no answer, for example because the app was closed: keep looking now and then.
+        connectAfter(PAUSED_RETRY_MS, PAUSED);
+        return;
+      }
       if (liveSince !== null && Date.now() - liveSince >= STABLE_MS) attempt = 0;
-      report({ phase: reason });
-      timer = setTimeout(() => connect(reason), retryDelay(attempt++));
+      report({ phase });
+      connectAfter(retryDelay(attempt++), { phase });
     };
     timer = setTimeout(() => retry(greeted ? 'waiting' : 'reconnecting'), CONNECT_TIMEOUT_MS);
 
@@ -99,6 +112,10 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
     };
   };
 
+  const connectAfter = (ms: number, trying: TryingState) => {
+    timer = setTimeout(() => connect(trying), ms);
+  };
+
   const forgetToken = () => {
     token = null;
     tokens.clear();
@@ -112,11 +129,13 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
     }
     if (reason === 'ended') forgetToken(); // the host ended the share: the token is void
     report({ phase: 'ended', reason });
+    if (reason === 'closing') connectAfter(PAUSED_RETRY_MS, PAUSED);
+    if (reason === 'busy') connectAfter(BUSY_RETRY_MS, { phase: 'reconnecting' });
   };
 
   const restart = () => {
     attempt = 0;
-    connect('connecting');
+    connect({ phase: 'connecting' });
   };
 
   return {

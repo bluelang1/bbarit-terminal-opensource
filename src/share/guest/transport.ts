@@ -12,7 +12,8 @@ export type ShareState =
   | { phase: 'live' }
   /** The connection was lost; it is tried again without the user doing anything. */
   | { phase: 'reconnecting' }
-  /** The host's side closed it. Nothing is tried until the user asks. */
+  /** The host's side closed it. `closing` and `busy` are tried again after a while, the others
+   *  only when the user asks. */
   | { phase: 'ended'; reason: Exclude<EndReason, 'refused' | 'revoked'> };
 
 export interface ShareListener {

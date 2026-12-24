@@ -144,7 +144,7 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
   const asksToken = state.phase === 'token';
   const notice = noticeText(state, strings);
   const newestFirst = [...history].sort((a, b) => b.at - a.at);
-  const canReconnect = state.phase === 'ended' && (state.reason === 'replaced' || state.reason === 'slow');
+  const canReconnect = state.phase === 'ended' && ['replaced', 'slow', 'busy'].includes(state.reason);
 
   return (
     <div

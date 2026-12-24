@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixture from '../protocolFixture.json';
 import type { TokenStore } from './token';
 import type { ShareState } from './transport';
-import { CONNECT_TIMEOUT_MS, RETRY_MAX_MS, STABLE_MS, createWsTransport, retryDelay, shareSocketUrl } from './wsTransport';
+import {
+  BUSY_RETRY_MS, CONNECT_TIMEOUT_MS, PAUSED_RETRY_MS, RETRY_MAX_MS, STABLE_MS, createWsTransport, retryDelay, shareSocketUrl,
+} from './wsTransport';
 
 class FakeSocket {
   sent: string[] = [];
@@ -200,7 +202,64 @@ describe('createWsTransport', () => {
     expect(sockets).toHaveLength(1);
   });
 
-  it.each(['ended', 'replaced', 'closing', 'slow'] as const)('%s: stops until the user asks', reason => {
+  it('closing: looks every 30 s whether the host shares again, and says the same until then', () => {
+    const { goLive, last, sockets, state, states, stored } = setup();
+    goLive();
+    last().receive({ t: 'end', reason: 'closing' });
+    last().onclose?.();
+    const paused = { phase: 'ended', reason: 'closing' };
+    const seen = states.length;
+    // Still paused, then the app is gone altogether, then a connection that hangs.
+    vi.advanceTimersByTime(PAUSED_RETRY_MS - 1);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+    last().onopen?.();
+    last().receive({ t: 'end', reason: 'closing' });
+    vi.advanceTimersByTime(PAUSED_RETRY_MS);
+    expect(sockets).toHaveLength(3);
+    last().onclose?.();
+    vi.advanceTimersByTime(PAUSED_RETRY_MS);
+    expect(sockets).toHaveLength(4);
+    vi.advanceTimersByTime(CONNECT_TIMEOUT_MS + PAUSED_RETRY_MS);
+    expect(sockets).toHaveLength(5);
+    expect(states.slice(seen - 1).every(s => JSON.stringify(s) === JSON.stringify(paused))).toBe(true);
+    expect(stored()).toBe('tok-of-t1');
+    // Shared again.
+    goLive();
+    expect(state()).toEqual({ phase: 'live' });
+    last().onclose?.();
+    expect(state()).toEqual({ phase: 'reconnecting' });
+  });
+
+  it('busy: tries again by itself after a minute, or when the user asks', () => {
+    const { transport, last, sockets, state, stored } = setup();
+    last().onopen?.();
+    last().receive({ t: 'end', reason: 'busy' });
+    last().onclose?.();
+    expect(state()).toEqual({ phase: 'ended', reason: 'busy' });
+    vi.advanceTimersByTime(BUSY_RETRY_MS - 1);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+    expect(state()).toEqual({ phase: 'reconnecting' });
+    last().receive({ t: 'end', reason: 'busy' });
+    transport.reconnect();
+    expect(sockets).toHaveLength(3);
+    vi.advanceTimersByTime(CONNECT_TIMEOUT_MS - 1);
+    expect(sockets).toHaveLength(3); // the minute was called off
+    expect(stored()).toBe('tok-of-t1');
+  });
+
+  it.each(['closing', 'busy'] as const)('%s: no more tries once the view is closed', reason => {
+    const { close, last, sockets } = setup();
+    last().receive({ t: 'end', reason });
+    close();
+    vi.advanceTimersByTime(600_000);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it.each(['ended', 'replaced', 'slow'] as const)('%s: stops until the user asks', reason => {
     const { transport, goLive, last, sockets, state, stored } = setup();
     goLive();
     last().receive({ t: 'end', reason });
