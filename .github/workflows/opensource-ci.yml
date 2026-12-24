@@ -158,6 +158,8 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked pty_backend
       - name: Test PTY holder (in-thread holder, unix socket, SO_PEERCRED)
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked pty_holder
+      - name: Test terminal mode tracking
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked pty_modes
       - name: Test the SurrealDB 2.x backup import (SurrealKV store in a temp dir)
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked db_import
       - name: Test view-only tab sharing (invites, WebSocket server on loopback)

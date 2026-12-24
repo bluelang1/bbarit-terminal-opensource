@@ -13,7 +13,9 @@
 
 use super::client::HolderBackend;
 use super::proto::{self, TerminalEntry};
-use crate::pty_backend::{PtyBackend, SpawnRequest, TerminalInfo, PTY_ALIVE_IN_HOLDER};
+use crate::pty_backend::{
+    OutputWatch, PtyBackend, SpawnRequest, TerminalInfo, PTY_ALIVE_IN_HOLDER,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -242,6 +244,10 @@ impl PtyBackend for HolderSet {
 
     fn attach_snapshot(&self, id: &str) -> Result<String, String> {
         self.route(id).attach_snapshot(id)
+    }
+
+    fn watch(&self, id: &str) -> Result<OutputWatch, String> {
+        self.route(id).watch(id)
     }
 
     fn idle_ms(&self, id: &str) -> Result<u64, String> {

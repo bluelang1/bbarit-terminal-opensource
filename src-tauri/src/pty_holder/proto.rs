@@ -179,14 +179,8 @@ impl Hello {
 }
 
 /// DECSET state the holder tracked from the output stream, replayed before a TAIL
-/// that may have been cut after the program enabled them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Modes {
-    /// Currently set private modes among 47/1047/1049, 1000/1002/1003/1006, 2004 (sorted).
-    pub decset: Vec<u16>,
-    /// Current kitty keyboard (CSI-u) flags; 0 when none pushed.
-    pub kitty_keyboard: u32,
-}
+/// that may have been cut after the program enabled them. Its JSON is wire format.
+pub use crate::pty_modes::Modes;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalEntry {
