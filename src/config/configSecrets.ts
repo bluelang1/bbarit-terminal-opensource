@@ -60,6 +60,22 @@ function sameItem(item: unknown, list: Saved): Saved | null {
 }
 
 /**
+ * Environment variables that keep a saved value: no other variable may be added or changed next to
+ * it, because one such as NODE_OPTIONS or PATH makes the same command run another program. Removing
+ * variables is fine.
+ */
+function checkEnv(next: unknown, saved: Saved, place: string): void {
+  if (!isObject(next) || !Object.values(next).includes(HIDDEN)) return;
+  for (const [k, v] of Object.entries(next)) {
+    if (v === HIDDEN) continue; // restoreHidden decides about these
+    const before = savedAt(saved, k);
+    if (!before || !sameJson(v, before.value)) {
+      throw new Error(`Nothing was written: '${place}.${k}' would add or change an environment variable next to saved secret values. Only the user can do that, in Settings (for an MCP server: the MCP Servers window).`);
+    }
+  }
+}
+
+/**
  * `next` with the saved values put back where it says `HIDDEN`. Throws when it is not certain
  * which saved value is meant; the message names the place, never a value. `route` is the rest of
  * the path a patch went along: a list item on it is the saved item at the same position.
@@ -72,9 +88,12 @@ function restoreHidden(next: unknown, saved: Saved | null, place: string, route:
     throw new Error(`Nothing was written: '${place}' says ${HIDDEN}, but it is not certain which saved value that is. Write the real value there or leave it out.`);
   }
   if (isObject(next)) {
-    return Object.fromEntries(Object.entries(next).map(([k, v]) => [
-      k, restoreHidden(v, savedAt(saved, k), place ? `${place}.${k}` : k, k === route[0] ? route.slice(1) : []),
-    ]));
+    return Object.fromEntries(Object.entries(next).map(([k, v]) => {
+      const childPlace = place ? `${place}.${k}` : k;
+      const child = savedAt(saved, k);
+      if (child && ENV_KEYS.includes(k)) checkEnv(v, child, childPlace);
+      return [k, restoreHidden(v, child, childPlace, k === route[0] ? route.slice(1) : [])];
+    }));
   }
   if (Array.isArray(next)) {
     const byPosition = route.length > 0 || (saved !== null && sameJson(next, saved.shown));
@@ -125,7 +144,7 @@ function setIn(target: unknown, keys: string[], value: unknown, place = ''): unk
 /**
  * `config.patch`: `config` with `value` at `path`. The protected settings keep their values, and
  * `HIDDEN` keeps the saved value at that place. Throws (nothing to write) when that is not certain,
- * or when an MCP server with saved secrets would get another command or arguments.
+ * or when an MCP server with saved secrets would get another command, arguments or environment.
  */
 export function patchConfigForAgent<T>(config: T, path: string, value: unknown): T {
   const keys = path.split('.');
@@ -140,4 +159,25 @@ export function patchConfigForAgent<T>(config: T, path: string, value: unknown):
     }
     throw e;
   }
+}
+
+/**
+ * The reply to `config.patch`. React may run the updater later, on a newer config than the one
+ * shown now, so the reply waits for it and says what really happened.
+ */
+export function applyConfigPatch<T>(
+  updateConfig: (updater: (prev: T) => T) => void, path: string, value: unknown,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  return new Promise((resolve) => {
+    updateConfig((prev) => {
+      try {
+        const next = patchConfigForAgent(prev, path, value);
+        resolve({ ok: true });
+        return next;
+      } catch (e) {
+        resolve({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        return prev;
+      }
+    });
+  });
 }

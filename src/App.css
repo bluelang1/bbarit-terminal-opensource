@@ -8646,8 +8646,13 @@ body.ftree-dragging * {
   color: color-mix(in srgb, var(--text-color) 94%, transparent);
   font-size: 12px;
   font-weight: 700;
-  z-index: 11050; /* above the Settings window (11000), which reports a failure here too */
+  z-index: 1201;
   cursor: pointer;
+}
+
+/* Settings (z-index 11000) reports a failure here too. Otherwise the toast stays below dialogs. */
+.tab-limit-toast.over-settings {
+  z-index: 11050;
 }
 
 .new-project-beta-alert {

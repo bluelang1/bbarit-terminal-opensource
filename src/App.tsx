@@ -211,7 +211,7 @@ import { backgroundHostTerminalIds, pruneBackgroundStart, startsInBackground } f
 import { ctlCallerProject, ctlDefaultProject, ctlMayFocus, decideProjectSwitch, decideTerminalActivate, NOT_FOCUSED_NOTE, resolveCtlTerminal } from './terminal/ctlFocus';
 import { boardPostTeam, canClearBoard, canPostKind, emitAgentBoardEvent, forwardHostBoardEvent, onAgentBoardChange, formatBoardRead, isValidTeamId, parseBoardKind, parseBoardReadRequest, parseTaskNumber, planBoardRead, sanitizeBoardText, teamRootOf, type BoardPost } from './terminal/agentBoard';
 import { isProtectedConfigPath, protectedConfigRefusal, readBoardModeSetting } from './terminal/agentBoardStorage';
-import { patchConfigForAgent, readConfigForAgent } from './config/configSecrets';
+import { applyConfigPatch, readConfigForAgent } from './config/configSecrets';
 import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
 import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type SlackGetMessagesOutput } from './terminal/chatAccess';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
@@ -8474,16 +8474,7 @@ Office project scaffold created by BBARIT Terminal.
         const path = String(request?.path || '').trim();
         if (!path) return { ok: false, error: 'path required' };
         if (isProtectedConfigPath(path)) return { ok: false, error: protectedConfigRefusal(path) };
-        try {
-          patchConfigForAgent(getConfigSnapshot(), path, request?.value);
-        } catch (e) {
-          return { ok: false, error: e instanceof Error ? e.message : String(e) };
-        }
-        updateConfig((prev) => {
-          // Refused only if the config changed since the check above.
-          try { return patchConfigForAgent(prev, path, request?.value); } catch { return prev; }
-        });
-        return { ok: true };
+        return await applyConfigPatch(updateConfig, path, request?.value);
       }
       case 'image.generate': {
         const prompt = String(request?.prompt || '').trim();
@@ -25711,7 +25702,7 @@ Office project scaffold created by BBARIT Terminal.
       </div>
 
       {tabLimitNotice && (
-        <div className="tab-limit-toast" onClick={() => setTabLimitNotice(null)} title={t('app.clickToClose' as any)}>
+        <div className={`tab-limit-toast${showGlobalSettings ? ' over-settings' : ''}`} onClick={() => setTabLimitNotice(null)} title={t('app.clickToClose' as any)}>
           {tabLimitNotice}
         </div>
       )}

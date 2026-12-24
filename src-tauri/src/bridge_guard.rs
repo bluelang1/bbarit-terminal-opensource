@@ -134,7 +134,11 @@ fn restore_hidden(next: &mut Value, saved: Option<Saved>, path: &str) -> Result<
         Value::Object(map) => {
             for (k, v) in map {
                 let place = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
-                restore_hidden(v, saved.and_then(|s| s.key(k)), &place)?;
+                let child = saved.and_then(|s| s.key(k));
+                if let Some(child) = child.filter(|_| ENV_KEYS.contains(&k.as_str())) {
+                    check_env(v, child, &place)?;
+                }
+                restore_hidden(v, child, &place)?;
             }
         }
         Value::Array(items) => {
@@ -151,6 +155,20 @@ fn restore_hidden(next: &mut Value, saved: Option<Saved>, path: &str) -> Result<
         _ => {}
     }
     Ok(())
+}
+
+/// Environment variables that keep a saved value: no other variable may be added or changed next to
+/// it, because one such as NODE_OPTIONS or PATH makes the same command run another program.
+/// Removing variables is fine.
+fn check_env(next: &Value, saved: Saved, place: &str) -> Result<(), String> {
+    let Some(vars) = next.as_object().filter(|m| m.values().any(|v| *v == HIDDEN)) else { return Ok(()) };
+    // `restore_hidden` decides about the hidden ones.
+    match vars.iter().find(|(k, v)| **v != HIDDEN && saved.value.get(k.as_str()) != Some(*v)) {
+        Some((k, _)) => Err(format!(
+            "Nothing was written: '{place}.{k}' would add or change an environment variable next to saved secret values. Only the user can do that, in Settings (for an MCP server: the MCP Servers window)."
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The saved item that `item` of a changed list is: the only one with its `id` (or `name`). None

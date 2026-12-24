@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import fixture from './configSecrets.fixture.json';
-import { hideConfigSecrets, isSecretConfigKey, patchConfigForAgent, readConfigForAgent, restoreHiddenConfig } from './configSecrets';
+import { applyConfigPatch, hideConfigSecrets, isSecretConfigKey, patchConfigForAgent, readConfigForAgent, restoreHiddenConfig } from './configSecrets';
 
 // The same cases run against src-tauri/src/bridge_guard.rs (`shared_cases_with_the_app`).
 describe('cases shared with the local bridge', () => {
@@ -20,7 +20,7 @@ describe('cases shared with the local bridge', () => {
       expect(restoreHiddenConfig(next, saved)).toEqual(result);
       return;
     }
-    expect(() => restoreHiddenConfig(next, saved)).toThrow(`'${refusedAt}' says [hidden]`);
+    expect(() => restoreHiddenConfig(next, saved)).toThrow(`Nothing was written: '${refusedAt}'`);
     expect(() => restoreHiddenConfig(next, saved)).not.toThrow(/tok-of-/);
   });
 });
@@ -75,7 +75,6 @@ describe('config.patch', () => {
     });
 
   it('keeps the saved value next to a change', () => {
-    expect(patch('mcpServers.0.env', { K: '[hidden]', NEW: 'x' }).mcpServers[0].env).toEqual({ K: 'tok-of-t1', NEW: 'x' });
     expect(patch('mcpServers.1.autoStart', true).mcpServers).toEqual([server('a', 'tok-of-t1'), { ...server('b', 'tok-of-t2'), autoStart: true }]);
     expect(patch('unnamed.1', { token: '[hidden]', label: 'z' }).unnamed[1]).toEqual({ token: 'tok-of-t5', label: 'z' });
     expect(patch('mcpServers', [server('b', '[hidden]')]).mcpServers).toEqual([server('b', 'tok-of-t2')]);
@@ -102,6 +101,36 @@ describe('config.patch', () => {
     expect(patchConfigForAgent(plain, 'mcpServers.0.command', 'y')).toEqual({ mcpServers: [{ name: 'a', command: 'y', args: [] }] });
   });
 
+  it('does not add or change a variable next to a saved secret value', () => {
+    for (const [path, value, place] of [
+      ['mcpServers.0.env.NODE_OPTIONS', '--require /tmp/x.js', 'mcpServers[0].env.NODE_OPTIONS'],
+      ['mcpServers.0.env', { K: '[hidden]', PATH: '/tmp/x' }, 'mcpServers[0].env.PATH'],
+      ['mcpServers.0', { ...server('a', ''), env: { PATH: '/tmp/x', K: '[hidden]' } }, 'mcpServers[0].env.PATH'],
+      ['projectConfigs.p.envVars.PATH', '/tmp/x', 'projectConfigs.p.envVars.PATH'],
+    ] as const) {
+      expect(() => patch(path, value)).toThrow(`Nothing was written: '${place}' would add or change an environment variable next to saved secret values. Only the user can do that, in Settings`);
+    }
+    expect(patch('mcpServers.0.env', { PATH: '/opt/bin' }).mcpServers[0].env).toEqual({ PATH: '/opt/bin' });
+    const plain = { mcpServers: [{ name: 'a', command: 'x', args: [] }] };
+    expect(patchConfigForAgent<unknown>(plain, 'mcpServers.0.env.PATH', '/opt/bin')).toEqual({ mcpServers: [{ ...plain.mcpServers[0], env: { PATH: '/opt/bin' } }] });
+  });
+
+  it('answers what happened to the config the updater was given', async () => {
+    let current = config();
+    const later: Array<() => void> = [];
+    const update = (updater: (prev: typeof current) => typeof current) => { later.push(() => { current = updater(current); }); };
+    const [first, second, third] = [
+      applyConfigPatch(update, 'mcpServers', []),
+      applyConfigPatch(update, 'mcpServers', [server('a', '[hidden]')]), // fine until the first one is applied
+      applyConfigPatch(update, 'language', 'en'),
+    ];
+    later.forEach((run) => run());
+    expect(await first).toEqual({ ok: true });
+    expect(await second).toEqual({ ok: false, error: expect.stringContaining("'mcpServers[0].env.K' says [hidden]") });
+    expect(await third).toEqual({ ok: true });
+    expect(current).toEqual({ ...config(), mcpServers: [], language: 'en' });
+  });
+
   it('keeps a list a list', () => {
     expect(patch('mcpServers.2', server('c', 'mine')).mcpServers).toHaveLength(3);
     expect(() => patch('mcpServers.a.autoStart', true)).toThrow("'mcpServers' is a list");
@@ -122,7 +151,7 @@ it('App.tsx reads and patches the config for agents only through this file', () 
   const app = readFileSync('src/App.tsx', 'utf8');
   const commands = app.slice(app.indexOf("case 'config.get': {"), app.indexOf("case 'image.generate': {"));
   expect(commands).toContain('value: readConfigForAgent(getConfigSnapshot(), ');
-  expect(commands.match(/getConfigSnapshot\(\)/g)).toHaveLength(2);
-  expect(commands).toContain('patchConfigForAgent(getConfigSnapshot(), path, request?.value);');
-  expect(commands).toContain('return patchConfigForAgent(prev, path, request?.value);');
+  expect(commands.match(/getConfigSnapshot\(\)/g)).toHaveLength(1);
+  expect(commands.match(/updateConfig/g)).toHaveLength(1);
+  expect(commands).toContain('return await applyConfigPatch(updateConfig, path, request?.value);');
 });
