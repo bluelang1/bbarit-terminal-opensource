@@ -2,6 +2,7 @@
 // the truth; this is the last thing it said. It listens while somebody is subscribed, so there is
 // nothing to start or stop. No token is ever in here.
 import { useSyncExternalStore } from 'react';
+import { agentPresence, subscribeAgentPresence } from '../../terminal/agentPresence';
 import {
   EMPTY_VIEW, tauriShareApi, type ShareApi, type SharedTab, type ShareHostView, type ShareInviteView, type ShareNotice,
 } from './shareApi';
@@ -20,6 +21,31 @@ export interface ShareStore {
   shareForTerminal(terminalId: string): SharedTab | undefined;
   /** At least one terminal can be watched right now. */
   anyLive(): boolean;
+}
+
+/** Why a tab cannot be shown to guests now. null: an agent runs in it. */
+function agentProblem(terminalId: string): 'agentGone' | 'agentUnknown' | null {
+  const presence = agentPresence(terminalId);
+  return presence === 'running' ? null : presence === 'shell' ? 'agentGone' : 'agentUnknown';
+}
+
+export const useAgentProblem = (terminalId: string) =>
+  useSyncExternalStore(subscribeAgentPresence, () => agentProblem(terminalId));
+
+/**
+ * Guests must never see a plain shell, so nothing starts without an agent that says it is there.
+ * Every start in the app goes through here: the first invite, another one, starting again.
+ */
+function forAgentsOnly(api: ShareApi, terminalOf: (shareId: string) => string | undefined): ShareApi {
+  const refuse = (terminalId: string) => {
+    const code = agentProblem(terminalId);
+    if (code) throw { code, message: '' };
+  };
+  return Object.assign(Object.create(api) as ShareApi, {
+    inviteCreate: async (args) => { refuse(args.terminalId); return api.inviteCreate(args); },
+    // A share that is gone by now: the Rust side says so.
+    resume: async (args) => { const id = terminalOf(args.shareId); if (id) refuse(id); return api.resume(args); },
+  } satisfies Partial<ShareApi>);
 }
 
 export function createShareStore(api: ShareApi): ShareStore {
@@ -73,7 +99,7 @@ export function createShareStore(api: ShareApi): ShareStore {
   };
 
   return {
-    api,
+    api: forAgentsOnly(api, (shareId) => view.shares.find((s) => s.shareId === shareId)?.terminalId),
     subscribe: subscribeTo(stateListeners),
     getSnapshot: () => view,
     subscribeNotices: subscribeTo(noticeListeners),

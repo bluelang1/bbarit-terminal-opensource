@@ -9,8 +9,11 @@ import type { SharedTab, ShareErrorCode, ShareHostView } from './shareApi';
 import { ShareDialog, SHARE_WARNING_SEEN_KEY } from './ShareDialog';
 import { createShareStore } from './shareStore';
 import { SHARE_STRINGS } from './strings';
+import { setAgentPresenceHost } from '../../terminal/agentPresence';
 
-const s = SHARE_STRINGS.ko;
+// Without an agent nothing starts: agentOnly.test.tsx.
+setAgentPresenceHost(() => 'running');
+const s =SHARE_STRINGS.ko;
 const LINK = 'https://quiet-river.example/share/share-t1';
 const consoles = ['log', 'info', 'warn', 'error', 'debug'] as const;
 

@@ -181,6 +181,8 @@ export const linkWithToken = (link: string, token: string) => `${link}#token=${t
 const ERROR_CODES = [
   'invalid', 'notFound', 'terminalGone', 'shell', 'paused', 'cancelled', 'tooManyInvites', 'notReady', 'guestPageMissing',
   'portBusy', 'tunnelMissing', 'tunnelTimeout', 'tunnelFailed', 'closing', 'internal',
+  // Said by the window, not by the Rust side, which cannot tell (shareStore.ts).
+  'agentGone', 'agentUnknown',
 ] as const;
 export type ShareErrorCode = (typeof ERROR_CODES)[number];
 

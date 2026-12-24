@@ -84,6 +84,8 @@ export const shareEn = {
   'share.host.errorTunnelFailed': 'Could not get an internet address. Try again, or choose "This computer only".',
   'share.host.errorClosing': 'The app is quitting.',
   'share.host.errorInternal': 'That did not work. Try again in a moment.',
+  'share.host.errorAgentGone': 'A tab can be shared only while an agent is running in it. Start the agent, then try again.',
+  'share.host.errorAgentUnknown': 'The app cannot tell whether an agent is running in this tab, because the agent does not report its state. Sharing needs Claude Code 2.1.295 or newer. If you use that already, send it a message and try again.',
 
   'share.host.missingTitle': 'cloudflared must be installed',
   'share.host.missingText': 'It makes the internet address your guests use. Guests do not need to install anything.',
@@ -194,6 +196,8 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.errorTunnelFailed': '인터넷 주소를 만들지 못했습니다. 다시 시도하거나 "이 컴퓨터에서만" 을 고르세요.',
   'share.host.errorClosing': '앱이 종료되는 중입니다.',
   'share.host.errorInternal': '하지 못했습니다. 잠시 후 다시 시도하세요.',
+  'share.host.errorAgentGone': '에이전트가 실행 중일 때만 공유할 수 있습니다. 에이전트를 실행한 뒤 다시 시도하세요.',
+  'share.host.errorAgentUnknown': '이 탭에서 에이전트가 실행 중인지 알 수 없습니다. 에이전트가 자기 상태를 알려 주지 않기 때문입니다. 공유하려면 Claude Code 2.1.295 이상이 필요합니다. 이미 그 버전이면 에이전트에게 메시지를 하나 보낸 뒤 다시 시도하세요.',
 
   'share.host.missingTitle': 'cloudflared 를 설치해야 합니다',
   'share.host.missingText': '손님이 인터넷으로 들어올 주소를 만드는 프로그램입니다. 손님은 아무것도 설치하지 않아도 됩니다.',

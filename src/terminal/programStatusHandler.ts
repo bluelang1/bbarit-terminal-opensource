@@ -27,6 +27,12 @@ export interface ProgramStatusHost {
   lastCommandStartAt?: number;
   /** 마지막 133 D 의 종료 코드. D 에 코드가 없으면 null. */
   lastCommandExitCode?: number | null;
+  /**
+   * 셸 프롬프트(133 A)나 프로세스 종료를 본 뒤 아직 에이전트가 보고하지 않았다. 'command' 는 그
+   * 프롬프트에서 다른 명령이 시작된 것(133 C). done/idle 레코드는 죽은 에이전트 것도 남으므로
+   * agentPresenceOf(agentPresence.ts)가 레코드보다 먼저 본다.
+   */
+  agentLeft?: 'prompt' | 'command';
 }
 
 export interface ProgramStatusChange {
@@ -64,6 +70,7 @@ export function handleProgramStatusOsc(
   const parsed = parseProgramStatus(data);
   if (!parsed) return true; // 잘못된 보고는 조용히 삼킨다
   if ('query' in parsed) {
+    host.agentLeft = undefined;
     if (host.programStatus?.reported) {
       host.programStatus = createProgramStatusStore();
       callbacks.onReset?.();
@@ -78,6 +85,7 @@ export function handleProgramStatusOsc(
   const prev = rollupAgentState(store);
   applyProgramStatusReport(store, parsed);
   store.lastReportAt = now;
+  if (parsed.state !== 'clear') host.agentLeft = undefined;
   callbacks.onChange({ prev, next: rollupAgentState(store), firstReport, store });
   return true;
 }
@@ -118,6 +126,7 @@ export function handleShellIntegrationOsc(
   switch (parsed.mark) {
     case 'A': {
       host.lastPromptAt = now;
+      host.agentLeft = 'prompt';
       const store = host.programStatus;
       if (!store?.reported) return true;
       const prev = rollupAgentState(store);
@@ -128,6 +137,7 @@ export function handleShellIntegrationOsc(
     }
     case 'C':
       host.lastCommandStartAt = now;
+      if (host.agentLeft) host.agentLeft = 'command';
       return true;
     case 'D':
       host.lastCommandExitCode = parsed.exitCode ?? null;

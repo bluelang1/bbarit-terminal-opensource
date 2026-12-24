@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { agentPresenceHere, noteAgentPresenceElsewhere } from '../../terminal/agentPresence';
 import type { EndReason } from '../protocol';
 import { shareError, type ShareNotice } from './shareApi';
 import { ShareConfirm } from './ShareConfirm';
@@ -11,7 +12,8 @@ import { ShareDialog } from './ShareDialog';
 import { useSharePublisher } from './sharePublisher';
 import { shareStore, useAnyLiveShare, useShareForTerminal, type ShareStore } from './shareStore';
 import {
-  askToEndShare, closeShareDialog, openShareDialog, setShareTabs, SHARE_ASK_EVENT, useShareUi, type ShareAsk,
+  askToEndShare, closeShareDialog, openShareDialog, setShareTabs, SHARE_ASK_EVENT, SHARE_PRESENCE_EVENT, useShareUi,
+  type ShareAsk, type SharePresence,
 } from './shareUi';
 import { errorText, fill, noticeText, useShareStrings } from './strings';
 import { startAgentQuitPause } from './tabLifecycle';
@@ -94,7 +96,7 @@ export function ShareHostRoot(props: ShareHostRootProps) {
       id: `share-quit:${share.terminalId}`,
       terminalId: share.terminalId,
       title: fill(texts.quitTitle, { tab: share.tabName }),
-      text: texts.quitText,
+      text: agentPresenceHere(share.terminalId) === 'unknown' ? texts.errorAgentUnknown : texts.quitText,
     });
   }), [store]);
 
@@ -123,7 +125,10 @@ export function ShareHostRoot(props: ShareHostRootProps) {
       else openShareDialog(payload.terminalId);
       comeForward().catch(() => {});
     });
-    return () => { listening.then((unlisten) => unlisten()).catch(() => {}); };
+    const presence = listen<SharePresence>(SHARE_PRESENCE_EVENT, ({ payload }) => {
+      noteAgentPresenceElsewhere(payload.terminalId, payload.presence);
+    });
+    return () => { for (const l of [listening, presence]) l.then((unlisten) => unlisten()).catch(() => {}); };
   }, []);
 
   const tab = dialogFor ? tabs.get(dialogFor) : undefined;

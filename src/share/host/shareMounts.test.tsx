@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareEn, shareKo } from '../../i18n/share';
 import { getTranslation } from '../../i18n';
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
+import { reportAgentGone, setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
 import { COLLAB_BAR_HEIGHT } from './CollabBar';
 import { createFakeShareApi, fakeInvite, fakeShare } from './fakeShareApi';
 import type { ShareHostView } from './shareApi';
@@ -11,19 +12,23 @@ import { PoppedOutShareBar, SharedTerminalBar, ShareStatusItem, ShareTabMenuItem
 import { createShareStore } from './shareStore';
 import { resetShareUi } from './shareUi';
 import { SHARE_STRINGS } from './strings';
-import { endShareOfClosedTab, QUIT_GRACE_MS, reportAgentGone } from './tabLifecycle';
+import { endShareOfClosedTab, QUIT_GRACE_MS } from './tabLifecycle';
 
 const tauri = vi.hoisted(() => ({
   on: false,
   visible: true,
   minimized: false,
   asked: undefined as undefined | ((e: { payload: unknown }) => void),
+  told: undefined as undefined | ((e: { payload: unknown }) => void),
   emitTo: vi.fn(async () => {}),
 }));
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => tauri.on, invoke: vi.fn(async () => undefined) }));
 vi.mock('@tauri-apps/api/event', () => ({
   emitTo: tauri.emitTo,
-  listen: vi.fn(async (_name: string, fn: (e: { payload: unknown }) => void) => { tauri.asked = fn; return () => {}; }),
+  listen: vi.fn(async (name: string, fn: (e: { payload: unknown }) => void) => {
+    if (name === 'share-ask-main') tauri.asked = fn; else tauri.told = fn;
+    return () => {};
+  }),
 }));
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
@@ -67,14 +72,19 @@ async function setup(view: Partial<ShareHostView> = {}, hostName = '') {
   };
 }
 
-const status = (terminalId: string, detail: Record<string, unknown>) =>
+const presence = new Map<string, AgentPresence>();
+const status = (terminalId: string, detail: Record<string, unknown>) => {
+  presence.set(terminalId, detail.cleared ? 'shell' : 'running');
   window.dispatchEvent(new CustomEvent(AGENT_STATUS_EVENT, { detail: { terminalId, state: 'idle', turn: 1, ...detail } }));
+};
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const menu = (id: string) => screen.getByTestId(`menu-${id}`);
 
 beforeEach(() => {
   Object.assign(tauri, { on: false, visible: true, minimized: false, asked: undefined });
   localStorage.setItem('bbarit-share-warning-seen', '1');
+  presence.clear();
+  setAgentPresenceHost((id) => presence.get(id) ?? 'running');
 });
 afterEach(() => { cleanup(); resetShareUi(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -238,6 +248,22 @@ describe('notices', () => {
     await setup({ shares: [fakeShare({ invites: guests })] });
     act(() => tauri.asked!({ payload: { terminalId: 't1', what: 'end' } }));
     expect(screen.getByRole('alertdialog')).toBeTruthy();
+  });
+
+  it('knows from a popped-out window whether an agent runs there', async () => {
+    tauri.on = true;
+    render(<PoppedOutShareBar terminalId="t1" tabName="Claude" cliType="claude" store={createShareStore(createFakeShareApi())} />);
+    expect(tauri.emitTo).toHaveBeenCalledWith('main', 'share-agent-presence', { terminalId: 't1', presence: 'running' });
+    cleanup();
+    // The main window does not have that terminal itself.
+    setAgentPresenceHost(() => undefined);
+    await setup();
+    fireEvent.click(screen.getAllByText(s.menuShare)[0]);
+    expect(screen.getByText(s.errorAgentUnknown)).toBeTruthy();
+    act(() => tauri.told!({ payload: { terminalId: 't1', presence: 'shell' } }));
+    expect(screen.getByText(s.errorAgentGone)).toBeTruthy();
+    act(() => tauri.told!({ payload: { terminalId: 't1', presence: 'running' } }));
+    expect(screen.queryByText(s.errorAgentGone)).toBeNull();
   });
 });
 

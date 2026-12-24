@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setAgentPresenceHost } from '../../terminal/agentPresence';
 import { COLLAB_BAR_HEIGHT, CollabBar } from './CollabBar';
 import { createFakeShareApi, fakeInvite, fakeShare, type FakeOptions } from './fakeShareApi';
 import type { ShareHostView } from './shareApi';
@@ -8,6 +9,9 @@ import { createShareStore } from './shareStore';
 import { SHARE_STRINGS } from './strings';
 
 const s = SHARE_STRINGS.ko;
+
+// Without an agent nothing starts: agentOnly.test.tsx.
+setAgentPresenceHost(() => 'running');
 
 async function setup(view: Partial<ShareHostView>, options: FakeOptions = {}) {
   const api = createFakeShareApi(view, options);

@@ -12,6 +12,10 @@ import type { ShareHostView } from './shareApi';
 import { SHARE_WARNING_SEEN_KEY, ShareDialog } from './ShareDialog';
 import { ShareMark } from './ShareMark';
 import { createShareStore } from './shareStore';
+import { setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
+
+// ?agent=shell|unknown: nothing starts then.
+setAgentPresenceHost(() => (new URLSearchParams(window.location.search).get('agent') ?? 'running') as AgentPresence);
 
 const guests = [
   fakeInvite('민수', { connected: true, createdAt: 3 }),

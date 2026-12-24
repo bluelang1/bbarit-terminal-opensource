@@ -9,7 +9,7 @@ import {
   linkWithToken, type ShareApi, type SharedTab, type ShareError, type ShareErrorCode, type ShareHostView,
   type ShareInviteView,
 } from './shareApi';
-import { isRevoked, shareStore, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
+import { isRevoked, shareStore, useAgentProblem, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
 import { ShareConfirm } from './ShareConfirm';
 import { errorText, fill, useShareStrings, type ShareStringKey, type ShareStrings } from './strings';
 import { useBriefly, useShareAction } from './useShareAction';
@@ -181,6 +181,8 @@ function ShareSettings({
   const { api } = store;
   const view = useShareHostView(store);
   const share = useShareForTerminal(terminalId, store);
+  // Said before anybody tries. The store refuses all the same.
+  const agentProblem = useAgentProblem(terminalId);
   const [made, setMade] = useState<MadeInvite | null>(null);
   const [guestName, setGuestName] = useState('');
   const [nameProblem, setNameProblem] = useState<ShareStringKey | null>(null);
@@ -260,7 +262,8 @@ function ShareSettings({
   return (
     <div className="share-host-body">
       {!view.ready && <p className="share-host-note" role="status">{s.loading}</p>}
-      {share && <StateLine share={share} view={view} s={s} busy={opening.busy} onResume={resume} />}
+      {agentProblem && <p className="share-host-note share-host-warn" role="status">{errorText(agentProblem, s)}</p>}
+      {share && <StateLine share={share} view={view} s={s} busy={opening.busy} canResume={!agentProblem} onResume={resume} />}
       {!canInvite && openProblem}
       {view.unsaved && <p className="share-host-note share-host-warn" role="status">{s.unsaved}</p>}
       <Problem problem={cutting.problem} s={s} />
@@ -287,7 +290,7 @@ function ShareSettings({
             aria-describedby={`${id}-guest-hint`}
             onChange={(e) => { setGuestName(e.target.value); setNameProblem(null); }}
           />
-          <button type="submit" className="ui-button ui-button-primary" disabled={!canInvite || !view.ready || opening.busy}>{s.inviteCreate}</button>
+          <button type="submit" className="ui-button ui-button-primary" disabled={!canInvite || !!agentProblem || !view.ready || opening.busy}>{s.inviteCreate}</button>
         </div>
         <p id={`${id}-guest-hint`} className={`share-host-note ${nameProblem ? 'share-host-bad' : ''}`} role={nameProblem ? 'alert' : undefined}>
           {nameProblem ? fill(s[nameProblem], { max: NAME_MAX })
@@ -359,10 +362,11 @@ interface StateLineProps {
   view: ShareHostView;
   s: ShareStrings;
   busy: boolean;
+  canResume: boolean;
   onResume(): void;
 }
 
-function StateLine({ share: { state, localOnly }, view: { linkBase }, s, busy, onResume }: StateLineProps) {
+function StateLine({ share: { state, localOnly }, view: { linkBase }, s, busy, canResume, onResume }: StateLineProps) {
   const lost = state === 'lost';
   const label = lost ? s.stateLost : state === 'paused' ? s.statePaused : s.stateLive;
   const detail = lost ? s.lostText
@@ -375,7 +379,7 @@ function StateLine({ share: { state, localOnly }, view: { linkBase }, s, busy, o
         <span>{detail}</span>
       </div>
       {state !== 'live' && (
-        <button type="button" className="ui-button ui-button-primary" disabled={busy} onClick={onResume}>
+        <button type="button" className="ui-button ui-button-primary" disabled={busy || !canResume} onClick={onResume}>
           {busy ? s.working : lost ? s.reconnect : s.resume}
         </button>
       )}

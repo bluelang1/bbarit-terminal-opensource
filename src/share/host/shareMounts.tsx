@@ -3,11 +3,15 @@ import { useEffect, type CSSProperties } from 'react';
 import { emitTo } from '@tauri-apps/api/event';
 import { Radio, Users } from 'lucide-react';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
+import { agentPresenceHere, subscribeAgentPresence, type AgentPresence } from '../../terminal/agentPresence';
 import { useTranslation } from '../../i18n';
 import { CollabBar } from './CollabBar';
 import { guestStatus } from './sharePublisher';
 import { shareStore, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
-import { askToEndShare, isShareable, openShareDialog, SHARE_ASK_EVENT, useShareTab, type ShareAsk } from './shareUi';
+import {
+  askToEndShare, isShareable, openShareDialog, SHARE_ASK_EVENT, SHARE_PRESENCE_EVENT, useShareTab, type ShareAsk,
+  type SharePresence,
+} from './shareUi';
 import { fill, useShareStrings } from './strings';
 import { startAgentQuitPause } from './tabLifecycle';
 
@@ -98,6 +102,17 @@ export function PoppedOutShareBar({ terminalId, tabName, cliType, store = shareS
 }) {
   const { locale } = useTranslation();
   useEffect(() => startAgentQuitPause(store), [store]);
+  useEffect(() => {
+    let told: AgentPresence | undefined;
+    const tell = () => {
+      const presence = agentPresenceHere(terminalId);
+      if (!presence || presence === told) return;
+      told = presence;
+      emitTo('main', SHARE_PRESENCE_EVENT, { terminalId, presence } satisfies SharePresence).catch(() => { told = undefined; });
+    };
+    tell();
+    return subscribeAgentPresence(tell);
+  }, [terminalId]);
   useEffect(() => {
     const onStatus = (e: Event) => {
       const d = (e as CustomEvent<AgentStatusEventDetail | undefined>).detail;

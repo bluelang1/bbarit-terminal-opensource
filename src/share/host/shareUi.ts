@@ -2,6 +2,7 @@
 // open. The tab menu, the bar and the status bar sit far apart in App.tsx; ShareHostRoot fills this
 // in and shows the dialogs.
 import { useSyncExternalStore } from 'react';
+import type { AgentPresence } from '../../terminal/agentPresence';
 
 export interface ShareTab {
   id: string;
@@ -59,4 +60,11 @@ export const SHARE_ASK_EVENT = 'share-ask-main';
 export interface ShareAsk {
   terminalId: string;
   what: 'manage' | 'end';
+}
+
+/** Also from there: only that window sees whether an agent runs in its terminal. */
+export const SHARE_PRESENCE_EVENT = 'share-agent-presence';
+export interface SharePresence {
+  terminalId: string;
+  presence: AgentPresence;
 }
