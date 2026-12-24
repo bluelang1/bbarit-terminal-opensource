@@ -488,14 +488,23 @@ async fn a_private_address_is_open_while_a_live_share_uses_it() {
     assert_closed(&door_origin(&two.link)).await;
     assert!(listens(&door_origin(&other.link)).await);
 
-    // Resumed at another address, and once more while it is live.
+    // Resumed at another address. While it is live it keeps that one, and its guests.
     let resumed = rig.resume_private(&one.share_id, LAN).await.unwrap();
     assert_eq!(origin(&resumed.link), origin(&other.link));
     let mut there = join_at(door(&resumed.link), &resumed.link, &one.token).await;
     read_until(&mut there, |m| m["t"] == "history").await;
-    let moved = rig.resume_private(&one.share_id, VPN).await.unwrap();
+    for reach in [Reach::Private(VPN), Reach::Tunnel, Reach::Local] {
+        let error = rig.host.resume(Resume { reach, ..again(&one.share_id, false) }).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::ReachMismatch, "{reach:?}");
+    }
+    assert_eq!(rig.resume_private(&one.share_id, LAN).await.unwrap(), resumed);
+    let share = rig.share_of("t1");
+    assert_eq!((share.guests, share.link.as_ref()), (1, Some(&resumed.link)));
+    rig.host.pause(&one.share_id).await.unwrap();
     assert_eq!(end_reason(&mut there).await, "closing");
+    let moved = rig.resume_private(&one.share_id, VPN).await.unwrap();
     assert!(listens(&door_origin(&moved.link)).await && listens(&door_origin(&other.link)).await);
+    rig.host.pause(&one.share_id).await.unwrap();
     let local = rig.resume(&one.share_id, false).await.unwrap();
     assert_closed(&door_origin(&moved.link)).await;
     assert!(rig.share_of("t1").local_only && listens(origin(&local.link)).await);
@@ -1301,12 +1310,15 @@ mod with_tunnel {
         assert_eq!((state.tunnel, state.link_base.as_deref()), (TunnelState::Off, Some(origin(&local.link))));
         assert_eq!(rig.share_of("t1").guests, 1);
 
-        // Every resume decides anew, also for a share that is live.
+        // Every resume decides anew. One of a live share can only open it, like an invite.
         let resumed = rig.resume(&public.share_id, false).await.unwrap();
         assert_eq!(origin(&resumed.link), origin(&local.link));
         assert!(rig.share_of("t2").local_only && tunnel_pid(&rig).is_none());
         assert_eq!(rig.resume(&public.share_id, true).await.unwrap().link, public.link);
         let pid = tunnel_pid(&rig).unwrap();
+        assert_eq!(rig.resume(&public.share_id, false).await.unwrap_err().code, ErrorCode::ReachMismatch);
+        assert!(runs(pid) && !rig.share_of("t2").local_only);
+        rig.host.pause(&public.share_id).await.unwrap();
         assert_eq!(rig.resume(&public.share_id, false).await.unwrap().link, resumed.link);
         assert!(!runs(pid));
 

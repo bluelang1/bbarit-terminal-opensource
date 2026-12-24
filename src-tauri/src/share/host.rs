@@ -289,7 +289,7 @@ pub struct Resume {
     pub share_id: String,
     pub tab_name: String,
     pub cli_type: String,
-    /// Decided anew.
+    /// Decided anew, unless the share is live already.
     pub reach: Reach,
 }
 
@@ -726,14 +726,24 @@ impl ShareHost {
         if is_shell(&cli_type) {
             return Err(CreateError::Shell.into());
         }
+        // One that is live already may only be opened, as by an invite: its guests keep their
+        // link. To make it narrower is refused too, or it would look as if that had been done.
+        let allowed = || {
+            let share = self.share(&share_id)?;
+            if !share.paused && share.reach.with(reach) != Some(reach) {
+                return Err(CreateError::OtherReach.into());
+            }
+            Ok(())
+        };
         let start = self.starting(&share.terminal_id);
-        self.unless_cancelled(&start, || Ok(())).await?;
+        self.unless_cancelled(&start, allowed).await?;
         self.check_address(reach).await?;
         let mut run = self.run_for(&start).await?;
         let resumed = async {
-            self.unless_cancelled(&start, || Ok(())).await?;
+            self.unless_cancelled(&start, allowed).await?;
             self.start(&mut run, reach, &start).await?;
             let go = || {
+                allowed()?;
                 // While it is still paused, so nobody gets in on the old terms.
                 if !self.registry.update(&share_id, &tab_name, &cli_type, reach) {
                     return Err(ShareError::not_found());
