@@ -59,30 +59,36 @@ const flat = (s: string) => s.replace(/\s+/g, '');
 
 /**
  * Call before each input is written. `typed`: what has been typed so far and is not submitted;
- * null when that is unknown or the cursor is inside it.
+ * null when that is unknown or the cursor is inside it. True when a program took what was typed (`q`
+ * in a pager, `y` at a question) and a prompt without it stands there now: this input starts a new
+ * line. Only in a `shell`; an agent moves the cursor as it likes.
  */
-export function beforeInput(id: string, term: Terminal | null | undefined, typed: string | null): void {
+export function beforeInput(id: string, term: Terminal | null | undefined, typed: string | null, shell: boolean): boolean {
   const w = watchOf(id);
   if (!w.note) {
     for (const wait of [...w.waits]) wait.finish();
-    if (!term) return;
+    if (!term) return false;
     // An agent tab's text can hold earlier lines.
     const last = typed?.slice(typed.lastIndexOf('\n') + 1);
     w.note = { term, rows: screenRows(term), line: last == null ? null : noteLine(w, term, last) };
-    return;
+    return false;
   }
   // The prompt was drawn, or redrawn, after the first key: note the line again as it is now, with
   // what was typed by then. Only what is typed from here on can prove the echo.
   const { line } = w.note;
-  const cur = cursorLine(term);
-  if (!term || !cur || !typed || typed.includes('\n')) return;
-  if (line && line.mark.row() === cur.start) {
+  const from = line?.mark.row();
+  const cur = cursorLine(term, from);
+  if (!term || !cur || !typed || typed.includes('\n')) return false;
+  if (line && from === cur.start) {
     // A line noted while still empty says nothing by itself: a prompt may have been drawn on it.
     const was = flat(line.before);
-    if (was ? flat(cur.before).startsWith(was) : flat(typed).startsWith(flat(cur.before))) return;
+    if (was ? flat(cur.before).startsWith(was) : flat(typed).startsWith(flat(cur.before))) return false;
   }
-  w.note.line = noteLine(w, term, typed);
+  const taken = shell && flat(cur.before) !== '' && !flat(cur.before).endsWith(flat(typed));
+  if (taken) w.note.rows = screenRows(term);
+  w.note.line = noteLine(w, term, taken ? '' : typed);
   dropMarks(w);
+  return taken;
 }
 
 /** The line was submitted or thrown away: the next key starts a new one. */
@@ -118,8 +124,9 @@ export function whenShown(id: string, lines: SubmittedLine[], keep: (text: strin
   if (asksForSecret(prompt)) return;
 
   const atCursor = () => {
-    const cur = cursorLine(term);
-    return line && cur && line.mark.row() === cur.start ? cur : null;
+    const from = line?.mark.row();
+    const cur = from == null ? null : cursorLine(term, from);
+    return cur?.start === from ? cur : null;
   };
   const looks = lines.filter((l) => l.text.trim()).map(({ text, cursor, oneWrite, multiline, agent }) => {
     const onLine = () => {
@@ -163,13 +170,16 @@ export function whenShown(id: string, lines: SubmittedLine[], keep: (text: strin
 /** The command a history recall or Tab completion put on the line, or ''. */
 export function recalledLine(id: string, agent: boolean): string {
   const note = watches.get(id)?.note;
-  const cur = cursorLine(note?.term);
-  if (!note || !cur) return '';
+  if (!note) return '';
   const { line } = note;
   if (line && asksForSecret(line.before)) return '';
-  const grown = line && line.mark.row() === cur.start ? lineGrowth(line, cur) : '';
+  const from = line?.mark.row();
+  const now = cursorLine(note.term, from);
+  const grown = line && now && now.start === from ? lineGrowth(line, now) : '';
   if (grown || !agent) return clean(grown);
   // An agent redraws its box: the cursor row after its prompt sign, if that row is new.
+  const cur = cursorLine(note.term);
+  if (!cur) return '';
   const row = (cur.before + cur.after).replace(EDGE, '');
   if (asksForSecret(row) || !note.rows || note.rows.some((r) => r.replace(EDGE, '') === row)) return '';
   return clean(row.match(/(?:[%$>›❯]\s*)(.+)/)?.[1].trim() ?? '');

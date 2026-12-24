@@ -19,8 +19,9 @@
 // (ESC CR)도 다른 Enter 변형처럼 줄바꿈이다. 커밋되지 않은 글은 Ctrl+C·Ctrl+U·Esc·입력 지우기
 // 버튼과 승인 대기(blocked)에서 벗어날 때만 버린다. 작업 중에 미리 쳐 둔 글은 입력창에 남아
 // 있으므로 idle/done 전환에서 버리지 않는다. 7501 을 아직 보고하지 않은 에이전트 탭은 일반
-// Enter 에서 커밋한다(7501 없는 CLI 의 기본 제출 키). 이때 에이전트가 이미 셸로 나갔을 수 있으므로,
-// 셸 탭과 같은 에코 확인을 거친다(에이전트가 늦게 그리면 최대 4초 뒤에 커밋). 대기 글은
+// Enter 에서 커밋한다(7501 없는 CLI 의 기본 제출 키). 에이전트가 상태를 지우지 못하고 죽어 셸만 남은
+// 탭일 수 있으므로, 7501 보고가 살아 있어도 Enter 마다 그때까지 친 글을 에코 확인한다(checkShown).
+// 모든 줄이 화면에 보였을 때만 커밋하고, 에이전트가 늦게 그리면 최대 4초 뒤에 커밋한다. 대기 글은
 // MAX_PENDING 글자에서 멈춘다.
 //
 // 한국어 IME: XTerminal 의 IME 브리지는 조합 중에는 아무것도 보내지 않고 compositionend 마다
@@ -66,6 +67,16 @@ interface Pending {
   inPaste: boolean;
   /** Part of the line came in the write being fed now, so its echo cannot be on screen yet. */
   inWrite: boolean;
+  /** Agent tab: where in `chars` the text begins that no Enter has checked yet. */
+  uncheckedFrom: number;
+  /** Agent tab: the lines of `chars` that were seen on screen. */
+  shown: ShownLines;
+}
+
+interface ShownLines {
+  lines: Set<string>;
+  /** Set by a commit that still waits for a line. */
+  onShown?: () => void;
 }
 
 const pendings = new Map<string, Pending>();
@@ -89,7 +100,7 @@ export function subscribeCommittedCommands(fn: (terminalId: string, cmd: string)
 const pendingOf = (id: string): Pending => {
   let p = pendings.get(id);
   if (!p) {
-    p = { chars: [], cursor: 0, unknown: false, inPaste: false, inWrite: false };
+    p = { chars: [], cursor: 0, unknown: false, inPaste: false, inWrite: false, uncheckedFrom: 0, shown: { lines: new Set() } };
     pendings.set(id, p);
   }
   return p;
@@ -99,6 +110,8 @@ const resetPending = (p: Pending) => {
   p.chars = [];
   p.cursor = 0;
   p.unknown = false;
+  p.uncheckedFrom = 0;
+  p.shown = { lines: new Set() };
 };
 
 const isAgent = (id: string) => modes.get(id) === 'agent' || agentStates.has(id);
@@ -108,9 +121,42 @@ const notify = () => {
   listeners.forEach((fn) => fn());
 };
 
+/**
+ * Agent tab: looks whether the text since the last Enter is on screen, now or a moment later. Also
+ * with a live 7501 report: an agent that died without clearing it leaves a shell behind, and there
+ * the text can be a password.
+ */
+const checkShown = (id: string, p: Pending) => {
+  if (!host) return;
+  const from = Math.min(p.uncheckedFrom, p.chars.slice(0, p.cursor).lastIndexOf('\n') + 1);
+  const text = p.chars.slice(from).join('').normalize('NFC');
+  const cursor = p.chars.slice(from, p.cursor).join('').normalize('NFC').length;
+  const multiline = text.trim().includes('\n');
+  const { shown } = p;
+  whenShown(id, [{ text, cursor: multiline ? undefined : cursor, oneWrite: p.inWrite, multiline, agent: !host.agentExited?.(id) }], () => {
+    // An Enter in the middle of a line splits it in `chars`: both halves count as well.
+    for (const line of `${text}\n${text.slice(0, cursor)}\n${text.slice(cursor)}`.split('\n')) shown.lines.add(line.trim());
+    shown.onShown?.();
+  });
+};
+
+/** Records `cmd` once every line of it was shown; until then the previous command stays. */
+const recordWhenShown = (id: string, cmd: string, raw: string, shown: ShownLines): boolean => {
+  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+  const all = () => lines.every((l) => shown.lines.has(l));
+  if (all()) return record(id, cmd);
+  shown.onShown = () => {
+    if (!all()) return;
+    shown.onShown = undefined;
+    if (record(id, cmd)) notify();
+  };
+  return false;
+};
+
 /** 대기 중인 글을 커밋한다. 바뀌었으면 true. */
 const commit = (id: string, p: Pending): boolean => {
-  const { unknown, inWrite } = p;
+  if (isAgent(id) && !p.unknown) checkShown(id, p);
+  const { unknown, inWrite, shown } = p;
   const raw = p.chars.join('').normalize('NFC');
   const cursor = p.chars.slice(0, p.cursor).join('').normalize('NFC').length;
   resetPending(p);
@@ -128,9 +174,9 @@ const commit = (id: string, p: Pending): boolean => {
     lastCommands.delete(id);
     return true;
   }
-  // A live 7501 report vouches for the agent; every other line must have been shown.
-  if (!cmd || !host || agentStates.has(id)) return record(id, cmd);
-  whenShown(id, [{ text, cursor: text === raw ? cursor : undefined, oneWrite: inWrite, agent: isAgent(id) && !host.agentExited?.(id) }], () => {
+  if (!cmd || !host) return record(id, cmd);
+  if (isAgent(id)) return recordWhenShown(id, cmd, raw, shown);
+  whenShown(id, [{ text, cursor: text === raw ? cursor : undefined, oneWrite: inWrite, agent: false }], () => {
     if (record(id, cmd)) notify();
   });
   return false;
@@ -138,7 +184,7 @@ const commit = (id: string, p: Pending): boolean => {
 
 /** Makes `cmd` the last command. True when that changes what is shown. */
 const record = (id: string, cmd: string): boolean => {
-  if (cmd && isAgent(id))commitListeners.forEach((fn) => { try { fn(id, cmd); } catch { /* listener errors stay out of input */ } });
+  if (cmd && isAgent(id)) commitListeners.forEach((fn) => { try { fn(id, cmd); } catch { /* listener errors stay out of input */ } });
   if (!cmd || lastCommands.get(id) === cmd) return false;
   lastCommands.set(id, cmd);
   return true;
@@ -185,7 +231,9 @@ const enterKey = (id: string, p: Pending, csiU: boolean): boolean => {
     if (isInstantCommand(text)) return commit(id, p);
     // 7501 을 아직 보고하지 않은 에이전트: 일반 Enter 가 제출.
     if (!csiU && !p.inPaste && !agentStates.has(id)) return commit(id, p);
+    if (!p.inPaste) checkShown(id, p);
     insert(p, '\n');
+    if (!p.inPaste) p.uncheckedFrom = p.cursor;
     return false;
   }
   if (csiU) return false;
@@ -201,11 +249,14 @@ export function feedTerminalInput(terminalId: string, data: string, tap?: (line:
   const p = pendingOf(terminalId);
   const agent = isAgent(terminalId);
   const alternateBuffer = inAlternateBuffer(terminalId);
-  const text = p.chars.join('');
-  const cursor = p.chars.slice(0, p.cursor).join('').length;
-  if (host) beforeInput(terminalId, host.term(terminalId), p.unknown || cursor < text.length ? null : text);
+  const agentRuns = agent && !host?.agentExited?.(terminalId);
+  let text = p.chars.join('');
+  let cursor = p.chars.slice(0, p.cursor).join('').length;
+  const startsOver = !!host
+    && beforeInput(terminalId, host.term(terminalId), p.unknown || cursor < text.length ? null : text, !agentRuns);
+  if (startsOver) { resetPending(p); text = ''; cursor = 0; }
   try {
-    tap?.({ agent: agent && !host?.agentExited?.(terminalId), alternateBuffer, text, cursor, unknown: p.unknown });
+    tap?.({ agent: agentRuns, alternateBuffer, text, cursor, unknown: p.unknown, startsOver });
   } catch { /* an error there must not stop the input */ }
   if (!agent && alternateBuffer) {
     // vim·less·htop 같은 전체 화면 프로그램의 키는 셸 명령이 아니다.

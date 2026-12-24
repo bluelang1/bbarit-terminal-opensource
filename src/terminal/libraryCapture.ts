@@ -18,6 +18,8 @@ export interface LineInput {
   cursor: number;
   /** A recall or completion changed the line; `text` is not what it holds. */
   unknown: boolean;
+  /** A program took what was typed before; this input starts a new line. */
+  startsOver?: boolean;
 }
 
 export interface LineSinks {
@@ -34,6 +36,10 @@ export interface LineSinks {
 // eslint-disable-next-line no-control-regex
 const RECALL_KEY = /^(?:\x1b\[(?:1;\d+)?[AB]|\x1bO[AB]|[\x10\x0e\x12\t])$/;
 
+/** At the end of a shell line these accept the suggestion after it: →, End, Ctrl+E, Ctrl+F, Alt+F. */
+// eslint-disable-next-line no-control-regex
+const ACCEPT_KEY = /^(?:\x1b\[(?:1;\d+)?[CF]|\x1bO[CF]|\x1bf|[\x05\x06])$/;
+
 export function createLineCapture() {
   let buffer = '';
   let recalled = false;
@@ -47,10 +53,12 @@ export function createLineCapture() {
     feed(terminalId: string, data: string, input: LineInput, sinks: LineSinks): void {
       const submits = /[\r\n]/.test(data);
       const { agent } = input;
+      if (input.startsOver) clear();
       if (!submits && !(input.alternateBuffer && !agent)) {
         if (data === '\x7f' || data === '\b') buffer = buffer.slice(0, -1);
         else if (data === '\x15' || data === '\x03') clear();
         else if (RECALL_KEY.test(data)) recalled = true;
+        else if (ACCEPT_KEY.test(data)) recalled ||= !agent && input.cursor === input.text.length;
         else if (data.length > 0 && data.charCodeAt(0) >= 32) buffer += data;
         return;
       }
@@ -76,8 +84,10 @@ export function createLineCapture() {
         if (!untyped) sinks.mirror?.(cmd);
       };
       if (fromElsewhere && (untyped || !agent)) {
-        keep(lines[0] ? '' : recalledLine(terminalId, agent));
-        return;
+        const whole = lines[0] ? '' : recalledLine(terminalId, agent);
+        keep(whole);
+        // Nothing was accepted by → or End: the line is still what was typed.
+        if (whole || input.unknown || untyped) return;
       }
 
       const common = { agent, oneWrite: !!lines[0], multiline: lines.slice(1).some((l) => l.trim()) };

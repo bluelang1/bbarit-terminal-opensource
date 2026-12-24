@@ -344,14 +344,135 @@ describe('agent prompts that are kept', () => {
     expect(t.seen.mirror).toEqual([]);
   });
 
-  it('a live 7501 report commits the last command without looking at the screen, also in the alternate buffer', () => {
-    const t = tab('\x1b[?1049h', { agent: true });
+  it('with a live 7501 report the last command comes with "working", or once it is drawn; also in the alternate buffer', () => {
+    const t = tab('\x1b[?1049h❯ ', { agent: true });
+    const committed: string[] = [];
+    const stop = subscribeCommittedCommands((_id, cmd) => { committed.push(cmd); });
     noteAgentStatus(T, 'idle');
-    t.hidden('hello there'); t.send('\r');
+    t.keys('hello there'); t.send('\r');
+    expect(lastCommandOf(T)).toBe('');
     noteAgentStatus(T, 'working');
     expect(lastCommandOf(T)).toBe('hello there');
-    t.out('❯ hello there\r\n'); t.wait();
-    expect(t.seen.library).toEqual(['hello there']);
+    noteAgentStatus(T, 'idle');
+    t.out('\r\n❯ '); t.hidden('drawn late'); t.send('\r');
+    noteAgentStatus(T, 'working');
+    expect(lastCommandOf(T)).toBe('hello there');
+    t.out('drawn late\r\n'); t.wait();
+    expect(lastCommandOf(T)).toBe('drawn late');
+    t.out('❯ '); t.keys('/model opus'); t.send('\r');
+    expect(lastCommandOf(T)).toBe('/model opus');
+    expect(committed).toEqual(['hello there', 'drawn late', '/model opus']);
+    expect(t.seen.library).toEqual(['hello there', 'drawn late', '/model opus']);
+    stop();
+  });
+
+  it('with a live 7501 report: several lines, a paste label, Enter in the middle of a line', () => {
+    const t = tab('❯ ', { agent: true });
+    const submit = () => { t.send('\r'); noteAgentStatus(T, 'working'); noteAgentStatus(T, 'idle'); t.out('\r\n❯ '); };
+    noteAgentStatus(T, 'idle');
+    t.keys('first line'); t.send('\x1b[13;2u'); t.out('\r\n  '); t.keys('second line'); submit();
+    expect(lastCommandOf(T)).toBe('first line second line');
+    t.send('\x1b[200~one\rtwo\rthree\x1b[201~'); t.out('[Pasted text #1 +2 lines]'); submit();
+    expect(lastCommandOf(T)).toBe('one two three');
+    t.keys('fix it'); t.send('\x1b[D'); t.out('\b'); submit();
+    expect(lastCommandOf(T)).toBe('fix i t');
+  });
+});
+
+describe('an agent that died without clearing its live report', () => {
+  it.each([['Password:', 'test'], ['Enter it: ', 'hunter2'], ['Enter it: ', '!test'], ['Enter it: ', '/test']])('%s %s', (prompt, secret) => {
+    for (const [, enter] of WAYS) {
+      dropLastCommand(T);
+      const t = tab('❯ ', { agent: true });
+      noteAgentStatus(T, 'idle');
+      t.out('\r\n~ % ');
+      t.keys('sudo ls'); t.send('\r'); t.out(`\r\n${prompt}`);
+      enter(t, secret); t.out('\r\n~ % ');
+      t.keys('claude -c'); t.send('\r'); t.out('\r\n');
+      noteAgentStatus(T, 'working'); t.wait();
+      expect(t.all().filter((c) => c.includes(secret))).toEqual([]);
+      expect(t.seen.library[0]).toBe('sudo ls');
+    }
+  });
+});
+
+describe('lines zsh wraps', () => {
+  /** zsh ends a full row with ` \r` and an erase, after which xterm no longer knows the row is wrapped. */
+  const typeInZsh = (t: ReturnType<typeof tab>, cmd: string, cols: number, promptWidth: number) => {
+    let col = promptWidth;
+    for (const ch of cmd) {
+      const width = /[가-힣]/.test(ch) ? 2 : 1;
+      t.send(ch);
+      if (col + width > cols) { t.out(`${' '.repeat(cols - col)} \r\x1b[K`); col = 0; }
+      t.out(ch); col += width;
+      if (col === cols) { t.out(' \r\x1b[K'); col = 0; }
+    }
+  };
+
+  it.each([80, 120])('typed at %i columns: ASCII and Korean, ending before, on and after the edge', (cols) => {
+    for (const unit of ['abcdefghi ', '가나다라 ', 'a가나다라 ']) {
+      for (let n = cols - 8; n < cols * 2 + 4; n++) {
+        const cmd = Array.from(`echo ${unit.repeat(cols)}`).slice(0, n).join('').trim();
+        dropLastCommand(T);
+        const t = tab('~ % ', { cols });
+        typeInZsh(t, cmd, cols, 4); t.send('\r');
+        expect(t.seen.library).toEqual([cmd]);
+        expect(t.seen.mirror).toEqual([cmd]);
+        expect(lastCommandOf(T)).toBe(cmd);
+        terms.pop()?.dispose();
+      }
+    }
+  });
+
+  it.each([80, 120])('a prompt under a row that is full to the last of %i columns: a secret is dropped, a command kept', (cols) => {
+    for (const row of ['x'.repeat(cols), '가'.repeat(cols / 2), `${'x'.repeat(cols - 4)}test`]) {
+      for (const [, enter] of WAYS) {
+        dropLastCommand(T);
+        const t = tab(`${row}\r\nEnter it: `, { cols });
+        enter(t, 'test'); t.out('\r\n'); t.wait();
+        expect(t.all()).toEqual([]);
+        t.out(`${row}\r\n~ % `); t.keys('git status'); t.send('\r');
+        expect(t.seen.library).toEqual(['git status']);
+      }
+    }
+  });
+});
+
+describe('suggestions and single-key answers in a shell', () => {
+  const ACCEPT = ['\x1b[C', '\x1bOC', '\x1b[F', '\x1bOF', '\x05'];
+
+  it('a suggestion accepted at the end of the line: the row as it stands', () => {
+    for (const key of ACCEPT) {
+      dropLastCommand(T);
+      const t = tab();
+      t.keys('git'); t.out(' status\x1b[7D'); t.send(key); t.out(' status'); t.send('\r');
+      t.out('\r\n~ % ');
+      t.keys('ls -la'); t.send(key); t.send('\r');
+      expect(t.seen.library).toEqual(['git status', 'ls -la']);
+    }
+  });
+
+  it('the same keys at a no-echo prompt', () => {
+    for (const key of ACCEPT) {
+      const t = tab('Enter it: ');
+      t.hidden('test'); t.send(key); t.send('\r'); t.wait();
+      expect(t.all()).toEqual([]);
+    }
+  });
+
+  it.each([['q in a pager', '\r\n~ % git log\r\n:', 'q', '\r\n~ % '], ['read -q', '\r\n', 'y', '~ % ']])('%s, then a command', (_name, before, key, after) => {
+    const t = tab(before);
+    t.hidden(key); t.out(after);
+    t.keys('git status'); t.send('\r');
+    expect(t.seen.library).toEqual(['git status']);
+    expect(t.seen.mirror).toEqual(['git status']);
+    expect(lastCommandOf(T)).toBe('git status');
+  });
+
+  it('a secret whose prompt is printed again halfway', () => {
+    const t = tab('Enter it: ');
+    t.hidden('hun'); t.out('\r\nEnter it: '); t.hidden('ter2'); t.send('\r'); t.wait();
+    expect(t.all()).toEqual([]);
   });
 });
 
