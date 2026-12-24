@@ -130,7 +130,15 @@ export function createGuestTerminal(area: HTMLElement, mount: HTMLElement, look:
       observer?.disconnect();
       term.element?.remove();
       // xterm 5.3 draws from frames it has already asked for and throws there once disposed.
-      setTimeout(() => term.dispose(), 100);
+      // By then the page itself can be gone (a closed tab, the end of a test): nothing is left to
+      // clean up, and an error from there would only be noise.
+      setTimeout(() => {
+        try {
+          term.dispose();
+        } catch {
+          /* the page is gone */
+        }
+      }, 100);
     },
   };
 }
