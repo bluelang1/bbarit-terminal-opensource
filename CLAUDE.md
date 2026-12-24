@@ -255,7 +255,8 @@ Build/test gotchas:
   reports work starting, since Enter is a newline there. Only human input and clicked
   buttons are fed; nothing is recorded inside the alternate buffer of a shell tab. An agent
   tab with no live 7501 report (not reported yet, or the agent quit to the shell) commits on
-  plain Enter, after the same echo check; a tab with a live report is not checked.
+  plain Enter, after the same echo check; with a live report each line is echo-checked at
+  Enter too and recorded on "working" only if every line was shown.
 - Never store or forward typed text without the echo check: `whenShown` in
   src/terminal/lineWatch.ts, rules in echoCheck.ts, sinks (library, toast, tab title, chat
   mirrors) in libraryCapture.ts. It compares with a note taken before the line's first key:

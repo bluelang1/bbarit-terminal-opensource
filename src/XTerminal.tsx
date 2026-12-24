@@ -5173,7 +5173,6 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       if (k === 'c') {
         const term = termRef.current;
         const selected = term?.getSelection() || window.getSelection()?.toString() || '';
-        console.log('[ClipDebug] Cmd+C in bridge textarea, selection=', selected ? `"${selected.slice(0, 50)}..."` : '(none)');
         if (selected) {
           // Don't preventDefault — let native copy event fire as backup
           void writeClipboardTextSafe(selected);
@@ -5932,7 +5931,6 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         window.clearTimeout(pendingPasteFallbackTimerRef.current);
         pendingPasteFallbackTimerRef.current = null;
       }
-      console.log('[ClipDebug] container paste event fired, text=', e.clipboardData?.getData('text/plain')?.slice(0, 50));
       // The internal bbarit agent TUI recognises a leading `@<path>` with an image
       // extension as a vision attachment and does NOT auto-submit, so the user can
       // add a prompt before sending (mirrors the TUI's own Ctrl+V `@path` token).
