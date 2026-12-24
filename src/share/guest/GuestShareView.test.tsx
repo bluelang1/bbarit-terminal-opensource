@@ -110,12 +110,12 @@ describe('GuestShareView', () => {
     expect(container.querySelector('h1')?.textContent).toContain(html);
   });
 
-  it.each(['ended', 'replaced', 'closing', 'slow'] as const)('says why it stopped: %s', reason => {
+  it.each(['ended', 'replaced', 'closing', 'slow', 'busy'] as const)('says why it stopped: %s', reason => {
     const { state, transport } = setup();
     state({ phase: 'ended', reason });
     expect(screen.getByText(ko.end[reason])).toBeTruthy();
     const button = screen.queryByRole('button', { name: ko.reconnect });
-    expect(!!button).toBe(reason === 'replaced' || reason === 'slow');
+    expect(!!button).toBe(reason !== 'ended' && reason !== 'closing');
     if (button) {
       fireEvent.click(button);
       expect(transport.reconnect).toHaveBeenCalledOnce();

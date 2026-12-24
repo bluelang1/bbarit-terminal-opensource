@@ -49,6 +49,7 @@ mod webview_browser;
 // semble_rs에서 벤더링한 코드 검색 라이브러리 — graph/encoder/file_walker만 사용 중
 #[allow(dead_code)]
 mod semble;
+mod share;
 mod skills_db;
 mod terminal_path;
 mod video_edit;
