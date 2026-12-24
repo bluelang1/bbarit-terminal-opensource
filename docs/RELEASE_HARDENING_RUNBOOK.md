@@ -181,6 +181,47 @@ gh api "repos/$R/branches/main/protection" \
 gh api -X DELETE "repos/$R/branches/main/protection"
 ```
 
+## 릴리스 실행과 재실행
+
+위의 (a)~(c) 와 달리 설정이 아니라, 릴리스를 낼 때마다 쓰는 절차다.
+
+1. main 에서 실행하고 실행 번호를 확인한다.
+
+   ```sh
+   gh workflow run fork-release.yml -R "$R" --ref main -f tag=vX.Y.Z
+   gh run list -R "$R" --workflow fork-release.yml --limit 1
+   ```
+
+2. 저장소 폴더에서 지켜본다. 끝날 때까지 켜 두며, `caffeinate -i` 는 그동안 맥이 잠들지 않게 한다.
+
+   ```sh
+   caffeinate -i npm run release:watch -- <실행 번호>
+   ```
+
+   - GitHub 이 macOS 러너를 배정하지 못해 끝난 시도만 `gh run rerun <실행 번호> --failed` 로 다시 요청한다
+     (기본 12번까지, `--max 20` 처럼 바꾼다).
+   - 그 밖의 실패면 멈추고 실패한 단계와 마지막 로그를 보여 준다. 사람이 취소한 실행도 다시 돌리지 않는다.
+   - 성공하면 초안 릴리스 주소를 보여 준다. 게시는 하지 않는다.
+   - `--dry-run` 은 지금까지의 시도를 한 번씩 판정해 보여 주기만 하고 다시 돌리지 않는다.
+
+3. **실행이 성공으로 끝난 뒤에만** 초안을 게시한다. 초안은 빌드 전에 만들어지므로 그전에는 파일이 없다.
+   이때 게시하면 설치된 앱이 업데이트 정보(`latest.json`)를 찾지 못한다.
+
+같은 태그의 릴리스가 이미 있을 때:
+
+| 있는 것 | 재실행하거나 새로 실행하면 |
+|---|---|
+| 같은 커밋의 초안 | 그 초안을 그대로 쓰고, 올라가 있던 파일은 새 파일로 바꾼다 |
+| 다른 커밋의 초안 | 멈춘다. 초안을 지우고 다시 실행한다 |
+| 게시된 릴리스 | 멈춘다. 버전을 올린다 |
+
+**릴리스 실행이 대기 중이거나 도는 동안에는 `.github/workflows` 를 바꾸는 PR 을 머지하지 않는다.** 실행은 시작할
+때의 커밋을 빌드하는데, 그 커밋의 워크플로 파일이 main 과 달라지면 GitHub 이 작업 토큰(`GITHUB_TOKEN`)의
+릴리스 만들기를 `HTTP 403: Resource not accessible by integration` 으로 거부하는 것으로 보인다. 2026-12-22 의
+v1.1.74 가 47분 빌드한 뒤 이렇게 실패했고, 그사이 워크플로를 바꾼 #120 과 #121 이 머지돼 있었다. 지금은
+빌드 전 "Create the draft release before the long build" 단계에서 바로 드러난다. 재실행은 같은 커밋을 다시
+쓰므로 소용없고, main 에서 새로 실행한다.
+
 ## 이 설정으로 막지 못하는 것
 
 GitHub 계정을 통째로 빼앗기면 공격자가 이 설정도 풀 수 있다. 계정 2단계 인증을 패스키나 보안키로 바꾸고,
