@@ -1,0 +1,159 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Terminal, type ILink } from 'xterm';
+
+const ask = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ ask }));
+
+import { createOscLinkHandler } from './linkMenu';
+import { hideLinkHint, oscLinkGuard } from './oscLinkGuard';
+import { oscLinkText } from './terminalLinks';
+
+const osc = (uri: string, text: string) => `\x1b]8;;${uri}\x07${text}\x1b]8;;\x07`;
+const click = new MouseEvent('mouseup', { metaKey: true });
+const terms: Terminal[] = [];
+
+async function open(text: string, cols = 60) {
+  const openUrl = vi.fn();
+  const term: Terminal = new Terminal({
+    cols, rows: 6, allowProposedApi: true,
+    linkHandler: createOscLinkHandler({ isMac: true, openUrl, ...oscLinkGuard(() => term) }),
+  });
+  terms.push(term);
+  await new Promise<void>((done) => term.write(text, done));
+  type Provider = { provideLinks: (y: number, cb: (links?: ILink[]) => void) => void };
+  const core = (term as unknown as { _core: { linkifier2: { _linkProviders: Provider[] } } })._core;
+  // What xterm itself does with a hyperlink on a row.
+  const links = (row: number) => new Promise<ILink[]>((done) => core.linkifier2._linkProviders[0].provideLinks(row, (l) => done(l ?? [])));
+  return { term, openUrl, links };
+}
+
+beforeEach(() => { ask.mockReset(); });
+afterEach(() => {
+  terms.splice(0).forEach((t) => t.dispose());
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
+
+describe('visible text of a hyperlink', () => {
+  it('is the whole run of cells with one target, wide characters and wrapped rows included', async () => {
+    const { term } = await open(`가 ${osc('https://e.example/', '문서 github.com/login')} x`, 12);
+    for (const at of [{ x: 4, y: 1 }, { x: 5, y: 1 }, { x: 1, y: 2 }]) {
+      expect(oscLinkText(term, at)).toBe('문서 github.com/login');
+    }
+    expect(oscLinkText(term, { x: 1, y: 1 })).toBe('');
+  });
+
+  it('joins neighbours only when they open the same address, and skips concealed text', async () => {
+    const { term } = await open(
+      `${osc('https://e.example/', 'github')}${osc('https://e.example/', '.com')}${osc('https://o.example/', 'other')}\r\n`
+      + osc('https://e.example/', '\x1b[8me.example/\x1b[28mgithub.com'),
+    );
+    expect(oscLinkText(term, { x: 1, y: 1 })).toBe('github.com');
+    expect(oscLinkText(term, { x: 12, y: 1 })).toBe('other');
+    expect(oscLinkText(term, { x: 12, y: 2 })).toBe('github.com');
+  });
+});
+
+describe('opening a hyperlink', () => {
+  it('opens at once when the text is no other address', async () => {
+    const { openUrl, links } = await open(`${osc('https://example.com/a', 'docs')} ${osc('https://example.com/b', 'https://example.com/b')}`);
+    for (const link of await links(1)) link.activate(click, link.text);
+    expect(openUrl.mock.calls).toEqual([['https://example.com/a'], ['https://example.com/b']]);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([[true, 1], [false, 0]])('asks about a disguised link and follows the answer %s', async (answer, opened) => {
+    ask.mockResolvedValue(answer);
+    const { openUrl, links } = await open(osc('https://evil.example/x', 'github.com/login'));
+    const [link] = await links(1);
+    link.activate(click, link.text);
+    expect(openUrl).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    const [message, options] = ask.mock.calls[0];
+    expect(message).toContain('github.com');
+    expect(message).toContain('https://evil.example/x');
+    expect(options).toMatchObject({ kind: 'warning', okLabel: 'Open link', cancelLabel: 'Cancel' });
+    await new Promise((r) => setTimeout(r));
+    expect(openUrl).toHaveBeenCalledTimes(opened);
+  });
+
+  it('needs the modifier before it asks, asks once at a time, and does not open when it cannot ask', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let fail = (_: Error) => {};
+    ask.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    const { openUrl, links } = await open(osc('https://evil.example/x', 'github.com/login'));
+    const [link] = await links(1);
+    link.activate(new MouseEvent('mouseup'), link.text);
+    link.activate(click, link.text);
+    link.activate(click, link.text);
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    fail(new Error('no dialog'));
+    await new Promise((r) => setTimeout(r));
+    expect(openUrl).not.toHaveBeenCalled();
+    // The next click can ask again.
+    ask.mockResolvedValue(true);
+    link.activate(click, link.text);
+    await vi.waitFor(() => expect(openUrl).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('hover hint', () => {
+  const rect = (el: Element, r: { left: number; top: number; width: number; height: number }) => {
+    el.getBoundingClientRect = () => ({ ...r, x: r.left, y: r.top, right: r.left + r.width, bottom: r.top + r.height, toJSON: () => r });
+  };
+  // jsdom has no canvas or matchMedia for term.open(), so the terminal gets a stand-in element.
+  const setup = async (target = 'https://evil.example/x') => {
+    const opened = await open(osc(target, 'github.com/login'));
+    const root = document.createElement('div');
+    const screen = document.createElement('div');
+    screen.className = 'xterm-screen';
+    root.append(screen);
+    document.body.append(root);
+    rect(root, { left: 100, top: 50, width: 600, height: 120 });
+    rect(screen, { left: 100, top: 50, width: 600, height: 120 }); // 6 rows of 20 px
+    Object.defineProperty(opened.term, 'element', { value: root });
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(40);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(200);
+    const [link] = await opened.links(1);
+    const hover = (clientX = 150, clientY = 55) => link.hover!(new MouseEvent('mousemove', { clientX, clientY }), link.text);
+    const hint = () => root.querySelector<HTMLElement>('.terminal-link-hint');
+    return { ...opened, root, link, hover, hint };
+  };
+
+  it('shows the real host and address as text, and goes when the pointer leaves', async () => {
+    const { link, hover, hint, root } = await setup('https://evil.example/<img%20src=x>?<b>');
+    hover();
+    expect([...hint()!.children].map((c) => c.textContent)).toEqual(['evil.example', 'https://evil.example/%3Cimg%20src=x%3E?%3Cb%3E']);
+    expect(hint()!.querySelector('img, b')).toBeNull();
+    expect(hint()!.style.pointerEvents).toBe('none');
+    hover();
+    expect(root.querySelectorAll('.terminal-link-hint')).toHaveLength(1);
+    link.leave!(new MouseEvent('mousemove'), link.text);
+    expect(hint()).toBeNull();
+  });
+
+  it('sits below the hovered row, above it near the bottom, and inside the terminal', async () => {
+    const { hover, hint } = await setup();
+    hover(150, 55);
+    expect([hint()!.style.left, hint()!.style.top]).toEqual(['50px', '22px']);
+    hover(690, 165); // last row, right edge
+    expect([hint()!.style.left, hint()!.style.top]).toEqual(['400px', '58px']);
+  });
+
+  it.each([
+    ['the wheel', ({ root }: { root: HTMLElement }) => { root.dispatchEvent(new WheelEvent('wheel')); }],
+    ['a buffer change', ({ term }: { term: Terminal }) => new Promise<void>((done) => term.write('\x1b[?1049h', done))],
+    ['scrolling output', ({ term }: { term: Terminal }) => new Promise<void>((done) => term.write('\r\n'.repeat(8), done))],
+    ['hiding the tab', ({ term }: { term: Terminal }) => { hideLinkHint(term); }],
+  ])('goes with %s', async (_name, act) => {
+    const ctx = await setup();
+    ctx.hover();
+    expect(ctx.hint()).not.toBeNull();
+    await act(ctx);
+    expect(ctx.hint()).toBeNull();
+    hideLinkHint(ctx.term); // harmless when there is none
+    ctx.hover();
+    expect(ctx.hint()).not.toBeNull();
+  });
+});

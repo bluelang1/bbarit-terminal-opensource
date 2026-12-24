@@ -135,6 +135,31 @@ function oscLinkAt(term: Terminal, cell: { x: number; y: number }): string | nul
   }
 }
 
+const MAX_LINK_TEXT_CELLS = 4096;
+
+/**
+ * The visible text of the OSC 8 hyperlink at a cell: the unbroken run of cells with the
+ * same target, across rows when it reaches the edge. '' when there is no such link.
+ */
+export function oscLinkText(term: Terminal, cell: { x: number; y: number }): string {
+  const uri = oscLinkAt(term, cell);
+  if (!uri) return '';
+  const cellAt = (pos: number) => ({ x: (pos % term.cols) + 1, y: Math.floor(pos / term.cols) + 1 });
+  const inLink = (pos: number) => pos >= 0 && oscLinkAt(term, cellAt(pos)) === uri;
+  let first = (cell.y - 1) * term.cols + cell.x - 1;
+  let last = first;
+  while (last - first < MAX_LINK_TEXT_CELLS && inLink(first - 1)) first--;
+  while (last - first < MAX_LINK_TEXT_CELLS && inLink(last + 1)) last++;
+  let text = '';
+  for (let pos = first; pos <= last; pos++) {
+    const { x, y } = cellAt(pos);
+    const data = term.buffer.active.getLine(y - 1)?.getCell(x - 1);
+    // Width 0 is the second half of a wide character; concealed text is not visible.
+    if (data?.getWidth() && !data.isInvisible()) text += data.getChars() || ' ';
+  }
+  return text;
+}
+
 export type TerminalLinkHit =
   /** Normalized, so what the menu shows and copies is what opens. */
   | { kind: 'url'; url: string }

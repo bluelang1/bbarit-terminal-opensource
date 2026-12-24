@@ -8,6 +8,7 @@ import { invoke } from '@tauri-apps/api/core';
 import Editor from '@monaco-editor/react';
 import { XTerminal } from '../XTerminal';
 import { resolveTerminalClickPath } from '../terminal/openTerminalPath';
+import { openWithDefaultApp } from '../terminal/defaultAppOpen';
 import { getSubWindowContext } from './windowUtils';
 import { useRestoreFocusOnWindowFocus } from '../hooks/useRestoreFocusOnWindowFocus';
 import { useTranslation } from '../i18n';
@@ -52,6 +53,8 @@ export default function AgentTerminalPage() {
   const [docModified, setDocModified] = useState(false);
   const docReqRef = useRef('');
   const docEditorRef = useRef<any>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   useEffect(() => {
     const handler = (ev: Event) => {
@@ -59,7 +62,15 @@ export default function AgentTerminalPage() {
       const target = resolveTerminalClickPath(detail?.path || '', detail?.workDir, detail?.line);
       if (!target) return;
       if (target.osOpen) {
-        void invoke('plugin:shell|open', { path: target.path }).catch(() => {});
+        // This window has no toasts; its document view shows the reason, like a failed read.
+        void openWithDefaultApp(target.path, detail?.workDir || '').then((failure) => {
+          if (!failure) return;
+          docReqRef.current = failure.path;
+          setDoc({ path: failure.path, line: 1 });
+          setDocContent(null);
+          setDocModified(false);
+          setDocError(tRef.current(failure.message));
+        });
         return;
       }
       docReqRef.current = target.path;

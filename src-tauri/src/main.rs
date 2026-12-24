@@ -11395,6 +11395,7 @@ fn main() {
             open_in_browser::list_installed_browsers,
             open_in_browser::open_url_in_browser,
             terminal_path::terminal_path_kind,
+            terminal_path::open_path_with_default_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
