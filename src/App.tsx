@@ -22863,6 +22863,7 @@ Office project scaffold created by BBARIT Terminal.
 	          }>
 		            <div
                   className="terminals-header"
+                  data-guide="terminal-header"
                   data-kbd-region="terminal-header"
                   style={isMonitorMode ? { display: 'none' } : { overflow: 'visible', position: 'relative', zIndex: 2000 }}
                 >
@@ -23129,7 +23130,7 @@ Office project scaffold created by BBARIT Terminal.
             {/* Terminal Tabs (only in tabs mode) */}
             {activeProject && terminalSplitMode === 'tabs' && (
               <div className="terminals-tabs" data-kbd-region="terminal-header">
-                <div className="terminals-tabs-list">
+                <div className="terminals-tabs-list" data-guide="terminal-tabs">
                   {activeProject.terminals.map((terminal, tabIdx) => (
                     <div
                       key={terminal.id}
