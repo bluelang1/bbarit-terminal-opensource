@@ -7,8 +7,8 @@ import { createRoot } from 'react-dom/client';
 import '../../index.css';
 import '../../App.css';
 import { CollabBar } from './CollabBar';
-import { createFakeShareApi, fakeInvite, fakeShare } from './fakeShareApi';
-import type { ShareStateView } from './shareApi';
+import { createFakeShareApi, fakeInvite, fakeShare, type FakeOptions } from './fakeShareApi';
+import type { ShareHostView } from './shareApi';
 import { SHARE_WARNING_SEEN_KEY, ShareDialog } from './ShareDialog';
 import { ShareMark } from './ShareMark';
 import { createShareStore } from './shareStore';
@@ -16,26 +16,34 @@ import { createShareStore } from './shareStore';
 const guests = [
   fakeInvite('민수', { connected: true, createdAt: 3 }),
   fakeInvite('지영', { createdAt: 2 }),
-  fakeInvite('철수', { revoked: true, createdAt: 1 }),
+  fakeInvite('철수', { revokedAt: 4, createdAt: 1 }),
 ];
-const afterRestart = guests.map((g) => ({ ...g, connected: false, secretAvailable: false }));
-const stopped = { tunnel: 'off', linkBase: null, invites: afterRestart } as const;
+const away = guests.map((g) => ({ ...g, connected: false }));
+const live = [fakeShare({ invites: guests })];
+const paused = [fakeShare({ invites: away, state: 'paused' })];
 
-const STATES: Record<string, { shares: ShareStateView[]; cloudflared?: boolean }> = {
-  'not shared': { shares: [] },
-  'cloudflared missing': { shares: [], cloudflared: false },
-  'live, tunnel': { shares: [fakeShare({ invites: guests })] },
-  'live, getting an address': { shares: [fakeShare({ invites: guests, tunnel: 'starting', linkBase: null })] },
-  'live, this computer only': { shares: [fakeShare({ invites: guests, tunnel: 'off', linkBase: 'http://127.0.0.1:19996' })] },
-  'live, invites from before a restart': { shares: [fakeShare({ invites: afterRestart })] },
-  'paused after a restart': { shares: [fakeShare({ ...stopped, state: 'paused' })] },
-  'tunnel lost': { shares: [fakeShare({ ...stopped, invites: guests, state: 'lost', tunnel: 'lost' })] },
-  'not saved': { shares: [fakeShare({ invites: guests, unsaved: true })] },
+const STATES: Record<string, FakeOptions & { view?: Partial<ShareHostView> }> = {
+  'not shared': {},
+  'loading': { view: { ready: false } },
+  'not shared, tunnel on for another tab': { view: { shares: [fakeShare({ terminalId: 't2', shareId: 'share-t2' })] } },
+  'cloudflared missing': { fails: 'tunnelMissing' },
+  'no address in time': { fails: 'tunnelTimeout' },
+  'guest page missing': { fails: 'guestPageMissing' },
+  'live, tunnel': { view: { shares: live } },
+  'live, getting an address': { view: { shares: live, tunnel: 'starting' } },
+  'live, this computer only': { view: { shares: live, tunnel: 'off' } },
+  'live, invites from before a restart': { view: { shares: [fakeShare({ invites: away })] }, restarted: true },
+  'paused after a restart': { view: { shares: paused }, restarted: true },
+  'paused, tab not running': { view: { shares: paused }, restarted: true, fails: 'terminalGone' },
+  'tunnel lost': { view: { shares: [fakeShare({ invites: away, state: 'lost' })], tunnel: 'lost' } },
+  'not saved': { view: { shares: live, unsaved: true } },
   'many invites': {
-    shares: [fakeShare({
-      invites: Array.from({ length: 20 }, (_, i) =>
-        fakeInvite(i === 7 ? '이름이 아주 긴 손님 '.repeat(5) : `손님 ${i + 1}`, { connected: i % 3 === 0, createdAt: i })),
-    })],
+    view: {
+      shares: [fakeShare({
+        invites: Array.from({ length: 20 }, (_, i) =>
+          fakeInvite(i === 18 ? '이름이 아주 긴 손님 '.repeat(5) : `손님 ${i + 1}`, { connected: i % 3 === 0, createdAt: i })),
+      })],
+    },
   },
 };
 
@@ -53,8 +61,8 @@ function Preview() {
   const [open, setOpen] = useState(params.has('dialog'));
   const [hostName, setHostName] = useState('');
   const make = (name: string) => {
-    const { shares, cloudflared = true } = STATES[name] ?? STATES['not shared'];
-    const api = createFakeShareApi(shares, { cloudflared, delayMs: 1_000 });
+    const { view, ...options } = STATES[name] ?? {};
+    const api = createFakeShareApi(view, { ...options, delayMs: 1_000 });
     return { api, store: createShareStore(api) };
   };
   const [{ api, store }, setHost] = useState(() => make(state));
@@ -73,8 +81,15 @@ function Preview() {
         <select value={theme} onChange={(e) => setTheme(e.target.value as keyof typeof THEMES)}><option>dark</option><option>light</option></select>
         <button className="ui-button" onClick={() => setOpen(true)}>Open the dialog</button>
         <button className="ui-button" onClick={() => localStorage.removeItem(SHARE_WARNING_SEEN_KEY)}>Show the warning again</button>
-        {(['connected', 'disconnected', 'replaced', 'tunnel-lost'] as const).map((kind) => (
-          <button key={kind} className="ui-button" onClick={() => api.notify({ kind, terminalId: 't1', name: '민수' })}>{kind}</button>
+        {(['connected', 'disconnected', 'replaced'] as const).map((kind) => (
+          <button
+            key={kind}
+            className="ui-button"
+            onClick={() => {
+              const guest = { terminalId: 't1', shareId: 'share-t1', inviteId: 'inv-민수', name: '민수' };
+              api.notify(kind === 'disconnected' ? { kind, guest, reason: null } : { kind, guest });
+            }}
+          >{kind}</button>
         ))}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px' }}>

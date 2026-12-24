@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tauri = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -13,39 +13,51 @@ vi.mock('@tauri-apps/api/event', () => ({
   },
 }));
 
-import { fakeInvite, fakeShare } from './fakeShareApi';
-import { shareError, shareLink, tauriShareApi } from './shareApi';
-import { createShareStore, needsReconnect } from './shareStore';
+import { shareError, tauriShareApi, toHostView } from './shareApi';
+import { createShareStore, STATE_RETRY_MS } from './shareStore';
 
-const flush = () => new Promise((done) => { setTimeout(done, 0); });
+/** As src-tauri/src/share/host.rs (HostView, SharedTab) and registry.rs (InviteView) write it. */
+const invite = { id: 'i1', name: '민수', createdAt: 1, revokedAt: null, connected: true };
+const tab = {
+  terminalId: 't1', shareId: 's1', tabName: 'Claude', cliType: 'claude', state: 'live',
+  link: 'https://a.example/share/s1', guests: 1, invites: [invite],
+};
+const wire = (more: object = {}, tabMore: object = {}) => ({
+  ready: true, tunnel: 'on', linkBase: 'https://a.example', unsaved: false, shares: [{ ...tab, ...tabMore }], ...more,
+});
+const guest = { terminalId: 't1', shareId: 's1', inviteId: 'i1', name: '민수' };
+
+const flush = () => vi.advanceTimersByTimeAsync(0);
 const emit = (name: string, payload: unknown) => tauri.handlers.get(name)!({ payload });
 
 beforeEach(() => {
+  vi.useFakeTimers();
   tauri.invoke.mockReset();
   tauri.unlisten.mockReset();
   tauri.handlers.clear();
 });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('share store', () => {
   it('asks once, follows the event, and stops listening with the last subscriber', async () => {
-    tauri.invoke.mockResolvedValue([fakeShare()]);
+    tauri.invoke.mockResolvedValue(wire());
     const store = createShareStore(tauriShareApi);
+    expect(store.getSnapshot().ready).toBe(false);
     const changed = vi.fn();
     const stop = store.subscribe(changed);
     const stopNotices = store.subscribeNotices(() => {});
     await flush();
     expect(tauri.invoke.mock.calls).toEqual([['share_state']]);
-    expect(store.shareForTerminal('t1')?.shareId).toBe('share-t1');
+    expect(store.getSnapshot()).toEqual(wire());
+    expect(store.shareForTerminal('t1')?.shareId).toBe('s1');
     expect(store.shareForTerminal('t2')).toBeUndefined();
     expect(store.anyLive()).toBe(true);
     expect(store.getSnapshot()).toBe(store.getSnapshot());
 
-    emit('share-state', [fakeShare({ state: 'paused' })]);
+    emit('share-state', wire({}, { state: 'paused', link: null }));
     expect(store.anyLive()).toBe(false);
     expect(changed).toHaveBeenCalledTimes(2);
 
-    emit('share-state', []);
-    expect(store.getSnapshot()).toEqual([]);
     stop();
     expect(tauri.unlisten).not.toHaveBeenCalled();
     stopNotices();
@@ -59,15 +71,15 @@ describe('share store', () => {
     const store = createShareStore(tauriShareApi);
     store.subscribe(() => {});
     await flush();
-    emit('share-state', [fakeShare({ state: 'lost' })]);
-    answer([fakeShare()]);
+    emit('share-state', wire({}, { state: 'lost' }));
+    answer(wire());
     await flush();
     expect(store.shareForTerminal('t1')?.state).toBe('lost');
   });
 
   it('keeps no token, whatever the payload holds', async () => {
-    const leaky = { ...fakeInvite('민수'), token: 'tok-of-t1', link: 'x#token=tok-of-t1', tokenHash: 'tok-of-t1' };
-    tauri.invoke.mockResolvedValue([{ ...fakeShare(), token: 'tok-of-t1', invites: [leaky] }]);
+    const leaky = { ...invite, token: 'tok-of-t1', tokenHash: 'tok-of-t1' };
+    tauri.invoke.mockResolvedValue(wire({ token: 'tok-of-t1' }, { token: 'tok-of-t1', invites: [leaky] }));
     const store = createShareStore(tauriShareApi);
     store.subscribe(() => {});
     await flush();
@@ -76,32 +88,44 @@ describe('share store', () => {
     expect(kept).not.toMatch(/token|tok-of/i);
   });
 
-  it('survives a failed first question and broken payloads', async () => {
+  it('asks again after a failure, and says nothing of what the error said', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    tauri.invoke.mockRejectedValue('bbs_abc is secret');
+    tauri.invoke.mockRejectedValueOnce({ code: 'internal', message: 'bbs_abc is secret' }).mockResolvedValue(wire());
     const store = createShareStore(tauriShareApi);
     store.subscribe(() => {});
     await flush();
+    expect(store.getSnapshot().ready).toBe(false);
     expect(log.mock.calls.flat().join(' ')).not.toContain('bbs_');
-    for (const broken of [null, 'x', [null, {}, { ...fakeShare(), state: 'odd' }]]) emit('share-state', broken);
-    expect(store.getSnapshot()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(STATE_RETRY_MS);
+    expect(store.getSnapshot().ready).toBe(true);
     log.mockRestore();
   });
 
   it('passes on notices it knows', async () => {
-    tauri.invoke.mockResolvedValue([]);
+    tauri.invoke.mockResolvedValue(wire());
     const heard = vi.fn();
     createShareStore(tauriShareApi).subscribeNotices(heard);
     await flush();
-    emit('share-notice', { kind: 'connected', terminalId: 't1', name: '민수', token: 'tok-of-t1' });
-    emit('share-notice', { kind: 'something', terminalId: 't1' });
-    expect(heard.mock.calls).toEqual([[{ kind: 'connected', terminalId: 't1', name: '민수' }]]);
+    emit('share-notice', { kind: 'connected', guest: { ...guest, token: 'tok-of-t1' } });
+    emit('share-notice', { kind: 'disconnected', guest, reason: 'slow' });
+    emit('share-notice', { kind: 'tunnelLost' });
+    emit('share-notice', { kind: 'something', guest });
+    emit('share-notice', { kind: 'connected' });
+    expect(heard.mock.calls.flat()).toEqual([
+      { kind: 'connected', guest }, { kind: 'disconnected', guest, reason: 'slow' }, { kind: 'tunnelLost' },
+    ]);
   });
 });
 
 describe('share api', () => {
+  it('drops what it cannot read', () => {
+    expect(toHostView(null).shares).toEqual([]);
+    const shares = [null, {}, { ...tab, state: 'odd' }, { ...tab, invites: [null, { name: 'x' }, invite] }];
+    expect(toHostView(wire({ shares, tunnel: 'odd' }))).toEqual(wire({ tunnel: 'off' }));
+  });
+
   it('sends a null status, but not one that is left out', async () => {
-    tauri.invoke.mockResolvedValue(undefined);
+    tauri.invoke.mockResolvedValue(true);
     await tauriShareApi.publish({ terminalId: 't1', status: null });
     await tauriShareApi.publish({ terminalId: 't1', history: [] });
     expect(tauri.invoke.mock.calls).toEqual([
@@ -110,21 +134,11 @@ describe('share api', () => {
     ]);
   });
 
-  it('gives a link only while the share is live', () => {
-    expect(shareLink(fakeShare())).toBe('https://quiet-river.example/share/share-t1');
-    expect(shareLink(fakeShare({ state: 'paused' }))).toBeNull();
-    expect(shareLink(fakeShare({ linkBase: null }))).toBeNull();
-  });
-
-  it('knows a missing cloudflared and hides tokens in error texts', () => {
-    expect(shareError('cloudflared-missing: not installed').cloudflaredMissing).toBe(true);
-    expect(shareError(new Error('no bbs_9Kq2-x_ here'))).toEqual({ cloudflaredMissing: false, message: 'no bbs_… here' });
-    expect(shareError({ odd: 1 }).message).toBe('');
-  });
-
-  it('asks for a reconnect when the tunnel broke, not after a restart', () => {
-    expect(needsReconnect(fakeShare({ tunnel: 'lost' }))).toBe(true);
-    expect(needsReconnect(fakeShare({ state: 'lost' }))).toBe(true);
-    expect(needsReconnect(fakeShare({ state: 'paused', tunnel: 'lost' }))).toBe(false);
+  it('knows the error codes and hides tokens in error texts', () => {
+    expect(shareError({ code: 'tunnelMissing', message: 'x' })).toEqual({ code: 'tunnelMissing', message: 'x' });
+    expect(shareError({ code: 'new one', message: 'no bbs_9Kq2-x_ here' })).toEqual({ code: 'internal', message: 'no bbs_… here' });
+    expect(shareError('command not found')).toEqual({ code: 'internal', message: 'command not found' });
+    expect(shareError(new Error('broken')).code).toBe('internal');
+    expect(shareError(undefined)).toEqual({ code: 'internal', message: '' });
   });
 });

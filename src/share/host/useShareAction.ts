@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { shareError } from './shareApi';
-
-export type ShareProblem = ReturnType<typeof shareError>;
+import { shareError, type ShareError } from './shareApi';
 
 /** Runs one command at a time and keeps what went wrong. undefined: it failed, or one was running. */
 export function useShareAction() {
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<ShareProblem | null>(null);
+  const [problem, setProblem] = useState<ShareError | null>(null);
   const running = useRef(false);
 
   const run = async <T,>(work: () => Promise<T>): Promise<{ value: T } | undefined> => {

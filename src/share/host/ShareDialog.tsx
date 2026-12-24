@@ -5,11 +5,14 @@ import { X } from 'lucide-react';
 import { useDialogFocus } from '../../a11y/dialogFocus';
 import { copyText } from './copyText';
 import { cleanName, guestNameProblem, NAME_MAX, nameLength } from './guestName';
-import { linkWithToken, shareLink, type ShareApi, type ShareInviteView, type ShareStateView } from './shareApi';
-import { needsReconnect, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
+import {
+  linkWithToken, type ShareApi, type SharedTab, type ShareError, type ShareErrorCode, type ShareHostView,
+  type ShareInviteView,
+} from './shareApi';
+import { isRevoked, shareStore, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
 import { ShareConfirm } from './ShareConfirm';
-import { fill, useShareStrings, type ShareStringKey, type ShareStrings } from './strings';
-import { useBriefly, useShareAction, type ShareProblem } from './useShareAction';
+import { errorText, fill, useShareStrings, type ShareStringKey, type ShareStrings } from './strings';
+import { useBriefly, useShareAction } from './useShareAction';
 import './share-host.css';
 
 /** localStorage, like the other notices that are shown once per installed app. */
@@ -66,7 +69,7 @@ export function ShareDialog(props: ShareDialogProps) {
 
   // One keyboard owner for the dialog and the question on top of it: what is under the question is
   // inert, so Tab does not go there.
-  const firstField = () => guestNameRef.current ?? closeRef.current;
+  const firstField = () => (guestNameRef.current?.disabled === false ? guestNameRef.current : closeRef.current);
   useDialogFocus(rootRef, true, {
     initialFocus: () => (warned ? firstField() : cancelRef.current),
     onEscape: () => { if (confirm) setConfirm(null); else close(); },
@@ -84,6 +87,13 @@ export function ShareDialog(props: ShareDialogProps) {
     if (warned && !wasWarned.current) firstField()?.focus();
     wasWarned.current = warned;
   }, [warned]);
+  // The field is disabled when the share stops, or turns out to be paused once it is loaded. A
+  // browser then drops the focus to the page, where Tab and Escape are not the dialog's.
+  const state = useShareForTerminal(props.terminalId, props.store ?? shareStore)?.state;
+  useEffect(() => {
+    const at = document.activeElement;
+    if (guestNameRef.current?.disabled && (at === guestNameRef.current || at === document.body)) closeRef.current?.focus();
+  }, [state]);
 
   return (
     <div
@@ -160,6 +170,7 @@ function ShareSettings({
   terminalId, tabName, cliType, hostName, onHostNameChange, onClose, store = shareStore, s, guestNameRef, onAsk,
 }: ShareSettingsProps) {
   const { api } = store;
+  const view = useShareHostView(store);
   const share = useShareForTerminal(terminalId, store);
   const [made, setMade] = useState<MadeInvite | null>(null);
   const [guestName, setGuestName] = useState('');
@@ -179,24 +190,29 @@ function ShareSettings({
   }, [shareId]);
 
   const live = share?.state === 'live';
-  const liveWithTunnel = live && share.tunnel !== 'off';
-  const localOnly = !liveWithTunnel && (localChoice ?? live);
+  // One tunnel serves the whole app: while it is on, "this computer only" cannot be had. One that
+  // is starting for another tab will be on by the time it is this tab's turn.
+  const publicAnyway = view.tunnel === 'on' || (view.tunnel === 'starting' && !opening.busy);
+  const localOnly = !publicAnyway && (localChoice ?? live);
   const canInvite = !share || live;
 
   const listed = share?.invites ?? [];
-  const invites = [...listed, ...(made && !listed.some((i) => i.inviteId === made.inviteId) ? [made] : [])]
-    .sort((a, b) => Number(a.revoked) - Number(b.revoked) || b.createdAt - a.createdAt);
+  const invites = [...listed, ...(made && !listed.some((i) => i.id === made.id) ? [made] : [])]
+    .sort((a, b) => Number(isRevoked(a)) - Number(isRevoked(b)) || b.createdAt - a.createdAt);
+  const openProblem = opening.problem?.code === 'tunnelMissing'
+    ? <CloudflaredHelp s={s} api={api} />
+    : <Problem problem={opening.problem} s={s} />;
 
   const create = async (e: FormEvent) => {
     e.preventDefault();
     const name = cleanName(guestName);
     const problem = guestNameProblem(name, invites);
     setNameProblem(problem);
-    if (problem || !canInvite) return;
+    if (problem || !canInvite || !view.ready) return;
     const done = await opening.run(() => api.inviteCreate({ terminalId, tabName, cliType, guestName: name, tunnel: !localOnly }));
     if (!done) return;
     const { inviteId, link, token } = done.value;
-    setMade({ inviteId, name, link, token, createdAt: Date.now(), revoked: false, connected: false, secretAvailable: true });
+    setMade({ id: inviteId, name, link, token, createdAt: Date.now(), revokedAt: null, connected: false });
     setGuestName('');
   };
 
@@ -204,13 +220,13 @@ function ShareSettings({
     if (share) void opening.run(() => api.resume({ shareId: share.shareId, tunnel: !localOnly }));
   };
 
-  const revoke = (invite: ShareInviteView, shareId: string) => onAsk({
-    title: fill(s.revokeConfirm, { name: invite.name }),
+  const revoke = ({ id: inviteId, name }: ShareInviteView) => onAsk({
+    title: fill(s.revokeConfirm, { name }),
     message: s.revokeConfirmText,
     confirmLabel: s.revoke,
     onConfirm: () => {
-      void cutting.run(() => api.inviteRevoke({ shareId, inviteId: invite.inviteId })).then((done) => {
-        if (done) setMade((m) => (m?.inviteId === invite.inviteId ? null : m));
+      void cutting.run(() => api.inviteRevoke({ inviteId })).then((done) => {
+        if (done) setMade((m) => (m?.id === inviteId ? null : m));
       });
     },
   });
@@ -224,8 +240,10 @@ function ShareSettings({
 
   return (
     <div className="share-host-body">
-      {share && <StateLine share={share} s={s} busy={opening.busy} onResume={resume} />}
-      {share?.unsaved && <p className="share-host-note share-host-warn" role="status">{s.unsaved}</p>}
+      {!view.ready && <p className="share-host-note" role="status">{s.loading}</p>}
+      {share && <StateLine share={share} view={view} s={s} busy={opening.busy} onResume={resume} />}
+      {!canInvite && openProblem}
+      {view.unsaved && <p className="share-host-note share-host-warn" role="status">{s.unsaved}</p>}
       <Problem problem={cutting.problem} s={s} />
 
       <HostName s={s} saved={hostName} onSave={(name) => {
@@ -250,22 +268,20 @@ function ShareSettings({
             aria-describedby={`${id}-guest-hint`}
             onChange={(e) => { setGuestName(e.target.value); setNameProblem(null); }}
           />
-          <button type="submit" className="ui-button ui-button-primary" disabled={!canInvite || opening.busy}>{s.inviteCreate}</button>
+          <button type="submit" className="ui-button ui-button-primary" disabled={!canInvite || !view.ready || opening.busy}>{s.inviteCreate}</button>
         </div>
         <p id={`${id}-guest-hint`} className={`share-host-note ${nameProblem ? 'share-host-bad' : ''}`} role={nameProblem ? 'alert' : undefined}>
           {nameProblem ? fill(s[nameProblem], { max: NAME_MAX })
             : !canInvite ? s.inviteNeedsLive
               : opening.busy ? s.inviteCreating : s.guestNameHint}
         </p>
-        {!liveWithTunnel && (
+        {!publicAnyway ? (
           <label className="share-host-check">
             <input type="checkbox" checked={localOnly} disabled={opening.busy} onChange={(e) => { setLocalChoice(e.target.checked); opening.clearProblem(); }} />
             <span>{s.localOnly}<small>{s.localOnlyHint}</small></span>
           </label>
-        )}
-        {opening.problem?.cloudflaredMissing
-          ? <CloudflaredHelp s={s} api={api} />
-          : <Problem problem={opening.problem} s={s} />}
+        ) : !live && <p className="share-host-note">{s.tunnelAlreadyOn}</p>}
+        {canInvite && openProblem}
       </form>
 
       <section className="share-host-section" aria-labelledby={`${id}-invites`}>
@@ -274,18 +290,18 @@ function ShareSettings({
           <>
             <ul className="share-host-invites">
               {invites.map((invite) => {
-                const mine = made?.inviteId === invite.inviteId ? made : null;
+                const mine = made?.id === invite.id ? made : null;
                 return (
                   <InviteRow
-                    key={invite.inviteId}
+                    key={invite.id}
                     s={s}
                     api={api}
                     invite={invite}
                     // A new address after a restart of the tunnel replaces the one it was made with.
-                    link={share ? shareLink(share) : mine?.link ?? null}
+                    link={share ? share.link : mine?.link ?? null}
                     token={mine?.token ?? null}
-                    busy={cutting.busy || !share}
-                    onRevoke={() => { if (share) revoke(invite, share.shareId); }}
+                    busy={cutting.busy}
+                    onRevoke={() => revoke(invite)}
                   />
                 );
               })}
@@ -304,31 +320,41 @@ function ShareSettings({
   );
 }
 
-function Problem({ problem, s }: { problem: ShareProblem | null; s: ShareStrings }) {
+/** Errors whose English message says more than the sentence does. */
+const WITH_DETAIL: readonly ShareErrorCode[] = ['internal', 'invalid', 'tunnelFailed'];
+
+function Problem({ problem, s }: { problem: ShareError | null; s: ShareStrings }) {
   if (!problem) return null;
+  const { code, message } = problem;
   return (
     <p className="share-host-note share-host-bad" role="alert">
-      {s.failed}{problem.message && <small>{problem.message}</small>}
+      {errorText(code, s)}{message && WITH_DETAIL.includes(code) && <small>{message}</small>}
     </p>
   );
 }
 
-function StateLine({ share, s, busy, onResume }: { share: ShareStateView; s: ShareStrings; busy: boolean; onResume(): void }) {
-  const lost = needsReconnect(share);
-  const { state, tunnel, linkBase } = share;
+interface StateLineProps {
+  share: SharedTab;
+  view: ShareHostView;
+  s: ShareStrings;
+  busy: boolean;
+  onResume(): void;
+}
+
+function StateLine({ share: { state }, view: { tunnel, linkBase }, s, busy, onResume }: StateLineProps) {
+  const lost = state === 'lost';
   const label = lost ? s.stateLost : state === 'paused' ? s.statePaused : s.stateLive;
   const detail = lost ? s.lostText
     : state === 'paused' ? s.pausedText
-      : tunnel === 'starting' ? s.addressStarting
-        : tunnel === 'off' ? s.addressLocal
-          : fill(s.addressUp, { address: linkBase ?? '' });
+      : tunnel === 'on' ? fill(s.addressOn, { address: linkBase ?? '' })
+        : tunnel === 'starting' ? s.addressStarting : s.addressLocal;
   return (
-    <div className="share-host-state" data-state={lost ? 'lost' : state}>
+    <div className="share-host-state" data-state={state}>
       <div role="status">
         <strong>{label}</strong>
         <span>{detail}</span>
       </div>
-      {(lost || state === 'paused') && (
+      {state !== 'live' && (
         <button type="button" className="ui-button ui-button-primary" disabled={busy} onClick={onResume}>
           {busy ? s.working : lost ? s.reconnect : s.resume}
         </button>
@@ -384,24 +410,36 @@ interface InviteRowProps {
 
 function InviteRow({ s, api, invite, link, token, busy, onRevoke }: InviteRowProps) {
   const [copied, setCopied] = useBriefly<'link' | 'token' | 'both'>(COPIED_MS);
-  const [trouble, setTrouble] = useState<'copyFailed' | 'secretGone' | null>(null);
-  const { inviteId, name, revoked, connected, secretAvailable } = invite;
+  const [copyFailed, setCopyFailed] = useState(false);
+  const { id: inviteId, name, connected } = invite;
+  const revoked = isRevoked(invite);
+
+  // Is its token still there? Only the answer is kept: the token is asked for again when copied.
+  const [secretGone, setSecretGone] = useState(false);
+  const ask = !revoked && !token;
+  useEffect(() => {
+    if (!ask) return;
+    let left = false;
+    // Without an answer the buttons stay, and copying says what is wrong.
+    api.inviteSecret({ inviteId }).then((secret) => { if (!left) setSecretGone(!secret); }).catch(() => {});
+    return () => { left = true; };
+  }, [api, inviteId, ask]);
 
   const copy = async (what: 'link' | 'token' | 'both') => {
-    setTrouble(null);
+    setCopyFailed(false);
     let text = link ?? '';
     if (what !== 'link') {
       let secret = token;
       if (!secret) {
         try {
           const answer = await api.inviteSecret({ inviteId });
-          if (!answer) { setTrouble('secretGone'); return; }
+          if (!answer) { setSecretGone(true); return; }
           secret = answer.token;
-        } catch { setTrouble('copyFailed'); return; }
+        } catch { setCopyFailed(true); return; }
       }
-      text = what === 'token' ? secret : linkWithToken({ link: text, token: secret });
+      text = what === 'token' ? secret : linkWithToken(text, secret);
     }
-    if (await copyText(text)) setCopied(what); else setTrouble('copyFailed');
+    if (await copyText(text)) setCopied(what); else setCopyFailed(true);
   };
   const button = (what: 'link' | 'token' | 'both', label: string) => (
     <button
@@ -433,11 +471,11 @@ function InviteRow({ s, api, invite, link, token, busy, onRevoke }: InviteRowPro
           )}
           <div className="share-host-row share-host-copy" role="group" aria-label={name}>
             {button('link', s.copyLink)}
-            {secretAvailable && button('token', s.copyToken)}
-            {secretAvailable && button('both', s.copyBoth)}
+            {!secretGone && button('token', s.copyToken)}
+            {!secretGone && button('both', s.copyBoth)}
           </div>
-          {!secretAvailable && <p className="share-host-note">{s.secretGone}</p>}
-          {trouble && <p className="share-host-note share-host-bad" role="alert">{s[trouble]}</p>}
+          {secretGone && <p className="share-host-note">{s.secretGone}</p>}
+          {copyFailed && <p className="share-host-note share-host-bad" role="alert">{s.copyFailed}</p>}
         </>
       )}
     </li>
@@ -452,7 +490,7 @@ function CloudflaredHelp({ s, api }: { s: ShareStrings; api: ShareApi }) {
   const check = async () => {
     setFound(null);
     const done = await checking.run(() => api.tunnelCheck());
-    setFound(done?.value.present ?? false);
+    setFound(done?.value.installed ?? false);
   };
   return (
     <div className="share-host-missing" role="alert">

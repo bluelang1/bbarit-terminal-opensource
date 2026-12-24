@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ writeText: vi.fn() }));
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: h.writeText }));
 
-import { createFakeShareApi, fakeInvite, fakeShare } from './fakeShareApi';
-import type { ShareStateView } from './shareApi';
+import { createFakeShareApi, fakeInvite, fakeShare, LOCAL_BASE, type FakeOptions } from './fakeShareApi';
+import type { SharedTab, ShareErrorCode, ShareHostView } from './shareApi';
 import { ShareDialog, SHARE_WARNING_SEEN_KEY } from './ShareDialog';
 import { createShareStore } from './shareStore';
 import { SHARE_STRINGS } from './strings';
@@ -14,8 +14,10 @@ const s = SHARE_STRINGS.ko;
 const LINK = 'https://quiet-river.example/share/share-t1';
 const consoles = ['log', 'info', 'warn', 'error', 'debug'] as const;
 
-async function setup(shares: ShareStateView[] = [], opts: { cloudflared?: boolean; hostName?: string } = {}) {
-  const api = createFakeShareApi(shares, opts);
+type Options = FakeOptions & { hostName?: string; view?: Partial<ShareHostView> };
+
+async function setup(shares: SharedTab[] = [], opts: Options = {}) {
+  const api = createFakeShareApi({ shares, ...opts.view }, opts);
   const store = createShareStore(api);
   const props = { onClose: vi.fn(), onHostNameChange: vi.fn() };
   const calls = {
@@ -79,7 +81,7 @@ describe('ShareDialog: the warning', () => {
 
 describe('ShareDialog: inviting', () => {
   it('refuses an empty, a too long and a taken name', async () => {
-    const { calls } = await setup([fakeShare({ invites: [fakeInvite('민수'), fakeInvite('Jane', { revoked: true })] })]);
+    const { calls } = await setup([fakeShare({ invites: [fakeInvite('민수'), fakeInvite('Jane', { revokedAt: 1 })] })]);
     await invite('  \u200e ');
     expect(screen.getByRole('alert').textContent).toBe(s.nameEmpty);
     await invite('가'.repeat(61));
@@ -114,17 +116,16 @@ describe('ShareDialog: inviting', () => {
     expect(h.writeText.mock.calls.flat()).toEqual([LINK, 'tok-of-inv-new-1', `${LINK}#token=tok-of-inv-new-1`]);
   });
 
-  it('asks for the token of an earlier invite only when it is copied, and does not show it', async () => {
-    const { calls } = await setup([fakeShare({ invites: [fakeInvite('민수')] })]);
-    expect(calls.secret).not.toHaveBeenCalled();
+  it('asks whether the token of an earlier invite is still there, but does not show it', async () => {
+    const { calls } = await setup([fakeShare({ invites: [fakeInvite('민수'), fakeInvite('철수', { revokedAt: 1 })] })]);
+    expect(calls.secret.mock.calls).toEqual([[{ inviteId: 'inv-민수' }]]);
     await click(s.copyBoth);
-    expect(calls.secret).toHaveBeenCalledWith({ inviteId: 'inv-민수' });
     expect(h.writeText).toHaveBeenCalledWith(`${LINK}#token=tok-of-inv-민수`);
     expect(screen.queryByText(/tok-of/)).toBeNull();
   });
 
   it('after a restart offers the link alone and says why', async () => {
-    await setup([fakeShare({ invites: [fakeInvite('민수', { secretAvailable: false })] })]);
+    await setup([fakeShare({ invites: [fakeInvite('민수')] })], { restarted: true });
     expect(screen.getByText(s.secretGone)).toBeTruthy();
     expect(screen.queryByRole('button', { name: s.copyToken })).toBeNull();
     expect(screen.queryByRole('button', { name: s.copyBoth })).toBeNull();
@@ -142,7 +143,7 @@ describe('ShareDialog: inviting', () => {
   it('forgets the token when the share ends somewhere else', async () => {
     const { api } = await setup();
     await invite('민수');
-    act(() => api.setShares([]));
+    act(() => api.setView({ shares: [] }));
     expect(screen.queryByText(/tok-of/)).toBeNull();
     expect(screen.getByText(s.invitesEmpty)).toBeTruthy();
   });
@@ -175,7 +176,7 @@ describe('ShareDialog: ending', () => {
     expect(document.activeElement).toBe(button(`민수: ${s.revoke}`));
     await click(`민수: ${s.revoke}`);
     await act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByText(s.revoke)); });
-    expect(calls.revoke).toHaveBeenCalledWith({ shareId: 'share-t1', inviteId: 'inv-민수' });
+    expect(calls.revoke).toHaveBeenCalledWith({ inviteId: 'inv-민수' });
     expect(screen.getByText(s.revoked)).toBeTruthy();
     expect(screen.queryByRole('button', { name: `민수: ${s.revoke}` })).toBeNull();
   });
@@ -214,10 +215,12 @@ describe('ShareDialog: states', () => {
     ['paused' as const, s.statePaused, s.pausedText, s.resume],
     ['lost' as const, s.stateLost, s.lostText, s.reconnect],
   ])('%s: explains, starts again, and makes no invites until then', async (state, label, text, action) => {
-    const { calls } = await setup([fakeShare({ state, tunnel: 'off', linkBase: null, invites: [fakeInvite('민수')] })]);
+    const { calls } = await setup([fakeShare({ state, invites: [fakeInvite('민수')] })]);
     expect(screen.getByText(label)).toBeTruthy();
     expect(screen.getByText(text)).toBeTruthy();
     expect(guestField().disabled).toBe(true);
+    // Focus is in the dialog all the same, not left in the terminal.
+    expect(document.activeElement).toBe(button(s.close));
     expect(button(s.copyLink).disabled).toBe(true);
     await click(action);
     expect(calls.resume).toHaveBeenCalledWith({ shareId: 'share-t1', tunnel: true });
@@ -226,13 +229,13 @@ describe('ShareDialog: states', () => {
   });
 
   it('tells how to install cloudflared and looks again', async () => {
-    const { calls } = await setup([], { cloudflared: false });
+    const { calls } = await setup([], { fails: 'tunnelMissing' });
     await invite('민수');
     expect(screen.getByText(s.missingTitle)).toBeTruthy();
     expect(guestField().value).toBe('민수');
     await click(s.missingCheck);
     expect(screen.getByText(s.missingStill)).toBeTruthy();
-    calls.check.mockResolvedValue({ present: true });
+    calls.check.mockResolvedValue({ installed: true, path: null, version: null });
     await click(s.missingCheck);
     expect(screen.getByText(s.missingFound)).toBeTruthy();
     // Choosing this computer only makes it unnecessary.
@@ -242,14 +245,67 @@ describe('ShareDialog: states', () => {
 
   it.each([['MacIntel', 'brew install cloudflared'], ['Win32', /^https:\/\/developers\.cloudflare\.com/]])('install help on %s', async (platform, text) => {
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
-    await setup([], { cloudflared: false });
+    await setup([], { fails: 'tunnelMissing' });
     await invite('민수');
     expect(screen.getByText(text)).toBeTruthy();
   });
 
   it('warns while the last change is not saved', async () => {
-    await setup([fakeShare({ unsaved: true })]);
+    await setup([fakeShare()], { view: { unsaved: true } });
     expect(screen.getByText(s.unsaved)).toBeTruthy();
+  });
+
+  it('waits for the saved shares', async () => {
+    const { api, calls } = await setup([], { view: { ready: false } });
+    expect(screen.getByText(s.loading)).toBeTruthy();
+    expect(button(s.inviteCreate).disabled).toBe(true);
+    fireEvent.change(guestField(), { target: { value: '민수' } });
+    fireEvent.submit(guestField());
+    expect(calls.create).not.toHaveBeenCalled();
+    act(() => api.setView({ ready: true }));
+    expect(screen.queryByText(s.loading)).toBeNull();
+    expect(button(s.inviteCreate).disabled).toBe(false);
+  });
+
+  it.each(['on', 'starting'] as const)('does not offer "this computer only" while the tunnel of another tab is %s', async (tunnel) => {
+    const { calls } = await setup([fakeShare({ terminalId: 't2', shareId: 'share-t2' })], { view: { tunnel } });
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.getByText(s.tunnelAlreadyOn)).toBeTruthy();
+    await invite('민수');
+    expect(calls.create.mock.calls[0][0].tunnel).toBe(true);
+    expect(screen.getByText('인터넷 주소: https://quiet-river.example')).toBeTruthy();
+  });
+
+  it('a local share says so when another tab opens the tunnel', async () => {
+    const { api } = await setup([fakeShare({ invites: [fakeInvite('민수')] })], { view: { tunnel: 'off' } });
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+    await click(s.copyLink);
+    expect(h.writeText).toHaveBeenLastCalledWith(`${LOCAL_BASE}/share/share-t1`);
+    act(() => api.setView({ tunnel: 'on' }));
+    expect(screen.queryByText(s.addressLocal)).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    await click(s.copied);
+    expect(h.writeText).toHaveBeenLastCalledWith(LINK);
+  });
+
+  it.each<[ShareErrorCode, string, boolean]>([
+    ['terminalGone', s.errorTerminalGone, false],
+    ['guestPageMissing', s.errorGuestPageMissing, false],
+    ['portBusy', s.errorPortBusy, false],
+    ['tunnelTimeout', s.errorTunnelTimeout, false],
+    ['tunnelFailed', s.errorTunnelFailed, true],
+    ['internal', s.errorInternal, true],
+  ])('explains %s, for an invite and for starting again', async (fails, text, detail) => {
+    const wanted = text + (detail ? `made-up ${fails}` : '');
+    const { unmount } = await setup([], { fails });
+    await invite('민수');
+    expect(screen.getByRole('alert').textContent).toBe(wanted);
+    unmount();
+    await setup([fakeShare({ state: 'paused' })], { fails });
+    await click(s.resume);
+    expect(screen.getByRole('alert').textContent).toBe(wanted);
+    // The share is kept, to try again.
+    expect(button(s.resume).disabled).toBe(false);
   });
 });
 

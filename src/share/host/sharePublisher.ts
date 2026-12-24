@@ -92,8 +92,9 @@ export function startSharePublisher(store: ShareStore, initialHostName = ''): Sh
     if (args.status === undefined && args.history === undefined) return;
     // One at a time, or an older state could arrive last.
     told.sending = true;
-    let ok = true;
-    try { await store.api.publish(args); } catch { ok = false; }
+    // False: the Rust side does not have the share (any more, or yet).
+    let ok = false;
+    try { ok = await store.api.publish(args); } catch { /* tried again below */ }
     told.sending = false;
     if (shared.get(terminalId) !== told) return;
     if (ok) Object.assign(told, { status: statusKey, entries, hostName: name } satisfies Partial<Told>);
@@ -106,7 +107,7 @@ export function startSharePublisher(store: ShareStore, initialHostName = ''): Sh
   };
 
   const onShares = () => {
-    const live = new Map(store.getSnapshot().filter((s) => s.state === 'live').map((s) => [s.terminalId, s.shareId]));
+    const live = new Map(store.getSnapshot().shares.filter((s) => s.state === 'live').map((s) => [s.terminalId, s.shareId]));
     for (const [terminalId, told] of [...shared]) if (live.get(terminalId) !== told.shareId) drop(terminalId);
     for (const [terminalId, shareId] of live) {
       if (shared.has(terminalId)) continue;

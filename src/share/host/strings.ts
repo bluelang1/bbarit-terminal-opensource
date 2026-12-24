@@ -1,5 +1,6 @@
 // Texts of the host side of a shared terminal. A flat table with `{name}` placeholders, like the
 // app's i18n files, so that the keys can move there as they are (as `share.host.<key>`).
+import type { ShareErrorCode } from './shareApi';
 
 const ko = {
   // Dialog
@@ -26,7 +27,9 @@ const ko = {
   nameTaken: '같은 이름의 초대가 이미 있습니다. 다른 이름을 쓰거나 그 초대를 먼저 끊으세요.',
   inviteNeedsLive: '공유를 다시 시작한 뒤에 새 초대를 만들 수 있습니다.',
   localOnly: '이 컴퓨터에서만 (터널 없이)',
-  localOnlyHint: '인터넷에 열지 않고 이 컴퓨터의 브라우저로만 확인할 때 씁니다.',
+  localOnlyHint: '이 컴퓨터의 브라우저로 확인할 때 씁니다. 나중에 다른 탭을 인터넷으로 공유하면 이 탭도 인터넷 주소로 열립니다.',
+  tunnelAlreadyOn: '다른 탭을 공유하느라 인터넷 주소가 켜져 있어, 이 탭도 인터넷 주소로 열립니다.',
+  loading: '저장된 공유를 불러오는 중…',
 
   invites: '초대 목록',
   invitesEmpty: '아직 초대가 없습니다. 첫 초대를 만들면 공유가 시작됩니다.',
@@ -50,7 +53,7 @@ const ko = {
   stateLive: '공유 중',
   statePaused: '공유 일시 중지',
   stateLost: '공유 연결 끊김',
-  addressUp: '인터넷 주소: {address}',
+  addressOn: '인터넷 주소: {address}',
   addressStarting: '인터넷 주소를 받는 중…',
   addressLocal: '이 컴퓨터에서만 볼 수 있습니다',
   pausedText: '앱을 다시 켜서 공유가 멈춰 있습니다. 다시 시작하면 링크가 새로 나오니 손님에게 새 링크를 보내세요. 토큰은 그대로입니다.',
@@ -62,7 +65,22 @@ const ko = {
   endConfirm: '공유를 끝낼까요?',
   endConfirmText: '이 탭의 링크와 토큰이 모두 무효가 되고, 보고 있던 손님의 연결이 끊깁니다.',
   unsaved: '공유 상태를 저장하지 못해 다시 시도하는 중입니다. 저장되기 전에 앱을 끄면 끊은 초대가 다시 살아날 수 있습니다.',
-  failed: '하지 못했습니다. 잠시 후 다시 해 보세요.',
+
+  // Errors: one for each ShareErrorCode
+  errorInvalid: '입력한 값을 쓸 수 없습니다.',
+  errorNotFound: '이미 끝난 공유이거나 끊은 초대입니다.',
+  errorTerminalGone: '이 탭이 실행 중이 아닙니다. 탭을 먼저 시작한 뒤 다시 시도하세요.',
+  errorShell: '일반 셸 탭은 공유할 수 없습니다. 에이전트 탭만 공유할 수 있습니다.',
+  errorPaused: '공유가 멈춰 있습니다. 먼저 공유를 다시 시작하세요.',
+  errorTooManyInvites: '초대가 너무 많습니다. 쓰지 않는 초대를 끊은 뒤 다시 만드세요.',
+  errorNotReady: '저장된 공유를 아직 불러오는 중입니다. 잠시 후 다시 시도하세요.',
+  errorGuestPageMissing: '손님용 웹 페이지가 빌드되지 않았습니다(개발 빌드). npm run build:share 를 실행한 뒤 다시 시도하세요.',
+  errorPortBusy: '공유에 쓰는 포트를 다른 프로그램이 쓰고 있습니다. 그 프로그램을 끄고 다시 시도하세요.',
+  errorTunnelMissing: 'cloudflared 가 없습니다. 초대 관리에서 설치 방법을 보세요.',
+  errorTunnelTimeout: '인터넷 주소를 제때 받지 못했습니다. 다시 시도하거나 "이 컴퓨터에서만" 을 고르세요.',
+  errorTunnelFailed: '인터넷 주소를 만들지 못했습니다. 다시 시도하거나 "이 컴퓨터에서만" 을 고르세요.',
+  errorClosing: '앱이 종료되는 중입니다.',
+  errorInternal: '하지 못했습니다. 잠시 후 다시 시도하세요.',
 
   // cloudflared
   missingTitle: 'cloudflared 를 설치해야 합니다',
@@ -75,14 +93,12 @@ const ko = {
 
   // Bar
   barCount: '접속 {connected}명 / 초대 {invited}명',
-  barUp: '인터넷 주소 켜짐',
+  barOn: '인터넷 주소 켜짐',
   barLocal: '이 컴퓨터에서만',
-  barMissing: 'cloudflared 가 없습니다. 초대 관리에서 설치 방법을 보세요.',
   manage: '초대 관리',
   noticeConnected: '{name} 접속',
   noticeDisconnected: '{name} 연결 끊김',
   noticeReplaced: '{name}: 다른 곳에서 같은 초대로 접속해 기존 연결을 끊었습니다',
-  noticeTunnelLost: '인터넷 연결이 끊겼습니다',
   guestFallback: '손님',
 };
 
@@ -113,7 +129,9 @@ const en: ShareStrings = {
   nameTaken: 'There is already an invite with this name. Use another name, or disconnect that invite first.',
   inviteNeedsLive: 'Start sharing again before you make a new invite.',
   localOnly: 'This computer only (no tunnel)',
-  localOnlyHint: 'For a check in a browser on this computer, without opening it to the internet.',
+  localOnlyHint: 'For a check in a browser on this computer. If you share another tab over the internet later, this tab gets the internet address too.',
+  tunnelAlreadyOn: 'The internet address is on because another tab is shared, so this tab opens on it too.',
+  loading: 'Loading the saved shares…',
 
   invites: 'Invites',
   invitesEmpty: 'No invites yet. Sharing starts with the first one.',
@@ -136,7 +154,7 @@ const en: ShareStrings = {
   stateLive: 'Sharing',
   statePaused: 'Sharing paused',
   stateLost: 'Sharing: connection lost',
-  addressUp: 'Internet address: {address}',
+  addressOn: 'Internet address: {address}',
   addressStarting: 'Getting an internet address…',
   addressLocal: 'Can be seen on this computer only',
   pausedText: 'Sharing stopped when the app was restarted. Starting again makes a new link: send it to your guests. Their tokens stay the same.',
@@ -148,7 +166,21 @@ const en: ShareStrings = {
   endConfirm: 'Stop sharing?',
   endConfirmText: 'All links and tokens of this tab stop working, and guests who are watching are disconnected.',
   unsaved: 'The state of the sharing could not be saved; trying again. If the app quits before it is saved, disconnected invites may work again.',
-  failed: 'That did not work. Try again in a moment.',
+
+  errorInvalid: 'That value cannot be used.',
+  errorNotFound: 'This share has ended, or the invite was disconnected.',
+  errorTerminalGone: 'This tab is not running. Start the tab first, then try again.',
+  errorShell: 'A plain shell tab cannot be shared, only an agent tab.',
+  errorPaused: 'Sharing is paused. Start it again first.',
+  errorTooManyInvites: 'There are too many invites. Disconnect the ones you do not need, then try again.',
+  errorNotReady: 'The saved shares are still loading. Try again in a moment.',
+  errorGuestPageMissing: 'The web page for guests is not built (development build). Run npm run build:share, then try again.',
+  errorPortBusy: 'Another program uses the port for sharing. Quit that program, then try again.',
+  errorTunnelMissing: 'cloudflared is missing. See Manage invites for how to install it.',
+  errorTunnelTimeout: 'No internet address came in time. Try again, or choose "This computer only".',
+  errorTunnelFailed: 'Could not get an internet address. Try again, or choose "This computer only".',
+  errorClosing: 'The app is quitting.',
+  errorInternal: 'That did not work. Try again in a moment.',
 
   missingTitle: 'cloudflared must be installed',
   missingText: 'It makes the internet address your guests use. Guests do not need to install anything.',
@@ -159,14 +191,12 @@ const en: ShareStrings = {
   missingFound: 'Found cloudflared. Try again.',
 
   barCount: '{connected} connected / {invited} invited',
-  barUp: 'Internet address on',
+  barOn: 'Internet address on',
   barLocal: 'This computer only',
-  barMissing: 'cloudflared is missing. See Manage invites for how to install it.',
   manage: 'Manage invites',
   noticeConnected: '{name} connected',
   noticeDisconnected: '{name} disconnected',
   noticeReplaced: '{name}: the same invite connected from another place, so the earlier connection was closed',
-  noticeTunnelLost: 'The internet connection broke',
   guestFallback: 'Guest',
 };
 
@@ -175,5 +205,10 @@ export const SHARE_STRINGS: Readonly<Record<'ko' | 'en', ShareStrings>> = { ko, 
 /** `language`: the app's setting; like the app itself, anything without a table is English. */
 export const useShareStrings = (language: string): ShareStrings => (language === 'ko' ? ko : en);
 
-export const fill = (template: string, values: Record<string, string | number>): string =>
+/** `errorX` for every code; a code without a text does not compile. */
+export function errorText(code: ShareErrorCode, s: ShareStrings): string {
+  return s[`error${code[0].toUpperCase()}${code.slice(1)}` as `error${Capitalize<ShareErrorCode>}`];
+}
+
+export const fill =(template: string, values: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (whole, key: string) => (key in values ? String(values[key]) : whole));

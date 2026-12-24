@@ -2,9 +2,9 @@
 // is fixed (COLLAB_BAR_HEIGHT), so the terminal above can be sized without measuring it.
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { fill, useShareStrings, type ShareStrings } from './strings';
-import type { ShareNotice, ShareStateView } from './shareApi';
-import { activeInvites, needsReconnect, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
+import { errorText, fill, useShareStrings, type ShareStrings } from './strings';
+import type { SharedTab, ShareNotice } from './shareApi';
+import { activeInvites, shareStore, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
 import { ShareConfirm } from './ShareConfirm';
 import { useBriefly, useShareAction } from './useShareAction';
 import './share-host.css';
@@ -29,55 +29,59 @@ export function CollabBar({ terminalId, language, onManage, store = shareStore }
   return share ? <Bar key={share.shareId} share={share} s={s} store={store} onManage={onManage} /> : null;
 }
 
-export function noticeText(notice: ShareNotice, s: ShareStrings): string {
-  const name = notice.name || s.guestFallback;
-  switch (notice.kind) {
+/** A broken tunnel is no news about a guest: the bar shows it as its state. */
+type GuestNotice = Exclude<ShareNotice, { kind: 'tunnelLost' }>;
+
+function noticeText({ kind, guest }: GuestNotice, s: ShareStrings): string {
+  const name = guest.name || s.guestFallback;
+  switch (kind) {
     case 'connected': return fill(s.noticeConnected, { name });
     case 'disconnected': return fill(s.noticeDisconnected, { name });
     case 'replaced': return fill(s.noticeReplaced, { name });
-    case 'tunnel-lost': return s.noticeTunnelLost;
   }
 }
 
-function barText(share: ShareStateView, s: ShareStrings): { state: string; label: string; detail: string } {
+function barText(share: SharedTab, s: ShareStrings): { label: string; detail: string } {
   const invites = activeInvites(share);
-  const names = invites.map((i) => i.name).join(', ');
-  if (needsReconnect(share)) return { state: 'lost', label: s.stateLost, detail: names };
-  if (share.state === 'paused') return { state: 'paused', label: s.statePaused, detail: names };
-  const connected = invites.filter((i) => i.connected).length;
-  return {
-    state: 'live',
-    label: s.stateLive,
-    detail: fill(s.barCount, { connected, invited: invites.length }),
-  };
+  if (share.state === 'live') {
+    return { label: s.stateLive, detail: fill(s.barCount, { connected: share.guests, invited: invites.length }) };
+  }
+  return { label: share.state === 'lost' ? s.stateLost : s.statePaused, detail: invites.map((i) => i.name).join(', ') };
 }
 
-function Bar({ share, s, store, onManage }: { share: ShareStateView; s: ShareStrings; store: ShareStore; onManage(terminalId: string): void }) {
+function Bar({ share, s, store, onManage }: { share: SharedTab; s: ShareStrings; store: ShareStore; onManage(terminalId: string): void }) {
   const { api } = store;
-  const { shareId, terminalId } = share;
-  const [notice, showNotice] = useBriefly<ShareNotice>(NOTICE_MS);
+  const { shareId, terminalId, state } = share;
+  const { tunnel } = useShareHostView(store);
+  const [notice, showNotice] = useBriefly<GuestNotice>(NOTICE_MS);
   const [confirming, setConfirming] = useState(false);
   const action = useShareAction();
   const barRef = useRef<HTMLDivElement | null>(null);
   const showRef = useRef(showNotice);
   showRef.current = showNotice;
   useEffect(
-    () => store.subscribeNotices((n) => { if (n.terminalId === terminalId) showRef.current(n); }),
+    () => store.subscribeNotices((n) => {
+      if (n.kind !== 'tunnelLost' && n.guest.terminalId === terminalId) showRef.current(n);
+    }),
     [store, terminalId],
   );
+  // What failed here may have worked in the dialog since.
+  const clearRef = useRef(action.clearProblem);
+  clearRef.current = action.clearProblem;
+  useEffect(() => { clearRef.current(); }, [state]);
 
-  const { state, label, detail } = barText(share, s);
+  const { label, detail } = barText(share, s);
   const address = state !== 'live' ? ''
-    : share.tunnel === 'up' ? s.barUp : share.tunnel === 'starting' ? s.addressStarting : s.barLocal;
+    : tunnel === 'on' ? s.barOn : tunnel === 'starting' ? s.addressStarting : s.barLocal;
   const { problem } = action;
-  const message = problem ? (problem.cloudflaredMissing ? s.barMissing : s.failed)
-    : notice ? noticeText(notice, s) : address;
+  const message = problem ? errorText(problem.code, s) : notice ? noticeText(notice, s) : address;
 
   return (
     <div ref={barRef} className="share-bar" data-state={state} style={{ height: COLLAB_BAR_HEIGHT }}>
       <span className="share-bar-dot" aria-hidden="true" />
       <span className="share-bar-label"><strong>{label}</strong>{detail && ` · ${detail}`}</span>
-      <span className={`share-bar-message ${problem ? 'share-host-bad' : ''}`} role="status">{message}</span>
+      {/* An error is a whole sentence, longer than a narrow bar. */}
+      <span className={`share-bar-message ${problem ? 'share-host-bad' : ''}`} role="status" title={problem ? message : undefined}>{message}</span>
       {state !== 'live' && (
         <button
           type="button"

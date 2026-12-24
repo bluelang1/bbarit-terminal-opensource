@@ -10,7 +10,7 @@ import { parseServerMsg } from '../protocol';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
 import { addRequest, dropRequestHistory, recordHostPrompt, type SharedRequest } from '../../terminal/requestHistory';
 import { createFakeShareApi, fakeShare } from './fakeShareApi';
-import type { SharePublishArgs, ShareStateView } from './shareApi';
+import type { SharedTab, SharePublishArgs } from './shareApi';
 import { guestHistory, guestStatus, GUEST_TEXT_MAX, startSharePublisher, useSharePublisher } from './sharePublisher';
 import { createShareStore } from './shareStore';
 import { fill, SHARE_STRINGS } from './strings';
@@ -61,16 +61,16 @@ describe('guestHistory', () => {
 describe('publisher', () => {
   let published: SharePublishArgs[];
   const settle = (ms = 300) => vi.advanceTimersByTimeAsync(ms);
-  function setup(shares: ShareStateView[]) {
-    const api = createFakeShareApi(shares);
-    const publish = vi.spyOn(api, 'publish').mockImplementation(async (args) => { published.push(args); });
-    return { api, publish, store: createShareStore(api) };
+  function setup(first: SharedTab[]) {
+    const api = createFakeShareApi({ shares: first });
+    const publish = vi.spyOn(api, 'publish').mockImplementation(async (args) => { published.push(args); return true; });
+    return { setShares: (shares: SharedTab[]) => api.setView({ shares }), publish, store: createShareStore(api) };
   }
   beforeEach(() => { published = []; vi.useFakeTimers(); });
   afterEach(() => { dropRequestHistory('t1'); vi.useRealTimers(); });
 
   it('sends nothing for a terminal without a live share', async () => {
-    const { api, store } = setup([fakeShare({ state: 'paused' })]);
+    const { setShares, store } = setup([fakeShare({ state: 'paused' })]);
     const p = startSharePublisher(store);
     p.onAgentStatus(report('working'));
     p.onAgentStatus(report('working', { terminalId: 't2' }));
@@ -78,7 +78,7 @@ describe('publisher', () => {
     await settle(10_000);
     expect(published).toEqual([]);
     // Once it is live, guests get what happened before.
-    api.setShares([fakeShare()]);
+    setShares([fakeShare()]);
     await settle();
     expect(published).toMatchObject([{ terminalId: 't1', status: { state: 'working' }, history: [{ text: 'hello' }] }]);
     p.stop();
@@ -111,24 +111,26 @@ describe('publisher', () => {
   });
 
   it('stops with the share, and tells a new one everything again', async () => {
-    const { api, store } = setup([fakeShare()]);
+    const { setShares, store } = setup([fakeShare()]);
     const p = startSharePublisher(store);
     p.onAgentStatus(report('working'));
     await settle();
     p.onAgentStatus(report('done'));
-    api.setShares([]);
+    setShares([]);
     await settle(1_000);
     expect(published).toHaveLength(1);
-    api.setShares([fakeShare({ shareId: 'share-new' })]);
+    setShares([fakeShare({ shareId: 'share-new' })]);
     await settle();
     expect(published[1]).toEqual({ terminalId: 't1', status: { state: 'done' }, history: [] });
     p.stop();
   });
 
-  it('sends one at a time and tries a failed one again', async () => {
+  it.each(['rejected', 'false'])('sends one at a time and tries a failed one again (%s)', async (how) => {
     const { store, publish } = setup([fakeShare()]);
     let finish!: () => void;
-    publish.mockImplementationOnce(() => new Promise<void>((_, fail) => { finish = () => fail('no'); }));
+    publish.mockImplementationOnce(() => new Promise<boolean>((done, fail) => {
+      finish = () => { if (how === 'false') done(false); else fail('no'); };
+    }));
     const p = startSharePublisher(store);
     await settle();
     p.onAgentStatus(report('working'));
