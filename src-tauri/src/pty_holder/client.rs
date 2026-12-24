@@ -19,6 +19,7 @@ use crate::pty_backend::{
     SpawnRequest, TerminalInfo, Utf8Reassembler, PTY_ALIVE_IN_HOLDER, PTY_DISCONNECTED,
     PTY_NOT_FOUND,
 };
+use crate::pty_modes::modes_before;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -108,10 +109,13 @@ impl Term {
     }
 
     /// TAIL bytes starting at `seq_start`: the part this app has not delivered yet goes
-    /// to the queue (a gap gets the truncation marker; watchers must start over).
-    fn catch_up(&mut self, seq_start: u64, bytes: &[u8]) {
+    /// to the queue (a gap gets the truncation marker; watchers must start over). `modes`
+    /// are the ones the holder reports for the end of the TAIL.
+    fn catch_up(&mut self, seq_start: u64, bytes: &[u8], modes: &proto::Modes) {
         if self.next_seq < seq_start {
-            self.log.restart_watchers();
+            // What came before the gap goes from the replay copy too. Nothing is lost by
+            // that: the TAIL is full then (1 MiB) and would push it out anyway.
+            self.log.start_over(&modes_before(bytes, modes));
             if let Some(q) = self.queue.as_mut() {
                 q.mark_truncated();
             }
@@ -122,32 +126,43 @@ impl Term {
     }
 
     /// Bytes the frontend replays itself via `tail()` (recovered terminal): no queue.
-    fn seed(&mut self, bytes: &[u8], seq_end: u64) {
+    /// `modes` as in `catch_up`.
+    fn seed(&mut self, seq_start: u64, bytes: &[u8], modes: &proto::Modes) {
+        if seq_start > 0 {
+            self.log.start_over(&modes_before(bytes, modes));
+        }
         let Term { decoder, log, .. } = self;
         decoder.push(bytes, &mut |s: String| {
             log.record(&s);
             true
         });
-        self.next_seq = seq_end;
+        self.next_seq = seq_start + bytes.len() as u64;
     }
 
-    /// The program ended (EXITED): no more output, and its pid is no longer ours.
+    /// The program ended (EXITED).
     fn end(&mut self) {
+        self.stop();
+        self.log.end();
+    }
+
+    /// No more output, and the pid is no longer ours.
+    fn stop(&mut self) {
         if let Some(rest) = self.decoder.finish() {
             self.log.push(&rest);
             if let Some(q) = self.queue.as_mut() {
                 q.send(rest);
             }
         }
-        self.log.end();
         self.alive = false;
         self.queue = None;
         self.pid = None;
     }
 
-    /// The holder no longer has it (holder gone, or a WELCOME without it).
+    /// The holder no longer has it (holder gone, taken over by another app, or a WELCOME
+    /// without it). The program may still run, so watchers hear `Lost`, not `Exited`.
     fn lose(&mut self) {
-        self.end();
+        self.stop();
+        self.log.lose();
         self.handle = None;
     }
 }
@@ -785,7 +800,7 @@ fn apply_welcome(
             // Our SPAWN went through but its SPAWNED was lost with the old connection:
             // everything it printed is new to the frontend.
             let mut term = Term::new(entry.handle, entry.pid, spawn.scope, entry.rows, entry.cols);
-            term.catch_up(header.seq_start, &bytes);
+            term.catch_up(header.seq_start, &bytes, &entry.modes);
             shared.terms.insert(entry.id.clone(), term);
             shared.replies.insert(entry.id.clone(), Ok(()));
         } else {
@@ -794,7 +809,7 @@ fn apply_welcome(
                     // Reconnect: hand over only what this app has not delivered yet, after
                     // the size it was drawn for (a RESIZE may have died with the connection).
                     term.log.set_size(entry.rows, entry.cols);
-                    term.catch_up(header.seq_start, &bytes);
+                    term.catch_up(header.seq_start, &bytes, &entry.modes);
                     term.handle = Some(entry.handle);
                     if term.alive {
                         term.pid = entry.pid;
@@ -809,7 +824,7 @@ fn apply_welcome(
                         entry.rows,
                         entry.cols,
                     );
-                    term.seed(&bytes, seq_end);
+                    term.seed(header.seq_start, &bytes, &entry.modes);
                     shared.terms.insert(entry.id.clone(), term);
                     if first {
                         shared.recovered.push(entry.clone());
@@ -819,8 +834,6 @@ fn apply_welcome(
         }
         let term = shared.terms.get_mut(&entry.id).expect("just inserted");
         term.next_seq = seq_end;
-        // The holder saw everything, including what the TAIL no longer holds.
-        term.log.restore_modes(&entry.modes);
         if entry.exited {
             term.end();
         } else {
@@ -1305,6 +1318,35 @@ mod tests {
     }
 
     #[test]
+    fn watchers_racing_holder_output_miss_and_repeat_nothing() {
+        let mut shared = Shared::default();
+        shared.by_handle.insert(1, "t".into());
+        shared.terms.insert("t".into(), Term::new(1, None, "s".into(), 24, 80));
+        let backend = HolderBackend {
+            inner: Arc::new(Inner {
+                socket: Mutex::new(PathBuf::new()),
+                version: proto::PROTOCOL_VERSION,
+                run_dir: None,
+                shared: Mutex::new(shared),
+                replied: Condvar::new(),
+                link: Mutex::new(None),
+                connecting: Mutex::new(()),
+                next_generation: Mutex::new(0),
+                closing: AtomicBool::new(false),
+            }),
+        };
+        watch_test::race_watchers(
+            |chunks| {
+                for payload in chunks {
+                    let frame = Frame { kind: proto::OUTPUT, handle: 1, payload };
+                    backend.inner.on_frame(0, frame);
+                }
+            },
+            || backend.watch("t").unwrap(),
+        );
+    }
+
+    #[test]
     fn a_gap_makes_watchers_start_over_with_the_holders_modes() {
         let mut shared = Shared::default();
         apply_welcome(
@@ -1319,24 +1361,52 @@ mod tests {
         apply_welcome(&mut shared, &welcome(vec![e.clone()]), vec![tail(1, 100, b"xyz")]);
         assert_eq!(w.rx.try_recv(), Err(TryRecvError::Closed), "no Exited: watch again");
         let mut w = shared.terms.get_mut("t").unwrap().log.watch();
-        assert_eq!((w.snapshot.as_str(), &w.modes), ("abxyz", &e.modes));
-        // The tracker goes on from there.
+        // "ab" is not what precedes "xyz": the copy starts over at the TAIL.
+        assert_eq!((w.snapshot.as_str(), &w.modes_at_start), ("xyz", &e.modes));
+        // Later changes are in the stream; the start of the snapshot stays what it was.
         shared.terms.get_mut("t").unwrap().deliver(b"\x1b[?1049l\x1b[<u!");
-        assert_eq!(shared.terms.get_mut("t").unwrap().log.watch().modes, proto::Modes::default());
+        let again = shared.terms.get_mut("t").unwrap().log.watch();
+        assert_eq!(again.modes_at_start, e.modes);
         assert_eq!(watch_test::text(&mut w.rx), "\x1b[?1049l\x1b[<u!");
     }
 
     #[test]
-    fn a_recovered_terminal_reports_modes_its_tail_no_longer_shows() {
-        let mut shared = Shared::default();
+    fn a_recovered_terminal_knows_the_modes_before_its_tail() {
+        let modes = |decset: &[u16]| proto::Modes { decset: decset.to_vec(), kitty_keyboard: 0 };
+        // (seq_start, tail, modes the holder reports, modes before the tail)
+        let cases: [(u64, &[u8], &[u16], &[u16]); 4] = [
+            // The switch is no longer in the tail.
+            (5000, b"screen", &[1006, 1049], &[1006, 1049]),
+            // Still in it: the shell history before belongs on the main screen.
+            (5000, b"$ vim\r\n\x1b[?1049hscreen", &[1049], &[]),
+            // The full-screen program ended within the tail.
+            (5000, b"screen\x1b[?1049l$ ", &[], &[1049]),
+            // Nothing was dropped: nothing came before.
+            (0, b"\x1b[?1049l$ ", &[], &[]),
+        ];
+        for (seq_start, bytes, reported, before) in cases {
+            let mut shared = Shared::default();
+            let mut e = entry("t", 1, false);
+            e.modes = modes(reported);
+            apply_welcome(&mut shared, &welcome(vec![e]), vec![tail(1, seq_start, bytes)]);
+            let w = shared.terms.get_mut("t").unwrap().log.watch();
+            assert_eq!(w.modes_at_start, modes(before), "{:?}", w.snapshot);
+            assert_eq!(w.snapshot.as_bytes(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_tail_larger_than_the_buffer_keeps_the_modes_of_its_dropped_half() {
+        // The holder's TAIL (1 MiB) is cut again to fit the app's buffer.
+        let mut bytes = b"\x1b[?1049h".to_vec();
+        bytes.resize(1024 * 1024, b'x');
         let mut e = entry("t", 1, false);
-        e.modes = proto::Modes { decset: vec![1006, 1049], kitty_keyboard: 1 };
-        apply_welcome(&mut shared, &welcome(vec![e.clone()]), vec![tail(1, 5000, b"screen\x1b[?20")]);
-        let term = shared.terms.get_mut("t").unwrap();
-        assert_eq!(term.log.watch().modes, e.modes);
-        // A sequence cut at the end of the TAIL completes with the first OUTPUT.
-        term.deliver(b"04h");
-        assert_eq!(term.log.watch().modes.decset, vec![1006, 1049, 2004]);
+        e.modes = proto::Modes { decset: vec![1049, 2004], kitty_keyboard: 0 };
+        let mut shared = Shared::default();
+        apply_welcome(&mut shared, &welcome(vec![e.clone()]), vec![tail(1, 5000, &bytes)]);
+        let w = shared.terms.get_mut("t").unwrap().log.watch();
+        assert!(w.snapshot.starts_with('x'));
+        assert_eq!(w.modes_at_start, e.modes);
     }
 
     #[test]
@@ -1351,16 +1421,21 @@ mod tests {
         let mut again = shared.terms.get_mut("again").unwrap().log.watch();
         shared.terms.insert("again".into(), Term::new(3, None, "s".into(), 24, 80));
         apply_welcome(&mut shared, &welcome(vec![entry("again", 3, false)]), vec![tail(3, 0, b"new")]);
-        // Bytes left in the decoder still come before Exited.
+        // Bytes left in the decoder still come before the end.
         assert_eq!(
             watch_test::drain(&mut lost.rx),
-            vec![WatchEvent::Output("\u{fffd}".into()), WatchEvent::Exited]
+            vec![WatchEvent::Output("\u{fffd}".into()), WatchEvent::Lost]
         );
         assert_eq!(watch_test::drain(&mut again.rx), vec![WatchEvent::Exited]);
         assert_eq!(shared.terms.get_mut("again").unwrap().log.watch().snapshot, "new");
         let mut after = shared.terms.get_mut("lost").unwrap().log.watch();
         assert_eq!(after.snapshot, "x\u{fffd}");
-        assert_eq!(watch_test::drain(&mut after.rx), vec![WatchEvent::Exited]);
+        assert_eq!(watch_test::drain(&mut after.rx), vec![WatchEvent::Lost]);
+        // A program that had already exited stays exited when the holder goes.
+        let again = shared.terms.get_mut("again").unwrap();
+        again.end();
+        again.lose();
+        assert_eq!(watch_test::drain(&mut again.log.watch().rx), vec![WatchEvent::Exited]);
     }
 
     #[test]

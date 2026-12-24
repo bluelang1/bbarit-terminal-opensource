@@ -5,7 +5,7 @@
 //! app (`OutputWatch::modes`). Platform-independent.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// DECSET state tracked from the output stream, replayed before a copy that may have been
 /// cut after the program enabled them. Part of the holder's wire format (WELCOME).
@@ -39,6 +39,8 @@ pub struct ModeTracker {
     params: Vec<u8>,
     decset: BTreeSet<u16>,
     kitty: Vec<u32>,
+    /// Modes changed so far → whether the first change switched them on (`modes_before`).
+    first_change: BTreeMap<u16, bool>,
 }
 
 impl ModeTracker {
@@ -59,6 +61,10 @@ impl ModeTracker {
                         b'c' => {
                             self.decset.clear();
                             self.kitty.clear();
+                            // A reset says nothing about what was on: count it as off.
+                            for n in TRACKED_DECSET {
+                                self.first_change.entry(n).or_insert(true);
+                            }
                             ParseState::Ground
                         }
                         0x1b => ParseState::Esc,
@@ -113,6 +119,7 @@ impl ModeTracker {
                 for n in nums.into_iter().flatten() {
                     let Ok(n) = u16::try_from(n) else { continue };
                     if TRACKED_DECSET.contains(&n) {
+                        self.first_change.entry(n).or_insert(final_byte == b'h');
                         if final_byte == b'h' {
                             self.decset.insert(n);
                         } else {
@@ -158,14 +165,71 @@ impl ModeTracker {
         }
     }
 
-    /// Take over the modes another tracker reported at this point of the stream (the holder
-    /// saw output this tracker did not). A sequence split at this point still completes.
+    /// A tracker for a stream that is picked up while `modes` are on.
     #[cfg(unix)]
-    pub fn restore(&mut self, modes: &Modes) {
-        self.decset = modes.decset.iter().copied().collect();
-        // Only the top of the kitty stack is reported; keep what we know if it agrees.
-        if self.kitty.last().copied().unwrap_or(0) != modes.kitty_keyboard {
-            self.kitty = vec![modes.kitty_keyboard];
+    pub fn starting_with(modes: &Modes) -> Self {
+        ModeTracker {
+            decset: modes.decset.iter().copied().collect(),
+            kitty: Some(modes.kitty_keyboard).filter(|&k| k != 0).into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// False inside an escape sequence: the stream must not be cut here.
+    pub fn between_sequences(&self) -> bool {
+        self.state == ParseState::Ground
+    }
+}
+
+/// The modes on before `bytes`, given the ones on after them (all the holder reports with a
+/// TAIL whose start is gone). A mode the bytes never change was the same before; otherwise
+/// its first change tells: switched off means it was on. Applying the result and replaying
+/// `bytes` always ends in exactly `after.decset`.
+///
+/// Kitty flags are a best effort: only the top of the program's stack is reported.
+#[cfg(unix)]
+pub fn modes_before(bytes: &[u8], after: &Modes) -> Modes {
+    let mut seen = ModeTracker::default();
+    seen.feed(bytes);
+    let on_before = |n: &u16| match seen.first_change.get(n) {
+        Some(switched_on) => !switched_on,
+        None => after.decset.contains(n),
+    };
+    Modes {
+        decset: TRACKED_DECSET.into_iter().filter(on_before).collect(),
+        kitty_keyboard: if seen.snapshot().kitty_keyboard == after.kitty_keyboard {
+            0 // the bytes alone lead there
+        } else {
+            after.kitty_keyboard
+        },
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn modes(decset: &[u16], kitty_keyboard: u32) -> Modes {
+        Modes { decset: decset.to_vec(), kitty_keyboard }
+    }
+
+    #[test]
+    fn modes_before_a_tail_are_inferred_from_its_changes() {
+        // (tail, modes after it, modes before it)
+        let cases: [(&[u8], Modes, Modes); 7] = [
+            (b"just text", modes(&[1006, 1049], 1), modes(&[1006, 1049], 1)),
+            (b"$ vim\x1b[?1049h", modes(&[1049], 0), modes(&[], 0)),
+            (b"in vim\x1b[?1049l$ ", modes(&[], 0), modes(&[1049], 0)),
+            (b"in vim\x1b[?1049l$ vim\x1b[?1049h", modes(&[1049], 0), modes(&[1049], 0)),
+            (b"\x1b[?2004h$ \x1b[?2004l", modes(&[1000], 0), modes(&[1000], 0)),
+            (b"text\x1bc\x1b[?2004h", modes(&[2004], 0), modes(&[], 0)),
+            (b"\x1b[>5u", modes(&[], 5), modes(&[], 0)),
+        ];
+        for (tail, after, before) in cases {
+            assert_eq!(modes_before(tail, &after), before, "{:?}", String::from_utf8_lossy(tail));
+            let mut replay = ModeTracker::starting_with(&before);
+            replay.feed(tail);
+            assert_eq!(replay.snapshot(), after, "{:?}", String::from_utf8_lossy(tail));
         }
     }
 }

@@ -67,30 +67,36 @@ pub enum WatchEvent {
     /// Decoded output, cut exactly like the chunks the frontend's queue gets (never inside
     /// a UTF-8 character).
     Output(Arc<str>),
-    /// The terminal is now (cols, rows); output the program draws for it comes after.
+    /// The terminal is being resized to (cols, rows). What the program draws for the new
+    /// size always comes after this; output it had already written for the old size may too.
     Size(u16, u16),
     /// The program ended, or the terminal was closed or restarted under the same id.
     /// Always the last event.
     Exited,
+    /// The app lost the PTY holder that runs this terminal. The program may still be
+    /// running there; this app no longer hears from it. Always the last event.
+    Lost,
 }
 
 /// A second reader of one terminal, next to the frontend (`PtyBackend::watch`).
 ///
 /// `snapshot` plus every `Output` on `rx` is the output from the start of the replay
-/// buffer on: no gap, no repeat. To show it, set the size, switch on `modes`, then write
-/// `snapshot` and the events (nothing may be written between them: the snapshot can end
-/// inside an escape sequence).
+/// buffer on: no gap, no repeat. To show it on a fresh terminal, in this order: set the
+/// size, switch on `modes_at_start`, write `snapshot`, write the events (nothing else in
+/// between: the snapshot can end inside an escape sequence).
 ///
 /// The producer never waits for a watcher. `RecvError::Lagged` (fell `WATCH_CAPACITY`
-/// events behind) and `RecvError::Closed` without a preceding `Exited` (output was lost on
-/// the way to the app) both mean the same: throw the screen away and call `watch` again.
+/// events behind) and `RecvError::Closed` without a preceding `Exited` or `Lost` (output
+/// was lost on the way to the app) both mean the same: throw the screen away and call
+/// `watch` again.
 #[allow(dead_code)]
 #[derive(Debug)]
 pub struct OutputWatch {
     pub snapshot: String,
-    /// Modes in effect at the end of `snapshot`, which may no longer contain the sequences
-    /// that set them (the buffer is trimmed at the front).
-    pub modes: Modes,
+    /// Modes on BEFORE the first byte of `snapshot`, set by output that was trimmed off its
+    /// front (none while nothing was trimmed). Not the current modes: `snapshot` still
+    /// contains every later change.
+    pub modes_at_start: Modes,
     pub cols: u16,
     pub rows: u16,
     pub rx: broadcast::Receiver<WatchEvent>,
@@ -117,7 +123,7 @@ pub trait PtyBackend: Send + Sync {
     /// (nothing renders twice). Only the frontend's replay path calls it.
     fn attach_snapshot(&self, id: &str) -> Result<String, String>;
     /// Follow the output without touching the frontend's queue. A terminal whose program
-    /// already ended gives its last screen and `Exited`.
+    /// already ended gives its last screen and `Exited` (`Lost` if the holder went away).
     #[allow(dead_code)] // called by the share server (collab stage 2)
     fn watch(&self, id: &str) -> Result<OutputWatch, String>;
     fn idle_ms(&self, id: &str) -> Result<u64, String>;
@@ -506,19 +512,20 @@ impl PtyBackend for InProcessBackend {
     fn resize(&self, id: &str, rows: u16, cols: u16) -> Result<(), String> {
         let ptys = self.ptys.lock().unwrap();
         if let Some(instance) = ptys.get(id) {
-            // Held across the resize: what the program draws for the new size can only be
-            // logged after the size itself.
-            let mut log = lock_log(&instance.log);
-            instance
-                .master
-                .resize(PtySize {
-                    rows,
-                    cols,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                })
-                .map_err(|e| e.to_string())?;
-            log.set_size(rows, cols);
+            // Logged first: what the program draws for the new size then always comes after
+            // it, without holding the output lock across the OS call. `ptys` keeps resizes
+            // in order.
+            let (old_rows, old_cols) = lock_log(&instance.log).set_size(rows, cols);
+            let resized = instance.master.resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            });
+            if let Err(e) = resized {
+                lock_log(&instance.log).set_size(old_rows, old_cols);
+                return Err(e.to_string());
+            }
             Ok(())
         } else {
             Err(PTY_NOT_FOUND.to_string())
@@ -621,23 +628,27 @@ impl PtyBackend for InProcessBackend {
 /// a snapshot and the events after it never miss or repeat a chunk.
 pub(crate) struct OutputLog {
     buffer: String,
-    modes: ModeTracker,
+    /// Has seen everything before `buffer`, so it knows the modes on at its start. Fed only
+    /// when the buffer is trimmed: an unwatched terminal pays for that scan (2-16 us per
+    /// 4 KB, in one go for each half buffer dropped) and nothing per chunk.
+    start: ModeTracker,
     rows: u16,
     cols: u16,
-    /// None unless somebody watches: that check is all an unwatched terminal pays per chunk.
+    /// None unless somebody watches: checked once per chunk.
     watchers: Option<broadcast::Sender<WatchEvent>>,
-    ended: bool,
+    /// The last event (`Exited` or `Lost`), once there is one.
+    ended: Option<WatchEvent>,
 }
 
 impl OutputLog {
     pub(crate) fn new(rows: u16, cols: u16) -> Self {
         OutputLog {
             buffer: String::new(),
-            modes: ModeTracker::default(),
+            start: ModeTracker::default(),
             rows,
             cols,
             watchers: None,
-            ended: false,
+            ended: None,
         }
     }
 
@@ -655,42 +666,70 @@ impl OutputLog {
     }
 
     /// Output from before this app attached: part of the snapshot, never an event.
+    ///
+    /// Past `OUTPUT_BUFFER_MAX` the front half is dropped, so the most recent output (usually
+    /// the final JSON plan) is kept.
     pub(crate) fn record(&mut self, data: &str) {
-        append_output_buffer(&mut self.buffer, data);
-        self.modes.feed(data.as_bytes());
+        self.buffer.push_str(data);
+        if self.buffer.len() <= OUTPUT_BUFFER_MAX {
+            return;
+        }
+        let bytes = self.buffer.as_bytes();
+        let mut cut = self.buffer.ceil_char_boundary(bytes.len() / 2);
+        self.start.feed(&bytes[..cut]);
+        // Not inside an escape sequence: its second half would show up as text, and the
+        // mode it switches would be missing.
+        while !self.start.between_sequences() && cut < bytes.len() {
+            self.start.feed(&bytes[cut..=cut]);
+            cut += 1;
+        }
+        self.buffer = self.buffer.split_off(self.buffer.ceil_char_boundary(cut));
     }
 
-    /// The modes the holder tracked up to this point: right even where output is missing here.
+    /// Output is missing between what was logged so far and what comes next, which starts
+    /// with `modes` on: start the buffer over. The watchers' screens are no longer right, so
+    /// their channel closes (without `Exited`) and they `watch` again.
     #[cfg(unix)]
-    pub(crate) fn restore_modes(&mut self, modes: &Modes) {
-        self.modes.restore(modes);
+    pub(crate) fn start_over(&mut self, modes: &Modes) {
+        self.buffer.clear();
+        self.start = ModeTracker::starting_with(modes);
+        self.watchers = None;
     }
 
-    pub(crate) fn set_size(&mut self, rows: u16, cols: u16) {
-        if (self.rows, self.cols) != (rows, cols) {
+    /// Returns the size before, as (rows, cols).
+    pub(crate) fn set_size(&mut self, rows: u16, cols: u16) -> (u16, u16) {
+        let old = (self.rows, self.cols);
+        if old != (rows, cols) {
             (self.rows, self.cols) = (rows, cols);
             self.publish(|| WatchEvent::Size(cols, rows));
         }
-    }
-
-    /// Output was lost on the way here, so the watchers' screens are no longer right: their
-    /// channel closes (without `Exited`) and they start over with a new `watch`.
-    #[cfg(unix)]
-    pub(crate) fn restart_watchers(&mut self) {
-        self.watchers = None;
+        old
     }
 
     /// The program is over (or this terminal is being replaced): `Exited` is the last event.
     pub(crate) fn end(&mut self) {
-        self.publish(|| WatchEvent::Exited);
-        self.watchers = None;
-        self.ended = true;
+        self.end_with(WatchEvent::Exited);
+    }
+
+    /// The holder is gone; the program may not be: `Lost` is the last event.
+    #[cfg(unix)]
+    pub(crate) fn lose(&mut self) {
+        self.end_with(WatchEvent::Lost);
+    }
+
+    /// Only the first ending counts.
+    fn end_with(&mut self, last: WatchEvent) {
+        if self.ended.is_none() {
+            self.publish(|| last.clone());
+            self.watchers = None;
+            self.ended = Some(last);
+        }
     }
 
     pub(crate) fn watch(&mut self) -> OutputWatch {
-        let rx = if self.ended {
+        let rx = if let Some(last) = &self.ended {
             let (tx, rx) = broadcast::channel(1);
-            let _ = tx.send(WatchEvent::Exited);
+            let _ = tx.send(last.clone());
             rx
         } else {
             self.watchers
@@ -699,7 +738,7 @@ impl OutputLog {
         };
         OutputWatch {
             snapshot: self.buffer.clone(),
-            modes: self.modes.snapshot(),
+            modes_at_start: self.start.snapshot(),
             cols: self.cols,
             rows: self.rows,
             rx,
@@ -731,19 +770,6 @@ fn lock_log(log: &Mutex<OutputLog>) -> MutexGuard<'_, OutputLog> {
 /// Replay buffer cap (below 1 MB): long-running terminals don't retain too much
 /// history just for orchestra-side inspection.
 pub(crate) const OUTPUT_BUFFER_MAX: usize = 768 * 1024;
-
-/// Append to an output buffer; past `OUTPUT_BUFFER_MAX`, trim the front half (at a
-/// char boundary) so the most recent output (usually the final JSON plan) is kept.
-fn append_output_buffer(buf: &mut String, data: &str) {
-    buf.push_str(data);
-    if buf.len() > OUTPUT_BUFFER_MAX {
-        let trim_at = buf.len() / 2;
-        // Find a safe UTF-8 boundary
-        let safe_trim = buf.ceil_char_boundary(trim_at);
-        let trimmed = buf.split_off(safe_trim);
-        *buf = trimmed;
-    }
-}
 
 /// Turns a byte stream into UTF-8 strings: an incomplete trailing sequence waits for
 /// the next push, invalid bytes are dropped. One per terminal.
@@ -1259,6 +1285,77 @@ pub(crate) mod watch_test {
         }
     }
 
+    const RACE_CHUNKS: usize = 200_000;
+    const RACE_CHUNK_LEN: usize = 8;
+
+    /// `produce` pushes the numbered chunks it is given through a backend's output path on
+    /// one thread while this one calls `watch` in a tight loop. Whatever the interleaving,
+    /// snapshot + stream must be a piece of the numbered sequence: a chunk logged and
+    /// published in two steps shows up twice, or not at all.
+    pub(crate) fn race_watchers(
+        produce: impl FnOnce(&mut dyn Iterator<Item = Vec<u8>>) + Send,
+        watch: impl Fn() -> OutputWatch,
+    ) {
+        let all: String = (0..RACE_CHUNKS).map(|i| format!("{i:07}\n")).collect();
+        let check = |w: &OutputWatch, streamed: &str| {
+            let got = format!("{}{streamed}", w.snapshot);
+            // A trimmed buffer starts anywhere in a chunk: the next full one tells where.
+            let start = match got.find('\n') {
+                Some(nl) if got.len() >= nl + RACE_CHUNK_LEN => {
+                    let next: usize = got[nl + 1..nl + RACE_CHUNK_LEN].parse().unwrap();
+                    next * RACE_CHUNK_LEN - (nl + 1)
+                }
+                _ => 0,
+            };
+            if all[start..].starts_with(&got) {
+                return start + got.len();
+            }
+            let at = w.snapshot.len();
+            let around = &got[at.saturating_sub(24)..(at + 24).min(got.len())];
+            panic!("gap or repeat where the stream joins the snapshot: {around:?}");
+        };
+        thread::scope(|s| {
+            let producer = s.spawn(|| {
+                produce(&mut (0..RACE_CHUNKS).map(|i| format!("{i:07}\n").into_bytes()));
+            });
+            let mut joined = 0;
+            while !producer.is_finished() {
+                let mut w = watch();
+                // One chunk is enough: the seam between snapshot and stream is what counts.
+                let streamed = loop {
+                    match w.rx.try_recv() {
+                        Ok(WatchEvent::Output(s)) => break Some(s),
+                        Err(TryRecvError::Empty) if !producer.is_finished() => {
+                            std::hint::spin_loop();
+                        }
+                        // Over, or this thread was off the CPU for a whole queue's worth.
+                        _ => break None,
+                    }
+                };
+                if let Some(streamed) = streamed {
+                    check(&w, &streamed);
+                    joined += 1;
+                }
+            }
+            producer.join().unwrap();
+            assert!(joined >= 50, "only {joined} watchers joined the running output");
+            assert_eq!(check(&watch(), ""), all.len(), "the end is missing");
+        });
+    }
+
+    /// macOS terminals now and then turn a newline into `\r\r\n` under load: two runs of the
+    /// same program are only equal without that.
+    pub(crate) fn plain_newlines(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            if c == '\n' {
+                out.truncate(out.trim_end_matches('\r').len());
+            }
+            out.push(c);
+        }
+        out
+    }
+
     /// Watchers joining at any moment of a running output each see all of it exactly once,
     /// and the frontend reads the same bytes as when nobody watches.
     pub(crate) fn snapshot_and_stream_are_the_full_output(b: &dyn PtyBackend) {
@@ -1277,20 +1374,25 @@ pub(crate) mod watch_test {
                 watches.push(b.watch("watched").unwrap());
             }
         });
-        assert_eq!(read, alone, "a watcher must not change what the frontend reads");
-        assert_eq!(b.tail("watched").unwrap(), alone);
+        assert_eq!(
+            plain_newlines(&read),
+            plain_newlines(&alone),
+            "a watcher must not change what the frontend reads"
+        );
+        // Within one run, everybody has the very same bytes.
+        assert_eq!(b.tail("watched").unwrap(), read);
         let mut midway = 0;
         for w in &mut watches {
             let events = until_exited(&mut w.rx);
             let streamed = text_of(&events);
-            assert_eq!(format!("{}{streamed}", w.snapshot), alone);
+            assert_eq!(format!("{}{streamed}", w.snapshot), read);
             assert_eq!(events.iter().filter(|e| **e == WatchEvent::Exited).count(), 1);
             midway += usize::from(!w.snapshot.is_empty() && !streamed.is_empty());
         }
         assert!(midway > 0, "no watcher joined while output was running");
         // Too late for the stream: the last screen, and that it is over.
         let mut late = b.watch("watched").unwrap();
-        assert_eq!(late.snapshot, alone);
+        assert_eq!(late.snapshot, read);
         assert_eq!(drain(&mut late.rx), vec![WatchEvent::Exited]);
         b.close("alone").unwrap();
         b.close("watched").unwrap();
@@ -1331,24 +1433,28 @@ pub(crate) mod watch_test {
         assert_eq!(read, format!("x{streamed}"));
         b.close("split").unwrap();
 
-        start(b, "split2", "printf 'x\\303'; sleep 0.3; printf '\\251y'; read l", false);
+        // Without the echo it stays whole. The second half waits for the watcher.
+        let script = "stty -echo; printf 'x\\303'; read l; printf '\\251y'; read l";
+        start(b, "split2", script, false);
         wait_tail(b, "split2", "x");
         let mut w = b.watch("split2").unwrap();
+        b.write("split2", "\n").unwrap();
         let streamed = text_of(&until_text(&mut w.rx, "y"));
         assert_eq!((w.snapshot.as_str(), streamed.as_str()), ("x", "éy"));
         b.close("split2").unwrap();
     }
 
-    /// The new size comes before what the program draws for it, and after what it drew
-    /// before; resizing to the same size is no event.
+    /// The new size comes before what the program draws for it. (It is logged when the resize
+    /// is sent, so output still on its way for the old size could follow it; here the program
+    /// is quiet by then.) Resizing to the same size is no event.
     pub(crate) fn resizes_keep_their_place_in_the_output(b: &dyn PtyBackend) {
-        let script = "trap 'printf \"SIZE \"; stty size' WINCH; echo READY; \
+        let script = "trap 'printf \"SIZE \"; stty size' WINCH; printf READY; \
             while :; do sleep 0.05; done";
         start(b, "size", script, false);
         let mut w = b.watch("size").unwrap();
         assert_eq!((w.cols, w.rows), (80, 24));
         let ready = until(&mut w.rx, "READY", |e| {
-            format!("{}{}", w.snapshot, text_of(e)).contains("READY\r\n")
+            format!("{}{}", w.snapshot, text_of(e)).contains("READY")
         });
         assert!(!ready.iter().any(|e| matches!(e, WatchEvent::Size(..))), "{ready:?}");
         b.resize("size", 40, 120).unwrap();
@@ -1400,7 +1506,7 @@ pub(crate) mod watch_test {
         wait_tail(b, "full", "DONE");
         let w = b.watch("full").unwrap();
         assert!(!w.snapshot.contains("\x1b["), "the buffer still has the start");
-        assert_eq!(w.modes, Modes { decset: vec![1049, 2004], kitty_keyboard: 1 });
+        assert_eq!(w.modes_at_start, Modes { decset: vec![1049, 2004], kitty_keyboard: 1 });
     }
 }
 
@@ -1815,6 +1921,95 @@ mod tests {
             sel.resolve();
             sel
         });
+    }
+
+    /// Hands out the given chunks one read at a time, like a PTY.
+    struct ChunkReader(mpsc::Receiver<Vec<u8>>);
+
+    impl Read for ChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Ok(chunk) = self.0.recv() else { return Ok(0) };
+            buf[..chunk.len()].copy_from_slice(&chunk);
+            Ok(chunk.len())
+        }
+    }
+
+    #[test]
+    fn watchers_racing_the_reader_miss_and_repeat_nothing() {
+        let log = Arc::new(Mutex::new(OutputLog::new(24, 80)));
+        let alive = Arc::new(AtomicBool::new(true));
+        let (queue, _rx) = new_output_channel();
+        let (chunks, reader) = mpsc::sync_channel(4096);
+        spawn_utf8_reader_thread(
+            Box::new(ChunkReader(reader)),
+            queue,
+            Arc::clone(&alive),
+            Arc::clone(&log),
+            Arc::new(Mutex::new(Instant::now())),
+        );
+        watch_test::race_watchers(
+            |all| {
+                for chunk in all {
+                    chunks.send(chunk).unwrap();
+                }
+                drop(chunks);
+                while alive.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            },
+            || lock_log(&log).watch(),
+        );
+    }
+
+    #[test]
+    fn modes_at_start_are_those_before_the_first_byte_of_the_snapshot() {
+        let modes = |decset: &[u16]| Modes { decset: decset.to_vec(), kitty_keyboard: 0 };
+        let filler = "x".repeat(OUTPUT_BUFFER_MAX * 3 / 4);
+        let mut log = OutputLog::new(24, 80);
+        // Untrimmed: the switch is in the snapshot, and the shell history before it must be
+        // drawn on the main screen.
+        log.push("$ vim\r\n\x1b[?1049h\x1b[?1000h");
+        assert_eq!(log.watch().modes_at_start, modes(&[]));
+        log.push(&filler);
+        assert_eq!(log.watch().modes_at_start, modes(&[]));
+        // Trimmed past it.
+        log.push(&filler);
+        let w = log.watch();
+        assert!(w.snapshot.starts_with('x'));
+        assert_eq!(w.modes_at_start, modes(&[1000, 1049]));
+        // A change still in the buffer is left to the snapshot...
+        log.push("\x1b[?1049l$ \x1b[?2004h");
+        assert_eq!(log.watch().modes_at_start, modes(&[1000, 1049]));
+        // ...until a second trim drops it as well.
+        log.push(&filler);
+        log.push(&filler);
+        let w = log.watch();
+        assert!(!w.snapshot.contains('\x1b'));
+        assert_eq!(w.modes_at_start, modes(&[1000, 2004]));
+    }
+
+    #[test]
+    fn a_trim_never_cuts_an_escape_sequence() {
+        for sequence in ["\x1b[?1049h", "\x1b[?47;1006h"] {
+            for inside in 1..sequence.len() {
+                let mut log = OutputLog::new(24, 80);
+                // Ends one byte past the cap, with the middle `inside` bytes into the sequence.
+                let half = (OUTPUT_BUFFER_MAX + 2) / 2;
+                let before = "a".repeat(half - inside);
+                let after = "한".repeat((half + inside - sequence.len()) / 3 + 1);
+                log.push(&format!("{before}{sequence}"));
+                log.push(&after);
+                let w = log.watch();
+                assert!(w.snapshot.len() < OUTPUT_BUFFER_MAX, "not trimmed");
+                assert_eq!(w.snapshot.trim_start_matches('한'), "", "{sequence:?} cut at {inside}");
+                assert!(!w.modes_at_start.decset.is_empty(), "{sequence:?} cut at {inside}");
+            }
+        }
+        // ESC followed by a multi-byte character: still cut between characters.
+        let mut log = OutputLog::new(24, 80);
+        let half = OUTPUT_BUFFER_MAX / 2 + 1;
+        log.push(&format!("{}\x1b{}", "a".repeat(half - 1), "한".repeat(half / 3 + 1)));
+        assert!(log.text().len() < OUTPUT_BUFFER_MAX);
     }
 
     #[test]
