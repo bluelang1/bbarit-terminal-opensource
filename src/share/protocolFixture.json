@@ -1,0 +1,22 @@
+{
+  "server": {
+    "hello": { "t": "hello", "v": 1, "guest": "민수", "host": "희성", "tab": "Claude", "cli": "claude" },
+    "snapshot": { "t": "snapshot", "cols": 120, "rows": 40, "decset": [1049, 2004], "data": "\u001b[1mhello\u001b[0m\r\n" },
+    "out": { "t": "out", "data": "안녕\r\n" },
+    "size": { "t": "size", "cols": 100, "rows": 30 },
+    "status": { "t": "status", "status": { "state": "blocked", "kind": "permission" } },
+    "history": {
+      "t": "history",
+      "items": [
+        { "id": "r2", "at": 1766556300000, "name": "희성", "host": true, "automatic": true, "text": "npm run build", "truncated": true },
+        { "id": "r1", "at": 1766556120000, "name": "희성", "host": true, "text": "로그인 API 테스트 추가해줘" }
+      ]
+    },
+    "end": { "t": "end", "reason": "ended" }
+  },
+  "client": {
+    "auth": { "t": "auth", "v": 1, "token": "tok-of-t1" }
+  },
+  "statusStates": ["working", "blocked", "done", "idle"],
+  "endReasons": ["ended", "revoked", "replaced", "closing", "slow", "refused"]
+}

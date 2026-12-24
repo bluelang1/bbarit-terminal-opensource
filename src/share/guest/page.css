@@ -1,0 +1,15 @@
+/* Only for the standalone web page, never for the app. */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: #1e1e2e;
+  color: #cdd6f4;
+}
+.share-bad-link {
+  margin: 0;
+  padding: 32px 16px;
+  text-align: center;
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
