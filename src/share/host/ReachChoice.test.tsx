@@ -72,6 +72,13 @@ describe('the private network', () => {
     expect(screen.getByText(fill(s.alreadyPrivate, { address: LAN.address }))).toBeTruthy();
   });
 
+  it('warns about a hotspot whose address looks like one of Tailscale', async () => {
+    await setup([], { addresses: [{ address: '100.64.0.9', interface: 'en0', kind: 'lan' }] });
+    await choose(s.reachPrivate);
+    expect(addresses().value).toBe('100.64.0.9');
+    expect(screen.getByText(s.lanWarning)).toBeTruthy();
+  });
+
   it('cannot start without an address, until a refresh finds one', async () => {
     const options: FakeOptions = { addresses: [] };
     const { calls } = await setup([], options);

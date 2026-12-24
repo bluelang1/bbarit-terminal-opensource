@@ -20,8 +20,8 @@ pub struct PrivateAddress {
     pub kind: NetworkKind,
 }
 
-/// 10/8, 172.16/12, 192.168/16, and 100.64/10, which Tailscale uses. No loopback, no link-local
-/// and nothing public.
+/// 10/8, 172.16/12, 192.168/16, and 100.64/10, which Tailscale uses, but not Tailscale alone. No
+/// loopback, no link-local and nothing public.
 pub fn is_private(address: Ipv4Addr) -> bool {
     address.is_private() || is_shared_range(address)
 }
@@ -32,11 +32,12 @@ fn is_shared_range(address: Ipv4Addr) -> bool {
     first == 100 && (64..128).contains(&second)
 }
 
-fn kind(interface: &str, address: Ipv4Addr) -> NetworkKind {
+/// The interface alone tells. An address of 100.64/10 does not: mobile providers, hotspots and
+/// campus networks hand those out too, and nothing encrypts the traffic there.
+fn kind(interface: &str) -> NetworkKind {
     // Windows shows names such as "Tailscale".
     let name = interface.to_ascii_lowercase();
-    let vpn = ["utun", "tun", "wg", "tailscale", "zt"].iter().any(|start| name.starts_with(start));
-    if vpn || is_shared_range(address) {
+    if ["utun", "tun", "wg", "tailscale", "zt"].iter().any(|start| name.starts_with(start)) {
         NetworkKind::Vpn
     } else {
         NetworkKind::Lan
@@ -57,7 +58,7 @@ fn pick(all: impl Iterator<Item = (String, IpAddr)>) -> Vec<PrivateAddress> {
     let mut picked: Vec<_> = all
         .filter_map(|(interface, address)| match address {
             IpAddr::V4(address) if is_private(address) => {
-                Some(PrivateAddress { address, kind: kind(&interface, address), interface })
+                Some(PrivateAddress { address, kind: kind(&interface), interface })
             }
             _ => None,
         })
@@ -106,14 +107,21 @@ mod tests {
             serde_json::to_value(list).unwrap(),
             serde_json::json!([
                 { "address": "100.101.102.103", "interface": "Tailscale", "kind": "vpn" },
-                { "address": "100.64.0.9", "interface": "en3", "kind": "vpn" },
                 { "address": "10.8.0.2", "interface": "utun4", "kind": "vpn" },
                 { "address": "172.16.4.1", "interface": "bridge100", "kind": "lan" },
                 { "address": "192.168.0.12", "interface": "en0", "kind": "lan" },
+                { "address": "100.64.0.9", "interface": "en3", "kind": "lan" },
             ])
         );
-        for name in ["utun0", "tun0", "wg0", "tailscale0", "ztabcd"] {
-            assert_eq!(kind(name, Ipv4Addr::new(192, 168, 0, 1)), NetworkKind::Vpn, "{name}");
+    }
+
+    #[test]
+    fn the_interface_alone_tells_a_vpn() {
+        for name in ["utun0", "tun0", "wg0", "tailscale0", "Tailscale", "ztabcd"] {
+            assert_eq!(kind(name), NetworkKind::Vpn, "{name}");
+        }
+        for name in ["en0", "eth0", "wlan0", "bridge100", "Wi-Fi", "Ethernet"] {
+            assert_eq!(kind(name), NetworkKind::Lan, "{name}");
         }
     }
 

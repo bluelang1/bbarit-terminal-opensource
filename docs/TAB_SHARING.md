@@ -98,9 +98,11 @@ passes through Cloudflare.
 How to use it:
 
 1. In **Share this tab…**, under **Who can open the link**, choose **Private network**.
-2. Pick the **Address of this computer** your guests can reach. Addresses of a VPN come first. For
-   an address of a local network the dialog warns that nothing encrypts the connection there. If
-   no address is found, turn the VPN on or connect to the network, then press **Refresh**.
+2. Pick the **Address of this computer** your guests can reach. Addresses of a VPN come first. The
+   app knows a VPN by the name of its network interface (`utun…`, `tun…`, `wg…`, `tailscale…`,
+   `zt…`), not by the address: hotspots and mobile providers give out 100.64.0.0/10 addresses too.
+   For every other address the dialog warns that nothing encrypts the connection there. If no
+   address is found, turn the VPN on or connect to the network, then press **Refresh**.
 3. Type the guest's name, press **Create**, and send the link and the token. The system's firewall
    may ask once whether the app may accept incoming connections; allow it.
 4. The guest must be in the same private network, for example signed in to the same VPN, and opens
