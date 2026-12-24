@@ -70,13 +70,20 @@ Build/test gotchas:
   `share_resume` on a tab that has not started yet answers `terminalGone` and the share stays
   paused with its invites: start the deferred tab, then resume. `tunnel: false` makes a share
   `localOnly`: the server refuses it for anything that did not come straight to loopback.
-  A start that is cancelled (tab closed, share paused) kills its cloudflared at once.
+  A start that is cancelled (tab closed, share paused) kills its cloudflared at once, but only
+  once the lookup of the program (which may ask the login shell) is over.
 - Tab sharing, app side: `ShareHostRoot` (App.tsx, main window only) mounts dialog, notices and
   publisher from src/share/host/; the bar is a sibling below XTerminal; tab close and agent quit
   are in src/share/host/tabLifecycle.ts. Texts: src/i18n/share.ts (ko/en; other locales fall back
-  to English). Agents only: a tab can be shared, and stays live, only while
-  `agentPresenceOf` (src/terminal/agentPresence.ts) says `running`; the gate is `forAgentsOnly`
-  in shareStore.ts, in the window, not in Rust.
+  to English). Agents only, two checks. Starting and resuming need both: a live OSC 7501 report
+  (`agentPresenceOf`, src/terminal/agentPresence.ts, says `running`; gate `forAgentsOnly` in
+  shareStore.ts) and, in Rust, a program in front of the tab's terminal instead of its shell
+  (share/foreground.rs: the shell's process group is not the tty's foreground group; else
+  `noAgent`). While live either signal pauses: tabLifecycle.ts, or `watch_agents` in host.rs, which
+  looks every second, also at terminals no window has mounted, and pauses on the second look in a
+  row, so 1–2 s of shell can be seen. Both send the one `paused` notice (`share_pause` with
+  `agentQuit`). Rust cannot tell which program is in front (vim, ssh, tmux, a second shell pass),
+  answers nothing on Windows (reports only), and refuses a shell with job control off.
 - tauri-plugin-mcp-bridge is vendored (src-tauri/vendor); upgrade by re-copying
   the crate and re-applying `upgrade_allowed` in websocket.rs.
 - Fork auto-update: `npm run tauri:build:fork` layers src-tauri/tauri.fork.conf.json

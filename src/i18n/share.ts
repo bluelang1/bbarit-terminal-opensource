@@ -11,6 +11,7 @@ export const shareEn = {
   'share.host.warningAll': 'Guests see everything on the screen of this tab. File contents, environment variables, passwords and tokens are shown as they are. Nothing is hidden.',
   'share.host.warningPast': 'They can also see output from before you started sharing, and the requests sent in this tab.',
   'share.host.warningViewOnly': 'Guests only watch. They cannot type or approve anything.',
+  'share.host.warningShell': 'When the agent quits, sharing pauses by itself, but guests may see 1–2 seconds of the shell. If you start another program in this tab yourself (vim, ssh, tmux, a second shell), the app may not notice, and guests see it. On Windows an agent that was killed may not be noticed either.',
   'share.host.warningContinue': 'I understand',
 
   'share.host.hostName': 'Your display name',
@@ -123,6 +124,7 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.warningAll': '손님은 이 탭의 화면에 나오는 것을 모두 봅니다. 파일 내용, 환경변수, 비밀번호나 토큰이 화면에 나오면 그대로 보입니다. 가려 주지 않습니다.',
   'share.host.warningPast': '공유를 시작하기 전에 나온 출력과 이 탭에서 보낸 요청도 볼 수 있습니다.',
   'share.host.warningViewOnly': '손님은 보기만 합니다. 입력하거나 승인할 수 없습니다.',
+  'share.host.warningShell': '에이전트가 끝나면 공유가 저절로 멈추지만, 그 전에 셸 화면이 1~2초 보일 수 있습니다. 이 탭에서 다른 프로그램(vim, ssh, tmux, 두 번째 셸)을 직접 실행하면 앱이 알아채지 못해 손님에게 보일 수 있습니다. Windows 에서는 강제로 종료된 에이전트도 알아채지 못할 수 있습니다.',
   'share.host.warningContinue': '확인했습니다',
 
   'share.host.hostName': '내 표시 이름',

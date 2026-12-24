@@ -136,6 +136,7 @@ export function ShareDialog(props: ShareDialogProps) {
                 <li>{s.warningAll}</li>
                 <li>{s.warningPast}</li>
                 <li>{s.warningViewOnly}</li>
+                <li>{s.warningShell}</li>
               </ul>
               <div className="share-host-row share-host-end">
                 <button ref={cancelRef} type="button" className="ui-button" onClick={close}>{s.cancel}</button>

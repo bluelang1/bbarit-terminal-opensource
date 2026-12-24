@@ -38,19 +38,43 @@ They see no other tab, and nothing of the app around the terminal.
 
 ## When a tab can be shared
 
-Only while an agent in it reports that it is running. The app learns this from the status the agent
-sends to the terminal (OSC 7501, see [AGENT_STATUS_OSC7501.md](AGENT_STATUS_OSC7501.md)); Claude
-Code does so from version 2.1.295. A plain shell and an agent without such reports cannot be shared.
+Only while an agent runs in it. To start sharing, or to start again after a pause, both of these
+must be true:
+
+- The agent reports its status to the terminal (OSC 7501, see
+  [AGENT_STATUS_OSC7501.md](AGENT_STATUS_OSC7501.md)). Claude Code does so from version 2.1.295.
+- On macOS and Linux: a program is in the foreground of the tab's terminal, not the shell.
+
+So a plain shell and an agent without such reports cannot be shared. Neither can a tab whose shell
+runs with job control off (`set +m`), because the app cannot tell its programs from the shell.
 
 A share **pauses** by itself, and guests are cut off, when
 
-- the agent quits and the tab goes back to the shell,
+- the agent quits, crashes, is killed or is suspended with Ctrl-Z, and the tab shows the shell,
 - the app restarts, or
 - the tunnel breaks (this pauses only the shares that use it).
 
-Nothing starts again by itself. One case is not noticed: an agent that is killed, or stopped with
-Ctrl-Z, in a shell without prompt marks ([SHELL_PROMPT_OSC133.md](SHELL_PROMPT_OSC133.md)). Guests
-then see the shell until you stop sharing.
+Nothing starts again by itself.
+
+The app looks once a second whether the shell is in the foreground, and pauses when it is there
+twice in a row. **Guests may see about 1 to 2 seconds of the shell before that.** An agent that
+says itself that it quits is often noticed sooner.
+
+What the app does **not** notice:
+
+- **Another program that you start by hand in the shared tab**, such as vim, ssh, tmux or a second
+  shell. If it follows the agent so quickly that the app does not find the shell twice in between,
+  guests go on watching, and see that program. An agent that you started inside a second shell
+  quits back to that shell, which is not noticed either. End the share before you use the tab for
+  something else.
+- **On Windows, an agent that is killed.** There the app relies on the agent's own reports, the end
+  of the terminal's process and the shell's prompt marks
+  ([SHELL_PROMPT_OSC133.md](SHELL_PROMPT_OSC133.md)). Without any of these, guests see the shell
+  until you stop sharing.
+
+If you close the tab or stop sharing while the internet address is still being made, `cloudflared`
+is stopped at once. Only while the app is still looking for the `cloudflared` program (it may have
+to ask your login shell) does that wait until the search is over. Nobody can watch in the meantime.
 
 ## Limits
 
@@ -70,11 +94,13 @@ then see the shell until you stop sharing.
 | "Sharing: connection lost" | The tunnel broke. Press **Reconnect** and send the new link. |
 | A guest's link stopped working after a restart | Every new tunnel has a new address. Press **Start again** and send the new link; the token stays the same. |
 | "The app cannot tell whether an agent is running in this tab" | The agent has sent no status. Update Claude Code to 2.1.295 or newer. If you have that, send the agent a message and try again. |
+| "A tab can be shared only while an agent is running in it" | The tab shows its shell, the agent is suspended (type `fg`), or job control is off in the shell. Start the agent, then try again. |
 | "Another program uses the port for sharing" | Port 19995 (19996 in development builds) is taken, for example by a second copy of the app. Quit that program. |
 | "The web page for guests is not built" | Development builds only: run `npm run build:share` once. Release builds contain the page. |
 
 ## Where it lives in the code
 
-`src-tauri/src/share/` has the server, the tunnel and the rules about who may watch;
-`src/share/host/` the dialog, the bar and the agents-only check; `src/share/guest/` the page guests
+`src-tauri/src/share/` has the server, the tunnel, the rules about who may watch and the look at
+the terminal's foreground (`foreground.rs`); `src/share/host/` the dialog, the bar and the check of
+the agent's reports; `src/share/guest/` the page guests
 open.
