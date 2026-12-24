@@ -421,6 +421,8 @@ mod with_tunnel {
     use crate::share::tunnel::tests::{runs, GOOD};
 
     const PUBLIC: &str = "https://two-calm-words.trycloudflare.com";
+    /// For what must not wait for a tunnel's address.
+    const AT_ONCE: Duration = Duration::from_secs(1);
 
     fn tunnel_pid(rig: &Rig) -> Option<u32> {
         let files = std::fs::read_dir(&rig.dir).unwrap().flatten();
@@ -473,10 +475,24 @@ mod with_tunnel {
         let rig = slow_rig();
         rig.terminal("t1", PRINTS);
         let inviting = rig.inviting("t1").await;
+        let pid = tunnel_pid(&rig).unwrap();
+        let closed = Instant::now();
         assert!(!rig.host.end_for_terminal("t1").await.unwrap(), "there is no share yet");
-        rig.let_tunnels_open(true);
+        // It gets no address, and the launcher would wait for one for all of PATIENCE.
         assert_eq!(inviting.await.unwrap().err().unwrap().code, ErrorCode::Cancelled);
+        let took = closed.elapsed();
+        assert!(took < AT_ONCE, "{took:?}");
+        eprintln!("cancelled start: done after {took:?}, pid {pid} gone");
+        assert!(!runs(pid));
         assert!(rig.host.state().shares.is_empty());
+        rig.assert_all_stopped().await;
+
+        // Another tab gets its tunnel right after.
+        rig.let_tunnels_open(true);
+        rig.terminal("t2", PRINTS);
+        let other = rig.invite("t2", true).await.unwrap();
+        assert!(other.link.starts_with(PUBLIC));
+        rig.host.end(&other.share_id).await.unwrap();
         rig.assert_all_stopped().await;
 
         // The other order. It also shows that the next invite is not affected.
@@ -497,6 +513,34 @@ mod with_tunnel {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_one_of_two_starts_leaves_the_other_alone() {
+        let rig = slow_rig();
+        rig.terminal("t1", PRINTS);
+        rig.terminal("t2", PRINTS);
+        let first = rig.inviting("t1").await;
+        let pid = tunnel_pid(&rig).unwrap();
+        // The second one waits for the first; closing its tab ends that wait only.
+        let (host, new) = (rig.host.clone(), guest("t2", true));
+        let second = tokio::spawn(async move { host.invite(new).await });
+        rig.until("queued", |r| locked(&r.host.starts).iter().filter(|s| s.strong_count() > 0).count() == 2).await;
+        rig.host.end_for_terminal("t2").await.unwrap();
+        let second = timeout(AT_ONCE, second).await.expect("it must not wait for the first");
+        assert_eq!(second.unwrap().err().unwrap().code, ErrorCode::Cancelled);
+        assert!(!first.is_finished() && runs(pid));
+
+        // The other way round: with the first one gone, the second starts a tunnel of its own.
+        let (host, new) = (rig.host.clone(), guest("t2", true));
+        let second = tokio::spawn(async move { host.invite(new).await });
+        rig.until("queued", |r| locked(&r.host.starts).iter().filter(|s| s.strong_count() > 0).count() == 2).await;
+        rig.host.end_for_terminal("t1").await.unwrap();
+        assert_eq!(first.await.unwrap().err().unwrap().code, ErrorCode::Cancelled);
+        assert!(!runs(pid));
+        rig.let_tunnels_open(true);
+        assert!(second.await.unwrap().unwrap().link.starts_with(PUBLIC));
+        assert_eq!(rig.share().terminal_id, "t2");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_pause_wins_over_a_resume_that_is_still_starting() {
         let rig = slow_rig();
         rig.let_tunnels_open(true);
@@ -510,11 +554,12 @@ mod with_tunnel {
         let resuming = tokio::spawn(async move { host.resume(share).await });
         rig.until("starting", |r| tunnel_pid(r).is_some()).await;
         rig.host.pause(&invite.share_id).await.unwrap();
-        rig.let_tunnels_open(true);
-        assert_eq!(resuming.await.unwrap().unwrap_err().code, ErrorCode::Cancelled);
+        let resumed = timeout(AT_ONCE, resuming).await.expect("it must not wait for the tunnel");
+        assert_eq!(resumed.unwrap().unwrap_err().code, ErrorCode::Cancelled);
         let share = rig.share();
         assert_eq!((share.state, share.invites.len()), (ShareState::Paused, 1));
         rig.assert_all_stopped().await;
+        rig.let_tunnels_open(true);
         rig.resume(&invite.share_id, true).await.unwrap();
         assert_eq!(rig.share().state, ShareState::Live);
     }

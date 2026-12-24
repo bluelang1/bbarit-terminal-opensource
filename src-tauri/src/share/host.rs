@@ -12,7 +12,6 @@ use super::{EndReason, HistoryItem, Status};
 use futures::future::BoxFuture;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -72,6 +71,10 @@ impl ShareError {
     fn not_found() -> Self {
         Self::new(ErrorCode::NotFound, "there is no such share")
     }
+
+    fn cancelled() -> Self {
+        Self::new(ErrorCode::Cancelled, "sharing this tab was stopped meanwhile")
+    }
 }
 
 impl From<CreateError> for ShareError {
@@ -95,6 +98,7 @@ impl From<TunnelError> for ShareError {
             TunnelError::Failed(why) => {
                 Self::new(ErrorCode::TunnelFailed, format!("cloudflared did not start: {why}"))
             }
+            TunnelError::Cancelled => Self::cancelled(),
             TunnelError::Closed => Self::new(ErrorCode::Closing, "the app is quitting"),
         }
     }
@@ -271,7 +275,15 @@ struct Shown {
 /// An invite or a resume that is under way.
 struct Start {
     terminal_id: String,
-    cancelled: AtomicBool,
+    cancelled: watch::Sender<bool>,
+}
+
+impl Start {
+    /// Done once somebody cancels it, right away when that happened before.
+    async fn cancelled(&self) {
+        // An error would mean the sender is gone, and `self` holds it.
+        let _ = self.cancelled.subscribe().wait_for(|cancelled| *cancelled).await;
+    }
 }
 
 pub struct ShareHost {
@@ -460,10 +472,10 @@ impl ShareHost {
         if self.registry.states().iter().any(|s| s.terminal_id == new.terminal_id && s.paused) {
             return Err(CreateError::Paused.into());
         }
-        let mut run = self.run.lock().await;
+        let mut run = self.run_for(&start).await?;
         let created = async {
             self.unless_cancelled(&start, || Ok(())).await?;
-            self.start(&mut run, new.tunnel).await?;
+            self.start(&mut run, new.tunnel, &start).await?;
             let NewGuest { terminal_id, tab_name, cli_type, guest_name, tunnel } = &new;
             let share = NewShare { terminal_id, tab_name, cli_type, guest_name, local_only: !tunnel };
             self.unless_cancelled(&start, || Ok(self.registry.create(share)?)).await
@@ -515,10 +527,10 @@ impl ShareHost {
         }
         let start = self.starting(&share.terminal_id);
         self.unless_cancelled(&start, || Ok(())).await?;
-        let mut run = self.run.lock().await;
+        let mut run = self.run_for(&start).await?;
         let resumed = async {
             self.unless_cancelled(&start, || Ok(())).await?;
-            self.start(&mut run, tunnel).await?;
+            self.start(&mut run, tunnel, &start).await?;
             let go = || {
                 // While it is still paused, so nobody gets in on the old terms.
                 if !self.registry.update(&share_id, &tab_name, &cli_type, !tunnel) {
@@ -625,7 +637,7 @@ impl ShareHost {
 
     /// From here until the result is dropped, ending or pausing the tab's share stops this too.
     fn starting(&self, terminal_id: &str) -> Arc<Start> {
-        let start = Arc::new(Start { terminal_id: terminal_id.to_string(), cancelled: AtomicBool::new(false) });
+        let start = Arc::new(Start { terminal_id: terminal_id.to_string(), cancelled: watch::channel(false).0 });
         let mut starts = locked(&self.starts);
         starts.retain(|other| other.strong_count() > 0);
         starts.push(Arc::downgrade(&start));
@@ -637,7 +649,7 @@ impl ShareHost {
     fn cancel_starts(&self, terminal_id: &str) {
         for start in locked(&self.starts).iter().filter_map(Weak::upgrade) {
             if start.terminal_id == terminal_id {
-                start.cancelled.store(true, Ordering::SeqCst);
+                start.cancelled.send_replace(true);
             }
         }
     }
@@ -653,14 +665,29 @@ impl ShareHost {
             return Err(ShareError::new(ErrorCode::TerminalGone, "this terminal does not run"));
         }
         let _nobody_cancels = locked(&self.starts);
-        if start.cancelled.load(Ordering::SeqCst) {
-            return Err(ShareError::new(ErrorCode::Cancelled, "sharing this tab was stopped meanwhile"));
+        if *start.cancelled.borrow() {
+            return Err(ShareError::cancelled());
         }
         go()
     }
 
-    /// Server up, and the tunnel too when asked for. What is up already stays.
-    async fn start(self: &Arc<Self>, run: &mut Option<Running>, tunnel: bool) -> Result<(), ShareError> {
+    /// `run`, unless the start is cancelled while somebody else holds it.
+    async fn run_for(&self, start: &Start) -> Result<tokio::sync::MutexGuard<'_, Option<Running>>, ShareError> {
+        tokio::select! {
+            biased;
+            () = start.cancelled() => Err(ShareError::cancelled()),
+            run = self.run.lock() => Ok(run),
+        }
+    }
+
+    /// Server up, and the tunnel too when asked for. What is up already stays. A cancelled start
+    /// does not wait for the tunnel's address, so `run` is free again at once.
+    async fn start(
+        self: &Arc<Self>,
+        run: &mut Option<Running>,
+        tunnel: bool,
+        start: &Start,
+    ) -> Result<(), ShareError> {
         let running = match run {
             Some(running) => running,
             None => run.insert(self.start_server().await?),
@@ -670,7 +697,7 @@ impl ShareHost {
         }
         locked(&self.shown).tunnel = TunnelState::Starting;
         self.tell_state();
-        let opened = self.parts.launcher.start(running.server.port()).await;
+        let opened = self.parts.launcher.start(running.server.port(), start.cancelled()).await;
         let opened = opened.map_err(ShareError::from).and_then(|tunnel| {
             let set = running.server.set_tunnel_host(Some(&tunnel.host));
             set.map(|()| tunnel).map_err(|e| ShareError::new(ErrorCode::TunnelFailed, e))

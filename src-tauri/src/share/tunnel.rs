@@ -8,6 +8,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
+use std::future::Future;
 use std::io::{BufRead as _, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -33,6 +34,8 @@ pub enum TunnelError {
     Timeout,
     /// It did not start, or ended before it gave an address.
     Failed(String),
+    /// Nobody wants it any more.
+    Cancelled,
     /// The app is quitting.
     Closed,
 }
@@ -107,15 +110,25 @@ impl Launcher {
         Self { find, dir, url_timeout, slot: Arc::new(Mutex::new(Slot { pid_file, ..Slot::default() })) }
     }
 
-    /// Starts cloudflared for a loopback port and waits for its public address.
-    pub async fn start(&self, port: u16) -> Result<Tunnel, TunnelError> {
+    /// Starts cloudflared for a loopback port and waits for its public address, or until
+    /// `cancelled` is done; then the process is gone when this returns.
+    pub async fn start(&self, port: u16, cancelled: impl Future<Output = ()>) -> Result<Tunnel, TunnelError> {
         let (find, slot, dir) = (self.find.clone(), self.slot.clone(), self.dir.clone());
         let started = tokio::task::spawn_blocking(move || {
             let program = find().ok_or(TunnelError::Missing)?;
             launch(&slot, &dir, &program, port)
         });
+        // Never given up half way: the process would run on with nobody to stop it.
         let (id, mut news) = started.await.map_err(|e| TunnelError::Failed(e.to_string()))??;
-        let error = match tokio::time::timeout(self.url_timeout, news.recv()).await {
+        let answer = tokio::select! {
+            biased;
+            () = cancelled => {
+                self.stop();
+                return Err(TunnelError::Cancelled);
+            }
+            answer = tokio::time::timeout(self.url_timeout, news.recv()) => answer,
+        };
+        let error = match answer {
             Ok(Some(News::Host(host))) => {
                 let (tell, gone) = oneshot::channel();
                 tokio::spawn(watch(self.slot.clone(), id, tell));
@@ -356,6 +369,7 @@ fn ask_login_shell() -> Option<PathBuf> {
 #[cfg(all(test, unix))]
 pub(super) mod tests {
     use super::*;
+    use std::future::{pending, ready};
     use std::os::unix::fs::PermissionsExt as _;
     use std::time::Instant;
 
@@ -435,7 +449,7 @@ while :; do sleep 0.1; done";
     async fn a_tunnel_starts_with_our_options_only_and_dies_on_stop() {
         let fake = Fake::new(GOOD);
         let launcher = fake.launcher(PATIENCE);
-        let tunnel = launcher.start(43210).await.unwrap();
+        let tunnel = launcher.start(43210, pending()).await.unwrap();
         assert_eq!(tunnel.host, "two-calm-words.trycloudflare.com");
         let args = std::fs::read_to_string(fake.dir.join("args")).unwrap();
         let config = fake.dir.join(format!("run/{FILE_STEM}.yml"));
@@ -452,7 +466,7 @@ while :; do sleep 0.1; done";
         assert!(tunnel.gone.await.is_err(), "stopping it is not losing it");
 
         launcher.close();
-        assert_eq!(launcher.start(43210).await.err(), Some(TunnelError::Closed));
+        assert_eq!(launcher.start(43210, pending()).await.err(), Some(TunnelError::Closed));
         assert!(!fake.pid_file().exists());
     }
 
@@ -472,7 +486,7 @@ while :; do sleep 0.1; done";
         let launcher = Arc::new(fake.launcher(Duration::from_millis(700)));
         let starting = tokio::spawn({
             let launcher = launcher.clone();
-            async move { launcher.start(43210).await.err() }
+            async move { launcher.start(43210, pending()).await.err() }
         });
         let pid = loop {
             if let Some(pid) = fake.pid() {
@@ -484,14 +498,34 @@ while :; do sleep 0.1; done";
         assert!(!runs(pid) && !fake.pid_file().exists());
 
         fake.script("echo 'ERR no network' >&2\nexit 1");
-        assert_eq!(launcher.start(43210).await.err(), Some(TunnelError::Failed("ERR no network".into())));
+        assert_eq!(launcher.start(43210, pending()).await.err(), Some(TunnelError::Failed("ERR no network".into())));
+    }
+
+    #[tokio::test]
+    async fn cancelling_kills_the_process_even_when_it_only_just_started() {
+        let fake = Fake::new("while :; do sleep 0.1; done");
+        let launcher = fake.launcher(PATIENCE);
+        // Cancelled before it starts: the process is still started, and must not be forgotten.
+        assert_eq!(launcher.start(43210, ready(())).await.err(), Some(TunnelError::Cancelled));
+        assert_eq!(lock(&launcher.slot).started, 1);
+        assert!(lock(&launcher.slot).child.is_none() && !fake.pid_file().exists());
+
+        let seen = std::cell::Cell::new(None);
+        let cancel = async {
+            while seen.get().is_none_or(|pid| !runs(pid)) {
+                seen.set(fake.pid());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        assert_eq!(launcher.start(43210, cancel).await.err(), Some(TunnelError::Cancelled));
+        assert!(!runs(seen.get().unwrap()) && !fake.pid_file().exists());
     }
 
     #[tokio::test]
     async fn a_tunnel_that_dies_is_reported() {
         let fake = Fake::new("echo 'https://a.trycloudflare.com' >&2\nsleep 0.3\nexit 1");
         let launcher = fake.launcher(PATIENCE);
-        let tunnel = launcher.start(43210).await.unwrap();
+        let tunnel = launcher.start(43210, pending()).await.unwrap();
         tokio::time::timeout(PATIENCE, tunnel.gone).await.unwrap().unwrap();
         assert!(!fake.pid_file().exists());
     }
@@ -508,7 +542,7 @@ while :; do sleep 0.1; done";
 
         std::fs::remove_file(fake.dir.join(PROGRAM)).unwrap();
         assert_eq!(launcher.check().await, TunnelCheck { installed: false, path: None, version: None });
-        assert_eq!(launcher.start(43210).await.err(), Some(TunnelError::Missing));
+        assert_eq!(launcher.start(43210, pending()).await.err(), Some(TunnelError::Missing));
     }
 
     #[test]
