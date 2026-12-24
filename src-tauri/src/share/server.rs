@@ -259,7 +259,7 @@ pub struct ShareServer {
     doors: HashMap<Ipv4Addr, Door>,
 }
 
-/// A listening socket at a private address. Dropping it closes it.
+/// A listening socket at a private address.
 struct Door {
     closing: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
@@ -367,13 +367,18 @@ impl ShareServer {
     }
 
     /// Listens at this private address too. Whoever comes in there is told apart by that alone,
-    /// and has to name the address returned here, which has the port of `tcp`.
-    pub fn open_private(&mut self, address: Ipv4Addr, tcp: TcpListener) -> std::io::Result<SocketAddrV4> {
+    /// and has to name the address returned here, which has the port of `tcp`. Sending true stops
+    /// the listening at once, without a hold of the server.
+    pub fn open_private(
+        &mut self,
+        address: Ipv4Addr,
+        tcp: TcpListener,
+    ) -> std::io::Result<(SocketAddrV4, watch::Sender<bool>)> {
         let at = SocketAddrV4::new(address, tcp.local_addr()?.port());
         let (closing, closed) = watch::channel(false);
         let task = answer(&self.shared, tcp, Some(at), closed);
-        self.doors.insert(address, Door { closing, task });
-        Ok(at)
+        self.doors.insert(address, Door { closing: closing.clone(), task });
+        Ok((at, closing))
     }
 
     /// Frees the port there at once, and waits like [`ShareServer::leave_tunnel`].
@@ -1284,7 +1289,7 @@ mod tests {
         /// A listener on a free loopback port that stands in for one at this private address.
         async fn open_private(&mut self, address: &str) -> SocketAddrV4 {
             let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            self.server.open_private(address.parse().unwrap(), tcp).unwrap()
+            self.server.open_private(address.parse().unwrap(), tcp).unwrap().0
         }
 
         async fn open_with(

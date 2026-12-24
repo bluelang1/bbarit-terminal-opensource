@@ -12,7 +12,7 @@ use super::host::{
 };
 use super::foreground::TabShells;
 use super::network::{private_addresses, PrivateAddress};
-use super::registry::{Registry, MAX_NAME_CHARS};
+use super::registry::{Reach, Registry, MAX_NAME_CHARS};
 use super::source::PtyScreens;
 use super::store::KvStore;
 use super::tunnel::{Launcher, TunnelCheck};
@@ -58,6 +58,8 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
             save_retry: Duration::from_secs(30),
             launcher: Launcher::new(dir),
             bind: Arc::new(|| Box::pin(super::server::bind())),
+            bind_private: Arc::new(|address| Box::pin(super::server::bind_private(address))),
+            private_addresses: Arc::new(private_addresses),
             tell: Box::new(move |news| {
                 let _ = match news {
                     News::State(state) => windows.emit("share-state", state),
@@ -96,7 +98,7 @@ pub async fn share_invite_create(
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
         guest_name: some_name(&guest_name)?,
-        tunnel,
+        reach: if tunnel { Reach::Tunnel } else { Reach::Local },
     };
     host.invite(new).await
 }
@@ -123,7 +125,7 @@ pub async fn share_resume(
         share_id: id(share_id, "shareId")?,
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
-        tunnel,
+        reach: if tunnel { Reach::Tunnel } else { Reach::Local },
     };
     host.resume(again).await
 }

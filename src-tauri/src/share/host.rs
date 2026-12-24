@@ -1,10 +1,12 @@
 //! Runs sharing on the host's side: the server listens only while at least one share is live, and
-//! the tunnel is open only while one of those is meant for people outside. The registry decides
+//! the tunnel is open only while one of those is meant for people outside. In the same way it
+//! listens at a private address only while a live share uses that one. The registry decides
 //! who may watch; this decides whether anybody can get here at all, and keeps the registry's
 //! saved copy up to date.
 
 use super::assets::GuestPage;
 use super::foreground::Foreground;
+use super::network::{is_private, PrivateAddress};
 use super::registry::{is_shell, CreateError, GuestRef, InviteView, NewShare, Reach, Registry, ShareEvent, ShareView};
 use super::server::{self, ScreenSource, ShareServer};
 use super::store::{self, Store};
@@ -13,6 +15,7 @@ use super::{EndReason, HistoryItem, Status};
 use futures::future::BoxFuture;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -49,6 +52,11 @@ pub enum ErrorCode {
     /// Development build without `npm run build:share`.
     GuestPageMissing,
     PortBusy,
+    /// The address is not a private one, or this computer does not have it (any more).
+    PrivateAddressMissing,
+    /// The live share is reached in another way, and its guests would lose their link: pause it
+    /// and resume it in the new way.
+    ReachMismatch,
     /// cloudflared is not installed.
     TunnelMissing,
     TunnelTimeout,
@@ -84,7 +92,8 @@ impl From<CreateError> for ShareError {
     fn from(error: CreateError) -> Self {
         let code = match error {
             CreateError::Shell => ErrorCode::Shell,
-            CreateError::BadName | CreateError::OtherReach => ErrorCode::Invalid,
+            CreateError::BadName => ErrorCode::Invalid,
+            CreateError::OtherReach => ErrorCode::ReachMismatch,
             CreateError::Paused => ErrorCode::Paused,
             CreateError::TooManyInvites => ErrorCode::TooManyInvites,
             CreateError::Random => ErrorCode::Internal,
@@ -164,7 +173,11 @@ pub struct SharedTab {
     pub state: ShareState,
     /// `None` while live.
     pub paused_by: Option<PausedBy>,
-    /// Out of reach for the tunnel; the link works on this computer only.
+    /// `tunnel`, `private` or `local`.
+    pub reach: &'static str,
+    /// For `private`.
+    pub private_address: Option<Ipv4Addr>,
+    /// The link works on this computer only: true exactly for `local`.
     pub local_only: bool,
     /// Only while live.
     pub link: Option<String>,
@@ -247,9 +260,8 @@ pub struct NewGuest {
     pub tab_name: String,
     pub cli_type: String,
     pub guest_name: String,
-    /// False shares the tab on this computer only. It cannot take back that the tab is shared
-    /// through the tunnel already; true does open a local share to it.
-    pub tunnel: bool,
+    /// For a tab that is shared already see [`Reach::with`].
+    pub reach: Reach,
 }
 
 /// What the tab is now: another program may run in it than when it was paused.
@@ -257,8 +269,8 @@ pub struct Resume {
     pub share_id: String,
     pub tab_name: String,
     pub cli_type: String,
-    /// Decides anew whether the share is a local one.
-    pub tunnel: bool,
+    /// Decided anew.
+    pub reach: Reach,
 }
 
 /// What the host needs from the app.
@@ -278,7 +290,19 @@ pub struct Parts {
     pub launcher: Launcher,
     /// The share port, `None` when it is taken.
     pub bind: Arc<dyn Fn() -> BoxFuture<'static, Option<TcpListener>> + Send + Sync>,
+    /// The same at this private address.
+    pub bind_private: Arc<dyn Fn(Ipv4Addr) -> BoxFuture<'static, Option<TcpListener>> + Send + Sync>,
+    /// Those this computer has now. May block.
+    pub private_addresses: Arc<dyn Fn() -> Vec<PrivateAddress> + Send + Sync>,
     pub tell: Box<dyn Fn(News) + Send + Sync>,
+}
+
+/// The server listens at a private address.
+struct Listening {
+    /// Where links start.
+    base: String,
+    /// True stops it.
+    closing: watch::Sender<bool>,
 }
 
 struct Running {
@@ -293,6 +317,9 @@ struct Shown {
     local_base: Option<String>,
     /// The tunnel's, while it is open.
     public_base: Option<String>,
+    private: HashMap<Ipv4Addr, Listening>,
+    /// The app is quitting.
+    closed: bool,
     unsaved: bool,
     /// Why shares are paused, by share id. Those that are not in here were loaded that way.
     paused: HashMap<String, PausedBy>,
@@ -354,6 +381,8 @@ impl ShareHost {
                 tunnel: TunnelState::Off,
                 local_base: None,
                 public_base: None,
+                private: HashMap::new(),
+                closed: false,
                 unsaved: false,
                 paused: HashMap::new(),
                 host_name: String::new(),
@@ -516,13 +545,19 @@ impl ShareHost {
                 Some(PausedBy::TunnelLost) => ShareState::Lost,
                 Some(_) => ShareState::Paused,
             };
-            let base = if s.reach == Reach::Tunnel { &shown.public_base } else { &shown.local_base };
-            let base = base.as_deref().filter(|_| state == ShareState::Live);
+            let base = match s.reach {
+                Reach::Tunnel => shown.public_base.as_deref(),
+                Reach::Private(address) => shown.private.get(&address).map(|l| l.base.as_str()),
+                Reach::Local => shown.local_base.as_deref(),
+            };
+            let base = base.filter(|_| state == ShareState::Live);
             SharedTab {
                 link: base.map(|base| format!("{base}/share/{}", s.share_id)),
                 guests: s.invites.iter().filter(|i| i.connected).count(),
                 state,
                 paused_by,
+                reach: s.reach.name(),
+                private_address: s.reach.private_address(),
                 local_only: s.reach == Reach::Local,
                 terminal_id: s.terminal_id,
                 share_id: s.share_id,
@@ -551,16 +586,21 @@ impl ShareHost {
         }
         let start = self.starting(&new.terminal_id);
         self.unless_cancelled(&start, || Ok(())).await?;
-        if self.registry.states().iter().any(|s| s.terminal_id == new.terminal_id && s.paused) {
+        let shared = self.registry.states().into_iter().find(|s| s.terminal_id == new.terminal_id);
+        if shared.as_ref().is_some_and(|s| s.paused) {
             return Err(CreateError::Paused.into());
         }
+        // `create` looks once more.
+        if shared.is_some_and(|s| s.reach.with(new.reach).is_none()) {
+            return Err(CreateError::OtherReach.into());
+        }
+        self.check_address(new.reach).await?;
         let mut run = self.run_for(&start).await?;
         let created = async {
             self.unless_cancelled(&start, || Ok(())).await?;
-            self.start(&mut run, new.tunnel, &start).await?;
-            let NewGuest { terminal_id, tab_name, cli_type, guest_name, tunnel } = &new;
-            let reach = if *tunnel { Reach::Tunnel } else { Reach::Local };
-            let share = NewShare { terminal_id, tab_name, cli_type, guest_name, reach };
+            self.start(&mut run, new.reach, &start).await?;
+            let NewGuest { terminal_id, tab_name, cli_type, guest_name, reach } = &new;
+            let share = NewShare { terminal_id, tab_name, cli_type, guest_name, reach: *reach };
             self.unless_cancelled(&start, || Ok(self.registry.create(share)?)).await
         }
         .await;
@@ -603,20 +643,20 @@ impl ShareHost {
     /// when it is opened, so this is no reason to end anything.
     pub async fn resume(self: &Arc<Self>, again: Resume) -> Result<Resumed, ShareError> {
         self.loaded().await?;
-        let Resume { share_id, tab_name, cli_type, tunnel } = again;
+        let Resume { share_id, tab_name, cli_type, reach } = again;
         let share = self.share(&share_id)?;
         if is_shell(&cli_type) {
             return Err(CreateError::Shell.into());
         }
         let start = self.starting(&share.terminal_id);
         self.unless_cancelled(&start, || Ok(())).await?;
+        self.check_address(reach).await?;
         let mut run = self.run_for(&start).await?;
         let resumed = async {
             self.unless_cancelled(&start, || Ok(())).await?;
-            self.start(&mut run, tunnel, &start).await?;
+            self.start(&mut run, reach, &start).await?;
             let go = || {
                 // While it is still paused, so nobody gets in on the old terms.
-                let reach = if tunnel { Reach::Tunnel } else { Reach::Local };
                 if !self.registry.update(&share_id, &tab_name, &cli_type, reach) {
                     return Err(ShareError::not_found());
                 }
@@ -719,9 +759,61 @@ impl ShareHost {
     }
 
     /// The app quits or relaunches: no tunnel of ours may outlive it, and none may start any
-    /// more. Does not wait for anything that is under way.
+    /// more; the same for listening at private addresses. Does not wait for anything that is
+    /// under way.
     pub fn close(&self) {
         self.parts.launcher.close();
+        let mut shown = locked(&self.shown);
+        shown.closed = true;
+        for listening in shown.private.values() {
+            listening.closing.send_replace(true);
+        }
+    }
+
+    async fn private_addresses(&self) -> HashSet<Ipv4Addr> {
+        let list = self.parts.private_addresses.clone();
+        let look = move || list().into_iter().map(|found| found.address).collect();
+        tokio::task::spawn_blocking(look).await.unwrap_or_default()
+    }
+
+    async fn check_address(&self, reach: Reach) -> Result<(), ShareError> {
+        let Some(address) = reach.private_address() else {
+            return Ok(());
+        };
+        if is_private(address) && self.private_addresses().await.contains(&address) {
+            return Ok(());
+        }
+        Err(ShareError::new(ErrorCode::PrivateAddressMissing, "this computer has no such private address"))
+    }
+
+    /// Unless the server listens there already. A cancelled start does not wait for the port.
+    async fn open_private(
+        &self,
+        server: &mut ShareServer,
+        address: Ipv4Addr,
+        start: &Start,
+    ) -> Result<(), ShareError> {
+        if locked(&self.shown).private.contains_key(&address) {
+            return Ok(());
+        }
+        let bound = tokio::select! {
+            biased;
+            () = start.cancelled() => return Err(ShareError::cancelled()),
+            bound = (self.parts.bind_private)(address) => bound,
+        };
+        let Some(tcp) = bound else {
+            // The address may have gone since it was checked.
+            self.check_address(Reach::Private(address)).await?;
+            return Err(ShareError::new(ErrorCode::PortBusy, "the port for sharing is taken at this address"));
+        };
+        let mut shown = locked(&self.shown);
+        if shown.closed {
+            return Err(TunnelError::Closed.into());
+        }
+        let opened = server.open_private(address, tcp);
+        let (at, closing) = opened.map_err(|e| ShareError::new(ErrorCode::Internal, e.to_string()))?;
+        shown.private.insert(address, Listening { base: format!("http://{at}"), closing });
+        Ok(())
     }
 
     async fn loaded(&self) -> Result<(), ShareError> {
@@ -799,14 +891,17 @@ impl ShareHost {
     async fn start(
         self: &Arc<Self>,
         run: &mut Option<Running>,
-        tunnel: bool,
+        reach: Reach,
         start: &Start,
     ) -> Result<(), ShareError> {
         let running = match run {
             Some(running) => running,
             None => run.insert(self.start_server().await?),
         };
-        if !tunnel || running.tunnel.is_some() {
+        if let Reach::Private(address) = reach {
+            return self.open_private(&mut running.server, address, start).await;
+        }
+        if reach != Reach::Tunnel || running.tunnel.is_some() {
             return Ok(());
         }
         locked(&self.shown).tunnel = TunnelState::Starting;
@@ -872,9 +967,10 @@ impl ShareHost {
         let _ = timeout(STOP_PATIENCE, stopping).await;
     }
 
-    /// Closes the tunnel when no live share needs it, and the server when nothing is live.
+    /// Closes the tunnel and each private address when no live share needs it, and the server when
+    /// nothing is live.
     async fn stop_if_idle(&self, run: &mut Option<Running>) {
-        let (live, public) = {
+        let (live, public, unused) = {
             // Before the registry is read, or a pause in between would lose its reason.
             let mut shown = locked(&self.shown);
             let (paused, live): (Vec<_>, Vec<_>) = self.registry.states().into_iter().partition(|s| s.paused);
@@ -888,7 +984,13 @@ impl ShareHost {
                 shown.local_base = None;
                 shown.server_name = None;
             }
-            (live, public)
+            let mut unused: Vec<_> = shown.private.keys().copied().collect();
+            unused.retain(|address| !live.iter().any(|s| s.reach == Reach::Private(*address)));
+            for listening in unused.iter().filter_map(|address| shown.private.remove(address)) {
+                // Now, and not only once the tunnel has been left.
+                listening.closing.send_replace(true);
+            }
+            (live, public, unused)
         };
         // The server first, both times, so that guests still hear why.
         if live.is_empty() {
@@ -900,6 +1002,11 @@ impl ShareHost {
             running.tunnel = None;
             running.server.leave_tunnel().await;
             self.parts.launcher.stop();
+        }
+        if let Some(running) = run {
+            for address in unused {
+                running.server.close_private(address).await;
+            }
         }
         self.tell_state();
     }
