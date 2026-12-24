@@ -105,27 +105,36 @@ fn bearer<'a>(headers: &'a axum::http::HeaderMap, query: Option<&'a str>) -> Opt
 }
 
 /// Reject cross-site WebSocket connections. A browser always sends `Origin`; we
-/// require it to match this host (the chat page is served same-origin) or be a
-/// loopback origin. Native clients (no browser) send no Origin and are allowed —
-/// they still need the token.
+/// require its host to be exactly the request's `Host` (the pages are served
+/// same-origin) or exactly a loopback name, on the same port when both name one.
+/// The scheme is not compared: a tunnel ends TLS, so this server cannot know it.
+/// Native clients (no browser) send no Origin and are allowed. This only keeps
+/// other sites' pages out: every client still needs the token.
 pub(crate) fn origin_ok(headers: &axum::http::HeaderMap) -> bool {
-    let origin = match headers.get(axum::http::header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        None => return true, // non-browser client
-        Some(o) => o,
+    use crate::browser_bridge::{is_loopback_name, split_host_port};
+    let Some(origin) = headers.get(axum::http::header::ORIGIN) else {
+        return true; // non-browser client
     };
-    // Strip scheme, keep host[:port].
-    let ohost = origin
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(origin);
-    if ohost.starts_with("127.0.0.1") || ohost.starts_with("localhost") || ohost.starts_with("[::1]")
-    {
-        return true;
-    }
-    match headers.get(axum::http::header::HOST).and_then(|v| v.to_str().ok()) {
-        Some(host) => ohost == host,
-        None => false,
-    }
+    let Some((name, port)) = origin
+        .to_str()
+        .ok()
+        .and_then(|o| o.split_once("://"))
+        .and_then(|(_, authority)| split_host_port(authority))
+    else {
+        return false; // `null`, empty or not an origin at all
+    };
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(split_host_port);
+    let Some((host_name, host_port)) = host else {
+        return is_loopback_name(&name);
+    };
+    let same_port = match (port, host_port) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    };
+    same_port && (name == host_name || is_loopback_name(&name))
 }
 
 #[derive(Clone)]
@@ -705,6 +714,65 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert(ORIGIN, HeaderValue::from_static("https://evil.example"));
         h.insert(HOST, HeaderValue::from_static("x.ngrok.app"));
+        assert!(!origin_ok(&h));
+    }
+
+    #[test]
+    fn origin_ok_compares_the_whole_host() {
+        use axum::http::header::{HeaderMap, HeaderValue, HOST, ORIGIN};
+        const LOCAL: &str = "127.0.0.1:19970";
+        const TUNNEL: &str = "x.trycloudflare.com";
+        let cases = [
+            // The served pages, opened on this machine.
+            ("http://127.0.0.1:19970", LOCAL, true),
+            ("http://localhost:19970", LOCAL, true),
+            ("http://localhost:19970", "localhost:19970", true),
+            ("http://[::1]:19970", "[::1]:19970", true),
+            ("HTTP://LOCALHOST:19970", LOCAL, true),
+            ("http://localhost", LOCAL, true),
+            // The served pages, opened through a tunnel.
+            ("https://x.trycloudflare.com", TUNNEL, true),
+            ("https://X.TryCloudflare.com", TUNNEL, true),
+            ("https://x.trycloudflare.com", "x.trycloudflare.com:443", true),
+            ("https://x.trycloudflare.com:8443", "x.trycloudflare.com:8443", true),
+            // Hosts that only start or end like an allowed one.
+            ("http://localhost.evil.example", LOCAL, false),
+            ("http://localhost.evil.example:19970", LOCAL, false),
+            ("http://localhost:19970.evil.example", LOCAL, false),
+            ("http://127.0.0.1.evil.example", LOCAL, false),
+            ("http://127.0.0.10:19970", LOCAL, false),
+            ("http://[::1].evil.example", LOCAL, false),
+            ("http://localhost@evil.example", LOCAL, false),
+            ("http://localhost.evil.example", TUNNEL, false),
+            ("https://x.trycloudflare.com.evil.example", TUNNEL, false),
+            ("https://evil-x.trycloudflare.com", TUNNEL, false),
+            // Other sites, and values that are no origin.
+            ("http://evil.example/localhost", LOCAL, false),
+            ("https://y.trycloudflare.com", TUNNEL, false),
+            ("https://x.trycloudflare.com", LOCAL, false),
+            ("null", LOCAL, false),
+            ("", LOCAL, false),
+            ("localhost", LOCAL, false),
+            ("http://", LOCAL, false),
+            // Another port is another site.
+            ("http://localhost:3000", LOCAL, false),
+            ("https://x.trycloudflare.com:8443", "x.trycloudflare.com:443", false),
+        ];
+        for (origin, host, allowed) in cases {
+            let mut h = HeaderMap::new();
+            h.insert(ORIGIN, HeaderValue::from_static(origin));
+            h.insert(HOST, HeaderValue::from_static(host));
+            assert_eq!(origin_ok(&h), allowed, "Origin {origin:?}, Host {host:?}");
+        }
+        // No Origin passes whatever the Host; an Origin that is not text does not.
+        let mut h = HeaderMap::new();
+        h.insert(HOST, HeaderValue::from_static(TUNNEL));
+        assert!(origin_ok(&h));
+        h.insert(ORIGIN, HeaderValue::from_bytes(b"http://localhost\xff").unwrap());
+        assert!(!origin_ok(&h));
+        // Without a Host only a loopback name is left to compare with.
+        let mut h = HeaderMap::new();
+        h.insert(ORIGIN, HeaderValue::from_static("http://localhost.evil.example"));
         assert!(!origin_ok(&h));
     }
 }

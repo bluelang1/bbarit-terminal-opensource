@@ -263,26 +263,35 @@ pub(crate) fn local_origin_allowed(origin: &str, port: u16) -> bool {
     false
 }
 
-pub(crate) fn loopback_host_allowed(host: &str, port: u16) -> bool {
-    let host = host.trim().to_ascii_lowercase();
-    let (name, port_part): (String, Option<&str>) = if let Some(rest) = host.strip_prefix('[') {
-        match rest.split_once(']') {
-            Some((ip, tail)) => (format!("[{ip}]"), tail.strip_prefix(':')),
-            None => return false,
-        }
+/// Split `host[:port]` (a `Host` header, or an `Origin` after its scheme) into the lower-case
+/// host and the port. `None` when it is not exactly that, so `[::1]evil.example` or
+/// `localhost:80.evil.example` is never read as the loopback host it starts with.
+pub(crate) fn split_host_port(authority: &str) -> Option<(String, Option<u16>)> {
+    let authority = authority.trim().to_ascii_lowercase();
+    let name_end = if authority.starts_with('[') {
+        authority.find(']')? + 1
     } else {
-        match host.rsplit_once(':') {
-            Some((name, p)) => (name.to_string(), Some(p)),
-            None => (host.clone(), None),
-        }
+        authority.find(':').unwrap_or(authority.len())
     };
-    if !matches!(name.as_str(), "127.0.0.1" | "localhost" | "[::1]") {
-        return false;
+    let (name, tail) = authority.split_at(name_end);
+    if name.is_empty() {
+        return None;
     }
-    match port_part {
-        None => true,
-        Some(p) => p.parse::<u16>().ok() == Some(port),
-    }
+    let port = match tail {
+        "" => None,
+        _ => Some(tail.strip_prefix(':')?.parse::<u16>().ok()?),
+    };
+    Some((name.to_string(), port))
+}
+
+/// Whether a host from `split_host_port` is this machine's loopback, by its exact name.
+pub(crate) fn is_loopback_name(name: &str) -> bool {
+    matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+pub(crate) fn loopback_host_allowed(host: &str, port: u16) -> bool {
+    split_host_port(host)
+        .is_some_and(|(name, p)| is_loopback_name(&name) && p.is_none_or(|p| p == port))
 }
 
 pub(crate) fn local_request_allowed(headers: &HeaderMap, port: u16) -> Result<(), &'static str> {
@@ -377,6 +386,23 @@ mod local_guard_tests {
         assert!(!loopback_host_allowed("rebind.evil.example:19980", PORT));
         assert!(!loopback_host_allowed("127.0.0.1.evil.example:19980", PORT));
         assert!(!loopback_host_allowed("[::1", PORT));
+        assert!(!loopback_host_allowed("[::1]evil.example", PORT));
+        assert!(!loopback_host_allowed("[::1]evil.example:19980", PORT));
+        assert!(!loopback_host_allowed("localhost:19980.evil.example", PORT));
+        assert!(!loopback_host_allowed("localhost:", PORT));
+        assert!(!loopback_host_allowed("", PORT));
+    }
+
+    #[test]
+    fn host_and_port_are_split_only_when_nothing_else_is_there() {
+        let ok = |name: &str, port| Some((name.to_string(), port));
+        assert_eq!(split_host_port("X.Example:443"), ok("x.example", Some(443)));
+        assert_eq!(split_host_port("localhost"), ok("localhost", None));
+        assert_eq!(split_host_port("[::1]"), ok("[::1]", None));
+        assert_eq!(split_host_port("[::1]:80"), ok("[::1]", Some(80)));
+        for bad in ["", ":80", "a:", "a:b", "a:80:90", "a:80/x", "a:70000", "[::1", "[::1]x", "[::1]x:80", "::1"] {
+            assert_eq!(split_host_port(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
