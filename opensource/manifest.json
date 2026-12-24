@@ -167,6 +167,7 @@
     "src-tauri/vendor/tauri-plugin-mcp-bridge/LICENSE",
     "scripts/bump-version.mjs",
     "scripts/changelog-section.mjs",
+    "scripts/release-watch.mjs",
     "agent-browser-cli/package-lock.json"
   ],
   "excluded_prefixes": [
