@@ -48,6 +48,14 @@ describe('Telegram access (agent.telegramAllowedChats)', () => {
   });
 });
 
+it('a "__proto__" key in the file adds no inherited settings', () => {
+  const raw = '{"gateway":{"__proto__":{"password":"test"}},"agent":{"__proto__":{"planted":true}},"terminal":{"__proto__":{"planted":true}}}';
+  const config = validateConfig(JSON.parse(raw)) as any;
+  expect(config.gateway.password).toBeUndefined();
+  expect(config.agent.planted).toBeUndefined();
+  expect(config.terminal.planted).toBeUndefined();
+});
+
 describe('pet config', () => {
   it('defaults on / octo / walk and survives validateConfig (unknown keys are dropped)', () => {
     expect(validateConfig({}).pet).toEqual(DEFAULT_PET_CONFIG);

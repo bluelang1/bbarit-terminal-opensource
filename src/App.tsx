@@ -9370,7 +9370,9 @@ Office project scaffold created by BBARIT Terminal.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let disposed = false;
-    void tauriListen<{ requestId: string; request: any }>('gateway-ui-command', async (event) => {
+    // Every window gets this event; only the main one answers. The Broker Harness window runs this
+    // same component and would carry out each command a second time.
+    if (!isHarnessWindowRef.current) void tauriListen<{ requestId: string; request: any }>('gateway-ui-command', async (event) => {
       const { requestId, request } = event.payload || ({} as { requestId: string; request: any });
       let result: any;
       try {
