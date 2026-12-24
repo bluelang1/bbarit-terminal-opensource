@@ -60,8 +60,6 @@ pub struct TerminalInfo {
 }
 
 /// What a watcher receives after its snapshot, in the order it happened.
-// The payloads are read by the share server (collab stage 2); no caller yet.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchEvent {
     /// Decoded output, cut exactly like the chunks the frontend's queue gets (never inside
@@ -90,7 +88,6 @@ pub enum WatchEvent {
 /// events behind) and `RecvError::Closed` without a preceding `Exited` or `Lost` (output
 /// was lost on the way to the app) both mean the same: throw the screen away and call
 /// `watch` again.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub struct OutputWatch {
     /// The replay buffer (`PtyBackend::tail`), or the part of it after the last place where
@@ -129,7 +126,6 @@ pub trait PtyBackend: Send + Sync {
     fn attach_snapshot(&self, id: &str) -> Result<String, String>;
     /// Follow the output without touching the frontend's queue. A terminal whose program
     /// already ended gives its last screen and `Exited` (`Lost` if the holder went away).
-    #[allow(dead_code)] // called by the share server (collab stage 2)
     fn watch(&self, id: &str) -> Result<OutputWatch, String>;
     fn idle_ms(&self, id: &str) -> Result<u64, String>;
     /// Shell pid; Err("PTY not found") for an unknown id, Ok(None) if the OS gave none.
@@ -149,7 +145,13 @@ pub struct PtySelection {
     #[cfg(unix)]
     run_dir: Option<std::path::PathBuf>,
     chosen: std::sync::OnceLock<Chosen>,
+    started: StartedHook,
 }
+
+/// Told the id of every terminal that started, or that is there again after the app
+/// reconnected to its holder. Quick and without calls back into a backend: it runs on the
+/// thread that spawns or reconnects. Empty until somebody asks (`on_terminal_started`).
+pub(crate) type StartedHook = Arc<std::sync::OnceLock<Box<dyn Fn(&str) + Send + Sync>>>;
 
 struct Chosen {
     backend: Arc<dyn PtyBackend>,
@@ -168,7 +170,13 @@ impl PtySelection {
             #[cfg(unix)]
             run_dir: None,
             chosen: std::sync::OnceLock::new(),
+            started: StartedHook::default(),
         }
+    }
+
+    /// See [`StartedHook`]. Only the first caller is heard.
+    pub fn on_terminal_started(&self, tell: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.started.set(Box::new(tell));
     }
 
     /// Choose now if not yet chosen. Holder failures fall back to in-process.
@@ -204,6 +212,7 @@ impl PtySelection {
             };
             match dir.and_then(|dir| HolderSet::attach_or_spawn(&dir)) {
                 Ok(holder) => {
+                    holder.tell_started(&self.started);
                     let holder = Arc::new(holder);
                     safe_eprintln!("[pty] terminals live in the pty holder at {}", holder.socket().display());
                     Chosen { backend: holder.clone(), holder: Some(holder), fallback_reason: None }
@@ -365,7 +374,12 @@ pub fn keep_running_on_quit(setting: Option<bool>, debug_build: bool) -> bool {
 /// behaves like an empty in-process backend (no holder is started just to say "not found").
 impl PtyBackend for PtySelection {
     fn spawn(&self, req: SpawnRequest) -> Result<(), String> {
-        self.resolve().spawn(req)
+        let id = req.terminal_id.clone();
+        self.resolve().spawn(req)?;
+        if let Some(tell) = self.started.get() {
+            tell(&id);
+        }
+        Ok(())
     }
     fn read(&self, id: &str) -> Result<Option<String>, String> {
         self.resolved().ok_or_else(not_found)?.read(id)
@@ -1802,6 +1816,8 @@ mod tests {
             assert_eq!(info["debugBuild"], true, "{info}");
         }
         let sel = PtySelection::new(None);
+        let (tell, started) = mpsc::channel();
+        sel.on_terminal_started(move |id| tell.send(id.to_string()).unwrap());
         sel.spawn(SpawnRequest {
             terminal_id: "s1".into(),
             cmd: sh("printf sel"),
@@ -1812,6 +1828,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sel.list().len(), 1);
+        assert_eq!(started.try_iter().collect::<Vec<_>>(), ["s1"]);
         sel.close("s1").unwrap();
     }
 

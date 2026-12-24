@@ -8,14 +8,15 @@
 
 use super::connection::{Conn, GuardedListener};
 use super::lobby::{Lobby, Seat};
-use super::registry::{Guest, Refused, Registry};
+use super::registry::{Guest, Refused, Registry, Way};
 use super::{ClientMsg, EndReason, ServerMsg, PROTOCOL_VERSION};
 use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -76,7 +77,8 @@ pub trait ScreenSource: Send + Sync + 'static {
 pub struct ScreenWatch {
     /// Recent raw output.
     pub snapshot: String,
-    /// DEC private modes that are on, such as 1049 (alternate screen).
+    /// DEC private modes to switch on before the snapshot is written, such as 1049 (alternate
+    /// screen). Not the current ones: later changes are in the snapshot itself.
     pub modes: Vec<u16>,
     pub cols: u16,
     pub rows: u16,
@@ -84,16 +86,9 @@ pub struct ScreenWatch {
     pub events: broadcast::Receiver<ScreenEvent>,
 }
 
-#[derive(Clone, Debug)]
-pub enum ScreenEvent {
-    Output(Arc<str>),
-    Size(u16, u16),
-    /// The program ended. Nothing comes after it.
-    Exited,
-    /// The app lost sight of the program, which may well go on. Nothing comes after it. Guests
-    /// keep the screen they have until [`Registry::terminal_started`].
-    Lost,
-}
+/// What the terminals themselves report, so nobody has to translate or copy it on the way. After
+/// `Lost`, guests keep the screen they have until [`Registry::terminal_started`].
+pub use crate::pty_backend::WatchEvent as ScreenEvent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShareFile {
@@ -174,26 +169,34 @@ const LIMITS: Limits = Limits {
     close_grace: Duration::from_secs(1),
 };
 
-/// How the outside reaches us.
+/// Where we can be reached: always at the loopback address, and through a tunnel if there is one.
 struct Front {
     tunnel_host: Option<String>,
-    csp: HeaderValue,
+    tunnel_csp: Option<HeaderValue>,
+    local_csp: HeaderValue,
 }
 
 impl Front {
-    /// The policy names the WebSocket too, because older Safari does not count it as `'self'`.
     fn new(tunnel_host: Option<String>, port: u16) -> Result<Self, String> {
-        let socket = match &tunnel_host {
-            Some(host) => format!("wss://{host}"),
-            None => format!("ws://127.0.0.1:{port}"),
-        };
-        let csp = format!(
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-             connect-src 'self' {socket}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-        );
-        let csp = HeaderValue::from_str(&csp).map_err(|_| "not a host name")?;
-        Ok(Self { tunnel_host, csp })
+        let tunnel_csp = tunnel_host.as_ref().map(|host| policy(&format!("wss://{host}"))).transpose()?;
+        Ok(Self { tunnel_host, tunnel_csp, local_csp: policy(&format!("ws://127.0.0.1:{port}"))? })
     }
+
+    /// The policy for a page loaded from this host: it may connect only there.
+    fn csp(&self, host: Option<&HeaderValue>) -> HeaderValue {
+        let tunnel = self.tunnel_host.as_ref().map(|name| name.as_bytes());
+        let by_tunnel = tunnel.is_some() && host.map(|h| h.as_bytes()) == tunnel;
+        self.tunnel_csp.as_ref().filter(|_| by_tunnel).unwrap_or(&self.local_csp).clone()
+    }
+}
+
+/// It names the WebSocket too, because older Safari does not count that as `'self'`.
+fn policy(socket: &str) -> Result<HeaderValue, String> {
+    let csp = format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+         connect-src 'self' {socket}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    );
+    HeaderValue::from_str(&csp).map_err(|_| "not a host name".into())
 }
 
 struct Shared {
@@ -204,7 +207,9 @@ struct Shared {
     style: Option<Bytes>,
     port: u16,
     front: RwLock<Front>,
-    host_name: RwLock<String>,
+    host_name: Arc<RwLock<String>>,
+    /// Open WebSockets that came through the tunnel.
+    public_sockets: watch::Sender<usize>,
     guests: Arc<Semaphore>,
     /// For the ids of live shares. Their 96 random bits are known only to people with a link.
     known_lobby: Arc<Lobby>,
@@ -281,7 +286,8 @@ fn serve_with(
         style: assets.read(ShareFile::Style).map(Bytes::from),
         port,
         front: RwLock::new(Front::new(None, port).map_err(std::io::Error::other)?),
-        host_name: RwLock::new(String::new()),
+        host_name: Arc::default(),
+        public_sockets: watch::channel(0).0,
         guests: Arc::new(Semaphore::new(limits.guests)),
         known_lobby: Lobby::new(limits.lobby),
         other_lobby: Lobby::new(limits.lobby),
@@ -308,9 +314,22 @@ impl ShareServer {
         self.shared.port
     }
 
-    /// The public host name of the tunnel, without scheme or path. From then on WebSockets are
-    /// accepted only for that host, and the page may only connect there. `None` means loopback on
-    /// this port.
+    /// The name guests see, to change it without a hold of the server.
+    pub fn host_name(&self) -> Arc<RwLock<String>> {
+        self.shared.host_name.clone()
+    }
+
+    /// Takes nobody from the tunnel any more, and waits, a few seconds at most, until those who
+    /// came that way have been told why they are cut. Cutting them is up to the registry.
+    pub async fn leave_tunnel(&self) {
+        let _ = self.set_tunnel_host(None);
+        let mut public = self.shared.public_sockets.subscribe();
+        let limit = self.shared.limits.close_grace * 2;
+        let _ = timeout(limit, public.wait_for(|open| *open == 0)).await;
+    }
+
+    /// The public host name of the tunnel, without scheme or path. WebSockets are accepted for
+    /// that host too then, next to loopback on this port. `None` means loopback alone.
     pub fn set_tunnel_host(&self, host: Option<&str>) -> Result<(), String> {
         let host = host.map(|h| h.trim().to_ascii_lowercase());
         if let Some(host) = &host {
@@ -363,11 +382,15 @@ fn router(shared: Arc<Shared>) -> Router {
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .with_state(shared.clone())
-        .layer(axum::middleware::map_response_with_state(shared, add_headers))
+        .layer(axum::middleware::from_fn_with_state(shared, add_headers))
 }
 
-async fn add_headers(State(shared): State<Arc<Shared>>, mut response: Response) -> Response {
-    let csp = shared.front.read().unwrap_or_else(|e| e.into_inner()).csp.clone();
+async fn add_headers(State(shared): State<Arc<Shared>>, request: Request, next: Next) -> Response {
+    let csp = {
+        let front = shared.front.read().unwrap_or_else(|e| e.into_inner());
+        front.csp(request.headers().get(header::HOST))
+    };
+    let mut response = next.run(request).await;
     let upgraded = response.status() == StatusCode::SWITCHING_PROTOCOLS;
     let headers = response.headers_mut();
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
@@ -415,15 +438,18 @@ async fn socket(
     let Ok(Path(share_id)) = share_id else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let tunnel = shared.front.read().unwrap_or_else(|e| e.into_inner()).tunnel_host.clone();
-    if !same_origin(&headers, tunnel.as_deref(), shared.port) {
+    let way = {
+        let front = shared.front.read().unwrap_or_else(|e| e.into_inner());
+        way_in(&headers, front.tunnel_host.as_deref(), shared.port)
+    };
+    let Some(way) = way else {
         return StatusCode::FORBIDDEN.into_response();
-    }
+    };
     let Ok(upgrade) = upgrade else {
         return StatusCode::NOT_FOUND.into_response();
     };
     // Guests of a live share do not compete with people who guess ids. The answer is the same.
-    let known = shared.registry.is_live(&share_id);
+    let known = shared.registry.is_live(&share_id, way);
     let seat = if known { &shared.known_lobby } else { &shared.other_lobby }.enter();
     upgrade
         .read_buffer_size(SOCKET_BUFFER_BYTES)
@@ -431,46 +457,59 @@ async fn socket(
         .max_message_size(MAX_INBOUND_BYTES)
         .max_frame_size(MAX_INBOUND_BYTES)
         .on_upgrade(move |socket| async move {
-            let _open = OpenSocket::new(&shared);
+            let _open = OpenSocket::new(&shared, way);
             conn.is_guest();
-            guest_connection(socket, conn, &shared, &share_id, seat).await;
+            guest_connection(socket, conn, &shared, &share_id, way, seat).await;
         })
 }
 
-/// Host must be the tunnel's (or loopback on our port without a tunnel) and Origin must be
-/// exactly that host's page. A guest's browser always sends both; anything else has no
-/// business here.
-fn same_origin(headers: &HeaderMap, tunnel_host: Option<&str>, port: u16) -> bool {
+/// Host must be the tunnel's or loopback on our port, and Origin must be exactly that host's
+/// page. A guest's browser always sends both; anything else (`None`) has no business here.
+///
+/// The address a request comes from says nothing: cloudflared connects from this computer too.
+fn way_in(headers: &HeaderMap, tunnel_host: Option<&str>, port: u16) -> Option<Way> {
     let only = |name: HeaderName| {
         let mut values = headers.get_all(name).iter();
         let first = values.next().and_then(|v| v.to_str().ok());
         first.filter(|_| values.next().is_none())
     };
-    let (Some(host), Some(origin)) = (only(header::HOST), only(header::ORIGIN)) else {
-        return false;
-    };
-    match tunnel_host {
-        Some(tunnel) => host == tunnel && origin == format!("https://{tunnel}"),
-        None => {
-            (host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}"))
-                && origin == format!("http://{host}")
-        }
+    let (host, origin) = (only(header::HOST)?, only(header::ORIGIN)?);
+    if tunnel_host == Some(host) {
+        return (origin == format!("https://{host}")).then_some(Way::Public);
     }
+    let loopback = host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}");
+    if !loopback || origin != format!("http://{host}") {
+        return None;
+    }
+    // Whatever Host it was given, a request with one of these was passed on by somebody.
+    let passed_on = |name: &HeaderName| {
+        let name = name.as_str();
+        name.starts_with("cf-")
+            || name.starts_with("x-forwarded-")
+            || matches!(name, "forwarded" | "via" | "x-real-ip" | "cdn-loop" | "true-client-ip")
+    };
+    Some(if headers.keys().any(passed_on) { Way::Public } else { Way::Local })
 }
 
 /// Counts a guest socket for as long as its task runs, however that ends.
-struct OpenSocket(Arc<Shared>);
+struct OpenSocket(Arc<Shared>, Way);
 
 impl OpenSocket {
-    fn new(shared: &Arc<Shared>) -> Self {
+    fn new(shared: &Arc<Shared>, way: Way) -> Self {
         shared.sockets.send_modify(|open| *open += 1);
-        Self(shared.clone())
+        if way == Way::Public {
+            shared.public_sockets.send_modify(|open| *open += 1);
+        }
+        Self(shared.clone(), way)
     }
 }
 
 impl Drop for OpenSocket {
     fn drop(&mut self) {
         self.0.sockets.send_modify(|open| *open -= 1);
+        if self.1 == Way::Public {
+            self.0.public_sockets.send_modify(|open| *open -= 1);
+        }
     }
 }
 
@@ -565,6 +604,7 @@ async fn guest_connection(
     conn: Conn,
     shared: &Arc<Shared>,
     share_id: &str,
+    way: Way,
     mut seat: Seat,
 ) {
     let limits = shared.limits;
@@ -581,7 +621,7 @@ async fn guest_connection(
         token = timeout(limits.auth_timeout, rx.token()) => match token {
             Err(_) => Err(Stop::Input),
             Ok(None) => Err(Stop::End(EndReason::Refused)),
-            Ok(Some(token)) => admit(shared, share_id, &token).map_err(Stop::End),
+            Ok(Some(token)) => admit(shared, share_id, &token, way).map_err(Stop::End),
         },
     };
     let (mut guest, _slot) = match admitted {
@@ -617,10 +657,11 @@ fn admit(
     shared: &Shared,
     share_id: &str,
     token: &str,
+    way: Way,
 ) -> Result<(Guest, OwnedSemaphorePermit), EndReason> {
     // Before the token is looked at: a full house says the same to everybody.
     let slot = shared.guests.clone().try_acquire_owned().map_err(|_| EndReason::Busy)?;
-    match shared.registry.authenticate(share_id, token) {
+    match shared.registry.admit(share_id, token, way) {
         Ok(guest) => Ok((guest, slot)),
         Err(Refused::Token) => Err(EndReason::Refused),
         Err(Refused::TooOften) => Err(EndReason::Busy),
@@ -1133,7 +1174,7 @@ mod tests {
 
     impl Rig {
         fn invite(&self, terminal_id: &str) -> NewInvite {
-            let new = NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name: "Mina" };
+            let new = NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name: "Mina", local_only: false };
             self.registry.create(new).unwrap()
         }
 
@@ -1341,7 +1382,7 @@ mod tests {
         let ended = rig.invite("t3");
         rig.registry.end(&ended.share_id);
         let earlier_run = Registry::new();
-        let new = NewShare { terminal_id: "t4", tab_name: "api", cli_type: "claude", guest_name: "Mina" };
+        let new = NewShare { terminal_id: "t4", tab_name: "api", cli_type: "claude", guest_name: "Mina", local_only: false };
         let paused = earlier_run.create(new).unwrap();
         rig.registry.load(earlier_run.stored());
 
@@ -1697,7 +1738,10 @@ mod tests {
             (tunnel.to_string(), Some("https://other.trycloudflare.com".into()), false),
             (tunnel.to_string(), Some(format!("https://{tunnel}.evil.example")), false),
             ("other.trycloudflare.com".into(), Some("https://other.trycloudflare.com".into()), false),
-            (local.clone(), Some(format!("http://{local}")), false),
+            // Loopback goes on working next to the tunnel, but not mixed with it.
+            (local.clone(), Some(format!("http://{local}")), true),
+            (local.clone(), Some(format!("https://{tunnel}")), false),
+            (tunnel.to_string(), Some(format!("http://{local}")), false),
         ] {
             assert_eq!(allowed(host.clone(), origin.clone()).await, expected, "{host} {origin:?}");
         }
@@ -1707,6 +1751,7 @@ mod tests {
         }
         rig.server.set_tunnel_host(None).unwrap();
         assert!(allowed(local.clone(), Some(format!("http://{local}"))).await);
+        assert!(!allowed(tunnel.to_string(), Some(format!("https://{tunnel}"))).await);
     }
 
     #[test]
@@ -1714,9 +1759,39 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.append(header::HOST, "x.example".parse().unwrap());
         headers.append(header::ORIGIN, "https://x.example".parse().unwrap());
-        assert!(same_origin(&headers, Some("x.example"), 1));
+        assert_eq!(way_in(&headers, Some("x.example"), 1), Some(Way::Public));
         headers.append(header::ORIGIN, "https://evil.example".parse().unwrap());
-        assert!(!same_origin(&headers, Some("x.example"), 1));
+        assert_eq!(way_in(&headers, Some("x.example"), 1), None);
+    }
+
+    #[test]
+    fn a_request_that_was_passed_on_is_not_local() {
+        for tunnel in [None, Some("x.example")] {
+            for host in ["127.0.0.1:1", "localhost:1"] {
+                let mut headers = HeaderMap::new();
+                headers.append(header::HOST, host.parse().unwrap());
+                headers.append(header::ORIGIN, format!("http://{host}").parse().unwrap());
+                assert_eq!(way_in(&headers, tunnel, 1), Some(Way::Local));
+                for name in ["Cf-Connecting-Ip", "CF-Ray", "X-Forwarded-For", "x-forwarded-proto", "Forwarded"] {
+                    let mut headers = headers.clone();
+                    headers.append(name.parse::<HeaderName>().unwrap(), "1".parse().unwrap());
+                    assert_eq!(way_in(&headers, tunnel, 1), Some(Way::Public), "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_may_connect_only_to_where_it_came_from() {
+        let front = Front::new(Some("x.example".into()), 1).unwrap();
+        for (host, socket) in [
+            (Some("x.example"), "wss://x.example"),
+            (Some("127.0.0.1:1"), "ws://127.0.0.1:1"),
+            (None, "ws://127.0.0.1:1"),
+        ] {
+            let csp = front.csp(host.map(HeaderValue::from_static).as_ref());
+            assert!(csp.to_str().unwrap().contains(&format!("connect-src 'self' {socket};")), "{csp:?}");
+        }
     }
 
     #[tokio::test]
@@ -1755,10 +1830,9 @@ mod tests {
             assert!(!response.contains("access-control-"), "{path}");
         }
 
-        // The policy follows the tunnel, not the request (which still says 127.0.0.1).
+        // A tunnel changes nothing for a page from the loopback address.
         rig.server.set_tunnel_host(Some("quiet-river.trycloudflare.com")).unwrap();
-        let response = rig.request("GET", "/share/s1").await;
-        assert!(response.contains(&csp("wss://quiet-river.trycloudflare.com")), "{response}");
+        assert_eq!(body_and_type(&rig.request("GET", "/share/no-such-share").await), body_and_type(&unknown));
         rig.server.set_tunnel_host(None).unwrap();
 
         for path in [

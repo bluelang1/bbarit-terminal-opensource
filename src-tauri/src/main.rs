@@ -4650,6 +4650,8 @@ const RELAUNCH_WATCHDOG: Duration = Duration::from_secs(8);
 fn app_relaunch_for_update(app: AppHandle, state: State<'_, AppState>) {
     // Held tabs survive the handover: no task lease may be released from here on.
     agent_board::mark_exiting();
+    // The watchdog below may restart the app without RunEvent::Exit.
+    share::commands::close(&app);
     HANDOVER_ON_EXIT.store(true, Ordering::SeqCst);
     RELAUNCH_REQUESTED.store(true, Ordering::SeqCst);
     state.pty_selection.on_app_exit(exit_reason_now());
@@ -10327,6 +10329,7 @@ async fn db_import_status() -> Result<Option<db::DbImportStatus>, String> {
 
 #[tauri::command]
 async fn kv_get(key: String) -> Result<Option<String>, String> {
+    bridge_guard::refuse_host_only_kv_key(&key)?;
     let db = kv_ensure_schema().await?;
     let mut result = db
         .query("SELECT `value` FROM `kv_store` WHERE `key` = $key LIMIT 1")
@@ -10343,6 +10346,7 @@ async fn kv_get(key: String) -> Result<Option<String>, String> {
 
 #[tauri::command]
 async fn kv_set(key: String, value: String) -> Result<(), String> {
+    bridge_guard::refuse_host_only_kv_key(&key)?;
     let db = kv_ensure_schema().await?;
     db.query("DELETE `kv_store` WHERE `key` = $key")
         .bind(("key", key.clone()))
@@ -10359,6 +10363,7 @@ async fn kv_set(key: String, value: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn kv_delete(key: String) -> Result<bool, String> {
+    bridge_guard::refuse_host_only_kv_key(&key)?;
     let db = kv_ensure_schema().await?;
     db.query("DELETE `kv_store` WHERE `key` = $key")
         .bind(("key", key))
@@ -10369,6 +10374,7 @@ async fn kv_delete(key: String) -> Result<bool, String> {
 
 #[tauri::command]
 async fn kv_get_many(keys: Vec<String>) -> Result<HashMap<String, String>, String> {
+    keys.iter().try_for_each(|key| bridge_guard::refuse_host_only_kv_key(key))?;
     let db = kv_ensure_schema().await?;
     let mut out = HashMap::new();
     for key in keys {
@@ -10392,6 +10398,7 @@ async fn kv_get_many(keys: Vec<String>) -> Result<HashMap<String, String>, Strin
 
 #[tauri::command]
 async fn kv_set_many(entries: HashMap<String, String>) -> Result<(), String> {
+    entries.keys().try_for_each(|key| bridge_guard::refuse_host_only_kv_key(key))?;
     let db = kv_ensure_schema().await?;
     for (key, value) in entries {
         db.query("DELETE `kv_store` WHERE `key` = $key")
@@ -10412,6 +10419,7 @@ async fn kv_set_many(entries: HashMap<String, String>) -> Result<(), String> {
 
 #[tauri::command]
 async fn kv_migrate_from_localstorage(entries: HashMap<String, String>) -> Result<usize, String> {
+    entries.keys().try_for_each(|key| bridge_guard::refuse_host_only_kv_key(key))?;
     let db = kv_ensure_schema().await?;
     let mut count = 0usize;
     for (key, value) in entries {
@@ -10900,6 +10908,7 @@ fn main() {
             }
         })
         .setup(|app| {
+            share::commands::setup(app.handle(), app.state::<AppState>().pty_selection.clone());
             // Attach to (or start) the PTY holder off the main thread when the user enabled it.
             // Here, not before the builder: a second instance ended by single-instance must
             // never HELLO the holder and push the running app off it.
@@ -11397,6 +11406,18 @@ fn main() {
             open_in_browser::list_installed_browsers,
             open_in_browser::open_url_in_browser,
             terminal_path::terminal_path_kind,
+            // View-only tab sharing
+            share::commands::share_state,
+            share::commands::share_invite_create,
+            share::commands::share_invite_secret,
+            share::commands::share_invite_revoke,
+            share::commands::share_resume,
+            share::commands::share_pause,
+            share::commands::share_end,
+            share::commands::share_end_for_terminal,
+            share::commands::share_publish,
+            share::commands::share_set_host_name,
+            share::commands::share_tunnel_check,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
@@ -11413,6 +11434,7 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 // Before PTYs disconnect: the team-task lease worker must not see them as dead.
                 agent_board::mark_exiting();
+                share::commands::close(_app_handle);
                 // Decide the update relaunch first, so a watchdog firing meanwhile backs off.
                 let restart = exit_restart_action(
                     RELAUNCH_REQUESTED.load(Ordering::SeqCst),

@@ -23,6 +23,7 @@ const PRIVATE_KV_KEYS: &[&str] = &[
     // Old settings. The only key that `migrateFromLocalStorage` (src/config/schema.ts) reads into
     // `agent`, `agents` or `gateway`, where the protected settings are.
     "octo-agent-settings",
+    crate::share::KV_KEY,
 ];
 const PRIVATE_KV_PREFIXES: &[&str] = &[
     "octo-db-pw-", // database passwords
@@ -35,6 +36,15 @@ pub fn is_private_kv_key(key: &str) -> bool {
     PRIVATE_KV_KEYS.contains(&key)
         || PRIVATE_KV_PREFIXES.iter().any(|p| key.starts_with(p))
         || PRIVATE_KV_SUFFIXES.iter().any(|s| key.ends_with(s))
+}
+
+/// The invites of shared tabs are not even for the app's own windows: whoever could write them
+/// could invite somebody unseen. The windows use the `share_*` commands.
+pub fn refuse_host_only_kv_key(key: &str) -> Result<(), String> {
+    if key == crate::share::KV_KEY {
+        return Err(format!("'{key}' is not available here."));
+    }
+    Ok(())
 }
 
 /// The error for a bridge command that is not run at all. There is no token that lifts this:
@@ -639,6 +649,7 @@ mod tests {
             "octo-prompt-library",
             "octo-request-history:term-1",
             "octo-agent-settings",
+            "octo-share-registry",
         ] {
             for (command, args) in [
                 ("kv_get", json!({ "key": key })),
@@ -651,6 +662,24 @@ mod tests {
                 assert!(!error.contains("tok-of-t1"), "the value is not repeated");
             }
         }
+    }
+
+    /// Before the database is even looked for, so this needs none.
+    #[tokio::test]
+    async fn the_apps_windows_cannot_touch_the_invites_either() {
+        let key = || "octo-share-registry".to_string();
+        let entries = || std::collections::HashMap::from([(key(), "{}".to_string())]);
+        for refused in [
+            crate::kv_get(key()).await.err(),
+            crate::kv_set(key(), "{}".into()).await.err(),
+            crate::kv_delete(key()).await.err(),
+            crate::kv_get_many(vec!["octo-notes".into(), key()]).await.err(),
+            crate::kv_set_many(entries()).await.err(),
+            crate::kv_migrate_from_localstorage(entries()).await.err(),
+        ] {
+            assert_eq!(refused.as_deref(), Some("'octo-share-registry' is not available here."));
+        }
+        assert_eq!(refuse_host_only_kv_key("octo-prompt-library"), Ok(()));
     }
 
     #[test]

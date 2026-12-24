@@ -676,6 +676,10 @@ mod tests {
                 !cmd.starts_with("agent."),
                 "{cmd}: agent.* must stay denied to the secretary"
             );
+            assert!(
+                !cmd.starts_with("share"),
+                "{cmd}: only somebody at this computer shares a tab"
+            );
         }
     }
 

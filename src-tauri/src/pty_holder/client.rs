@@ -16,7 +16,7 @@
 use super::proto::{self, Frame, TerminalEntry};
 use crate::pty_backend::{
     drain_output, new_output_channel, OutputLog, OutputQueue, OutputWatch, PtyBackend,
-    SpawnRequest, TerminalInfo, Utf8Reassembler, PTY_ALIVE_IN_HOLDER, PTY_DISCONNECTED,
+    SpawnRequest, StartedHook, TerminalInfo, Utf8Reassembler, PTY_ALIVE_IN_HOLDER, PTY_DISCONNECTED,
     PTY_NOT_FOUND,
 };
 use crate::pty_modes::modes_before;
@@ -26,7 +26,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -222,6 +222,7 @@ struct Inner {
     connecting: Mutex<()>,
     next_generation: Mutex<u64>,
     closing: AtomicBool,
+    started: OnceLock<StartedHook>,
 }
 
 pub struct HolderBackend {
@@ -339,11 +340,17 @@ impl HolderBackend {
             connecting: Mutex::new(()),
             next_generation: Mutex::new(0),
             closing: AtomicBool::new(false),
+            started: OnceLock::new(),
         });
         inner.adopt(session)?;
         let weak = Arc::downgrade(&inner);
         thread::spawn(move || pinger(weak));
         Ok(HolderBackend { inner })
+    }
+
+    /// From now on, report the holder's terminals to `hook` on every new connection.
+    pub(crate) fn tell_started(&self, hook: StartedHook) {
+        let _ = self.inner.started.set(hook);
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -576,6 +583,11 @@ impl Inner {
         }
         let inner = Arc::clone(self);
         thread::spawn(move || inner.read_loop(generation, reader));
+        if let Some(tell) = self.started.get().and_then(|hook| hook.get()) {
+            for terminal in &welcome.terminals {
+                tell(&terminal.id);
+            }
+        }
         Ok(())
     }
 
@@ -1346,6 +1358,7 @@ mod tests {
                 connecting: Mutex::new(()),
                 next_generation: Mutex::new(0),
                 closing: AtomicBool::new(false),
+                started: OnceLock::new(),
             }),
         }
     }
