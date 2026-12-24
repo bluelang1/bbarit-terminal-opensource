@@ -11,7 +11,7 @@ const CHROME_KEYS = [
 
 describe('GUIDE_STEPS', () => {
   it('steps in spec order', () => {
-    expect(GUIDE_STEPS.map(s => s.id)).toEqual(['project', 'ai-terminal', 'status', 'approvals', 'keep-running', 'git-keys', 'hints', 'window-pin', 'team-status', 'pet']);
+    expect(GUIDE_STEPS.map(s => s.id)).toEqual(['project', 'ai-terminal', 'status', 'approvals', 'keep-running', 'git-keys', 'hints', 'window-pin', 'team-status', 'chat-remote', 'pet']);
   });
 
   it('team-status hidden while the agent team is off (Settings → Agent team in tabs)', () => {
@@ -67,6 +67,7 @@ describe('GUIDE_STEPS', () => {
     expect(byId.hints.target).toBeUndefined();
     expect(byId.hints.action).toBeUndefined();
     expect(byId['keep-running'].action).toBe('open-settings-terminal');
+    expect(byId['chat-remote'].action).toBe('open-settings-remote');
     expect(byId.pet.action).toBe('pet-tour');
     expect(byId.pet.macOnly).toBe(true);
   });

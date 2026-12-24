@@ -24,7 +24,9 @@ import {
 import { useConfig, getConfigSnapshot } from '../config/ConfigContext';
 import { TelegramSettings, type TelegramSettingsProps } from './settings/TelegramSettings';
 import { keepTelegramSettings } from './settings/telegramSettingsModel';
-import { keepChatAccess } from '../terminal/chatAccess';
+import { ChatSettings, type ChatSettingsProps } from './settings/ChatSettings';
+import { keepChatSettings, type ChatTab } from './settings/chatSettingsModel';
+import { fetchSlackChannels, type SlackChannel } from '../terminal/slackChannels';
 import { HINT_SIZES, HINT_STYLES, normalizeHintsConfig } from '../config/schema';
 import { useTranslation } from '../i18n';
 import type { TranslationKey } from '../i18n/en';
@@ -124,6 +126,8 @@ export interface ProjectInfo {
   telegramChatId?: string;
   discordChannelId?: string;
   slackChannelId?: string;
+  /** Its open tabs, with the Discord and Slack channels linked to them. */
+  tabs?: ChatTab[];
   githubRepo?: string;
 }
 
@@ -158,12 +162,13 @@ interface SettingsPanelProps {
   telegramReceiveError?: TelegramSettingsProps['receiveError'];
   onDiscordBotTokenChange?: (token: string) => void;
   onSlackBotTokenChange?: (token: string) => void;
+  onChatSwitchesChange?: ChatSettingsProps['onSwitchesChange'];
+  discordReceiveError?: ChatSettingsProps['receiveError'];
+  slackReceiveError?: ChatSettingsProps['receiveError'];
   onOpenFile?: (path: string) => void;
 }
 
 // Secrets stored in KV store (not safe for plaintext config.json)
-const STORAGE_KEY_DISCORD_BOT_TOKEN = 'octo-discord-bot-token';
-const STORAGE_KEY_SLACK_BOT_TOKEN = 'octo-slack-bot-token';
 const STORAGE_KEY_STT_OPENAI_API_KEY = 'octo-stt-openai-api-key';
 const STORAGE_KEY_STT_LANGUAGE = 'octo-stt-language';
 const STORAGE_KEY_STT_MODEL = 'octo-stt-model';
@@ -314,6 +319,9 @@ export function SettingsPanel({
   telegramReceiveError,
   onDiscordBotTokenChange,
   onSlackBotTokenChange,
+  onChatSwitchesChange,
+  discordReceiveError,
+  slackReceiveError,
   projects,
   activeProjectId,
   onProjectUpdate,
@@ -564,8 +572,6 @@ export function SettingsPanel({
     _setSttLocalWhisperModel(config.stt.localWhisperModel || 'ggml-large-v3-turbo.bin');
     // Initialize token configured states from KV store
     void (async () => {
-      try { setDiscordTokenConfigured(!!((await kvGet(STORAGE_KEY_DISCORD_BOT_TOKEN)) || '').trim()); } catch { /* ignore */ }
-      try { setSlackTokenConfigured(!!((await kvGet(STORAGE_KEY_SLACK_BOT_TOKEN)) || '').trim()); } catch { /* ignore */ }
       try { setBbaritPersonas(await invoke<BbaritPersonaEntry[]>('agent_personas_list')); } catch { /* ignore */ }
       try {
         const raw = await kvGet('octo-broker-developer');
@@ -683,16 +689,6 @@ export function SettingsPanel({
   const [gatewayInfo, setGatewayInfo] = useState<{ port: number; wsToken: string; localUrl: string } | null>(null);
   const [gatewayPwShow, setGatewayPwShow] = useState(false);
 
-  const [discordBotToken, setDiscordBotToken] = useState('');
-  const [discordTokenConfigured, setDiscordTokenConfigured] = useState<boolean>(false);
-  const [discordTokenBusy, setDiscordTokenBusy] = useState(false);
-  const [discordTokenMsg, setDiscordTokenMsg] = useState<string | null>(null);
-  const [discordTokenShow, setDiscordTokenShow] = useState(false);
-  const [slackBotToken, setSlackBotToken] = useState('');
-  const [slackTokenConfigured, setSlackTokenConfigured] = useState<boolean>(false);
-  const [slackTokenBusy, setSlackTokenBusy] = useState(false);
-  const [slackTokenMsg, setSlackTokenMsg] = useState<string | null>(null);
-  const [slackTokenShow, setSlackTokenShow] = useState(false);
   const [linearApiToken, setLinearApiToken] = useState('');
   const [linearTokenConfigured, setLinearTokenConfigured] = useState(false);
   const [linearTokenShow, setLinearTokenShow] = useState(false);
@@ -763,26 +759,14 @@ export function SettingsPanel({
   }, []);
 
   // Slack channels
-  const [slackChannels, setSlackChannels] = useState<Array<{ id: string; name: string }>>([]);
+  const [slackChannels, setSlackChannels] = useState<SlackChannel[]>([]);
   const [slackChannelsBusy, setSlackChannelsBusy] = useState(false);
-  const fetchSlackChannels = useCallback(async () => {
+  const loadSlackChannels = useCallback(async () => {
     const token = ((await kvGet('octo-slack-bot-token')) || '').trim();
     if (!token) return;
     setSlackChannelsBusy(true);
     try {
-      const resp = await invoke<{ status: number; body: string }>('http_request', {
-        input: {
-          method: 'GET',
-          url: 'https://slack.com/api/conversations.list?types=public_channel,private_channel&limit=200&exclude_archived=true',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        },
-      });
-      if (resp && resp.status < 400) {
-        const data = JSON.parse(resp.body);
-        if (data.ok && Array.isArray(data.channels)) {
-          setSlackChannels(data.channels.map((c: any) => ({ id: c.id, name: c.name })));
-        }
-      }
+      setSlackChannels(await fetchSlackChannels(token));
     } catch {} finally { setSlackChannelsBusy(false); }
   }, []);
 
@@ -1112,120 +1096,6 @@ export function SettingsPanel({
     void kvSet(STORAGE_KEY_STT_USE_LOCAL_WHISPER, '1');
     void kvSet(STORAGE_KEY_STT_LOCAL_WHISPER_MODEL, stt.localWhisperModel);
   }, []);
-
-  // ── Discord token functions ──
-  const saveDiscordToken = async () => {
-    const tok = discordBotToken.trim();
-    if (!tok) {
-      setDiscordTokenMsg(t('settings.agent.token.empty'));
-      return;
-    }
-    setDiscordTokenBusy(true);
-    setDiscordTokenMsg(null);
-    try {
-      await kvSet(STORAGE_KEY_DISCORD_BOT_TOKEN, tok);
-      setDiscordTokenConfigured(true);
-      if (!discordTokenShow) setDiscordBotToken('');
-      onDiscordBotTokenChange?.(tok);
-      setDiscordTokenMsg(t('settings.common.saved'));
-    } catch (e) {
-      setDiscordTokenMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setDiscordTokenBusy(false);
-    }
-  };
-
-  const clearDiscordToken = () => {
-    void kvDelete(STORAGE_KEY_DISCORD_BOT_TOKEN);
-    setDiscordTokenConfigured(false);
-    setDiscordBotToken('');
-    setDiscordTokenShow(false);
-    onDiscordBotTokenChange?.('');
-    setDiscordTokenMsg(t('settings.common.resetDone'));
-  };
-
-  const verifyDiscordToken = async () => {
-    if (!isTauri) {
-      setDiscordTokenMsg(t('settings.agent.token.verifyTauriOnly'));
-      return;
-    }
-    setDiscordTokenBusy(true);
-    setDiscordTokenMsg(null);
-    try {
-      const tok = discordBotToken.trim() || ((await kvGet(STORAGE_KEY_DISCORD_BOT_TOKEN)) || '').trim();
-      if (!tok) {
-        setDiscordTokenMsg(t('settings.agent.token.empty'));
-        return;
-      }
-      const res = await invoke<{ id: string; username: string }>(
-        'discord_verify_bot_token',
-        { botToken: tok }
-      );
-      setDiscordTokenMsg(`OK. Bot: ${res.username} (id: ${res.id})`);
-      setDiscordTokenConfigured(true);
-    } catch (e) {
-      setDiscordTokenMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setDiscordTokenBusy(false);
-    }
-  };
-
-  // ── Slack token functions ──
-  const saveSlackToken = async () => {
-    const tok = slackBotToken.trim();
-    if (!tok) {
-      setSlackTokenMsg(t('settings.agent.token.empty'));
-      return;
-    }
-    setSlackTokenBusy(true);
-    setSlackTokenMsg(null);
-    try {
-      await kvSet(STORAGE_KEY_SLACK_BOT_TOKEN, tok);
-      setSlackTokenConfigured(true);
-      if (!slackTokenShow) setSlackBotToken('');
-      onSlackBotTokenChange?.(tok);
-      setSlackTokenMsg(t('settings.common.saved'));
-    } catch (e) {
-      setSlackTokenMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSlackTokenBusy(false);
-    }
-  };
-
-  const clearSlackToken = () => {
-    void kvDelete(STORAGE_KEY_SLACK_BOT_TOKEN);
-    setSlackTokenConfigured(false);
-    setSlackBotToken('');
-    setSlackTokenShow(false);
-    onSlackBotTokenChange?.('');
-    setSlackTokenMsg(t('settings.common.resetDone'));
-  };
-
-  const verifySlackToken = async () => {
-    if (!isTauri) {
-      setSlackTokenMsg(t('settings.agent.token.verifyTauriOnly'));
-      return;
-    }
-    setSlackTokenBusy(true);
-    setSlackTokenMsg(null);
-    try {
-      const tok = slackBotToken.trim() || ((await kvGet(STORAGE_KEY_SLACK_BOT_TOKEN)) || '').trim();
-      if (!tok) {
-        setSlackTokenMsg(t('settings.agent.token.empty'));
-        return;
-      }
-      const res = await invoke<{ ok: boolean; user_id: string; team: string }>(
-        'slack_verify_token',
-        { botToken: tok }
-      );
-      setSlackTokenMsg(`OK. Team: ${res.team} (user: ${res.user_id})`);
-      setSlackTokenConfigured(true);
-    } catch (e) {
-      setSlackTokenMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSlackTokenBusy(false);
-    }
-  };
 
   const saveLinearConnection = async () => {
     const next = await saveLinearSettings({
@@ -1558,7 +1428,8 @@ export function SettingsPanel({
 
     // Mode is stored in codexMode/claudeMode/kimiMode fields only.
     // Flags array contains only user-specified extra flags (no mode flags).
-    const persistedAgent: AgentSettings = keepTelegramSettings<AgentSettings>(getConfigSnapshot().agent, {
+    const currentAgent = getConfigSnapshot().agent;
+    const persistedAgent: AgentSettings = keepChatSettings(currentAgent, keepTelegramSettings<AgentSettings>(currentAgent, {
       ...agentSettings,
       claudeFlags: withoutModeFlags(normalizedClaudeInput, CLAUDE_MODE_FLAGS),
       codexFlags: withoutModeFlags(normalizedCodexInput, CODEX_MODE_FLAGS),
@@ -1574,12 +1445,12 @@ export function SettingsPanel({
       bbaritLanguage: normalizeBbaritAgentLanguage(agentSettings.bbaritLanguage),
       bbaritPersona: agentSettings.bbaritPersona || '',
       bbaritFlags: normalizedBbaritInput,
-    });
+    }));
     const persistedStt = buildSttConfig();
     // Persist all settings to config (file-backed)
     updateConfig(prev => ({
       ...prev,
-      agent: keepChatAccess(prev.agent, persistedAgent),
+      agent: keepChatSettings(prev.agent, persistedAgent),
       terminal: terminalSettings,
       editor: editorSettings,
       stt: persistedStt,
@@ -3718,6 +3589,24 @@ export function SettingsPanel({
             receiveError={telegramReceiveError}
             onOpenUrl={(url) => { void openExternalUrl(url); }}
           />
+          <ChatSettings
+            service="discord"
+            visible={activeTab === 'channels'}
+            projects={projects}
+            onProjectUpdate={onProjectUpdate}
+            onTokenChange={onDiscordBotTokenChange}
+            onSwitchesChange={onChatSwitchesChange}
+            receiveError={discordReceiveError}
+          />
+          <ChatSettings
+            service="slack"
+            visible={activeTab === 'channels'}
+            projects={projects}
+            onProjectUpdate={onProjectUpdate}
+            onTokenChange={(tok) => { setKvSlackBotToken(tok); onSlackBotTokenChange?.(tok); }}
+            onSwitchesChange={onChatSwitchesChange}
+            receiveError={slackReceiveError}
+          />
           {activeTab === 'channels' && (() => {
             const gwLocalUrl = gatewayInfo ? gatewayInfo.localUrl : '';
             const gwPublicUrl = tunnelUrl && gatewayInfo ? `${tunnelUrl}/gateway?token=${gatewayInfo.wsToken}` : '';
@@ -4252,19 +4141,7 @@ export function SettingsPanel({
               <div className="settings-group">
                 <h3>Slack</h3>
                 <span className="setting-description">{t('settings.integrations.slack.hub.desc')}</span>
-                <div className="setting-item">
-                  <label>{t('settings.integrations.slack.globalToken')}</label>
-                  <input
-                    type="password"
-                    defaultValue={kvSlackBotToken || ''}
-                    placeholder="xoxb-..."
-                    onBlur={(e) => {
-                      const v = e.target.value.trim();
-                      if (v) void kvSet('octo-slack-bot-token', v);
-                      else void kvDelete('octo-slack-bot-token');
-                    }}
-                  />
-                </div>
+                <span className="setting-description" style={{ display: 'block' }}>{t('settings.integrations.slack.moved')}</span>
                 <div className="setting-item">
                   <label>{t('settings.integrations.slack.defaultChannel')}</label>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -4281,7 +4158,7 @@ export function SettingsPanel({
                     />
                     <button
                       type="button"
-                      onClick={() => { void fetchSlackChannels(); }}
+                      onClick={() => { void loadSlackChannels(); }}
                       disabled={slackChannelsBusy || !kvSlackBotToken}
                       style={{
                         padding: '8px 10px', borderRadius: 'var(--brutal-radius)', fontSize: 12, cursor: 'pointer',
@@ -4312,43 +4189,6 @@ export function SettingsPanel({
                   )}
                   <span className="setting-description">{t('settings.integrations.slack.defaultChannel.desc')}</span>
                 </div>
-                {projects && projects.length > 0 && (
-                  <div className="setting-item" style={{ borderTop: '1px solid color-mix(in srgb, var(--settings-accent) 20%, transparent)', paddingTop: 12, marginTop: 8 }}>
-                    <label>{t('settings.integrations.slack.perProject')}</label>
-                    <span className="setting-description">{t('settings.integrations.slack.perProject.desc')}</span>
-                    {projects.map((proj) => (
-                      <div key={proj.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                        <span style={{ fontSize: 12, minWidth: 100, opacity: 0.7, flexShrink: 0 }}>{proj.icon} {proj.displayName}</span>
-                        {slackChannels.length > 0 ? (
-                          <select
-                            defaultValue={proj.slackChannelId || ''}
-                            style={{ flex: 1 }}
-                            onChange={(e) => {
-                              const v = e.target.value.trim();
-                              onProjectUpdate?.(proj.id, { slackChannelId: v || undefined });
-                            }}
-                          >
-                            <option value="">{kvSlackChannelId ? `${t('settings.integrations.linear.useDefault')} (${kvSlackChannelId})` : t('settings.integrations.linear.useDefault')}</option>
-                            {slackChannels.map(c => (
-                              <option key={c.id} value={c.id}>#{c.name} ({c.id})</option>
-                            ))}
-                          </select>
-                        ) : (
-                          <input
-                            type="text"
-                            defaultValue={proj.slackChannelId || ''}
-                            placeholder={kvSlackChannelId || t('settings.integrations.linear.useDefault')}
-                            style={{ flex: 1 }}
-                            onBlur={(e) => {
-                              const v = e.target.value.trim();
-                              onProjectUpdate?.(proj.id, { slackChannelId: v || undefined });
-                            }}
-                          />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
               <div className="settings-group">
                 <h3>GitHub</h3>

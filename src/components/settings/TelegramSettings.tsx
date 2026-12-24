@@ -10,13 +10,14 @@
  * Settings is open, so the connection is checked once per opening, not once per tab click.
  */
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useConfig } from '../../config/ConfigContext';
-import { kvDelete, kvGet, kvGetJSON, kvSet, kvSetJSON } from '../../hooks/useKV';
+import { kvGet, kvGetJSON, kvSetJSON } from '../../hooks/useKV';
 import { useTranslation } from '../../i18n';
 import { fillText } from '../../terminal/agentBoardStorage';
 import { telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from '../../terminal/telegramAccess';
+import { DANGER, Switch, WARN, row, storeToken } from './remoteSettingsShared';
 import {
   TOKEN_CLEARED,
   addChat,
@@ -43,9 +44,6 @@ import {
 const TOKEN_KEY = 'octo-telegram-bot-token';
 const STATS_KEY = 'octo-telegram-stats';
 const BOTFATHER_URL = 'https://t.me/BotFather';
-const WARN = 'color-mix(in srgb, #f59e0b 75%, var(--settings-text) 25%)';
-const DANGER = 'color-mix(in srgb, #ef4444 75%, var(--settings-text) 25%)';
-const row: CSSProperties = { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' };
 
 type T = ReturnType<typeof useTranslation>['t'];
 type Change = (change: (agent: TelegramAgent) => TelegramPatch) => void;
@@ -56,27 +54,6 @@ interface Stats {
   lastMessageAt: string | null;
 }
 const NO_STATS: Stats = { sent: 0, received: 0, lastMessageAt: null };
-
-/** Save the bot token ('' = delete it). Did the database really take it? */
-async function storeToken(token: string): Promise<boolean> {
-  const copy = localStorage.getItem(TOKEN_KEY);
-  localStorage.removeItem(TOKEN_KEY); // or the kvGet below may copy the old token into the database later
-  // After a failed read, writes of this key are blocked until a read succeeds.
-  await kvGet(TOKEN_KEY);
-  await (token ? kvSet(TOKEN_KEY, token) : kvDelete(TOKEN_KEY));
-  try {
-    // Neither reports a failed write. Ask the database itself: kvGet would answer with the copy a
-    // failed kvSet leaves in localStorage.
-    if (((await invoke<string | null>('kv_get', { key: TOKEN_KEY })) || '').trim() === token) return true;
-  } catch { /* not stored */ }
-  if (token) {
-    // That copy would turn up as the saved token at a later start; the one before it may be the
-    // only copy of the token in use.
-    if (copy === null) localStorage.removeItem(TOKEN_KEY);
-    else localStorage.setItem(TOKEN_KEY, copy);
-  }
-  return false;
-}
 
 export interface TelegramSettingsProps {
   /** Is the Remote tab the one on screen? */
@@ -96,23 +73,6 @@ export interface TelegramSettingsProps {
   /** Why remote control's last read failed (without the bot token); null = it works. */
   receiveError?: string | null;
   onOpenUrl: (url: string) => void;
-}
-
-function Switch({ id, label, checked, disabled, onChange, children }: {
-  id: string;
-  label: string;
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (on: boolean) => void;
-  children?: ReactNode;
-}) {
-  return (
-    <div className="setting-item toggle">
-      <label htmlFor={id}>{label}</label>
-      <input id={id} type="checkbox" checked={checked} disabled={disabled} aria-describedby={`${id}-desc`} onChange={(e) => onChange(e.target.checked)} />
-      <span className="setting-description" id={`${id}-desc`}>{children}</span>
-    </div>
-  );
 }
 
 /** "Detect" + the chats it found + typing an id by hand. Used by the wizard and the dashboard. */
@@ -370,7 +330,7 @@ export function TelegramSettings({
       // Remote control left on in the config (reset database, config shared with another build) must
       // not start with the first token: it is turned on only through the confirmation below.
       if (!token) change((a) => setRemoteControl(a, false));
-      if (!(await storeToken(tok))) {
+      if (!(await storeToken(TOKEN_KEY, tok))) {
         setTokenError(t('settings.agent.telegram.tokenNotSaved'));
         return;
       }
@@ -397,7 +357,7 @@ export function TelegramSettings({
     onTokenChange?.('');
     setAskRemote(false);
     setTokenError(null);
-    if (!(await storeToken(''))) {
+    if (!(await storeToken(TOKEN_KEY, ''))) {
       setTokenError(t('settings.agent.telegram.tokenNotDeleted'));
       return;
     }

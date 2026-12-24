@@ -1,7 +1,7 @@
 // Getting-started steps. Adding a step = one entry here + guide.step.<id>.* keys
 // in src/i18n/en.ts and ko.ts (+ an illustration in illustrations.tsx).
 
-export type GuideStepId = 'project' | 'ai-terminal' | 'status' | 'approvals' | 'keep-running' | 'git-keys' | 'hints' | 'window-pin' | 'team-status' | 'pet';
+export type GuideStepId = 'project' | 'ai-terminal' | 'status' | 'approvals' | 'keep-running' | 'git-keys' | 'hints' | 'window-pin' | 'team-status' | 'chat-remote' | 'pet';
 
 export interface GuideTarget {
   /** `[data-guide="…"]` on the real control — never a shared class. */
@@ -13,7 +13,7 @@ export interface GuideTarget {
   missingKey: string;
 }
 
-export type GuideAction = 'pet-tour' | 'open-settings-terminal';
+export type GuideAction = 'pet-tour' | 'open-settings-terminal' | 'open-settings-remote';
 
 export interface GuideStep {
   id: GuideStepId;
@@ -47,6 +47,8 @@ export const GUIDE_STEPS: GuideStep[] = [
   { id: 'window-pin', ...keys('window-pin'), target: target('window-pin', 'window-pin') },
   // The toolbar gauge button opens Team status (src/teamStatus); ticked when that tab is seen.
   { id: 'team-status', ...keys('team-status'), target: target('team-status', 'team-status') },
+  // Opens Settings → Remote at the Discord section ([data-guide="chat-remote"]); Telegram is above it.
+  { id: 'chat-remote', ...keys('chat-remote'), action: 'open-settings-remote' },
   { id: 'pet', ...keys('pet'), action: 'pet-tour', macOnly: true },
 ];
 

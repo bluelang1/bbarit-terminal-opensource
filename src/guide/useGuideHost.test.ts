@@ -8,6 +8,7 @@ const base: GuideHostInput = {
   debugBuild: () => false,
   t: (k) => k,
   openSettingsTerminal: () => {},
+  openSettingsRemote: () => {},
   projectCount: 0,
   agentTabCount: 0,
   statusTabCount: 0,

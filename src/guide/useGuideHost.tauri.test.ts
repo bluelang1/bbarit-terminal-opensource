@@ -39,6 +39,7 @@ const base: GuideHostInput = {
   debugBuild: () => false,
   t: (k) => k,
   openSettingsTerminal: () => {},
+  openSettingsRemote: () => {},
   projectCount: 0,
   agentTabCount: 0,
   statusTabCount: 0,
@@ -110,6 +111,22 @@ describe('useGuideHost runStartup', () => {
     act(() => { result.current.runStartup(0); result.current.runStartup(0); });
     await settle();
     expect(h.openGuideWindow).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useGuideHost actions', () => {
+  beforeEach(() => { h.kv.clear(); h.listeners.clear(); h.kvGetJSONGate = null; });
+
+  it.each([['chat-remote', 'openSettingsRemote'], ['keep-running', 'openSettingsTerminal']] as const)('%s calls %s only and is ticked', async (stepId, action) => {
+    const open = { openSettingsRemote: vi.fn(), openSettingsTerminal: vi.fn() };
+    renderHook(() => useGuideHost({ ...base, ...open }));
+    await waitFor(() => expect(h.listeners.has('guide-action')).toBe(true));
+    await settle();
+    act(() => h.listeners.get('guide-action')!({ payload: { stepId } }));
+    await settle();
+    expect(open[action]).toHaveBeenCalledTimes(1);
+    expect(open.openSettingsRemote.mock.calls.length + open.openSettingsTerminal.mock.calls.length).toBe(1);
+    expect(JSON.parse(h.kv.get(GUIDE_PROGRESS_KEY)!)).toHaveProperty(stepId);
   });
 });
 
