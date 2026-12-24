@@ -44,6 +44,7 @@ import { GATEWAY_UI_COMMAND_DOCS } from '../gatewayUiCommands';
 import BBARIT_CLI_DOC from '../../docs/BBARIT_CLI.md?raw';
 import BBARIT_CTL_SOURCE from '../../scripts/bbarit-ctl.mjs?raw';
 import { DEFAULT_DASHBOARD_URL, loadDashboardUrl, normalizeDashboardUrl, saveDashboardUrl } from '../dashboard/dashboardUrl';
+import { openFolderPath } from './openFolderPath';
 import { PetSettings } from './PetSettings';
 import { AgentBoardSettings } from './AgentBoardSettings';
 import { AgentTeamSwitch } from './AgentTeamSwitch';
@@ -317,26 +318,6 @@ const openExternalUrl = async (url: string) => {
     window.open(u, '_blank', 'noopener,noreferrer');
   } catch {
     // ignore
-  }
-};
-
-const openFolderPath = async (path: string) => {
-  const p = String(path || '').trim();
-  if (!p) return;
-  try {
-    // Use tauri-plugin-opener to reveal folder in system file manager
-    const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
-    await revealItemInDir(p);
-  } catch {
-    try {
-      await invoke('plugin:opener|open_path', { path: p });
-    } catch {
-      try {
-        await invoke('plugin:shell|open', { path: p });
-      } catch {
-        // ignore
-      }
-    }
   }
 };
 

@@ -70,6 +70,8 @@ pub fn refusal(command: &str, args: &Value) -> Option<String> {
 
 /// Shown instead of a secret by `read_config`. `write_config` turns it back into the saved value,
 /// so a caller can read the config, change something else and write it all back.
+/// The app's `config.get` / `config.patch` follow the same rule (src/config/configSecrets.ts):
+/// change both, and add the case to configSecrets.fixture.json.
 const HIDDEN: &str = "[hidden]";
 
 /// Every value under these keys is hidden (`mcpServers[].env`, `projectConfigs.*.envVars`).
@@ -442,6 +444,28 @@ mod tests {
 
         let broken = read_config(r#"{"gateway":{"password":"tok-of-t1""#).unwrap_err();
         assert!(!broken.contains("tok-of-t1"));
+    }
+
+    /// The same cases run against src/config/configSecrets.ts (`config.get` / `config.patch`).
+    #[test]
+    fn shared_cases_with_the_app() {
+        let cases: Value = serde_json::from_str(include_str!("../../src/config/configSecrets.fixture.json")).unwrap();
+        for (list, hidden) in [("hidden", true), ("shown", false)] {
+            for key in cases["keys"][list].as_array().unwrap() {
+                assert_eq!(is_secret_config_key(key.as_str().unwrap()), hidden, "{key}");
+            }
+        }
+        let saved = &cases["read"]["saved"];
+        let shown = read_config(&saved.to_string()).unwrap();
+        assert_eq!(shown, cases["read"]["shown"]);
+        assert_eq!(write_over(saved, shown), *saved);
+        for case in cases["writes"].as_array().unwrap() {
+            let (saved, next) = (&case["saved"], case["next"].clone());
+            match case["refusedAt"].as_str() {
+                Some(place) => assert_refused(saved, next, place),
+                None => assert_eq!(write_over(saved, next), case["result"], "{}", case["name"]),
+            }
+        }
     }
 
     #[test]
