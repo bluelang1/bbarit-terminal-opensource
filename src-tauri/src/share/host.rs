@@ -28,7 +28,8 @@ const LOAD_RETRY: Duration = Duration::from_secs(5);
 const LOAD_PATIENCE: Duration = Duration::from_secs(10);
 /// How long ending or pausing waits for the server to be gone; that goes on by itself.
 const STOP_PATIENCE: Duration = Duration::from_secs(5);
-/// One look at a terminal's foreground takes microseconds.
+/// One look at a terminal's foreground takes microseconds, one at this computer's addresses a few
+/// milliseconds.
 const LOOK_PATIENCE: Duration = Duration::from_millis(500);
 /// How many looks in a row have to find the shell. One alone could fall between two programs, or
 /// into a restart of the terminal.
@@ -36,6 +37,9 @@ const SHELL_LOOKS: u32 = 2;
 /// So many looks in a row that did not find a program pause a share as well: they failed, took too
 /// long or had no answer. Not on a system that never has one (`Foreground::can_tell`).
 const UNSURE_LOOKS: u32 = 5;
+/// So many lookups of this computer's addresses in a row without an answer pause the private
+/// shares. An answer without the address does it at once.
+const UNANSWERED_LOOKUPS: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -448,11 +452,14 @@ impl ShareHost {
     async fn watch_agents(self: &Arc<Self>) {
         // By share: how many of the last looks in a row found the shell, and how many no program.
         let mut before = HashMap::<String, (u32, u32)>::new();
+        // How many of the last lookups of the addresses in a row had no answer.
+        let mut unanswered = 0;
         loop {
             // First, so that no share that goes live is missed.
             let mut events = self.registry.subscribe();
             if self.registry.states().iter().all(|s| s.paused) {
                 before.clear();
+                unanswered = 0;
                 if let Err(RecvError::Closed) = events.recv().await {
                     return;
                 }
@@ -461,9 +468,9 @@ impl ShareHost {
             sleep(self.parts.look_every).await;
             let mut shares = self.registry.states();
             shares.retain(|s| !s.paused);
-            self.pause_without_address(&shares).await;
             // All at once, so that one that hangs does not hold up the others.
-            let looks = join_all(shares.iter().map(|s| self.look(&s.terminal_id))).await;
+            let looks = join_all(shares.iter().map(|s| self.look(&s.terminal_id)));
+            let (looks, ()) = tokio::join!(looks, self.pause_without_address(&shares, &mut unanswered));
             let can_tell = self.parts.foreground.can_tell();
             let mut paused = false;
             let mut now = HashMap::new();
@@ -838,12 +845,20 @@ impl ShareHost {
     }
 
     /// Pauses the live shares whose private address this computer has lost. One look is enough:
-    /// the next network may give it the same address again, with other people in it.
-    async fn pause_without_address(self: &Arc<Self>, live: &[ShareView]) {
+    /// the next network may give it the same address again, with other people in it. Only a look
+    /// without an answer gets [`UNANSWERED_LOOKUPS`] chances.
+    async fn pause_without_address(self: &Arc<Self>, live: &[ShareView], unanswered: &mut u32) {
         if live.iter().all(|s| s.reach.private_address().is_none()) {
+            *unanswered = 0;
             return;
         }
-        let ours = self.private_addresses().await;
+        let answer = self.private_addresses().await;
+        *unanswered = if answer.is_some() { 0 } else { *unanswered + 1 };
+        if (1..UNANSWERED_LOOKUPS).contains(unanswered) {
+            return;
+        }
+        *unanswered = 0;
+        let ours = answer.unwrap_or_default();
         let lost = |s: &&ShareView| s.reach.private_address().is_some_and(|address| !ours.contains(&address));
         let mut paused = false;
         for share in live.iter().filter(lost) {
@@ -858,19 +873,26 @@ impl ShareHost {
         }
     }
 
-    async fn private_addresses(&self) -> HashSet<Ipv4Addr> {
+    /// `None` when the lookup failed or did not end in time.
+    async fn private_addresses(&self) -> Option<HashSet<Ipv4Addr>> {
         let list = self.parts.private_addresses.clone();
         let look = move || list().into_iter().map(|found| found.address).collect();
-        tokio::task::spawn_blocking(look).await.unwrap_or_default()
+        match timeout(LOOK_PATIENCE, tokio::task::spawn_blocking(look)).await {
+            Ok(Ok(found)) => return Some(found),
+            Ok(Err(e)) => crate::safe_eprintln!("[share] looking for this computer's addresses failed: {e}"),
+            Err(_) => crate::safe_eprintln!("[share] looking for this computer's addresses takes too long"),
+        }
+        None
     }
 
     async fn check_address(&self, reach: Reach) -> Result<(), ShareError> {
         let Some(address) = reach.private_address() else {
             return Ok(());
         };
-        if is_private(address) && self.private_addresses().await.contains(&address) {
+        if is_private(address) && self.private_addresses().await.is_some_and(|ours| ours.contains(&address)) {
             return Ok(());
         }
+        // Also without an answer: nothing opens at an address nobody can confirm.
         Err(ShareError::new(ErrorCode::PrivateAddressMissing, "this computer has no such private address"))
     }
 

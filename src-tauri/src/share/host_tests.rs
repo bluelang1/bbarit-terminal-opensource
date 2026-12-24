@@ -115,6 +115,9 @@ struct Network {
     /// The last one should never be in there, and must not count.
     addresses: Mutex<Vec<Ipv4Addr>>,
     port: Mutex<Port>,
+    lookups: AtomicUsize,
+    /// A lookup of the addresses does not return.
+    stuck: AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -129,12 +132,21 @@ enum Port {
 
 impl Default for Network {
     fn default() -> Self {
-        Self { addresses: Mutex::new(vec![VPN, LAN, PUBLIC_IP]), port: Mutex::new(Port::Free) }
+        Self {
+            addresses: Mutex::new(vec![VPN, LAN, PUBLIC_IP]),
+            port: Mutex::new(Port::Free),
+            lookups: AtomicUsize::new(0),
+            stuck: AtomicBool::new(false),
+        }
     }
 }
 
 impl Network {
     fn list(&self) -> Vec<PrivateAddress> {
+        self.lookups.fetch_add(1, SeqCst);
+        while self.stuck.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let kind = NetworkKind::Vpn;
         locked(&self.addresses).iter().map(|a| PrivateAddress { address: *a, interface: "utun4".into(), kind }).collect()
     }
@@ -158,6 +170,7 @@ impl Drop for Rig {
         self.host.close();
         // The runtime waits for every look.
         self.front.stuck.store(false, SeqCst);
+        self.network.stuck.store(false, SeqCst);
         for terminal in self.terminals.list() {
             let _ = self.terminals.close(&terminal.id);
         }
@@ -557,6 +570,44 @@ async fn a_share_is_paused_when_its_private_address_is_gone() {
     assert_eq!((rig.share_of("t2").state, rig.share_of("t3").state), (ShareState::Live, ShareState::Live));
     let resumed = rig.resume_private(&gone.share_id, VPN).await.unwrap();
     assert!(listens(&door_origin(&resumed.link)).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lookup_of_the_addresses_that_hangs_holds_nothing_up() {
+    let rig = rig();
+    for id in ["t1", "t2", "t3"] {
+        rig.terminal(id, PRINTS);
+    }
+    let private = rig.invite_private("t2", VPN).await.unwrap();
+    rig.invite("t1", false).await.unwrap();
+
+    // One without an answer pauses nothing.
+    let before = rig.network.lookups.load(SeqCst);
+    rig.network.stuck.store(true, SeqCst);
+    // The one that was under way may have been counted already, so one of these is a whole one.
+    rig.until("a second lookup that hangs", |r| r.network.lookups.load(SeqCst) >= before + 2).await;
+    rig.network.stuck.store(false, SeqCst);
+    sleep(LOOK_EVERY * 5).await;
+    assert_eq!(rig.share_of("t2").state, ShareState::Live);
+
+    // An agent that quits is still caught, and before the private share is given up.
+    rig.front.say(&[Some(true)]);
+    rig.network.stuck.store(true, SeqCst);
+    rig.until("the pause of the other tab", |r| r.share_of("t1").state == ShareState::Paused).await;
+    assert_eq!(rig.share_of("t1").paused_by, Some(PausedBy::AgentQuit));
+    assert_eq!(rig.share_of("t2").state, ShareState::Live);
+    rig.until("the pause of the private share", |r| r.share_of("t2").state == ShareState::Paused).await;
+    assert_eq!(rig.share_of("t2").paused_by, Some(PausedBy::AddressGone));
+
+    // Nothing starts at an address nobody can confirm, and the answer comes soon.
+    let soon = Duration::from_secs(3);
+    let resumed = timeout(soon, rig.resume_private(&private.share_id, VPN)).await.expect("resume hangs");
+    assert_eq!(resumed.unwrap_err().code, ErrorCode::PrivateAddressMissing);
+    let invited = timeout(soon, rig.invite_private("t3", VPN)).await.expect("invite hangs");
+    assert_eq!(invited.err().unwrap().code, ErrorCode::PrivateAddressMissing);
+
+    rig.network.stuck.store(false, SeqCst);
+    rig.resume_private(&private.share_id, VPN).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
