@@ -22,7 +22,8 @@ import {
   type LinearTeam,
 } from '../integrations/linear';
 import { useConfig, getConfigSnapshot } from '../config/ConfigContext';
-import { keepTelegramAccess } from '../terminal/telegramAccess';
+import { TelegramSettings, type TelegramSettingsProps } from './settings/TelegramSettings';
+import { keepTelegramSettings } from './settings/telegramSettingsModel';
 import { keepChatAccess } from '../terminal/chatAccess';
 import { HINT_SIZES, HINT_STYLES, normalizeHintsConfig } from '../config/schema';
 import { useTranslation } from '../i18n';
@@ -127,7 +128,7 @@ export interface ProjectInfo {
   githubRepo?: string;
 }
 
-type SettingsTabId = 'terminal' | 'editor' | 'theme' | 'language' | 'projects' | 'agent' | 'telegram' | 'keys' | 'shortcuts' | 'notes' | 'web-terminal' | 'integrations' | 'data' | 'licenses' | 'broker' | 'channels' | 'cli';
+type SettingsTabId = 'terminal' | 'editor' | 'theme' | 'language' | 'projects' | 'agent' | 'keys' | 'shortcuts' | 'notes' | 'web-terminal' | 'integrations' | 'data' | 'licenses' | 'broker' | 'channels' | 'cli';
 
 interface SettingsPanelProps {
   isOpen: boolean;
@@ -153,15 +154,15 @@ interface SettingsPanelProps {
   onProjectReorder?: (fromIndex: number, toIndex: number) => void;
   onAgentSettingsChange?: (settings: AgentSettings) => void;
   onTelegramBotTokenChange?: (token: string) => void;
+  onTelegramSwitchesChange?: TelegramSettingsProps['onSwitchesChange'];
+  onTelegramDetecting?: TelegramSettingsProps['onDetecting'];
+  telegramReceiveError?: TelegramSettingsProps['receiveError'];
   onDiscordBotTokenChange?: (token: string) => void;
   onSlackBotTokenChange?: (token: string) => void;
   onOpenFile?: (path: string) => void;
 }
 
 // Secrets stored in KV store (not safe for plaintext config.json)
-const STORAGE_KEY_TELEGRAM_BOT_TOKEN = 'octo-telegram-bot-token';
-const STORAGE_KEY_TELEGRAM_STATS = 'octo-telegram-stats';
-const STORAGE_KEY_TELEGRAM_CHAT_LABELS = 'octo-telegram-chat-labels';
 const STORAGE_KEY_DISCORD_BOT_TOKEN = 'octo-discord-bot-token';
 const STORAGE_KEY_SLACK_BOT_TOKEN = 'octo-slack-bot-token';
 const STORAGE_KEY_STT_OPENAI_API_KEY = 'octo-stt-openai-api-key';
@@ -190,59 +191,6 @@ const FOLLOW_DESKTOPS_SUPPORTED = followDesktopsSupported(currentPlatform());
 const IS_WINDOWS = (() => {
   try { return navigator.platform.toLowerCase().includes('win'); } catch { return false; }
 })();
-
-// Telegram types
-interface TelegramIncoming {
-  update_id: number;
-  chat_id: number;
-  text: string;
-  chat_title?: string;
-  chat_username?: string;
-  chat_type?: string;
-}
-
-interface TelegramStats {
-  sent: number;
-  received: number;
-  lastMessageAt: string | null;
-}
-
-interface TelegramChatInfo {
-  chatId: string;
-  title: string;
-  type: string;
-  username?: string;
-  label?: string;
-  linkedProjectId?: string;
-}
-
-type TelegramWizardStep = 1 | 2 | 3 | 4;
-
-const loadTelegramStats = async (): Promise<TelegramStats> => {
-  try {
-    const raw = await kvGet(STORAGE_KEY_TELEGRAM_STATS);
-    if (raw) return JSON.parse(raw);
-  } catch { /* ignore */ }
-  return { sent: 0, received: 0, lastMessageAt: null };
-};
-
-const saveTelegramStats = (stats: TelegramStats) => {
-  void kvSet(STORAGE_KEY_TELEGRAM_STATS, JSON.stringify(stats));
-};
-
-const loadChatLabels = async (): Promise<Record<string, string>> => {
-  try {
-    const raw = await kvGet(STORAGE_KEY_TELEGRAM_CHAT_LABELS);
-    if (raw) return JSON.parse(raw);
-  } catch { /* ignore */ }
-  return {};
-};
-
-const saveChatLabels = (labels: Record<string, string>) => {
-  void kvSet(STORAGE_KEY_TELEGRAM_CHAT_LABELS, JSON.stringify(labels));
-};
-
-
 
 // Mode flags managed by dropdowns – hidden from the textarea
 const CLAUDE_MODE_FLAGS = new Set(['--dangerously-skip-permissions']);
@@ -342,6 +290,9 @@ export function SettingsPanel({
   onKeybindingPresetChange,
   onAgentSettingsChange,
   onTelegramBotTokenChange,
+  onTelegramSwitchesChange,
+  onTelegramDetecting,
+  telegramReceiveError,
   onDiscordBotTokenChange,
   onSlackBotTokenChange,
   projects,
@@ -594,11 +545,8 @@ export function SettingsPanel({
     _setSttLocalWhisperModel(config.stt.localWhisperModel || 'ggml-large-v3-turbo.bin');
     // Initialize token configured states from KV store
     void (async () => {
-      try { setTelegramTokenConfigured(!!((await kvGet(STORAGE_KEY_TELEGRAM_BOT_TOKEN)) || '').trim()); } catch { /* ignore */ }
       try { setDiscordTokenConfigured(!!((await kvGet(STORAGE_KEY_DISCORD_BOT_TOKEN)) || '').trim()); } catch { /* ignore */ }
       try { setSlackTokenConfigured(!!((await kvGet(STORAGE_KEY_SLACK_BOT_TOKEN)) || '').trim()); } catch { /* ignore */ }
-      try { setTgStats(await loadTelegramStats()); } catch { /* ignore */ }
-      try { setTgChatLabels(await loadChatLabels()); } catch { /* ignore */ }
       try { setBbaritPersonas(await invoke<BbaritPersonaEntry[]>('agent_personas_list')); } catch { /* ignore */ }
       try {
         const raw = await kvGet('octo-broker-developer');
@@ -715,29 +663,6 @@ export function SettingsPanel({
   // Secretary Gateway — external chat entry point (shares the REMOTE port/tunnel).
   const [gatewayInfo, setGatewayInfo] = useState<{ port: number; wsToken: string; localUrl: string } | null>(null);
   const [gatewayPwShow, setGatewayPwShow] = useState(false);
-
-  const [telegramBotToken, setTelegramBotToken] = useState('');
-  const [telegramTokenConfigured, setTelegramTokenConfigured] = useState<boolean>(false);
-  const [telegramTokenBusy, setTelegramTokenBusy] = useState(false);
-  const [telegramTokenMsg, setTelegramTokenMsg] = useState<string | null>(null);
-  const [telegramTokenShow, setTelegramTokenShow] = useState(false);
-
-  // Telegram wizard & dashboard state
-  const [tgWizardStep, setTgWizardStep] = useState<TelegramWizardStep>(1);
-  const [tgDetecting, setTgDetecting] = useState(false);
-  const [tgDetectedChats, setTgDetectedChats] = useState<TelegramChatInfo[]>([]);
-  const [tgDetectMsg, setTgDetectMsg] = useState<string | null>(null);
-  const [tgTestSending, setTgTestSending] = useState(false);
-  const [tgTestMsg, setTgTestMsg] = useState<string | null>(null);
-  const [tgBotInfo, setTgBotInfo] = useState<{ username: string; id: number } | null>(null);
-  const [tgConnectionStatus, setTgConnectionStatus] = useState<'connected' | 'disconnected' | 'checking'>('disconnected');
-  const [tgStats, setTgStats] = useState<TelegramStats>({ sent: 0, received: 0, lastMessageAt: null });
-  const [tgErrorLog, setTgErrorLog] = useState<string[]>([]);
-  const [tgManagedChats, setTgManagedChats] = useState<TelegramChatInfo[]>([]);
-  const [tgChatLabels, setTgChatLabels] = useState<Record<string, string>>({});
-  const [tgManualSettingsOpen, setTgManualSettingsOpen] = useState(false);
-  const [tgPingBusy, setTgPingBusy] = useState(false);
-  const [tgSelectedWizardChat, setTgSelectedWizardChat] = useState<string>('');
 
   const [discordBotToken, setDiscordBotToken] = useState('');
   const [discordTokenConfigured, setDiscordTokenConfigured] = useState<boolean>(false);
@@ -1168,249 +1093,6 @@ export function SettingsPanel({
     void kvSet(STORAGE_KEY_STT_USE_LOCAL_WHISPER, '1');
     void kvSet(STORAGE_KEY_STT_LOCAL_WHISPER_MODEL, stt.localWhisperModel);
   }, []);
-
-  const saveTelegramToken = async () => {
-    const tok = telegramBotToken.trim();
-    if (!tok) {
-      setTelegramTokenMsg(t('settings.agent.token.empty'));
-      return;
-    }
-    setTelegramTokenBusy(true);
-    setTelegramTokenMsg(null);
-    try {
-      await kvSet(STORAGE_KEY_TELEGRAM_BOT_TOKEN, tok);
-      setTelegramTokenConfigured(true);
-      // Keep the value only if user is currently showing it; otherwise clear the field.
-      if (!telegramTokenShow) setTelegramBotToken('');
-      onTelegramBotTokenChange?.(tok);
-      setTelegramTokenMsg(t('settings.common.saved'));
-    } catch (e) {
-      setTelegramTokenMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setTelegramTokenBusy(false);
-    }
-  };
-
-  const clearTelegramToken = () => {
-    void kvDelete(STORAGE_KEY_TELEGRAM_BOT_TOKEN);
-    setTelegramTokenConfigured(false);
-    setTelegramBotToken('');
-    setTelegramTokenShow(false);
-    onTelegramBotTokenChange?.('');
-    setTelegramTokenMsg(t('settings.common.resetDone'));
-  };
-
-  const verifyTelegramToken = async () => {
-    if (!isTauri) {
-      setTelegramTokenMsg(t('settings.agent.token.verifyTauriOnly'));
-      return;
-    }
-    setTelegramTokenBusy(true);
-    setTelegramTokenMsg(null);
-    try {
-      const tok = telegramBotToken.trim() || ((await kvGet(STORAGE_KEY_TELEGRAM_BOT_TOKEN)) || '').trim();
-      if (!tok) {
-        setTelegramTokenMsg(t('settings.agent.token.empty'));
-        return;
-      }
-      const res = await invoke<{ id: number; username?: string | null; first_name: string; is_bot: boolean }>(
-        'telegram_verify_bot_token_any',
-        { botToken: tok }
-      );
-      const uname = res.username ? `@${res.username}` : '(no username)';
-      setTelegramTokenMsg(`OK. Bot: ${uname} (id: ${res.id})`);
-      setTelegramTokenConfigured(true);
-    } catch (e) {
-      setTelegramTokenMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setTelegramTokenBusy(false);
-    }
-  };
-
-  // ── Telegram wizard helpers ──
-  const getTelegramToken = async (): Promise<string> => {
-    try { return ((await kvGet(STORAGE_KEY_TELEGRAM_BOT_TOKEN)) || '').trim(); } catch { return ''; }
-  };
-
-  const tgWizardVerifyAndSave = async () => {
-    const tok = telegramBotToken.trim();
-    if (!tok) { setTelegramTokenMsg(t('settings.agent.token.pastePrompt')); return; }
-    if (!isTauri) { setTelegramTokenMsg(t('settings.common.tauriOnly')); return; }
-    setTelegramTokenBusy(true);
-    setTelegramTokenMsg(null);
-    try {
-      const res = await invoke<{ id: number; username?: string | null; first_name: string; is_bot: boolean }>(
-        'telegram_verify_bot_token_any',
-        { botToken: tok }
-      );
-      await kvSet(STORAGE_KEY_TELEGRAM_BOT_TOKEN, tok);
-      setTelegramTokenConfigured(true);
-      setTgBotInfo({ username: res.username || res.first_name, id: res.id });
-      onTelegramBotTokenChange?.(tok);
-      setTelegramTokenMsg(`@${res.username || res.first_name} (id: ${res.id})`);
-      setTgWizardStep(3);
-    } catch (e) {
-      setTelegramTokenMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setTelegramTokenBusy(false);
-    }
-  };
-
-  const tgDetectChats = async () => {
-    const tok = await getTelegramToken();
-    if (!tok || !isTauri) return;
-    setTgDetecting(true);
-    setTgDetectMsg(t('settings.agent.telegram.detecting'));
-    setTgDetectedChats([]);
-    try {
-      const res = await invoke<{ updates: TelegramIncoming[]; next_offset: number }>(
-        'telegram_get_updates_any',
-        { botToken: tok, offset: 0 }
-      );
-      const seen = new Map<string, TelegramChatInfo>();
-      for (const u of res.updates) {
-        const key = String(u.chat_id);
-        if (!seen.has(key)) {
-          seen.set(key, {
-            chatId: key,
-            title: u.chat_title || u.chat_username || `Chat ${key}`,
-            type: u.chat_type || 'private',
-            username: u.chat_username || undefined,
-          });
-        }
-      }
-      const chats = Array.from(seen.values());
-      setTgDetectedChats(chats);
-      setTgDetectMsg(chats.length > 0 ? t('settings.agent.telegram.chatsDetected').replace('{count}', String(chats.length)) : t('settings.agent.telegram.noChatsDetected'));
-      // Update stats
-      const stats = { ...tgStats, received: tgStats.received + res.updates.length, lastMessageAt: new Date().toISOString() };
-      setTgStats(stats);
-      saveTelegramStats(stats);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setTgDetectMsg(msg);
-      setTgErrorLog(prev => [`${new Date().toLocaleTimeString()}: ${msg}`, ...prev].slice(0, 5));
-    } finally {
-      setTgDetecting(false);
-    }
-  };
-
-  const tgSendTestMessage = async (chatId: string) => {
-    const tok = await getTelegramToken();
-    if (!tok || !chatId || !isTauri) return;
-    setTgTestSending(true);
-    setTgTestMsg(null);
-    try {
-      await invoke('telegram_send_message_with_token', {
-        botToken: tok,
-        chatId,
-        text: `BBARIT Terminal connection test complete! (${new Date().toLocaleTimeString()})`,
-        replyMarkupJson: null,
-      });
-      const stats = { ...tgStats, sent: tgStats.sent + 1, lastMessageAt: new Date().toISOString() };
-      setTgStats(stats);
-      saveTelegramStats(stats);
-      setTgTestMsg('Test message sent!');
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setTgTestMsg(msg);
-      setTgErrorLog(prev => [`${new Date().toLocaleTimeString()}: ${msg}`, ...prev].slice(0, 5));
-    } finally {
-      setTgTestSending(false);
-    }
-  };
-
-  const tgPingTest = async () => {
-    const tok = await getTelegramToken();
-    if (!tok || !isTauri) return;
-    setTgPingBusy(true);
-    setTgConnectionStatus('checking');
-    try {
-      const res = await invoke<{ id: number; username?: string | null; first_name: string; is_bot: boolean }>(
-        'telegram_verify_bot_token_any',
-        { botToken: tok }
-      );
-      setTgBotInfo({ username: res.username || res.first_name, id: res.id });
-      setTgConnectionStatus('connected');
-    } catch (e) {
-      setTgConnectionStatus('disconnected');
-      const msg = e instanceof Error ? e.message : String(e);
-      setTgErrorLog(prev => [`${new Date().toLocaleTimeString()}: ${msg}`, ...prev].slice(0, 5));
-    } finally {
-      setTgPingBusy(false);
-    }
-  };
-
-  const tgAddDetectedChatsToManaged = () => {
-    const existing = new Set(tgManagedChats.map(c => c.chatId));
-    const newChats = tgDetectedChats.filter(c => !existing.has(c.chatId));
-    if (newChats.length > 0) {
-      setTgManagedChats(prev => [...prev, ...newChats]);
-    }
-  };
-
-  const tgRemoveChat = (chatId: string) => {
-    setTgManagedChats(prev => prev.filter(c => c.chatId !== chatId));
-    // Unlink from projects
-    if (projects && onProjectUpdate) {
-      for (const p of projects) {
-        if (p.telegramChatId === chatId) {
-          onProjectUpdate(p.id, { telegramChatId: undefined });
-        }
-      }
-    }
-  };
-
-  const tgUpdateChatLabel = (chatId: string, label: string) => {
-    const next = { ...tgChatLabels, [chatId]: label };
-    setTgChatLabels(next);
-    saveChatLabels(next);
-    setTgManagedChats(prev => prev.map(c => c.chatId === chatId ? { ...c, label } : c));
-  };
-
-  const tgLinkChatToProject = (chatId: string, projectId: string) => {
-    // Unlink other projects from this chat first
-    if (projects && onProjectUpdate) {
-      for (const p of projects) {
-        if (p.telegramChatId === chatId && p.id !== projectId) {
-          onProjectUpdate(p.id, { telegramChatId: undefined });
-        }
-      }
-      if (projectId) {
-        onProjectUpdate(projectId, { telegramChatId: chatId });
-      }
-    }
-    setTgManagedChats(prev => prev.map(c => c.chatId === chatId ? { ...c, linkedProjectId: projectId || undefined } : c));
-  };
-
-  // Init telegram dashboard on panel open
-  useEffect(() => {
-    if (!isOpen || !telegramTokenConfigured) return;
-    void (async () => {
-      const tok = await getTelegramToken();
-      if (!tok) return;
-      // Build managed chats from projects
-      const chatMap = new Map<string, TelegramChatInfo>();
-      if (projects) {
-        for (const p of projects) {
-          if (p.telegramChatId) {
-            const labels = await loadChatLabels();
-            chatMap.set(p.telegramChatId, {
-              chatId: p.telegramChatId,
-              title: labels[p.telegramChatId] || `Chat ${p.telegramChatId}`,
-              type: 'unknown',
-              label: labels[p.telegramChatId],
-              linkedProjectId: p.id,
-            });
-          }
-        }
-      }
-      setTgManagedChats(Array.from(chatMap.values()));
-      // Ping to check status
-      void tgPingTest();
-    })();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, telegramTokenConfigured]);
 
   // ── Discord token functions ──
   const saveDiscordToken = async () => {
@@ -1857,7 +1539,7 @@ export function SettingsPanel({
 
     // Mode is stored in codexMode/claudeMode/kimiMode fields only.
     // Flags array contains only user-specified extra flags (no mode flags).
-    const persistedAgent: AgentSettings = keepTelegramAccess<AgentSettings>(getConfigSnapshot().agent, {
+    const persistedAgent: AgentSettings = keepTelegramSettings<AgentSettings>(getConfigSnapshot().agent, {
       ...agentSettings,
       claudeFlags: withoutModeFlags(normalizedClaudeInput, CLAUDE_MODE_FLAGS),
       codexFlags: withoutModeFlags(normalizedCodexInput, CODEX_MODE_FLAGS),
@@ -4005,6 +3687,18 @@ export function SettingsPanel({
             </div>
           )}
 
+          {/* Mounted while Settings is open (renders nothing on other tabs): it checks the bot once per opening. */}
+          <TelegramSettings
+            visible={activeTab === 'channels'}
+            projects={projects}
+            onProjectUpdate={onProjectUpdate}
+            onTokenChange={onTelegramBotTokenChange}
+            onSwitchesChange={onTelegramSwitchesChange}
+            onShowButtonChange={(show) => updateTerminalSetting('showTelegramControls', show)}
+            onDetecting={onTelegramDetecting}
+            receiveError={telegramReceiveError}
+            onOpenUrl={(url) => { void openExternalUrl(url); }}
+          />
           {activeTab === 'channels' && (() => {
             const gwLocalUrl = gatewayInfo ? gatewayInfo.localUrl : '';
             const gwPublicUrl = tunnelUrl && gatewayInfo ? `${tunnelUrl}/gateway?token=${gatewayInfo.wsToken}` : '';
