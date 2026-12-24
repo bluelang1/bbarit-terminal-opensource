@@ -6,7 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   flushRemoteScreen,
   enqueueRemoteOutput,
-  enqueueRemoteCommandFromKeystrokes,
+  enqueueRemoteCommand,
   type RemotePlatformConfig,
 } from './remoteMirror';
 import { kvGet } from '../hooks/useKV';
@@ -38,5 +38,5 @@ export const flushSlackScreen = (terminalId: string) =>
 export const enqueueSlackOutput = (terminalId: string, chunk: string) =>
   enqueueRemoteOutput(terminalId, chunk, slackConfig);
 
-export const enqueueSlackCommandFromKeystrokes = (terminalId: string, data: string) =>
-  enqueueRemoteCommandFromKeystrokes(terminalId, data, slackConfig);
+export const enqueueSlackCommand = (terminalId: string, data: string) =>
+  enqueueRemoteCommand(terminalId, data, slackConfig);

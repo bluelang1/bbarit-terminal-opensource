@@ -30,7 +30,6 @@ export interface TerminalState {
     label?: string;
     chatId?: string;
   };
-  telegramCmdBuffer?: string;
   telegramOutBuffer?: string;
   telegramOutFlushTimer?: number | null;
   telegramOutFirstAt?: number | null;
@@ -46,7 +45,6 @@ export interface TerminalState {
     label?: string;
     channelId?: string;
   };
-  discordCmdBuffer?: string;
   discordScreenSnapshot?: string;
   discordScreenTimer?: number | null;
   discordScreenDirty?: boolean;
@@ -59,7 +57,6 @@ export interface TerminalState {
     label?: string;
     channelId?: string;
   };
-  slackCmdBuffer?: string;
   slackScreenSnapshot?: string;
   slackScreenTimer?: number | null;
   slackScreenDirty?: boolean;

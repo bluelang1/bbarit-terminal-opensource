@@ -117,7 +117,6 @@ type ScreenStateFields = {
   dirty: boolean | undefined;
   firstDirtyAt: number | null | undefined;
   lastSent: string | undefined;
-  cmdBuffer: string | undefined;
 };
 
 function getScreenState(st: TerminalState, key: PlatformKey): ScreenStateFields {
@@ -128,7 +127,6 @@ function getScreenState(st: TerminalState, key: PlatformKey): ScreenStateFields 
       dirty: st.telegramScreenDirty,
       firstDirtyAt: st.telegramScreenFirstDirtyAt,
       lastSent: st.telegramLastSent,
-      cmdBuffer: st.telegramCmdBuffer,
     };
   }
   if (key === 'slack') {
@@ -138,7 +136,6 @@ function getScreenState(st: TerminalState, key: PlatformKey): ScreenStateFields 
       dirty: st.slackScreenDirty,
       firstDirtyAt: st.slackScreenFirstDirtyAt,
       lastSent: st.slackLastSent,
-      cmdBuffer: st.slackCmdBuffer,
     };
   }
   return {
@@ -147,7 +144,6 @@ function getScreenState(st: TerminalState, key: PlatformKey): ScreenStateFields 
     dirty: st.discordScreenDirty,
     firstDirtyAt: st.discordScreenFirstDirtyAt,
     lastSent: st.discordLastSent,
-    cmdBuffer: st.discordCmdBuffer,
   };
 }
 
@@ -179,12 +175,6 @@ function setLastSent(st: TerminalState, key: PlatformKey, val: string) {
   if (key === 'telegram') st.telegramLastSent = val;
   else if (key === 'slack') st.slackLastSent = val;
   else st.discordLastSent = val;
-}
-
-function setCmdBuffer(st: TerminalState, key: PlatformKey, val: string) {
-  if (key === 'telegram') st.telegramCmdBuffer = val;
-  else if (key === 'slack') st.slackCmdBuffer = val;
-  else st.discordCmdBuffer = val;
 }
 
 // ── Screen-snapshot flush ──
@@ -286,43 +276,17 @@ export const enqueueRemoteOutput = (terminalId: string, _chunk: string, config: 
   setScreenTimer(state, config.stateKey, window.setTimeout(() => flushRemoteScreen(terminalId, config), waitMs));
 };
 
-// ── Enqueue command from keystrokes ──
+// ── Enqueue command ──
 
-export const enqueueRemoteCommandFromKeystrokes = (terminalId: string, data: string, config: RemotePlatformConfig) => {
+/**
+ * Sends one submitted command. Raw keystrokes must never come here: they include answers to
+ * no-echo prompts. Callers pass lines that libraryCapture.ts accepted as shown on screen.
+ */
+export const enqueueRemoteCommand = (terminalId: string, data: string, config: RemotePlatformConfig) => {
   const state = getStates().get(terminalId);
-  if (!state) return;
-
-  const ps = getPlatformState(state, config.stateKey);
+  const ps = state && getPlatformState(state, config.stateKey);
   if (!ps?.enabled || !ps.mirrorCommands) return;
-
-  const label = ps?.label ? `[${ps.label}] ` : '';
-  const ss = getScreenState(state, config.stateKey);
-  let buf = ss.cmdBuffer || '';
-
-  const flush = () => {
-    const cmd = (buf || '').trim();
-    buf = '';
-    setCmdBuffer(state, config.stateKey, '');
-    if (!cmd) return;
-    config.sendFn(`${label}$ ${redactSecrets(cmd)}`, ps ? getPlatformChannel(ps) : undefined);
-  };
-
-  for (let i = 0; i < data.length; i++) {
-    const ch = data[i];
-    if (ch === '\r' || ch === '\n') {
-      flush();
-      continue;
-    }
-    if (ch === '\u007f' || ch === '\b') {
-      buf = buf.slice(0, Math.max(0, buf.length - 1));
-      continue;
-    }
-    if (ch === '\x1b') continue;
-    const code = ch.charCodeAt(0);
-    if (code < 0x20) continue;
-    buf += ch;
-    if (buf.length > 4000) buf = buf.slice(-4000);
-  }
-
-  setCmdBuffer(state, config.stateKey, buf);
+  const cmd = data.trim().slice(-4000);
+  if (!cmd) return;
+  config.sendFn(`${ps.label ? `[${ps.label}] ` : ''}$ ${redactSecrets(cmd)}`, getPlatformChannel(ps));
 };
