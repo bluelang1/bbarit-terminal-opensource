@@ -716,6 +716,24 @@ mod with_tunnel {
         rig.assert_all_stopped().await;
     }
 
+    /// The windows let a second invite pass without a fresh report only because the share is live.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn revoking_the_last_invite_stops_another_one_that_is_still_starting() {
+        let rig = slow_rig();
+        rig.terminal("t1", PRINTS);
+        let (one, two) = (rig.invite("t1", false).await.unwrap(), rig.invite("t1", false).await.unwrap());
+        let inviting = rig.inviting("t1").await;
+        rig.host.revoke(&one.invite_id).await.unwrap();
+        sleep(Duration::from_millis(100)).await;
+        assert!(!inviting.is_finished(), "the share goes on with the other invite");
+
+        rig.host.revoke(&two.invite_id).await.unwrap();
+        let third = timeout(AT_ONCE, inviting).await.expect("it must not wait for the tunnel");
+        assert_eq!(third.unwrap().err().unwrap().code, ErrorCode::Cancelled);
+        assert!(rig.host.state().shares.is_empty());
+        rig.assert_all_stopped().await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn cancelling_one_of_two_starts_leaves_the_other_alone() {
         let rig = slow_rig();

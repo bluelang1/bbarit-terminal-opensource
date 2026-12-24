@@ -323,6 +323,14 @@ impl Start {
     }
 }
 
+fn cancel(starts: &[Weak<Start>], terminal_id: &str) {
+    for start in starts.iter().filter_map(Weak::upgrade) {
+        if start.terminal_id == terminal_id {
+            start.cancelled.send_replace(true);
+        }
+    }
+}
+
 pub struct ShareHost {
     registry: Registry,
     parts: Parts,
@@ -587,7 +595,7 @@ impl ShareHost {
         let states = self.registry.states();
         let share = states.iter().find(|s| s.invites.iter().any(|i| i.id == invite_id));
         // First the access, then the saved copy: a crash in between is the only way back.
-        let Some(share) = share.filter(|s| self.registry.revoke(&s.share_id, invite_id)) else {
+        let Some(share) = share.filter(|s| self.revoke_now(s, invite_id)) else {
             return Err(ShareError::new(ErrorCode::NotFound, "there is no such invite"));
         };
         self.save().await;
@@ -595,6 +603,18 @@ impl ShareHost {
             self.settle().await;
         }
         Ok(())
+    }
+
+    /// When the share ends with this invite, so does what is still starting for its tab. A window
+    /// let that pass without a fresh report of the agent, because the share was live.
+    fn revoke_now(&self, share: &ShareView, invite_id: &str) -> bool {
+        // Held over both, or a start could make a new share in between.
+        let starts = locked(&self.starts);
+        let revoked = self.registry.revoke(&share.share_id, invite_id);
+        if revoked && self.share(&share.share_id).is_err() {
+            cancel(&starts, &share.terminal_id);
+        }
+        revoked
     }
 
     /// Makes a paused or lost share live again, at a new address. The invites stay as they are.
@@ -752,11 +772,7 @@ impl ShareHost {
     /// Always before the change in the registry. So either `unless_cancelled` sees this, or the
     /// change finds what that made.
     fn cancel_starts(&self, terminal_id: &str) {
-        for start in locked(&self.starts).iter().filter_map(Weak::upgrade) {
-            if start.terminal_id == terminal_id {
-                start.cancelled.send_replace(true);
-            }
-        }
+        cancel(&locked(&self.starts), terminal_id);
     }
 
     /// Runs `go` if the terminal is there, does not show its shell, and nobody ended or paused
