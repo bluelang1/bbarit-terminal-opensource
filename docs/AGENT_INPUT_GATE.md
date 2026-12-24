@@ -101,7 +101,11 @@ export function queueAutoInput(terminalId: string, text: string, opts: AutoInput
 | 허브 주입, 에디터 프롬프트, 칸반 전송 | 각각 | `true` | `true` (사용자가 방금 클릭했다) |
 
 Telegram 수신은 게이트보다 먼저 허용 목록(`src/terminal/telegramAccess.ts`)을 거친다. 명령이 허용된
-채팅·보낸 사람이 아니면 게이트까지 오지 않고 회신도 없다. Discord·Slack 에는 아직 이 검사가 없다.
+채팅·보낸 사람이 아니면 게이트까지 오지 않고 회신도 없다. Discord·Slack 수신도 같다
+(`src/terminal/chatAccess.ts`: 명령이 허용된 채널에서 그 채널에 허용된 사람이 보낸 새 글만 온다. 앱을
+켜기 전이나 원격 제어를 끈 동안 쌓인 글은 오지 않는다. 보낸 지 2분이 지난 글도 오지 않는다: 잠자기·
+오프라인 뒤나 봇이 채널 기록 읽기 권한을 늦게 받은 뒤에 밀린 글이 한꺼번에 와도, 예전 `enter` 가 지금 떠
+있는 승인 창에 답하지 않는다).
 
 Discord·Slack·Telegram 의 `ctrl+c`/`esc`/`enter` 커맨드는 사용자가 명시적으로 보낸 것이므로
 게이트를 `submit: false, force: true` 로 통과시킨다. 원격에서 권한 프롬프트에 Enter 로 답하는

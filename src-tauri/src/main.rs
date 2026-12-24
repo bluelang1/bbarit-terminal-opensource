@@ -1947,8 +1947,16 @@ async fn discord_get_messages(
         .as_array()
         .ok_or_else(|| "Discord: expected array response".to_string())?;
 
+    Ok(parse_discord_messages(arr, after_message_id.unwrap_or_default()))
+}
+
+/// People's messages, oldest first. `last_message_id` also counts the messages left out, so the
+/// poller does not read them again.
+fn parse_discord_messages(arr: &[serde_json::Value], after: String) -> DiscordGetMessagesOutput {
+    // Ids are numbers of 17 to 20 digits; compared as text, a shorter one could look newer.
+    let number = |id: &str| id.trim().parse::<u64>().unwrap_or(0);
     let mut messages: Vec<DiscordIncoming> = Vec::new();
-    let mut last_id = after_message_id.clone().unwrap_or_default();
+    let mut last_id = after;
 
     // Discord returns messages newest-first; reverse to process oldest-first
     for msg in arr.iter().rev() {
@@ -1983,11 +1991,14 @@ async fn discord_get_messages(
             .unwrap_or_default()
             .to_string();
 
-        if !msg_id.is_empty() && msg_id > last_id {
+        if number(&msg_id) > number(&last_id) {
             last_id = msg_id.clone();
         }
 
-        if author_is_bot || content.is_empty() {
+        // Only what a person wrote: a default message (0) or a reply (19). Discord also posts system
+        // messages in a person's name, such as 18, whose content is the name of a new thread.
+        let written = matches!(msg.get("type").and_then(|v| v.as_u64()), Some(0 | 19));
+        if !written || author_is_bot || content.is_empty() {
             continue;
         }
 
@@ -2001,10 +2012,10 @@ async fn discord_get_messages(
         });
     }
 
-    Ok(DiscordGetMessagesOutput {
+    DiscordGetMessagesOutput {
         messages,
         last_message_id: last_id,
-    })
+    }
 }
 
 #[tauri::command]
@@ -2152,6 +2163,7 @@ async fn slack_get_messages(
     if ch.is_empty() {
         return Err("Slack channel is empty.".to_string());
     }
+    let own_user_id = slack_own_user_id(&token).await?;
 
     let client = shared_http_client();
     let mut url = reqwest::Url::parse(&format!("{}/conversations.history", SLACK_API_BASE_URL))
@@ -2194,9 +2206,36 @@ async fn slack_get_messages(
         return Err(format!("Slack API error: {}", err));
     }
 
+    Ok(parse_slack_history(&body, &ch, oldest_ts.unwrap_or_default(), &own_user_id))
+}
+
+/// The bot's own user id (`auth.test`), asked once per token.
+async fn slack_own_user_id(token: &str) -> Result<String, String> {
+    static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
+    if let Some((t, id)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if t == token {
+            return Ok(id.clone());
+        }
+    }
+    let id = slack_verify_token(token.to_string()).await?.user_id;
+    if id.is_empty() {
+        return Err("Slack auth.test returned no user id.".to_string());
+    }
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((token.to_string(), id.clone()));
+    Ok(id)
+}
+
+/// People's messages from a `conversations.history` response, oldest first. `latest_ts` also counts
+/// the messages left out, so the poller does not read them again.
+fn parse_slack_history(
+    body: &serde_json::Value,
+    ch: &str,
+    oldest: String,
+    own_user_id: &str,
+) -> SlackGetMessagesOutput {
     let msgs = body.get("messages").and_then(|v| v.as_array());
     let mut messages: Vec<SlackIncoming> = Vec::new();
-    let mut latest_ts = oldest_ts.clone().unwrap_or_default();
+    let mut latest_ts = oldest;
 
     if let Some(arr) = msgs {
         // Slack returns newest-first; reverse to process oldest-first
@@ -2218,28 +2257,85 @@ async fn slack_get_messages(
                 .to_string();
             let subtype = msg.get("subtype").and_then(|v| v.as_str());
 
-            // Skip bot messages and subtypes (join/leave etc)
-            if subtype.is_some() || user.is_empty() || text.is_empty() {
-                continue;
-            }
-
             if ts > latest_ts {
                 latest_ts = ts.clone();
             }
 
+            // Skip subtypes (join/leave etc) and bots. A message posted with a bot token has a
+            // `user` and often no subtype; `bot_id` is what tells it from a person's message.
+            let from_bot = msg.get("bot_id").is_some_and(|v| !v.is_null()) || user == own_user_id;
+            if subtype.is_some() || from_bot || user.is_empty() || text.is_empty() {
+                continue;
+            }
+
             messages.push(SlackIncoming {
                 ts,
-                channel: ch.clone(),
+                channel: ch.to_string(),
                 user,
                 text,
             });
         }
     }
 
-    Ok(SlackGetMessagesOutput {
+    SlackGetMessagesOutput {
         messages,
         latest_ts,
-    })
+    }
+}
+
+#[cfg(test)]
+mod chat_messages_tests {
+    use super::{parse_discord_messages, parse_slack_history};
+    use serde_json::{json, Value};
+
+    fn slack(messages: Value, oldest: &str) -> Value {
+        let out = parse_slack_history(&json!({ "ok": true, "messages": messages }), "C0000001", oldest.into(), "U0000BOT");
+        serde_json::to_value(out).unwrap()
+    }
+
+    #[test]
+    fn slack_leaves_bots_out_but_reads_past_them() {
+        let out = slack(
+            json!([
+                { "ts": "1700000006.000000", "user": "U0000002", "subtype": "channel_join", "text": "joined" },
+                { "ts": "1700000005.000000", "user": "U0000BOT", "text": "own message without bot_id" },
+                { "ts": "1700000004.000000", "user": "U0000BOT", "bot_id": "B0000001", "text": "ran: ls" },
+                { "ts": "1700000003.000000", "user": "U0000003", "bot_id": "B0000002", "text": "another bot" },
+                { "ts": "1700000002.000000", "user": "U0000001", "bot_id": null, "text": "second" },
+                { "ts": "1700000001.000000", "user": "U0000001", "text": "first" }
+            ]),
+            "1700000000.000000",
+        );
+        let texts: Vec<&str> = out["messages"].as_array().unwrap().iter().filter_map(|m| m["text"].as_str()).collect();
+        assert_eq!(texts, ["first", "second"]);
+        assert_eq!(out["messages"][0]["user"], "U0000001");
+        assert_eq!(out["latest_ts"], "1700000006.000000");
+    }
+
+    #[test]
+    fn slack_keeps_the_cursor_when_nothing_is_new() {
+        assert_eq!(slack(json!([]), "1700000000.000000")["latest_ts"], "1700000000.000000");
+        assert_eq!(slack(json!([]), "")["latest_ts"], "");
+    }
+
+    #[test]
+    fn discord_leaves_bots_out_but_reads_past_them() {
+        let arr = [
+            // A person made a thread with this name: Discord's message, not theirs.
+            json!({ "id": "1000000000000000005", "type": 18, "content": "deploy prod", "author": { "id": "200000000000000001" } }),
+            json!({ "id": "1000000000000000004", "content": "no type", "author": { "id": "200000000000000001" } }),
+            json!({ "id": "1000000000000000003", "type": 0, "content": "bot", "author": { "id": "900000000000000001", "bot": true } }),
+            json!({ "id": "1000000000000000002", "type": 0, "content": "", "author": { "id": "200000000000000001" } }),
+            json!({ "id": "1000000000000000001", "type": 19, "content": "ls", "author": { "id": "200000000000000001" } }),
+            // Shorter, so older, although it sorts last as text.
+            json!({ "id": "999999999999999999", "type": 0, "content": "old", "author": { "id": "200000000000000001" } }),
+        ];
+        let out = parse_discord_messages(&arr, String::new());
+        assert_eq!(out.last_message_id, "1000000000000000005");
+        let texts: Vec<&str> = out.messages.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["old", "ls"]);
+        assert_eq!(parse_discord_messages(&[], "5".into()).last_message_id, "5");
+    }
 }
 
 #[tauri::command]

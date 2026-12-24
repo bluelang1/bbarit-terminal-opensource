@@ -1363,7 +1363,7 @@ async fn handle_invoke(
             let bot_token = arg_str!(args, "bot_token");
             let channel_id = arg_str!(args, "channel_id");
             let text = arg_str!(args, "text");
-            match crate::discord_send_message(bot_token, channel_id, text).await {
+            match bridge_guard::chat_send(bridge_guard::ChatService::Discord, bot_token, channel_id, text).await {
                 Ok(()) => ok_json(serde_json::json!({"sent": true})),
                 Err(e) => err_json(e),
             }
@@ -1374,7 +1374,7 @@ async fn handle_invoke(
             let bot_token = arg_str!(args, "bot_token");
             let channel = arg_str!(args, "channel");
             let text = arg_str!(args, "text");
-            match crate::slack_send_message(bot_token, channel, text).await {
+            match bridge_guard::chat_send(bridge_guard::ChatService::Slack, bot_token, channel, text).await {
                 Ok(()) => ok_json(serde_json::json!({"sent": true})),
                 Err(e) => err_json(e),
             }
@@ -1548,8 +1548,8 @@ async fn handle_list_commands() -> Json<serde_json::Value> {
             {"name": "pm2_action", "args": ["work_dir", "action", "app_name"], "desc": "PM2 start/stop/restart/delete"},
             // Messaging
             {"name": "telegram_send_message", "args": ["text", "reply_markup_json?"], "desc": "Send Telegram message (allowed chats only)"},
-            {"name": "discord_send_message", "args": ["bot_token", "channel_id", "text"], "desc": "Send Discord message"},
-            {"name": "slack_send_message", "args": ["bot_token", "channel", "text"], "desc": "Send Slack message"},
+            {"name": "discord_send_message", "args": ["bot_token", "channel_id", "text"], "desc": "Send Discord message (allowed channels only)"},
+            {"name": "slack_send_message", "args": ["bot_token", "channel", "text"], "desc": "Send Slack message (allowed channel ids only)"},
             // Server
             {"name": "server_stats", "args": ["work_dir"], "desc": "Get server stats"},
             {"name": "server_analysis", "args": ["work_dir", "tool"], "desc": "Run SSH/local server analysis tool"},
