@@ -10,12 +10,15 @@ export const DEFAULT_APP_EXTS: ReadonlySet<string> = new Set([
   'pdf',
   'mp4', 'm4v', 'mov', 'avi', 'mkv', 'webm',
   'mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'aif', 'aiff',
-  'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp',
+  'docx', 'xlsx', 'pptx',
 ]);
 
-/** Not opened in the editor. Those outside DEFAULT_APP_EXTS are refused with a message. */
+/** Cmd/Ctrl+click shows these in the main window's own viewer; the menu also offers the default app. */
+const IN_APP_VIEWER_EXTS: ReadonlySet<string> = new Set(['tif', 'tiff', 'avif', 'aac', 'ogg']);
+
+/** Cmd/Ctrl+click does not open these in the app. Those outside DEFAULT_APP_EXTS are refused with a message. */
 export const OS_OPEN_EXTS: ReadonlySet<string> = new Set([
-  ...DEFAULT_APP_EXTS,
+  ...[...DEFAULT_APP_EXTS].filter((ext) => !IN_APP_VIEWER_EXTS.has(ext)),
   'zip', 'tar', 'gz', 'tgz', 'bz2', 'rar', '7z', 'dmg',
   'exe', 'dll', 'so', 'dylib', 'woff', 'woff2', 'ttf', 'otf',
   'xls', 'doc', 'ppt', 'psd', 'sketch', 'fig',

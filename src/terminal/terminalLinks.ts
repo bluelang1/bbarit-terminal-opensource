@@ -1,4 +1,5 @@
 import type { Terminal, IBufferRange, ILink, ILinkProvider } from 'xterm';
+import type { LinkText } from './disguisedLink';
 import { isLinkActivation, rangeContains, safeHttpUrl } from './linkMenu';
 
 // iTerm2-style Cmd/Ctrl+click link provider: detects URLs and local file paths
@@ -138,26 +139,45 @@ function oscLinkAt(term: Terminal, cell: { x: number; y: number }): string | nul
 const MAX_LINK_TEXT_CELLS = 4096;
 
 /**
- * The visible text of the OSC 8 hyperlink at a cell: the unbroken run of cells with the
- * same target, across rows when it reaches the edge. '' when there is no such link.
+ * What the reader sees at the OSC 8 hyperlink at a cell: the unbroken run of cells with the
+ * target `uri`, and the non-blank cells touching it on both sides (a word can be made of
+ * several links and plain text). Goes on across rows at the edge of the screen. Null when
+ * the link at the cell is not (or no longer) `uri` or cannot be read.
  */
-export function oscLinkText(term: Terminal, cell: { x: number; y: number }): string {
-  const uri = oscLinkAt(term, cell);
-  if (!uri) return '';
-  const cellAt = (pos: number) => ({ x: (pos % term.cols) + 1, y: Math.floor(pos / term.cols) + 1 });
-  const inLink = (pos: number) => pos >= 0 && oscLinkAt(term, cellAt(pos)) === uri;
-  let first = (cell.y - 1) * term.cols + cell.x - 1;
-  let last = first;
+export function oscLinkText(term: Terminal, cell: { x: number; y: number }, uri: string): LinkText | null {
+  const { cols } = term;
+  const buf = term.buffer.active;
+  const inLink = (pos: number) => pos >= 0 && oscLinkAt(term, { x: (pos % cols) + 1, y: Math.floor(pos / cols) + 1 }) === uri;
+  const start = (cell.y - 1) * cols + cell.x - 1;
+  if (!inLink(start)) return null;
+  // '' for cells that show nothing of their own, ' ' for blank ones.
+  const shownAt = (pos: number): string => {
+    if (pos < 0) return ' ';
+    const row = Math.floor(pos / cols);
+    const data = buf.getLine(row)?.getCell(pos % cols);
+    if (!data || data.isInvisible()) return ' ';
+    if (!data.getWidth()) return ''; // second half of a wide character
+    if (data.getChars()) return data.getChars();
+    // A wide character that did not fit leaves the last column empty and wraps.
+    const next = pos % cols === cols - 1 ? buf.getLine(row + 1) : undefined;
+    return next?.isWrapped && next.getCell(0)?.getWidth() === 2 ? '' : ' ';
+  };
+  let first = start;
+  let last = start;
   while (last - first < MAX_LINK_TEXT_CELLS && inLink(first - 1)) first--;
   while (last - first < MAX_LINK_TEXT_CELLS && inLink(last + 1)) last++;
-  let text = '';
-  for (let pos = first; pos <= last; pos++) {
-    const { x, y } = cellAt(pos);
-    const data = term.buffer.active.getLine(y - 1)?.getCell(x - 1);
-    // Width 0 is the second half of a wide character; concealed text is not visible.
-    if (data?.getWidth() && !data.isInvisible()) text += data.getChars() || ' ';
-  }
-  return text;
+  let link = '';
+  for (let pos = first; pos <= last; pos++) link += shownAt(pos);
+  const wordFrom = (pos: number, step: 1 | -1): string => {
+    let text = '';
+    for (let n = 0; n < MAX_LINK_TEXT_CELLS; n++, pos += step) {
+      const chars = shownAt(pos);
+      if (chars.trim() !== chars || chars === ' ') break;
+      text = step > 0 ? text + chars : chars + text;
+    }
+    return text;
+  };
+  return { before: wordFrom(first - 1, -1), link, after: wordFrom(last + 1, 1) };
 }
 
 export type TerminalLinkHit =

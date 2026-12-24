@@ -8,10 +8,27 @@ import { oscLinkText } from './terminalLinks';
 // What an OSC 8 hyperlink really opens: a hint next to the pointer while it is over the
 // link, and a question before opening one whose text names another website.
 
-const hints = new WeakMap<Terminal, () => void>();
+interface LinkHint {
+  element: HTMLElement;
+  url: string;
+  row: number;
+  /** The pointer left the link; the element goes unless the same link is reported again at once. */
+  leaving: boolean;
+  remove: () => void;
+}
+
+const hints = new WeakMap<Terminal, LinkHint>();
 
 export function hideLinkHint(term: Terminal | null | undefined): void {
-  if (term) hints.get(term)?.();
+  if (term) hints.get(term)?.remove();
+}
+
+/** xterm leaves and re-enters the link in one go whenever its row is redrawn: keep the element then. */
+function leaveLinkHint(term: Terminal): void {
+  const hint = hints.get(term);
+  if (!hint) return;
+  hint.leaving = true;
+  queueMicrotask(() => { if (hint.leaving) hint.remove(); });
 }
 
 /**
@@ -19,18 +36,30 @@ export function hideLinkHint(term: Terminal | null | undefined): void {
  * inside xterm's own element, so it moves and hides with the terminal.
  */
 export function showLinkHint(term: Terminal, at: Pick<MouseEvent, 'clientX' | 'clientY'>, rawUrl: string): void {
-  hideLinkHint(term);
   const url = safeHttpUrl(rawUrl);
   const root = term.element;
   const screen = root?.querySelector('.xterm-screen');
-  if (!url || !root || !screen) return;
+  if (!url || !root || !screen) {
+    hideLinkHint(term);
+    return;
+  }
+  const rootRect = root.getBoundingClientRect();
+  const screenRect = screen.getBoundingClientRect();
+  const rowHeight = screenRect.height / term.rows;
+  const row = Math.min(term.rows - 1, Math.max(0, Math.floor((at.clientY - screenRect.top) / rowHeight) || 0));
+  const current = hints.get(term);
+  if (current?.url === url && current.row === row) {
+    current.leaving = false;
+    return;
+  }
+  current?.remove();
 
   const { name, address } = linkMenuHeader({ kind: 'url', url });
   const { background = '#1e1e2e', foreground = '#cdd6f4' } = term.options.theme ?? {};
-  const hint = document.createElement('div');
-  hint.className = 'terminal-link-hint';
-  hint.setAttribute('role', 'tooltip');
-  Object.assign(hint.style, {
+  const element = document.createElement('div');
+  element.className = 'terminal-link-hint';
+  element.setAttribute('role', 'tooltip');
+  Object.assign(element.style, {
     position: 'absolute', zIndex: '20', left: '0', top: '0', boxSizing: 'border-box',
     maxWidth: 'min(420px, 100%)', padding: '4px 8px', pointerEvents: 'none',
     background, color: foreground, border: `1px solid ${foreground}`, borderRadius: 'var(--brutal-radius)',
@@ -43,42 +72,45 @@ export function showLinkHint(term: Terminal, at: Pick<MouseEvent, 'clientX' | 'c
   host.textContent = name;
   const full = document.createElement('div');
   full.textContent = address;
-  hint.append(host, full);
-  root.appendChild(hint);
+  element.append(host, full);
+  root.appendChild(element);
 
-  const rootRect = root.getBoundingClientRect();
-  const screenRect = screen.getBoundingClientRect();
-  const rowHeight = screenRect.height / term.rows;
-  const row = Math.min(term.rows - 1, Math.max(0, Math.floor((at.clientY - screenRect.top) / rowHeight) || 0));
   const rowTop = screenRect.top - rootRect.top + row * rowHeight;
   const below = rowTop + rowHeight + 2;
-  const fitsBelow = below + hint.offsetHeight <= rootRect.height;
-  hint.style.top = `${fitsBelow ? below : Math.max(0, rowTop - hint.offsetHeight - 2)}px`;
-  hint.style.left = `${Math.max(0, Math.min(at.clientX - rootRect.left, rootRect.width - hint.offsetWidth))}px`;
+  const fitsBelow = below + element.offsetHeight <= rootRect.height;
+  element.style.top = `${fitsBelow ? below : Math.max(0, rowTop - element.offsetHeight - 2)}px`;
+  element.style.left = `${Math.max(0, Math.min(at.clientX - rootRect.left, rootRect.width - element.offsetWidth))}px`;
 
   // xterm reports leaving the link; these cover the text moving away under a still pointer.
   // If a link is there afterwards, xterm reports it again when it has drawn the rows.
-  const hide = () => {
-    hints.delete(term);
-    hint.remove();
-    root.removeEventListener('wheel', hide, true);
+  const remove = () => {
+    if (hints.get(term) === hint) hints.delete(term);
+    element.remove();
+    root.removeEventListener('wheel', remove, true);
     subscriptions.forEach((s) => s.dispose());
   };
-  const subscriptions: IDisposable[] = [term.onScroll(hide), term.buffer.onBufferChange(hide)];
-  root.addEventListener('wheel', hide, { capture: true, passive: true });
-  hints.set(term, hide);
+  const hint: LinkHint = { element, url, row, leaving: false, remove };
+  const buffer = term.buffer.active;
+  const viewport = buffer.viewportY;
+  const subscriptions: IDisposable[] = [
+    // While the user has scrolled up, new output below does not move what is on screen.
+    term.onScroll(() => { if (buffer.viewportY !== viewport || buffer.viewportY === buffer.baseY) remove(); }),
+    term.buffer.onBufferChange(remove),
+  ];
+  root.addEventListener('wheel', remove, { capture: true, passive: true });
+  hints.set(term, hint);
 }
 
 let asking = false;
 
-/** Ask before opening a disguised link. False too while a question is open or cannot be shown. */
-async function confirmDisguisedLink(link: DisguisedLink, url: string): Promise<boolean> {
+/** Ask before opening a link. False too while a question is open or cannot be shown. */
+async function confirmLink(link: DisguisedLink, url: string): Promise<boolean> {
   if (asking) return false;
   asking = true;
   try {
     const locale = (getConfigSnapshot().language as Locale) || 'en';
-    const message = getTranslation(locale, 'terminal.linkDisguised')
-      .replace('{shown}', () => link.shown)
+    const message = getTranslation(locale, link.shown === null ? 'terminal.linkUnread' : 'terminal.linkDisguised')
+      .replace('{shown}', () => link.shown ?? '')
       .replace('{target}', () => link.target);
     const { ask } = await import('@tauri-apps/plugin-dialog');
     return await ask(`${message}\n\n${linkMenuHeader({ kind: 'url', url }).address}`, {
@@ -88,10 +120,21 @@ async function confirmDisguisedLink(link: DisguisedLink, url: string): Promise<b
       cancelLabel: getTranslation(locale, 'common.cancel'),
     });
   } catch (error) {
-    console.warn('[terminal] could not ask about a disguised link', error);
+    console.warn('[terminal] could not ask about a link', error);
     return false;
   } finally {
     asking = false;
+  }
+}
+
+/** Null when the link may open at once. A text that cannot be read counts as disguised. */
+function linkToConfirm(term: Terminal, range: IBufferRange, rawUrl: string, url: string): DisguisedLink | null {
+  const unread = { shown: null, target: new URL(url).hostname };
+  try {
+    const text = oscLinkText(term, range.start, rawUrl);
+    return text ? disguisedLink(text, url) : unread;
+  } catch {
+    return unread;
   }
 }
 
@@ -100,10 +143,11 @@ export function oscLinkGuard(getTerm: () => Terminal) {
   return {
     mayOpen: (rawUrl: string, range: IBufferRange): true | Promise<boolean> => {
       const url = safeHttpUrl(rawUrl);
-      const link = url && disguisedLink(oscLinkText(getTerm(), range.start), url);
-      return url && link ? confirmDisguisedLink(link, url) : true;
+      if (!url) return Promise.resolve(false);
+      const link = linkToConfirm(getTerm(), range, rawUrl, url);
+      return link ? confirmLink(link, url) : true;
     },
     hover: (event: MouseEvent, url: string) => showLinkHint(getTerm(), event, url),
-    leave: () => hideLinkHint(getTerm()),
+    leave: () => leaveLinkHint(getTerm()),
   };
 }

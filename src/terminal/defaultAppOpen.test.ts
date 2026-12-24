@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 
-import { openWithDefaultApp } from './defaultAppOpen';
+import { getTranslation } from '../i18n';
+import { openWithDefaultApp, pathOpenFailureText } from './defaultAppOpen';
 import { DEFAULT_APP_EXTS, opensWithDefaultApp, resolveTerminalClickPath } from './openTerminalPath';
 
 const read = (path: string) => readFileSync(join(process.cwd(), path), 'utf8');
@@ -28,26 +29,44 @@ describe('Cmd/Ctrl+click on a picture or document', () => {
     ]);
   });
 
-  it.each(['src/App.tsx', 'src/pages/AgentTerminalPage.tsx'])('is wired that way in %s', (file) => {
+  it.each([
+    ['src/App.tsx', 'if (target.osOpen || detail?.defaultApp)'],
+    ['src/pages/AgentTerminalPage.tsx', 'if (target.osOpen || opensWithDefaultApp(target.path))'],
+  ])('is wired that way in %s', (file, condition) => {
     const source = read(file);
     const start = source.indexOf('const target = resolveTerminalClickPath(');
     const handler = source.slice(start, source.indexOf("window.addEventListener('octo-open-terminal-path'", start));
+    expect(handler).toContain(condition);
     expect(handler).toContain('openWithDefaultApp(target.path');
+    expect(handler).toContain('pathOpenFailureText(failure');
     expect(handler).not.toContain('plugin:shell|open');
   });
 
   it.each([
-    ['type', 'terminal.pathOpenRefused'],
-    ['missing', 'terminal.pathOpenMissing'],
-    ['No application knows how to open it', 'terminal.pathOpenFailed'],
-  ])('says why when the answer is %j', async (error, message) => {
+    ['type', 'type'],
+    ['missing', 'missing'],
+    ['No application knows how to open it', 'failed'],
+  ])('says why when the answer is %j', async (error, reason) => {
     invoke.mockRejectedValueOnce(error);
-    expect(await openWithDefaultApp('/w/a.png', '/w')).toEqual({ path: '/w/a.png', message });
+    expect(await openWithDefaultApp('/w/a.png', '/w')).toEqual({ path: '/w/a.png', reason });
   });
 
   it.each([['/w/a.png', 'ssh://host/w'], ['//server/share/a.png', '/w']])('does not look for %s from %s', async (path, workDir) => {
-    expect(await openWithDefaultApp(path, workDir)).toEqual({ path, message: 'terminal.pathOpenMissing' });
+    expect(await openWithDefaultApp(path, workDir)).toEqual({ path, reason: 'missing' });
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['MacIntel', 'Show in Finder'], ['Win32', 'Show in Explorer'], ['Linux x86_64', 'Show in file manager'],
+  ])('points to the right-click menu on %s for a file that exists', (platform, item) => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+    const text = (reason: 'type' | 'missing' | 'failed') => pathOpenFailureText({ path: '/w/a.zip', reason }, (key) => getTranslation('en', key));
+    expect(text('type')).toEqual({
+      title: 'This file type is not opened from here',
+      detail: `To find it, right-click the path and choose “${item}”.\n/w/a.zip`,
+    });
+    expect(text('failed').detail).toContain(item);
+    expect(text('missing')).toEqual({ title: 'File not found on this computer', detail: '/w/a.zip' });
   });
 });
 
@@ -57,12 +76,24 @@ describe('file types', () => {
     expect([...list.matchAll(/"([^"]+)"/g)].map((m) => m[1])).toEqual([...DEFAULT_APP_EXTS]);
   });
 
+  const route = (path: string) => [!!resolveTerminalClickPath(path)?.osOpen, opensWithDefaultApp(path)];
+
   it('keeps text, svg and unknown types in the app, and refuses programs and archives', () => {
-    const route = (path: string) => [!!resolveTerminalClickPath(path)?.osOpen, opensWithDefaultApp(path)];
-    for (const path of ['/w/a.ts', '/w/logo.svg', '/w/index.html', '/w/run.command', '/w/Makefile', '/w/x.unknown', '/w.png/file']) {
+    for (const path of ['/w/a.ts', '/w/logo.svg', '/w/index.html', '/w/a.odt', '/w/run.command', '/w/Makefile', '/w/x.unknown', '/w.png/file']) {
       expect(route(path), path).toEqual([false, false]);
     }
     for (const path of ['/w/shot.PNG', '/w/a.pdf', '/w/a.heic', '/w/a.docx']) expect(route(path), path).toEqual([true, true]);
     for (const path of ['/w/a.zip', '/w/a.exe', '/w/a.dmg', '/w/a.xls']) expect(route(path), path).toEqual([true, false]);
+  });
+
+  it('leaves the types the main window showed before in its own viewer', () => {
+    // isImagePath, isVideoPath and isAudioPath in App.tsx, minus what always went to the system.
+    const source = read('src/App.tsx');
+    const viewer = ['isImagePath', 'isVideoPath', 'isAudioPath'].flatMap((name) => {
+      const start = source.indexOf(`const ${name} = `);
+      return [...source.slice(start, source.indexOf('\n};', start)).matchAll(/ext === '(\w+)'/g)].map((m) => m[1]);
+    });
+    const inApp = viewer.filter((ext) => !resolveTerminalClickPath(`/w/a.${ext}`)?.osOpen);
+    expect(inApp.sort()).toEqual(['aac', 'avif', 'ogg', 'ogv', 'opus', 'svg', 'tif', 'tiff', 'wma']);
   });
 });

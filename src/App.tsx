@@ -48,7 +48,7 @@ import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, f
 import { claudeSubmitKey, claudeSubmitSpec, refreshClaudeSubmitKey, submitKeyForTerminal, type ClaudeKeybindings } from './terminal/claudeSubmitKey';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { resolveTerminalClickPath } from './terminal/openTerminalPath';
-import { openWithDefaultApp } from './terminal/defaultAppOpen';
+import { openWithDefaultApp, pathOpenFailureText } from './terminal/defaultAppOpen';
 import { withBbaritAgentLanguageFlags } from './terminal/bbaritAgentLanguage';
 import { parkAncestorTitles, restoreParkedTitles } from './tooltipTitles';
 import { buildBbaritPersonaProfile, findBbaritPersonaProfile, type BbaritPersonaEntry, type BbaritPersonaProfile } from './terminal/bbaritAgentPersonaProfile';
@@ -8004,16 +8004,17 @@ Office project scaffold created by BBARIT Terminal.
   // hand binary/media files to the OS default app.
   useEffect(() => {
     const handler = (ev: Event) => {
-      const detail = (ev as CustomEvent).detail as { path?: string; line?: number; workDir?: string } | undefined;
+      const detail = (ev as CustomEvent).detail as { path?: string; line?: number; workDir?: string; defaultApp?: boolean } | undefined;
       const target = resolveTerminalClickPath(detail?.path || '', detail?.workDir, detail?.line);
       if (!target) return;
-      if (target.osOpen) {
+      if (target.osOpen || detail?.defaultApp) {
         void openWithDefaultApp(target.path, detail?.workDir || '').then((failure) => {
           if (!failure) return;
+          const text = pathOpenFailureText(failure, tLatestRef.current);
           const id = 'terminal-path-open';
           window.clearTimeout(taskToastTimersRef.current[id]);
           setTaskToasts((prev) => [...prev.filter((x) => x.id !== id), {
-            id, terminalId: '', title: tLatestRef.current(failure.message), prompt: failure.path, duration: '', kind: 'notice' as const,
+            id, terminalId: '', title: text.title, prompt: text.detail, duration: '', kind: 'notice' as const,
           }].slice(-4));
           taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 9000);
         });
@@ -25834,7 +25835,7 @@ Office project scaffold created by BBARIT Terminal.
             >
               <div className="task-bubble-body">
                 <div className="task-bubble-title">{toast.title}</div>
-                {toast.prompt && <div className="task-bubble-prompt">{toast.prompt}</div>}
+                {toast.prompt && <div className="task-bubble-prompt" style={toast.kind === 'notice' ? { whiteSpace: 'pre-line', overflowWrap: 'anywhere' } : undefined}>{toast.prompt}</div>}
                 {toast.kind !== 'notice' && <div className="task-bubble-meta">
                   <span className="task-bubble-done">{toast.kind === 'blocked' ? '입력 대기' : 'Task complete'}</span>
                   {toast.duration && <span className="task-bubble-duration">⏱ {toast.duration}</span>}

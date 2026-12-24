@@ -8,27 +8,43 @@ import { absoluteTerminalPath } from './linkMenu';
 
 export interface PathOpenFailure {
   path: string;
-  /** i18n key of the sentence to show. */
-  message: TranslationKey;
+  reason: 'type' | 'missing' | 'failed';
 }
 
-function failureMessage(error: unknown): TranslationKey {
-  if (error === 'type') return 'terminal.pathOpenRefused';
-  if (error === 'missing') return 'terminal.pathOpenMissing';
-  return 'terminal.pathOpenFailed';
+const MESSAGES: Record<PathOpenFailure['reason'], TranslationKey> = {
+  type: 'terminal.pathOpenRefused',
+  missing: 'terminal.pathOpenMissing',
+  failed: 'terminal.pathOpenFailed',
+};
+
+function revealLabel(): TranslationKey {
+  const platform = navigator.platform.toLowerCase();
+  if (platform.includes('mac')) return 'terminal.pathShowInFinder';
+  return platform.includes('win') ? 'terminal.pathShowInExplorer' : 'terminal.pathShowInFileManager';
 }
 
-/** Null when the file was handed over, otherwise what to tell the user. */
+/** What to tell the user; a file that exists can still be found through the right-click menu. */
+export function pathOpenFailureText(
+  failure: PathOpenFailure,
+  t: (key: TranslationKey) => string,
+): { title: string; detail: string } {
+  const title = t(MESSAGES[failure.reason]);
+  if (failure.reason === 'missing') return { title, detail: failure.path };
+  const pointer = t('terminal.pathOpenRevealHint').replace('{item}', () => t(revealLabel()));
+  return { title, detail: `${pointer}\n${failure.path}` };
+}
+
+/** Null when the file was handed over, otherwise why it was not. */
 export async function openWithDefaultApp(rawPath: string, workDir: string): Promise<PathOpenFailure | null> {
   try {
     const home = rawPath.startsWith('~') ? await invoke<string>('get_home_dir') : '';
     const path = absoluteTerminalPath(rawPath, workDir, home);
     // Also a path in an SSH tab: that file is on the other computer.
-    if (!path) return { path: rawPath, message: 'terminal.pathOpenMissing' };
+    if (!path) return { path: rawPath, reason: 'missing' };
     await invoke('open_path_with_default_app', { path });
     return null;
   } catch (error) {
     console.warn('[terminal] could not open the file with the default app', error);
-    return { path: rawPath, message: failureMessage(error) };
+    return { path: rawPath, reason: error === 'type' || error === 'missing' ? error : 'failed' };
   }
 }

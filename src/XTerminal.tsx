@@ -6464,9 +6464,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     } else if (item.kind === 'reveal') {
       revealTerminalPath(link.path);
     } else if (item.kind === 'edit' || item.kind === 'open-default') {
-      // Same rule as Cmd/Ctrl+click: the window decides by file type.
       window.dispatchEvent(new CustomEvent('octo-open-terminal-path', {
-        detail: { path: link.path, line: link.line, workDir },
+        detail: { path: link.path, line: link.line, workDir, defaultApp: item.kind === 'open-default' },
       }));
     } else {
       void writeClipboardTextSafe(link.path);

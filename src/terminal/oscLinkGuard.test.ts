@@ -39,19 +39,23 @@ describe('visible text of a hyperlink', () => {
   it('is the whole run of cells with one target, wide characters and wrapped rows included', async () => {
     const { term } = await open(`가 ${osc('https://e.example/', '문서 github.com/login')} x`, 12);
     for (const at of [{ x: 4, y: 1 }, { x: 5, y: 1 }, { x: 1, y: 2 }]) {
-      expect(oscLinkText(term, at)).toBe('문서 github.com/login');
+      expect(oscLinkText(term, at, 'https://e.example/')).toEqual({ before: '', link: '문서 github.com/login', after: '' });
     }
-    expect(oscLinkText(term, { x: 1, y: 1 })).toBe('');
   });
 
-  it('joins neighbours only when they open the same address, and skips concealed text', async () => {
-    const { term } = await open(
-      `${osc('https://e.example/', 'github')}${osc('https://e.example/', '.com')}${osc('https://o.example/', 'other')}\r\n`
-      + osc('https://e.example/', '\x1b[8me.example/\x1b[28mgithub.com'),
-    );
-    expect(oscLinkText(term, { x: 1, y: 1 })).toBe('github.com');
-    expect(oscLinkText(term, { x: 12, y: 1 })).toBe('other');
-    expect(oscLinkText(term, { x: 12, y: 2 })).toBe('github.com');
+  it('comes with the rest of the word, across wrapped rows, up to blank or concealed cells', async () => {
+    const { term } = await open(`가나 ab${osc('https://e.example/1', 'cd')}${osc('https://e.example/2', 'ef')}가나 x\r\n`
+      + `${osc('https://e.example/3', '\x1b[8mhid\x1b[28mden')}\x1b[8mz`, 10);
+    expect(oscLinkText(term, { x: 8, y: 1 }, 'https://e.example/1')).toEqual({ before: 'ab', link: 'cd', after: 'ef가나' });
+    expect(oscLinkText(term, { x: 1, y: 2 }, 'https://e.example/2')).toEqual({ before: 'abcd', link: 'ef', after: '가나' });
+    expect(oscLinkText(term, { x: 4, y: 3 }, 'https://e.example/3')).toEqual({ before: '', link: '   den', after: '' });
+  });
+
+  it('is null when the cell has no link or another one', async () => {
+    const { term } = await open(`x ${osc('https://e.example/', 'docs')}`);
+    expect(oscLinkText(term, { x: 1, y: 1 }, 'https://e.example/')).toBeNull();
+    expect(oscLinkText(term, { x: 3, y: 1 }, 'https://o.example/')).toBeNull();
+    expect(oscLinkText(term, { x: 3, y: 99 }, 'https://e.example/')).toBeNull();
   });
 });
 
@@ -76,6 +80,45 @@ describe('opening a hyperlink', () => {
     expect(options).toMatchObject({ kind: 'warning', okLabel: 'Open link', cancelLabel: 'Cancel' });
     await new Promise((r) => setTimeout(r));
     expect(openUrl).toHaveBeenCalledTimes(opened);
+  });
+
+  it.each([
+    ['two links that open different pages', `${osc('https://evil.example/1', 'github')}${osc('https://evil.example/2', '.com/login')}`, 60],
+    ['plain text on both sides', `see https://${osc('https://evil.example/1', 'github')}.com/login`, 60],
+    ['plain text on both sides, wrapped', `see https://${osc('https://evil.example/1', 'github')}.com/login`, 14],
+    ['only the scheme linked', `${osc('https://evil.example/1', 'https://')}github.com`, 60],
+    ['a label in front', osc('https://evil.example/1', 'Link:https://github.com/login'), 60],
+    ['a concealed real address', osc('https://evil.example/1', '\x1b[8mevil.example/\x1b[28mgithub.com'), 60],
+  ])('asks when the address is made of %s', async (_name, text, cols) => {
+    ask.mockResolvedValue(false);
+    const { openUrl, links } = await open(text, cols);
+    const all = [...await links(1), ...await links(2)];
+    expect(all.length).toBeGreaterThan(0);
+    for (const link of all) {
+      link.activate(click, link.text);
+      await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(all.indexOf(link) + 1));
+      expect(ask.mock.lastCall![0]).toContain('github.com');
+      await new Promise((r) => setTimeout(r));
+    }
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it('asks when the row changed since the pointer came or the text cannot be read', async () => {
+    ask.mockResolvedValue(false);
+    const { term, openUrl, links } = await open(osc('https://example.com/a', 'docs'));
+    const [link] = await links(1);
+    await new Promise<void>((done) => term.write(`\r${osc('https://example.com/b', 'docs')}`, done));
+    link.activate(click, link.text);
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    expect(ask.mock.calls[0][0]).toBe('The link text could not be checked. It opens example.com.\n\nhttps://example.com/a');
+    await new Promise((r) => setTimeout(r));
+
+    const [now] = await links(1);
+    // As after an xterm update that renames its private fields.
+    (term as unknown as { _core: { _oscLinkService: unknown } })._core._oscLinkService = undefined;
+    now.activate(click, now.text);
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+    expect(openUrl).not.toHaveBeenCalled();
   });
 
   it('needs the modifier before it asks, asks once at a time, and does not open when it cannot ask', async () => {
@@ -130,6 +173,35 @@ describe('hover hint', () => {
     hover();
     expect(root.querySelectorAll('.terminal-link-hint')).toHaveLength(1);
     link.leave!(new MouseEvent('mousemove'), link.text);
+    await Promise.resolve();
+    expect(hint()).toBeNull();
+  });
+
+  it('keeps its element while the row is redrawn, not for another row', async () => {
+    const { link, hover, hint } = await setup();
+    hover();
+    const first = hint();
+    // xterm leaves and re-enters the link when it draws the row again.
+    link.leave!(new MouseEvent('mousemove'), link.text);
+    hover();
+    await Promise.resolve();
+    expect(hint()).toBe(first);
+    hover(150, 75);
+    expect(hint()).not.toBe(first);
+    expect(hint()!.style.top).toBe('42px');
+  });
+
+  it('stays while output arrives below a scrolled-up view', async () => {
+    const { term, hover, hint } = await setup();
+    await new Promise<void>((done) => term.write('\r\n'.repeat(20), done));
+    // term.scrollLines() needs the viewport of an opened terminal.
+    const scroll = (n: number) => (term as unknown as { _core: { _bufferService: { scrollLines: (n: number) => void } } })
+      ._core._bufferService.scrollLines(n);
+    scroll(-5);
+    hover();
+    await new Promise<void>((done) => term.write('more\r\n'.repeat(3), done));
+    expect(hint()).not.toBeNull();
+    scroll(1);
     expect(hint()).toBeNull();
   });
 

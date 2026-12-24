@@ -11,14 +11,14 @@ const MAX_PATH_LENGTH: usize = 4096;
 /// Types handed to the default application. Mirrors `DEFAULT_APP_EXTS` in
 /// src/terminal/openTerminalPath.ts (a test there compares the two).
 /// Left out on purpose: svg and html (the default app is a browser, which runs their
-/// scripts), doc/xls/ppt and the *m formats (may carry macros), archives, disk images,
-/// fonts, and everything that runs.
+/// scripts), doc/xls/ppt, odt/ods/odp and the *m formats (may carry macros), archives, disk
+/// images, fonts, and everything that runs.
 const DEFAULT_APP_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "heic", "heif", "avif",
     "pdf",
     "mp4", "m4v", "mov", "avi", "mkv", "webm",
     "mp3", "m4a", "aac", "wav", "flac", "ogg", "aif", "aiff",
-    "docx", "xlsx", "pptx", "odt", "ods", "odp",
+    "docx", "xlsx", "pptx",
 ];
 
 // Two leading slashes of either kind name another computer on Windows; only looking
@@ -181,7 +181,7 @@ mod tests {
         let names = [
             "a b.PNG", "r.pdf", "s.docx",
             "x.command", "x.sh", "x.terminal", "x.workflow", "x.app", "x.jar", "x.exe", "x.lnk", "x.desktop",
-            "x.html", "x.svg", "x.zip", "x.dmg", "x.docm", "x.xls", "x.webloc", "png", ".png", "x.png.command",
+            "x.html", "x.svg", "x.zip", "x.dmg", "x.docm", "x.xls", "x.odt", "x.ods", "x.odp","x.webloc", "png", ".png", "x.png.command",
         ];
         for name in names {
             std::fs::write(root.join(name), "x").unwrap();
