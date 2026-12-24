@@ -251,11 +251,17 @@ async fn status_runs_the_program_and_maps_failures() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The pid in `file`, if a test script has written it.
+#[cfg(unix)]
+fn written_pid(file: &Path) -> Option<i32> {
+    std::fs::read_to_string(file).ok()?.trim().parse().ok()
+}
+
 /// The pid written to `file` by a test script.
 #[cfg(unix)]
 fn pid_in(file: &Path) -> i32 {
     for _ in 0..100 {
-        if let Some(pid) = std::fs::read_to_string(file).ok().and_then(|s| s.trim().parse().ok()) {
+        if let Some(pid) = written_pid(file) {
             return pid;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -279,14 +285,34 @@ fn gone(pid: i32) -> bool {
 #[tokio::test]
 async fn a_slow_program_is_killed_at_the_timeout_with_its_children() {
     let dir = temp_dir("slow");
-    let slow = script(&dir, "slow", &format!("sleep 30 & echo $! > '{}'; sleep 30; echo '{{\"running\":false}}'", dir.join("child").display()));
-    let at = Instant::now();
-    let e = status(&slow, SERVER, Duration::from_millis(300)).await.unwrap_err();
-    assert_eq!((e.kind, e.detail.as_str()), ("timeout", "no answer within 300 ms"));
-    assert!(at.elapsed() < Duration::from_secs(3), "{:?}", at.elapsed());
+    let (own, child) = (dir.join("own"), dir.join("child"));
+    let slow = script(
+        &dir,
+        "slow",
+        &format!("echo $$ > '{}'; sleep 60 & echo $! > '{}'; sleep 60; echo '{{\"running\":false}}'", own.display(), child.display()),
+    );
+    // The timeout runs from the start of the program, and on a busy machine a new script can need
+    // longer than 300 ms to get as far as its child. A run cut off before that proves nothing
+    // about the child, so it is repeated with more time.
+    let mut child_pid = None;
+    for (ms, shown) in [(300, "300 ms"), (2_000, "2 s"), (10_000, "10 s")] {
+        let _ = std::fs::remove_file(&own);
+        let _ = std::fs::remove_file(&child);
+        let at = Instant::now();
+        let e = status(&slow, SERVER, Duration::from_millis(ms)).await.unwrap_err();
+        assert_eq!((e.kind, e.detail), ("timeout", format!("no answer within {shown}")));
+        // Answered at the timeout, not when the program would have ended.
+        assert!(at.elapsed() < Duration::from_millis(ms + 5_000), "{:?}", at.elapsed());
+        child_pid = written_pid(&child);
+        if child_pid.is_some() {
+            break;
+        }
+    }
+    let child_pid = child_pid.expect("the program never got as far as its child");
+    let own_pid = written_pid(&own).unwrap();
+    assert!(gone(own_pid), "program {own_pid} still runs");
     // The program's own child is killed too (the whole process group).
-    let child = pid_in(&dir.join("child"));
-    assert!(gone(child), "child {child} still runs");
+    assert!(gone(child_pid), "child {child_pid} still runs");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -328,6 +354,7 @@ async fn version_reads_the_first_line() {
 
 /// A fake runner: `runner run` records its pid, process group and scope variable and sleeps
 /// until SIGTERM; `runner stop` sends that; `runner status --json` reports from the pid file.
+/// The pid file comes last: once status says "running", everything else is already written.
 #[cfg(unix)]
 const FAKE_RUNNER: &str = r#"
 dir=$(cd "$(dirname "$0")" && pwd)
@@ -343,9 +370,9 @@ case "$1 $2" in
     echo "${BBARIT_TERM_SCOPE-unset}" > "$dir/scope"
     echo "$(ps -o pgid= -p $$ | tr -d ' ') $$" > "$dir/group"
     trap 'rm -f "$dir/pid"; echo stopped; exit 0' TERM
-    echo $$ > "$dir/pid"
     echo "runner started for $4"
     echo "warning on stderr" >&2
+    echo $$ > "$dir/pid"
     while :; do sleep 0.1; done ;;
   "runner stop")
     [ -f "$dir/pid" ] && kill "$(cat "$dir/pid")"
@@ -378,8 +405,10 @@ async fn start_detaches_logs_privately_and_stop_confirms() {
     let prog = script(&dir, "runner-prog", FAKE_RUNNER);
     let log = dir.join("run.log");
     let quick = Duration::from_millis(50);
+    // Only how long to keep asking: both calls return as soon as status says so.
+    let patient = Duration::from_secs(30);
 
-    let v = start(&prog, SERVER, &log, Duration::from_secs(5), quick).await.unwrap();
+    let v = start(&prog, SERVER, &log, patient, quick).await.unwrap();
     assert_eq!(v["running"], true);
     assert_eq!(v["runner"], "studio");
     assert_eq!(v["logPath"], log.display().to_string());
@@ -397,10 +426,10 @@ async fn start_detaches_logs_privately_and_stop_confirms() {
     assert!(text.contains("warning on stderr"), "{text}");
 
     // Never a second one.
-    let e = start(&prog, SERVER, &log, Duration::from_secs(5), quick).await.unwrap_err();
+    let e = start(&prog, SERVER, &log, patient, quick).await.unwrap_err();
     assert_eq!((e.kind, e.detail.as_str()), ("already_running", "studio"));
 
-    let v = stop(&prog, SERVER, Duration::from_secs(5), quick).await.unwrap();
+    let v = stop(&prog, SERVER, patient, quick).await.unwrap();
     assert_eq!(v, json!({ "running": false, "server": SERVER }));
 }
 
