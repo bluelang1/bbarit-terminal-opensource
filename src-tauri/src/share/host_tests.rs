@@ -292,16 +292,16 @@ async fn nothing_listens_unless_something_is_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn after_a_restart_shares_are_paused_and_a_dead_terminal_ends_its_share() {
+async fn after_a_restart_shares_are_paused_until_their_terminal_runs_and_the_host_resumes() {
     let store = Arc::<Memory>::default();
-    let (kept, orphan, revoked, ended) = {
+    let (kept, unstarted, revoked, ended) = {
         let rig = rig_with(store.clone(), None);
         for id in ["t1", "t2", "t3"] {
             rig.terminal(id, PRINTS);
         }
         let kept = rig.invite("t1", false).await.unwrap();
         let revoked = rig.invite("t1", false).await.unwrap();
-        let orphan = rig.invite("t2", false).await.unwrap();
+        let unstarted = rig.invite("t2", false).await.unwrap();
         let ended = rig.invite("t3", false).await.unwrap();
         assert_eq!(rig.host.secret(&kept.invite_id).unwrap().token, kept.token);
         rig.host.revoke(&revoked.invite_id).await.unwrap();
@@ -309,7 +309,7 @@ async fn after_a_restart_shares_are_paused_and_a_dead_terminal_ends_its_share() 
         // Both waited for the store: whatever happens to the app now, neither comes back.
         let text = locked(&store.text).clone().unwrap();
         assert!(!text.contains(&revoked.invite_id) && !text.contains(&ended.share_id));
-        (kept, orphan, revoked, ended)
+        (kept, unstarted, revoked, ended)
     };
 
     let rig = rig_with(store.clone(), None);
@@ -321,10 +321,20 @@ async fn after_a_restart_shares_are_paused_and_a_dead_terminal_ends_its_share() 
     assert!(rig.host.secret(&kept.invite_id).is_none(), "the token was never saved");
     assert_eq!(rig.host.resume(&ended.share_id, false).await.unwrap_err().code, ErrorCode::NotFound);
 
-    assert_eq!(rig.host.resume(&orphan.share_id, false).await.unwrap_err().code, ErrorCode::TerminalGone);
+    // Tabs start when they are opened: until then nothing works, and nothing is lost.
+    assert_eq!(rig.host.resume(&unstarted.share_id, false).await.unwrap_err().code, ErrorCode::TerminalGone);
+    assert_eq!(rig.invite("t2", false).await.err().unwrap().code, ErrorCode::TerminalGone);
     assert!(rig.host.run.lock().await.is_none());
-    assert_eq!(rig.share().share_id, kept.share_id);
-    assert!(!locked(&store.text).as_ref().unwrap().contains(&orphan.share_id));
+    let shares = rig.host.state().shares;
+    let share = shares.iter().find(|s| s.share_id == unstarted.share_id).unwrap();
+    assert_eq!(share.state, ShareState::Paused);
+    assert_eq!(share.invites.len(), 1);
+    assert!(share.invites[0].id == unstarted.invite_id && share.invites[0].revoked_at.is_none());
+    assert!(locked(&store.text).as_ref().unwrap().contains(&unstarted.invite_id));
+    rig.terminal("t2", PRINTS);
+    let resumed = rig.host.resume(&unstarted.share_id, false).await.unwrap();
+    let mut client = join(&resumed.link, &unstarted.token).await;
+    read_until(&mut client, |m| m["t"] == "history").await;
 
     let resumed = rig.host.resume(&kept.share_id, false).await.unwrap();
     let mut client = join(&resumed.link, &revoked.token).await;
@@ -392,6 +402,26 @@ mod with_tunnel {
         let pid = tunnel_pid(&rig).unwrap();
         rig.host.close();
         assert!(!runs(pid), "the app's exit takes it along");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_share_without_a_tunnel_is_still_shown_as_public_while_one_is_open() {
+        let rig = rig_with(Arc::default(), Some(GOOD));
+        rig.terminal("t1", PRINTS);
+        rig.terminal("t2", PRINTS);
+        let base = "https://two-calm-words.trycloudflare.com";
+        rig.invite("t1", true).await.unwrap();
+        let local = rig.invite("t2", false).await.unwrap();
+        let link = format!("{base}/share/{}", local.share_id);
+        assert_eq!(local.link, link);
+
+        rig.host.pause(&local.share_id).await.unwrap();
+        assert_eq!(rig.host.resume(&local.share_id, false).await.unwrap().link, link);
+        let state = rig.host.state();
+        assert_eq!(state.tunnel, TunnelState::On);
+        assert!(state.link_base.as_ref().is_some_and(|b| b.starts_with(base)), "{:?}", state.link_base);
+        let share = state.shares.iter().find(|s| s.share_id == local.share_id).unwrap();
+        assert_eq!(share.link.as_ref(), Some(&link));
     }
 
     #[tokio::test(flavor = "multi_thread")]

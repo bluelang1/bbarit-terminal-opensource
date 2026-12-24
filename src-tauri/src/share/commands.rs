@@ -1,7 +1,9 @@
 //! What the app's own windows can ask for, and how sharing is tied into the app.
 //!
 //! Only `share_invite_create` and `share_invite_secret` answer with a token. The `share-state`
-//! and `share-notice` events go to the main window and never hold one.
+//! and `share-notice` events go to every window of the app that listens, popped-out terminals
+//! included, and never hold one. A web page in the browser panel cannot listen: Tauri lets
+//! a remote page do so only through a capability with a `remote` entry, and there is none.
 
 use super::assets::GuestPage;
 use super::host::{
@@ -42,7 +44,7 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
         Parts {
             source: Arc::new(PtyScreens(terminals)),
             // Resolved first: right after the start of the app the terminals a holder kept are
-            // not known yet, and "not there" would end their shares.
+            // not known yet, and would look as if they did not run.
             terminal_exists: Arc::new(move |id| exists.resolve().pid(id).is_ok()),
             page: Arc::new(move || {
                 GuestPage::load(|path| assets.asset_resolver().get(path.into()).map(|file| file.bytes))
@@ -53,8 +55,8 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
             bind: Arc::new(|| Box::pin(super::server::bind())),
             tell: Box::new(move |news| {
                 let _ = match news {
-                    News::State(state) => windows.emit_to("main", "share-state", state),
-                    News::Notice(notice) => windows.emit_to("main", "share-notice", notice),
+                    News::State(state) => windows.emit("share-state", state),
+                    News::Notice(notice) => windows.emit("share-notice", notice),
                 };
             }),
         },
@@ -219,6 +221,18 @@ mod tests {
             for prefix in ["share_", "'share.", "\"share."] {
                 assert!(!text.contains(prefix), "{file} has {prefix}");
             }
+        }
+    }
+
+    /// The events hold guest names and go to all webviews that listen.
+    #[test]
+    fn no_remote_page_can_listen_to_events() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
+        let files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|file| file.unwrap().path()).collect();
+        assert!(!files.is_empty());
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(!text.contains("\"remote\""), "{} lets a remote page in", file.display());
         }
     }
 

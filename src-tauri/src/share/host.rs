@@ -31,7 +31,7 @@ pub enum ErrorCode {
     Invalid,
     /// No such share or invite (any more).
     NotFound,
-    /// The terminal does not run. `share_resume` has ended its share.
+    /// The terminal does not run (yet). A share it has stays as it is.
     TerminalGone,
     /// A plain shell is never shared.
     Shell,
@@ -462,17 +462,14 @@ impl ShareHost {
     }
 
     /// Makes a paused or lost share live again, at a new address. The invites stay as they are.
-    /// A share whose terminal is gone is ended instead.
+    /// Without its terminal a share stays paused: after a restart of the app a tab only starts
+    /// when it is opened, so this is no reason to end anything.
     pub async fn resume(self: &Arc<Self>, share_id: &str, tunnel: bool) -> Result<Resumed, ShareError> {
         self.loaded().await?;
         let states = self.registry.states();
         let share = states.iter().find(|s| s.share_id == share_id).ok_or_else(ShareError::not_found)?;
         if !self.terminal_exists(&share.terminal_id).await {
-            self.end(share_id).await?;
-            return Err(ShareError::new(
-                ErrorCode::TerminalGone,
-                "this terminal does not run any more; its share was ended",
-            ));
+            return Err(ShareError::new(ErrorCode::TerminalGone, "this terminal does not run"));
         }
         let mut run = self.run.lock().await;
         let started = self.start(&mut run, tunnel).await;
