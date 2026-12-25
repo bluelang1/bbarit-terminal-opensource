@@ -15,22 +15,26 @@ const KEY_NAMES: Record<string, string> = {
  * `ctrl` is the Control key everywhere, so "ctrl+g" stays "Ctrl+G" on macOS.
  */
 export function formatShortcut(keys: string, isMac: boolean = isMacPlatform()): string {
-  const b = parseKeybinding(keys.replace(/\bmod\b/i, isMac ? 'cmd' : 'ctrl'));
+  // parseKeybinding splits at "+", so the "+" key itself goes in by name.
+  const b = parseKeybinding(keys.replace(/\bmod\b/i, isMac ? 'cmd' : 'ctrl').replace(/\+\+$/, '+plus'));
   const key = KEY_NAMES[b.key] ?? b.key.charAt(0).toUpperCase() + b.key.slice(1);
   return [
     b.ctrl && 'Ctrl', b.meta && (isMac ? '⌘' : 'Meta'), b.alt && (isMac ? '⌥' : 'Alt'), b.shift && 'Shift', key,
   ].filter(Boolean).join('+');
 }
 
-const HINT_MODIFIER = /^(?:(⌘|⌥|⇧|⌃)\+?|(cmd|command|ctrl|control|alt|option|shift)\+)/i;
+const HINT_MODIFIER = /^(?:(⌘|⌥|⇧|⌃)(?:\+(?=.))?|(cmd|command|ctrl|control|alt|option|shift)\+)/i;
 const HINT_NAMED_KEY = /^(?:esc|enter|tab|space|delete|backspace|f\d{1,2})$/i;
 const MODIFIER_KEYS: Record<string, string> = {
   '⌘': 'mod', cmd: 'mod', command: 'mod', '⇧': 'shift', shift: 'shift',
   '⌥': 'alt', alt: 'alt', option: 'alt', '⌃': 'ctrl', ctrl: 'ctrl', control: 'ctrl',
 };
 
-/** "Cmd+S" or "⇧⌘Z" as hand-written in a title -> "mod+s"; null when it is not a shortcut. */
-function parseHint(text: string): string | null {
+/**
+ * "Cmd+S" or "⇧⌘Z" as hand-written in a title -> "mod+s"; null when it is not a shortcut.
+ * `glued`: no space before the parenthesis, as in "indent(tab)".
+ */
+function parseHint(text: string, glued: boolean): string | null {
   const mods: string[] = [];
   let rest = text.trim();
   for (let m = HINT_MODIFIER.exec(rest); m; m = HINT_MODIFIER.exec(rest)) {
@@ -39,6 +43,8 @@ function parseHint(text: string): string | null {
   }
   // A lone character without a modifier is a count or a note, not a shortcut: "Tabs (3)".
   if (!HINT_NAMED_KEY.test(rest) && !(mods.length > 0 && /^\S$/.test(rest))) return null;
+  // A bare key name is a hint only when written like one, "Close (Esc)"; a user's "notes (tab)" is not.
+  if (mods.length === 0 && (glued || rest === rest.toLowerCase())) return null;
   return [...mods, rest.toLowerCase()].join('+');
 }
 
@@ -47,8 +53,8 @@ function splitHint(title: string): { label: string; keys: string[]; rest: string
   const nl = title.indexOf('\n');
   const first = nl < 0 ? title : title.slice(0, nl);
   const rest = nl < 0 ? '' : title.slice(nl);
-  const m = /^(.*\S)\s*\(([^()]+)\)\s*$/.exec(first);
-  const keys = m ? m[2].split(' / ').map(parseHint) : [];
+  const m = /^(.*\S)(\s*)\(([^()]+)\)\s*$/.exec(first);
+  const keys = m ? m[3].split(' / ').map((k) => parseHint(k, m[2] === '')) : [];
   return m && keys.every((k): k is string => k !== null)
     ? { label: m[1], keys, rest }
     : { label: first, keys: [], rest };

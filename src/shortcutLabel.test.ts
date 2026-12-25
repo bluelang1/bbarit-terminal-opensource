@@ -56,6 +56,21 @@ describe('normalizeShortcutHint', () => {
     expect(normalizeShortcutHint('Previous (Shift+Enter)', true)).toBe('Previous (Shift+Enter)');
   });
 
+  it('takes "+" as a key', () => {
+    expect(normalizeShortcutHint('Zoom in (Cmd++)', true)).toBe('Zoom in (⌘++)');
+    expect(normalizeShortcutHint('Zoom in (Ctrl++)', false)).toBe('Zoom in (Ctrl++)');
+    expect(normalizeShortcutHint('Zoom in (⌘+)', false)).toBe('Zoom in (Ctrl++)');
+  });
+
+  it('takes a bare key name only when it is written like a hint', () => {
+    expect(normalizeShortcutHint('Close (Esc)', true)).toBe('Close (Esc)');
+    expect(normalizeShortcutHint('Close (ESC)', true)).toBe('Close (Esc)');
+    expect(withShortcut('Close (Esc)', 'mod+w', false)).toBe('Close (Ctrl+W)');
+    for (const title of ['indent(tab)', 'notes (tab)', 'indent(Tab)', 'keys (f5)', 'handle(enter / esc)']) {
+      expect(normalizeShortcutHint(title, true)).toBe(title);
+    }
+  });
+
   it('does not touch other titles', () => {
     for (const title of ['Tabs (3)', 'main (2 behind)', 'Files', 'run\nmake (Cmd+S)', 'Close (Esc, when focus is outside)']) {
       expect(normalizeShortcutHint(title, false)).toBe(title);

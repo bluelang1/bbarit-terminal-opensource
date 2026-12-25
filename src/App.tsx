@@ -120,8 +120,9 @@ const normalizeBrokerContinuous = (value: string | null | undefined): boolean =>
 import { emmetCSS, emmetHTML, emmetJSX } from 'emmet-monaco-es';
 import { initVimMode } from 'monaco-vim';
 import { KeybindingManager } from './keybindings/KeybindingManager';
-import { presetOverrides, shortcutKeysFor } from './keybindings/presets';
-import { formatShortcut, isMacPlatform, normalizeShortcutHint, withShortcut } from './shortcutLabel';
+import { presetOverrides } from './keybindings/presets';
+import { normalizeShortcutHint, withShortcut } from './shortcutLabel';
+import { closePaneTitle as closePaneTitleFor, shortcutTitle as shortcutTitleFor } from './shortcutTitle';
 import {
   projectDisplaySections,
   projectIdAtDisplayIndex,
@@ -2816,7 +2817,9 @@ function App() {
       return next;
     });
   }, []);
-  const quickOpenShortcutLabel = formatShortcut('mod+p');
+  const quickOpenShortcutLabel = typeof navigator !== 'undefined' && navigator.platform.toUpperCase().includes('MAC')
+    ? 'Cmd+P'
+    : 'Ctrl+P';
   const [terminalSplitMode, setTerminalSplitMode] = useState<TerminalSplitMode>('tabs');
   // Latest splitCreateTerminal from the keybinding effect, shared with the
   // header buttons and command palette so all entry points behave identically.
@@ -3575,11 +3578,9 @@ function App() {
   const quickOpenIndexInflightRef = useRef<Map<string, Promise<QuickOpenFileResult[]>>>(new Map());
   const [keybindingPreset, setKeybindingPreset] = useState<KeybindingPreset>('default');
   /** Button tooltip plus the current shortcut of the command the button runs. */
-  const shortcutTitle = (label: string, commandId: string) =>
-    withShortcut(label, shortcutKeysFor(commandId, keybindingPreset, isMacPlatform()));
-  /** Close button of a terminal pane: the shortcut closes the active terminal only. */
+  const shortcutTitle = (label: string, commandId: string) => shortcutTitleFor(label, commandId, keybindingPreset);
   const closePaneTitle = (terminalId: string) =>
-    terminalId === activeProject?.activeTerminalId ? shortcutTitle(t('common.close'), 'terminal.close') : t('common.close');
+    closePaneTitleFor(t('common.close'), terminalId === activeProject?.activeTerminalId, keybindingPreset);
 
   const [telegramLinkTarget, setTelegramLinkTarget] = useState<{ projectId: string; terminalId: string } | null>(null);
   const [telegramLinkChatId, setTelegramLinkChatId] = useState('');
@@ -19501,7 +19502,7 @@ Office project scaffold created by BBARIT Terminal.
                 closeFloatingMenus();
                 void openDocumentQuick();
               }}
-              title={`Search (${quickOpenShortcutLabel})`}
+              title={withShortcut('Search', 'mod+p')}
             >
               <FileSearch size={18} />
             </button>
@@ -20122,7 +20123,7 @@ Office project scaffold created by BBARIT Terminal.
 			                </div>
 		                <div className="file-tree-header-actions">
                   {/* 탐색 */}
-                  <button className="btn-filetree" onClick={() => { void openDocumentQuick(); }} title={locale === 'ko' ? `프로젝트 파일 빠른 검색/열기 (${quickOpenShortcutLabel})` : `Quick search/open project file (${quickOpenShortcutLabel})`}>
+                  <button className="btn-filetree" onClick={() => { void openDocumentQuick(); }} title={withShortcut(locale === 'ko' ? '프로젝트 파일 빠른 검색/열기' : 'Quick search/open project file', 'mod+p')}>
                     <FileSearch size={14} />
                   </button>
                   <button className="btn-filetree" onClick={() => { setShowFileSearch(v => !v); if (!showFileSearch) setTimeout(() => { const el = document.querySelector('.file-search-input') as HTMLInputElement; el?.focus(); }, 50); }} title={t('fileExplorer.search' as any) || 'Search'} style={showFileSearch ? { color: 'var(--accent-color)' } : undefined}>
@@ -23109,7 +23110,7 @@ Office project scaffold created by BBARIT Terminal.
                         </div>
                       )}
                     </div>
-			                    <button className="btn-tab-action danger" onClick={closeAllTerminals} title={shortcutTitle(t('terminal.closeTab'), 'terminal.close-all')}><OctoX size={12} /></button>
+			                    <button className="btn-tab-action danger" onClick={closeAllTerminals} title={shortcutTitle(t('cp.closeAll'), 'terminal.close-all')}><OctoX size={12} /></button>
 				                  </div>
 				                )}
 			              </div>

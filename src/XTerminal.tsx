@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { advanceImeAnchor, shouldResyncImeAnchor } from './terminal/imeAnchor';
@@ -91,7 +91,9 @@ import { createLineCapture } from './terminal/libraryCapture';
 import { dropLineWatch } from './terminal/lineWatch';
 import { dropRequestHistory } from './terminal/requestHistory';
 import { parseOsc133 } from './terminal/shellIntegration';
-import { agentPresenceOf, PTY_REPLAYED_EVENT, reportAgentGone, setAgentPresenceHost } from './terminal/agentPresence';
+import {
+  agentPresenceOf, agentQuitToShell, PTY_REPLAYED_EVENT, reportAgentGone, setAgentPresenceHost, SHELL_COMMAND_EVENT, subscribeAgentQuit,
+} from './terminal/agentPresence';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
 import { applyLaunchDecision, claudeLaunchDecision, noteModelLimitStatus, registerModelLimitTab, setModelLimitHost } from './terminal/modelLimitRuntime';
 import type { LaunchDecision } from './terminal/modelLimitFallback';
@@ -515,7 +517,9 @@ const handleShellIntegrationOsc = (terminalId: string, data: string): boolean =>
   const handled = handleShellIntegrationOscCore(st, data, {
     onChange: (change) => dispatchAgentStatus(terminalId, change.store),
   });
-  if (!st.replayingOutput && parseOsc133(data)?.mark === 'A') reportAgentGone(terminalId);
+  const mark = st.replayingOutput ? undefined : parseOsc133(data)?.mark;
+  if (mark === 'A') reportAgentGone(terminalId);
+  else if (mark === 'C') window.dispatchEvent(new CustomEvent(SHELL_COMMAND_EVENT, { detail: { terminalId } }));
   return handled;
 };
 
@@ -1485,6 +1489,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     const w = window as unknown as Record<string, unknown>;
     return ('__TAURI__' in w) || ('__TAURI_INTERNALS__' in w);
   })();
+  // Hidden once the agent is known to have quit: zsh takes ^G as send-break and drops the typed line.
+  const agentQuit = useSyncExternalStore(subscribeAgentQuit, () => agentQuitToShell(terminalStates.get(terminalId)));
+  const showEditInEditor = canEditInputInEditor(cliType) && !agentQuit;
   const useImeInput = requestedImeInput && cliType === 'shell';
   const isImeBridgePlatform = isTauri && (isMacOrIos() || isWindows());
   const useTauriImeBridge =
@@ -5169,6 +5176,12 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     requestAnimationFrame(() => el.focus({ preventScroll: true }));
   }, []);
 
+  // Enter the text being composed, as a native terminal does before a Ctrl key.
+  const enterOpenImeComposition = useCallback((el: HTMLTextAreaElement) => {
+    commitImeBridgeText(resolveImeCommitText(el));
+    discardImeBridgeComposition(el);
+  }, [commitImeBridgeText, discardImeBridgeComposition, resolveImeCommitText]);
+
   const handleImeBridgeKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // While composing, let the IME handle most keys. If Enter is pressed, we defer sending it to
     // the terminal until the composition commits.
@@ -5213,15 +5226,14 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       if (route === 'ctrl') {
         // A Hangul syllable is entered first, as in a native terminal, and then the key goes out
         // like without a composition. Before ^C it is dropped: the interrupt discards the line.
-        const syllable = resolveImeCommitText(e.currentTarget);
         if (isCtrlC) {
           // An input event may still bring the syllable after compositionend; it is known, not new.
-          imeBridgeLastCommittedRef.current = syllable.normalize('NFC');
+          imeBridgeLastCommittedRef.current = resolveImeCommitText(e.currentTarget).normalize('NFC');
           imeBridgeLastCommittedAtRef.current = Date.now();
+          discardImeBridgeComposition(e.currentTarget);
         } else {
-          commitImeBridgeText(syllable);
+          enterOpenImeComposition(e.currentTarget);
         }
-        discardImeBridgeComposition(e.currentTarget);
       }
     }
 
@@ -5430,7 +5442,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       sendToPty(fKeys[key]);
       return;
     }
-  }, [commitImeBridgeText, copyForCtrlC, discardImeBridgeComposition, resolveImeCommitText, sendToPty]);
+  }, [copyForCtrlC, discardImeBridgeComposition, enterOpenImeComposition, resolveImeCommitText, sendToPty]);
 
   const handleImeBridgeBeforeInput = useCallback((e: React.FormEvent<HTMLTextAreaElement>) => {
     const ne = e.nativeEvent as unknown as { inputType?: string; isComposing?: boolean; data?: string };
@@ -7273,13 +7285,14 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
             pointerEvents: 'auto',
           }}
         >
-          {canEditInputInEditor(cliType) && (
+          {showEditInEditor && (
             <button
               type="button"
               title={withShortcut(t('terminal.editInEditor'), EDIT_IN_EDITOR_SHORTCUT)}
               onMouseDown={keepTerminalFocus}
               onClick={(e) => {
                 keepTerminalFocus(e);
+                if (imeBridgeComposingRef.current && imeBridgeRef.current) enterOpenImeComposition(imeBridgeRef.current);
                 void sendEditInEditor(terminalId);
                 focusActiveInput();
               }}
@@ -7296,7 +7309,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
               keepTerminalFocus(e);
               clearTerminalInput();
             }}
-            style={canEditInputInEditor(cliType) ? columnButtonStyle : { ...columnButtonStyle, marginTop: 'auto' }}
+            style={showEditInEditor ? columnButtonStyle : { ...columnButtonStyle, marginTop: 'auto' }}
           >
             <Delete size={10} />
           </button>
