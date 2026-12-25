@@ -84,6 +84,7 @@ import {
 import { renderSlideElement, renderThumbElement } from './SlideElements';
 import { PropertiesPanel } from './PropertiesPanel';
 import { focusOutsideEditor } from '../editorKeyScope';
+import { isOwnSavedData, useEditorSave } from '../editorSave';
 import './PptxEditor.css';
 
 type WorkbenchMode = 'design' | 'markdown' | 'overview';
@@ -214,6 +215,7 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
   const cleanSlidesRef = useRef<Slide[]>(slides);
   const lastModifiedRef = useRef(false);
   const parsedDataRef = useRef<string | null>(null);
+  const savedDataRef = useRef<string | null>(null); // what this editor last wrote to its own file
   const deckParsedRef = useRef(false);
   const undoGuardRef = useRef<{ key: string; time: number } | null>(null);
   const saveToastTimerRef = useRef<number | null>(null);
@@ -318,6 +320,11 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
     // file), never when internal edits trigger a re-render.
     if (parsedDataRef.current === pptxData) return;
     parsedDataRef.current = pptxData;
+    // Our own save coming back: the deck on screen already is that content.
+    if (isOwnSavedData(pptxData, savedDataRef.current)) {
+      deckParsedRef.current = true; // a new, empty file was never parsed
+      return;
+    }
     parsePptxFromBase64(pptxData).then((result) => {
       const { slides: parsed, slideSize: sz } = result;
       // Flags are read defensively via cast — the parser sets them at runtime
@@ -1703,7 +1710,7 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
       // committed to state on every keystroke, so mid-edit saves are safe).
       if (meta && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        void handleSave(e.shiftKey);
+        if (!e.repeat) void handleSave(e.shiftKey);
         return;
       }
 
@@ -1811,21 +1818,26 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
     saveToastTimerRef.current = window.setTimeout(() => setSaveToast(null), 3200);
   }, []);
 
-  const markSaved = useCallback(() => {
-    cleanSlidesRef.current = slidesRef.current;
-    lastModifiedRef.current = false;
-    setModified(false);
-    onModifiedChange?.(false);
+  // `saved`: the slides that were written. An edit made during the write leaves the deck modified.
+  const markSaved = useCallback((saved: Slide[]) => {
+    cleanSlidesRef.current = saved;
+    const stillModified = slidesRef.current !== saved;
+    lastModifiedRef.current = stillModified;
+    setModified(stillModified);
+    onModifiedChange?.(stillModified);
   }, [onModifiedChange]);
 
   // Returns the saved path on success, or false on cancel/failure so callers
   // (keyboard, buttons, the pptx.save bridge) can tell whether the disk write
   // actually happened instead of assuming it always did.
-  const handleSave = useCallback(async (saveAs?: boolean): Promise<string | false> => {
+  const saveNow = useCallback(async (saveAs?: boolean): Promise<string | false> => {
+    // Until the deck is parsed the editor holds one blank slide; it must not replace the file.
+    if (!saveAs && pptxData && !deckParsedRef.current) {
+      showSaveToast('error', t('editor.saveFailedNotLoaded'));
+      return false;
+    }
     setSaving(true);
     try {
-      // Until the deck is parsed the editor holds one blank slide; it must not replace the file.
-      if (!saveAs && pptxData && !deckParsedRef.current) throw new Error('presentation is not loaded yet');
       const base64 = await exportSlidesToPptx(slides, slideSize);
       let targetPath = filePath;
       let savedCopy = false;
@@ -1843,11 +1855,13 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
         savedCopy = true;
       }
       await invoke('write_file_base64', { path: targetPath, base64Data: base64 });
-      markSaved();
       const now = new Date();
       const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       showSaveToast('success', savedCopy ? `Saved a copy ${hhmm} (original preserved)` : `Saved ${hhmm}`);
-      onSaved?.(targetPath);
+      const savedHere = targetPath === filePath;
+      if (savedHere) savedDataRef.current = base64;
+      onSaved?.(targetPath, savedHere ? base64 : undefined);
+      markSaved(slides);
       return targetPath;
     } catch (err) {
       console.error('[PptxEditor] Save failed:', err);
@@ -1856,7 +1870,8 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
     } finally {
       setSaving(false);
     }
-  }, [slides, slideSize, filePath, onSaved, markSaved, showSaveToast, sourceGuarded, pptxData]);
+  }, [slides, slideSize, filePath, onSaved, markSaved, showSaveToast, sourceGuarded, pptxData, t]);
+  const handleSave = useEditorSave(filePath, editorRootRef, saveNow);
 
   useEffect(() => () => {
     if (saveToastTimerRef.current != null) window.clearTimeout(saveToastTimerRef.current);

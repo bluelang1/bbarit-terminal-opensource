@@ -242,6 +242,7 @@ export const zh: Record<TranslationKey, string> = {
   'editor.saving': '保存中...',
   'editor.saveComplete': '已保存',
   'editor.saveFailed': '保存失败',
+  'editor.saveFailedNotLoaded': '保存失败：文件尚未加载',
   'editor.fileSave': '保存文件 (Cmd+S)',
   'editor.loading': '加载中...',
   'editor.loadingEditor': '正在加载编辑器...',

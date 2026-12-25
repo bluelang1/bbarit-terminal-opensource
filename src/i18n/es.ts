@@ -242,6 +242,7 @@ export const es: Record<TranslationKey, string> = {
   'editor.saving': 'Guardando...',
   'editor.saveComplete': 'Guardado',
   'editor.saveFailed': 'Error al guardar',
+  'editor.saveFailedNotLoaded': 'Error al guardar: el archivo no se ha cargado',
   'editor.fileSave': 'Guardar archivo (Cmd+S)',
   'editor.loading': 'Cargando...',
   'editor.loadingEditor': 'Cargando editor...',

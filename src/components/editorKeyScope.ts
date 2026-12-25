@@ -17,28 +17,98 @@ const SELF_SAVING_EDITORS = new Map([
 ]);
 const ANY_SELF_SAVING_EDITOR = [...SELF_SAVING_EDITORS.values()].join(',');
 
+interface SelfSavingEditor {
+  path: string;
+  root: () => HTMLElement | null;
+  save: () => void;
+}
+const mountedEditors = new Set<SelfSavingEditor>();
+
+/** Called by the editors above while mounted (useEditorSave). Returns the unregister function. */
+export function registerSelfSavingEditor(editor: SelfSavingEditor): () => void {
+  mountedEditors.add(editor);
+  return () => { mountedEditors.delete(editor); };
+}
+
+/** Why a Save wrote nothing: the file has not been read yet, or it is unclear which one is meant. */
+export type SaveSkipped = 'notLoaded' | 'several';
+
+interface ActiveFile {
+  path?: string;
+  kind?: string;
+  loaded?: boolean;
+  modified?: boolean;
+}
+
+interface SaveOptions {
+  /** The key is being held down (KeyboardEvent.repeat). */
+  repeat?: boolean;
+  notify?: (reason: SaveSkipped) => void;
+  /** Whether the app has read the file at `path`. */
+  isLoaded?: (path: string) => boolean;
+}
+
+const savesItself = (file: ActiveFile | undefined) => SELF_SAVING_EDITORS.has(file?.kind ?? '');
+
+/** Until the app has read a file its editor shows an empty document, which must not replace it. */
+const isUnread = (file: ActiveFile | undefined) => file?.loaded === false && (savesItself(file) || !file.modified);
+
+function saveTheOne(editors: SelfSavingEditor[], { notify, isLoaded }: SaveOptions): void {
+  if (editors.length > 1) notify?.('several');
+  else if (!editors.length || isLoaded?.(editors[0].path) === false) notify?.('notLoaded');
+  else editors[0].save();
+}
+
+/** Save from a menu (command palette): the active file, wherever the focus is. */
+export function saveActiveFile(activeFile: ActiveFile | undefined, save: () => void, options: SaveOptions = {}): void {
+  if (isUnread(activeFile)) options.notify?.('notLoaded');
+  else if (savesItself(activeFile)) saveTheOne([...mountedEditors].filter((e) => e.path === activeFile?.path), options);
+  else save();
+}
+
 /**
  * Global Cmd/Ctrl+S (`file.save`). The app's save skips the files of the editors above, and a
  * handled shortcut is stopped before their own window listeners see it. Returning `false`
  * leaves the key to that listener, but only when exactly one will take it: focus inside such
  * an editor, or nowhere (<body>, e.g. after a click on a ribbon tab) while its document is the
  * active file. With two of them on screen an unfocused save would write both, so neither gets
- * it. Until the app has read the file (`loaded: false`) the editor shows an empty document,
- * which must not replace the file.
+ * it. With the focus on the editor panel's own controls (tabs, toolbar, the file list of a
+ * split pane) the editor they belong to is saved directly.
  */
 export function runFileSaveShortcut(
-  activeFile: { kind?: string; loaded?: boolean } | undefined,
+  activeFile: ActiveFile | undefined,
   save: () => void,
+  options: SaveOptions = {},
 ): false | void {
-  const rootSelector = SELF_SAVING_EDITORS.get(activeFile?.kind ?? '');
-  if (!(rootSelector && activeFile?.loaded === false)) {
-    const focused = document.activeElement;
-    if (focused && focused !== document.body) {
-      if (focused.closest(ANY_SELF_SAVING_EDITOR)) return false;
-    } else if (rootSelector) {
-      const open = document.querySelectorAll(ANY_SELF_SAVING_EDITOR);
-      if (open.length === 1 && open[0].matches(rootSelector)) return false;
+  const focused = document.activeElement === document.body ? null : document.activeElement;
+  const unread = isUnread(activeFile);
+  if (focused?.closest(ANY_SELF_SAVING_EDITOR) && !(unread && savesItself(activeFile))) return false;
+  if (options.repeat) return;
+  if (unread) {
+    options.notify?.('notLoaded');
+    return;
+  }
+
+  if (focused) {
+    const pane = focused.closest('.editor-split-pane');
+    const panel = pane ?? focused.closest('.editor-area');
+    const editors = [...mountedEditors].filter((e) => {
+      const root = e.root();
+      return !!root && !!panel?.contains(root) && (!!pane || e.path === activeFile?.path);
+    });
+    if (editors.length) {
+      saveTheOne(editors, options);
+      return;
     }
+    if (panel && savesItself(activeFile) && (!pane || pane.querySelector(ANY_SELF_SAVING_EDITOR))) {
+      options.notify?.('notLoaded');
+      return;
+    }
+  } else if (savesItself(activeFile)) {
+    const open = document.querySelectorAll(ANY_SELF_SAVING_EDITOR);
+    if (open.length === 1 && open[0].matches(SELF_SAVING_EDITORS.get(activeFile?.kind ?? '')!)) return false;
+    options.notify?.(open.length > 1 ? 'several' : 'notLoaded');
+    return;
   }
   save();
 }

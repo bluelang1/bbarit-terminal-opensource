@@ -61,6 +61,7 @@ import {
   type DocxQualityReport,
 } from './docxDesign';
 import { focusOutsideEditor } from './editorKeyScope';
+import { useEditorSave } from './editorSave';
 import './DocxEditor.css';
 
 interface DocxEditorProps {
@@ -965,12 +966,15 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
 
   // Export current HTML content back to DOCX
   const fidelityWarnedRef = useRef(false);
-  const exportToDocx = useCallback(async (
+  const exportNow = useCallback(async (
     saveAs?: boolean,
     opts?: { fromBridge?: boolean },
   ): Promise<{ ok: boolean; path?: string; cancelled?: boolean; warning?: string; error?: string }> => {
     const el = contentRef.current;
-    if (!el) return { ok: false, error: 'document not mounted' };
+    if (!el) {
+      showToast({ type: 'error', message: t('editor.saveFailedNotLoaded') });
+      return { ok: false, error: 'document not mounted' };
+    }
 
     // Block saving over the original when the source failed to load, to avoid
     // overwriting it with a blank document.
@@ -1237,7 +1241,8 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
       // instead of a false success.
       return { ok: false, error: String((err as any)?.message || err) };
     }
-  }, [filePath, onSaved, loadError, showToast, clearFindHighlights, pageSetup, docData, L]);
+  }, [filePath, onSaved, loadError, showToast, clearFindHighlights, pageSetup, docData, L, t]);
+  const exportToDocx = useEditorSave(filePath, editorRootRef, exportNow);
 
   // ─── Editor control bridge (terminal agent → document control) ──
   // App.tsx delegates `docx.*` commands here via a window CustomEvent, matched
@@ -1344,13 +1349,9 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
       const meta = e.metaKey || e.ctrlKey;
       // Lowercase compare — with Shift (or CapsLock) e.key arrives uppercase,
       // which used to kill Save-As (and Save under CapsLock) silently.
-      if (meta && e.key.toLowerCase() === 's' && !e.shiftKey) {
+      if (meta && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        exportToDocx();
-      }
-      if (meta && e.key.toLowerCase() === 's' && e.shiftKey) {
-        e.preventDefault();
-        exportToDocx(true);
+        if (!e.repeat) void (e.shiftKey ? exportToDocx(true) : exportToDocx());
       }
       // Document-editing shortcuts must not fire while typing in the find /
       // replace fields — Ctrl+Z there used to undo the document itself.

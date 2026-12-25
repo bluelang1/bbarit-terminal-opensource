@@ -22,7 +22,9 @@ import {
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import type { WorkSheet } from 'xlsx';
+import { useTranslation } from '../i18n';
 import { focusOutsideEditor } from './editorKeyScope';
+import { isOwnSavedData, useEditorSave } from './editorSave';
 import './XlsxEditor.css';
 
 // ─── Types ──────────────────────────────────────────────────────────
@@ -32,7 +34,8 @@ interface XlsxEditorProps {
   /** base64 data URL (data:application/...;base64,...) */
   xlsxData: string;
   style: { bg: string; text: string; accent: string };
-  onSaved?: (path: string) => void;
+  /** `savedBase64`: the new content, when the open file itself was written. */
+  onSaved?: (path: string, savedBase64?: string) => void;
   onModifiedChange?: (modified: boolean) => void;
 }
 
@@ -5376,6 +5379,7 @@ async function writeXlsxToBase64(sheets: SheetData[]): Promise<string> {
 // ─── Component ──────────────────────────────────────────────────────
 
 export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChange }: XlsxEditorProps) {
+  const { t } = useTranslation();
   // UI copy is standardized to English across all three editors.
   const L = useCallback((_ko: string, en: string) => en, []);
   const [sheets, setSheets] = useState<SheetData[]>([]);
@@ -5535,7 +5539,10 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
 
   // ─── Load XLSX ──────────────────────────────────────────────────
 
+  // What this editor last wrote to its own file: the workbook on screen already is that content.
+  const savedDataRef = useRef<string | null>(null);
   useEffect(() => {
+    if (isOwnSavedData(xlsxData, savedDataRef.current)) return;
     let cancelled = false;
     const load = async () => {
       setLoading(true);
@@ -7175,12 +7182,12 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
   // Returns true only when the file was actually written. Callers that must
   // report success/failure (the agent bridge) rely on this; disk/permission
   // errors are no longer swallowed as a successful save.
-  const handleSave = useCallback(async (saveAs?: boolean): Promise<boolean> => {
+  const saveNow = useCallback(async (saveAs?: boolean): Promise<boolean> => {
     // Guard against overwriting the original file when the workbook never
     // loaded — its cells are empty and saving would destroy the source.
-    if (loadError) {
-      lastSaveErrorRef.current = 'workbook failed to load; refusing to save';
-      showSaveToast('error', 'Save failed');
+    if (loadError || !sheetsRef.current.length) {
+      lastSaveErrorRef.current = `workbook ${loadError ? 'failed to load' : 'is not loaded yet'}; refusing to save`;
+      showSaveToast('error', t('editor.saveFailedNotLoaded'));
       return false;
     }
     // Fold any in-progress edit into the payload so the newest value is saved,
@@ -7189,6 +7196,8 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
       ? applyPendingEdit(sheetsRef.current, activeSheetIdx, editingCell, editValue)
       : sheetsRef.current;
     if (editingCell !== null) commitEdit();
+    // An edit made while the file is being written is not in it: the workbook stays modified.
+    const editedMeanwhile = () => editingCell === null && sheetsRef.current !== base;
     try {
       const base64 = await writeXlsxToBase64(base);
       let targetPath = filePath;
@@ -7202,11 +7211,15 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
         targetPath = result;
       }
       await invoke('write_file_base64', { path: targetPath, base64Data: base64 });
-      setModified(false);
+      const stillModified = editedMeanwhile();
+      setModified(stillModified);
       const now = new Date();
       const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       showSaveToast('ok', `Saved ${hhmm}`);
-      onSaved?.(targetPath);
+      const savedHere = targetPath === filePath;
+      if (savedHere) savedDataRef.current = base64;
+      onSaved?.(targetPath, savedHere ? base64 : undefined);
+      if (stillModified) onModifiedChange?.(true);
       lastSaveErrorRef.current = '';
       return true;
     } catch (err) {
@@ -7216,7 +7229,8 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
       showSaveToast('error', 'Save failed');
       return false;
     }
-  }, [loadError, editingCell, editValue, activeSheetIdx, commitEdit, filePath, onSaved, showSaveToast]);
+  }, [loadError, editingCell, editValue, activeSheetIdx, commitEdit, filePath, onSaved, onModifiedChange, showSaveToast, t]);
+  const handleSave = useEditorSave(filePath, editorRootRef, saveNow);
 
   // ─── Editor control bridge (terminal agent → cell-level control) ──
   // App.tsx delegates `xlsx.*` commands here via a window CustomEvent, filtered
@@ -7473,8 +7487,11 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       if (meta && key === 'z' && !e.shiftKey) { e.preventDefault(); handleUndo(); return; }
       if (meta && (key === 'y' || (key === 'z' && e.shiftKey))) { e.preventDefault(); handleRedo(); return; }
-      if (meta && key === 's' && !e.shiftKey) { e.preventDefault(); void handleSave(); return; }
-      if (meta && key === 's' && e.shiftKey) { e.preventDefault(); void handleSave(true); return; }
+      if (meta && key === 's') {
+        e.preventDefault();
+        if (!e.repeat) void (e.shiftKey ? handleSave(true) : handleSave());
+        return;
+      }
       if (meta && key === 'b') { e.preventDefault(); handleToggleBold(); return; }
       if (meta && key === 'i') { e.preventDefault(); handleToggleItalic(); return; }
       if (meta && key === 'u') { e.preventDefault(); handleToggleUnderline(); return; }

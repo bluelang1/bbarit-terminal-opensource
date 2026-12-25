@@ -242,6 +242,7 @@ export const ja: Record<TranslationKey, string> = {
   'editor.saving': '保存中...',
   'editor.saveComplete': '保存完了',
   'editor.saveFailed': '保存に失敗しました',
+  'editor.saveFailedNotLoaded': '保存に失敗しました: ファイルがまだ読み込まれていません',
   'editor.fileSave': 'ファイルを保存 (Cmd+S)',
   'editor.loading': '読み込み中...',
   'editor.loadingEditor': 'エディタを読み込み中...',
