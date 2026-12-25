@@ -196,10 +196,10 @@ describe('the list of requests', () => {
 describe('the panel', () => {
   it('opens and closes at its edge, in the bar and with h', async () => {
     const { panel } = setup();
-    fireEvent.click(button(ko.closeHistory));
+    fireEvent.click(button(ko.history));
     expect(panel.hidden).toBe(true);
     await waitFor(() => expect(loadPrefs().history).toBe(false));
-    fireEvent.click(button(ko.openHistory));
+    fireEvent.click(button(ko.history));
     expect(panel.hidden).toBe(false);
     fireEvent.click(button(/^요청 이력 3$/));
     expect(panel.hidden).toBe(true);
@@ -262,6 +262,15 @@ describe('the panel', () => {
     press('h', {}, edge);
     expect(panel.hidden).toBe(true);
     expect(document.activeElement).toBe(button(/^요청 이력 3$/));
+  });
+
+  it('has an edge that keeps its name, only aria-expanded says whether they are open', () => {
+    const { container, panel } = setup();
+    const edge = container.querySelector('.share-edge')!;
+    const says = () => [edge.getAttribute('aria-label'), edge.getAttribute('aria-expanded'), panel.hidden];
+    expect(says()).toEqual([ko.history, 'true', false]);
+    fireEvent.click(edge);
+    expect(says()).toEqual([ko.history, 'false', true]);
   });
 
   it('takes the menu along when the bar goes, on a phone on its side', () => {
@@ -464,6 +473,26 @@ describe('full screen', () => {
 });
 
 describe('settings', () => {
+  it.each([['a large screen', 1440, 900], ['a phone', 390, 844], ['a phone on its side', 844, 390]])('gives the focus to its button when ? closes it, on %s', (_, width, height) => {
+    const { container } = setup({ width, height });
+    const menu = () => container.querySelector('.share-menu');
+    press('?');
+    expect(menu()!.contains(document.activeElement)).toBe(true);
+    press('?', {}, document.activeElement!);
+    expect([menu(), document.activeElement]).toEqual([null, button(ko.settings)]);
+  });
+
+  it('takes the place of the text size menu with ?, and the focus with it', () => {
+    const { container } = setup();
+    fireEvent.click(button(/^글자 \d/));
+    press('?', {}, document.activeElement!);
+    const menu = screen.getByRole('group', { name: ko.settings });
+    expect(container.querySelectorAll('.share-menu')).toHaveLength(1);
+    expect(menu.contains(document.activeElement)).toBe(true);
+    press('?', {}, document.activeElement!);
+    expect(document.activeElement).toBe(button(ko.settings));
+  });
+
   it('follows the colours of the system until the guest chooses', async () => {
     const onColorTheme = vi.fn();
     const { root } = setup({ onColorTheme });
