@@ -24,7 +24,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { WorkSheet } from 'xlsx';
 import { useTranslation } from '../i18n';
 import { focusOutsideEditor } from './editorKeyScope';
-import { isOwnSavedData, useEditorSave } from './editorSave';
+import { isOwnSavedData, useEditorSave, useEditorView, writeEditorFile } from './editorSave';
 import './XlsxEditor.css';
 
 // ─── Types ──────────────────────────────────────────────────────────
@@ -5526,10 +5526,14 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
     sheetsRef.current = sheets;
   }, [sheets]);
 
-  // Keep the parent (EditorPanel) in sync with the dirty state.
-  useEffect(() => {
-    onModifiedChange?.(modified);
-  }, [modified, onModifiedChange]);
+  // What was last written to this file and must not be loaded: the workbook on screen already is
+  // that content, or it has unsaved edits and another view of the file saved.
+  const savedDataRef = useRef<string | null>(null);
+  const keepWorkbook = useCallback((saved: string) => { savedDataRef.current = saved; }, []);
+  // Also keeps the parent (EditorPanel) in sync with the dirty state.
+  const { written, loaded, isStale } = useEditorView({
+    filePath, content: xlsxData, modified, keep: keepWorkbook, onSaved, onModifiedChange,
+  });
 
   useEffect(() => {
     return () => {
@@ -5539,8 +5543,6 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
 
   // ─── Load XLSX ──────────────────────────────────────────────────
 
-  // What this editor last wrote to its own file: the workbook on screen already is that content.
-  const savedDataRef = useRef<string | null>(null);
   useEffect(() => {
     if (isOwnSavedData(xlsxData, savedDataRef.current)) return;
     let cancelled = false;
@@ -5550,7 +5552,10 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
       try {
         const parsed = await parseXlsxData(xlsxData);
         if (cancelled) return;
+        sheetsRef.current = parsed;
         setSheets(parsed);
+        setModified(false);
+        loaded();
         setActiveSheetIdx(0);
         setSelectedCell('A1');
         // Store the parsed array by reference (same copy-on-write rule as
@@ -5574,7 +5579,7 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
     };
     load();
     return () => { cancelled = true; };
-  }, [xlsxData]);
+  }, [xlsxData, loaded]);
 
   // ─── History ────────────────────────────────────────────────────
 
@@ -7185,19 +7190,25 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
   const saveNow = useCallback(async (saveAs?: boolean): Promise<boolean> => {
     // Guard against overwriting the original file when the workbook never
     // loaded — its cells are empty and saving would destroy the source.
-    if (loadError || !sheetsRef.current.length) {
+    if (loadError || !sheetsRef.current.length || isStale()) {
       lastSaveErrorRef.current = `workbook ${loadError ? 'failed to load' : 'is not loaded yet'}; refusing to save`;
       showSaveToast('error', t('editor.saveFailedNotLoaded'));
       return false;
     }
     // Fold any in-progress edit into the payload so the newest value is saved,
     // not the stale closure captured before commitEdit's setState flushes.
+    const before = sheetsRef.current;
     const base = editingCell !== null
-      ? applyPendingEdit(sheetsRef.current, activeSheetIdx, editingCell, editValue)
-      : sheetsRef.current;
-    if (editingCell !== null) commitEdit();
-    // An edit made while the file is being written is not in it: the workbook stays modified.
-    const editedMeanwhile = () => editingCell === null && sheetsRef.current !== base;
+      ? applyPendingEdit(before, activeSheetIdx, editingCell, editValue)
+      : before;
+    if (editingCell !== null) {
+      // Commit the very sheets that are written, so that any later edit can be told from them.
+      pushHistory();
+      sheetsRef.current = base;
+      setSheets((prev) => (prev === before ? base : applyPendingEdit(prev, activeSheetIdx, editingCell, editValue)));
+      setEditingCell(null);
+      setEditValue('');
+    }
     try {
       const base64 = await writeXlsxToBase64(base);
       let targetPath = filePath;
@@ -7210,15 +7221,15 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
         if (!result) return false;
         targetPath = result;
       }
-      await invoke('write_file_base64', { path: targetPath, base64Data: base64 });
-      const stillModified = editedMeanwhile();
+      await writeEditorFile(targetPath, base64);
+      // An edit made while the file was being written is not in it: the workbook stays modified.
+      const stillModified = sheetsRef.current !== base;
       setModified(stillModified);
       const now = new Date();
       const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       showSaveToast('ok', `Saved ${hhmm}`);
       if (targetPath === filePath) savedDataRef.current = base64;
-      onSaved?.(targetPath, base64);
-      if (stillModified) onModifiedChange?.(true);
+      written(targetPath, base64, stillModified);
       lastSaveErrorRef.current = '';
       return true;
     } catch (err) {
@@ -7228,7 +7239,7 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
       showSaveToast('error', 'Save failed');
       return false;
     }
-  }, [loadError, editingCell, editValue, activeSheetIdx, commitEdit, filePath, onSaved, onModifiedChange, showSaveToast, t]);
+  }, [loadError, editingCell, editValue, activeSheetIdx, pushHistory, filePath, written, isStale, showSaveToast, t]);
   const handleSave = useEditorSave(filePath, editorRootRef, saveNow);
 
   // ─── Editor control bridge (terminal agent → cell-level control) ──

@@ -61,7 +61,7 @@ import {
   type DocxQualityReport,
 } from './docxDesign';
 import { focusOutsideEditor } from './editorKeyScope';
-import { useEditorSave, useEditorSource } from './editorSave';
+import { useEditorSave, useEditorSource, useEditorView, writeEditorFile } from './editorSave';
 import './DocxEditor.css';
 
 interface DocxEditorProps {
@@ -163,9 +163,9 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
   useEffect(() => () => { if (toastTimerRef.current) clearTimeout(toastTimerRef.current); }, []);
 
   // Notify the parent whenever the dirty state flips.
-  useEffect(() => {
-    onModifiedChange?.(modified);
-  }, [modified, onModifiedChange]);
+  const { written, loaded, isStale } = useEditorView({
+    filePath, content: openData, modified, keep: keepSource, onSaved, onModifiedChange,
+  });
 
   // Load and convert DOCX to HTML on mount or when docData changes
   const blobUrlsRef = useRef<string[]>([]);
@@ -244,7 +244,10 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
           setLoadError(true);
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setModified(false);
+        }
       }
     };
     loadDoc();
@@ -258,12 +261,14 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
     };
   }, [docData]);
 
-  // Set HTML content into the contentEditable div when htmlContent changes
+  // Set HTML content into the contentEditable div when htmlContent changes. A document without
+  // any text converts to '' and has to replace the previous one too.
   useEffect(() => {
-    if (contentRef.current && htmlContent && !loading) {
-      contentRef.current.innerHTML = htmlContent;
+    if (contentRef.current && !loading) {
+      contentRef.current.innerHTML = htmlContent || '<p></p>';
+      loaded();
     }
-  }, [htmlContent, loading]);
+  }, [htmlContent, loading, loaded]);
 
   // Word/char counts: reading innerText forces a layout flush, so never do it
   // per render — refresh on a debounce after typing (also keeps the status bar
@@ -975,7 +980,7 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
     opts?: { fromBridge?: boolean },
   ): Promise<{ ok: boolean; path?: string; cancelled?: boolean; warning?: string; error?: string }> => {
     const el = contentRef.current;
-    if (!el) {
+    if (!el || isStale()) {
       showToast({ type: 'error', message: t('editor.saveFailedNotLoaded') });
       return { ok: false, error: 'document not mounted' };
     }
@@ -1225,7 +1230,7 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
         targetPath = bridgeCopyPath;
       }
 
-      await invoke('write_file_base64', { path: targetPath, base64Data: base64 });
+      await writeEditorFile(targetPath, base64);
       const stillModified = el.innerHTML !== savedHtml || pageSetupRef.current !== pageSetup;
       setModified(stillModified);
       const now = new Date();
@@ -1236,8 +1241,7 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
         showToast({ type: 'success', message: `Saved ${hhmm}` });
       }
       if (targetPath === filePath) keepSource(base64);
-      onSaved?.(targetPath, base64);
-      if (stillModified) onModifiedChange?.(true);
+      written(targetPath, base64, stillModified);
       const warning = [
         bridgeCopyPath ? 'saved a copy to preserve the original (headers/footers, footnotes, and some original styles are not preserved)' : '',
         droppedImages > 0 ? `${droppedImages} image(s) skipped (unsupported format)` : '',
@@ -1250,7 +1254,7 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
       // instead of a false success.
       return { ok: false, error: String((err as any)?.message || err) };
     }
-  }, [filePath, onSaved, onModifiedChange, keepSource, loadError, showToast, clearFindHighlights, pageSetup, docData, L, t]);
+  }, [filePath, written, isStale, keepSource, loadError, showToast, clearFindHighlights, pageSetup, docData, L, t]);
   const exportToDocx = useEditorSave(filePath, editorRootRef, exportNow);
 
   // ─── Editor control bridge (terminal agent → document control) ──

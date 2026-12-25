@@ -31,7 +31,7 @@ vi.mock('mammoth', async (importActual) => {
 import { KeybindingManager } from '../keybindings/KeybindingManager';
 import { DocxEditor } from './DocxEditor';
 import { registerSelfSavingEditor, runFileSaveShortcut, saveActiveFile } from './editorKeyScope';
-import { createSaveQueue, withSavedData } from './editorSave';
+import { activeSaveQueues, createSaveQueue, withSavedData, WRITE_TIMEOUT_MS } from './editorSave';
 import { PdfEditor } from './PdfEditor';
 import { PptxEditor } from './pptx/PptxEditor';
 import { XlsxEditor } from './XlsxEditor';
@@ -137,7 +137,7 @@ function Host({ handOver, start }: { handOver: boolean; start: string }) {
   const [props] = useState<Props>(() => ({
     filePath: `/w/a.${editor.kind}`,
     style: style as never,
-    onSaved: (_path, saved) => { if (saved && handOver) setFile((f) => withSavedData(f, saved)); },
+    onSaved: (path, saved) => { if (saved && handOver && path !== '/w/copy') setFile((f) => withSavedData(f, saved)); },
     onModifiedChange: (m) => { modified = m; },
   }));
   useEffect(() => { showTab = setShown; }, []);
@@ -310,6 +310,236 @@ it('a PDF saved elsewhere leaves the open file as it is on disk', async () => {
   await settle(2);
   expect(written.map((w) => w.path)).toEqual(['/w/copy', '/w/a.pdf']);
   expect(await editsOnDisk()).toEqual([1, 0]);
+});
+
+const [, xlsx] = editors;
+/** Presses save, waits until the file is being written and leaves the write hanging. */
+async function saveAndHold(): Promise<() => void> {
+  let release = () => {};
+  gate = new Promise((resolve) => { release = resolve; });
+  act(() => key());
+  await act(async () => { await vi.waitFor(() => expect(running).toBe(1), { timeout: 4000 }); });
+  return release;
+}
+
+it.each([[false, 1], [true, 1], [true, 2]])('a PDF edited during a save keeps the saved edit after Save As elsewhere (handed back: %s, saves: %i)', async (handOver, saves) => {
+  await open(pdf, handOver);
+  await edit(1);
+  const release = await saveAndHold();
+  await edit(2);
+  release();
+  await settle(1);
+  if (saves === 2) {
+    act(() => key());
+    await settle(2);
+  }
+  act(() => { fireEvent.click(document.querySelector('.pe-toolbar button[title^="Save As"]')!); });
+  await settle(saves + 1);
+  expect(modified).toBe(false);
+  act(() => key());
+  await settle(saves + 2);
+  expect(written.map((w) => w.path)).toEqual([...Array(saves).fill('/w/a.pdf'), '/w/copy', '/w/a.pdf']);
+  expect(await editsOnDisk()).toEqual(saves === 2 ? [1, 2, 2, 2] : [1, 2, 1]);
+});
+
+it('Excel stays modified when edited during a save that was started while typing in a cell', async () => {
+  await open(xlsx, true);
+  const cell = [...document.querySelectorAll('td')].find((td) => !td.textContent)!;
+  await act(async () => { fireEvent.mouseDown(cell); fireEvent.doubleClick(cell); await pause(30); });
+  await act(async () => { fireEvent.change(document.activeElement!, { target: { value: 'hello' } }); await pause(30); });
+  const typed = async (n: number) => (await JSZip.loadAsync(written[n].data, { base64: true })).file('xl/worksheets/sheet1.xml')!.async('string');
+  const release = await saveAndHold();
+  await edit(1);
+  release();
+  await settle(1);
+  expect(await typed(0)).toContain('hello');
+  expect(modified).toBe(true);
+  act(() => key());
+  await settle(2);
+  expect(await editsOnDisk()).toEqual([0, 1]);
+  expect(await typed(1)).toContain('hello');
+  expect(modified).toBe(false);
+});
+
+it('Excel is not modified after a save that was started while typing in a cell', async () => {
+  await open(xlsx, true);
+  const cell = [...document.querySelectorAll('td')].find((td) => !td.textContent)!;
+  await act(async () => { fireEvent.mouseDown(cell); fireEvent.doubleClick(cell); await pause(30); });
+  await act(async () => { fireEvent.change(document.activeElement!, { target: { value: 'hello' } }); await pause(30); });
+  act(() => key());
+  await settle(1);
+  expect(document.body.textContent).toContain('hello');
+  expect(modified).toBe(false);
+});
+
+describe.each(editors)('one $kind file in two views', (which) => {
+  let show: (views: string[]) => void;
+
+  /** Like the split panes of the editor panel: one content and one mark, new callbacks on every render. */
+  function Panes({ start }: { start: string }) {
+    const [file, setFile] = useState({ content: start, mime: 'application/x', modified: false });
+    const [views, setViews] = useState(['one']);
+    useEffect(() => { show = setViews; }, []);
+    useEffect(() => { modified = file.modified; }, [file.modified]);
+    return <>{views.map((id) => (
+      <section key={id} id={id}>{which.view(file.content, {
+        filePath: `/w/a.${which.kind}`,
+        style: style as never,
+        onSaved: (_path, saved) => setFile((f) => withSavedData(f, saved!)),
+        onModifiedChange: (m) => setFile((f) => (f.modified === m ? f : { ...f, modified: m })),
+      })}</section>
+    ))}</>;
+  }
+  const saveIn = (id: string) => act(() => {
+    document.querySelector<HTMLElement>(`#${id} ${which.toolbar}`)!.focus();
+    key();
+  });
+
+  it('keeps the unsaved edits of the other view, and a view without any takes the saved content', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    editor = which;
+    let start = '';
+    if (which === pdf) {
+      const doc = await PDFDocument.create();
+      doc.addPage([200, 200]);
+      start = `data:application/pdf;base64,${await doc.saveAsBase64()}`;
+    }
+    render(<Panes start={start} />);
+    await ready();
+    await edit(1);
+    act(() => show(['one', 'two']));
+    await vi.waitFor(() => expect(document.querySelector(`#two ${which.toolbar}`)).not.toBeNull(), { timeout: 4000 });
+    await act(async () => { await pause(300); });
+    await edit(1); // reaches both: two edits in the first view, one in the second
+    if (which.kind === 'docx') {
+      const text = document.querySelector<HTMLElement>('#one [contenteditable="true"]')!;
+      await act(async () => { text.innerHTML = '<p>EDIT EDIT</p>'; fireEvent.input(text); await pause(20); });
+    }
+    saveIn('two');
+    await settle(1);
+    await act(async () => { await pause(300); });
+    expect(await editsOnDisk()).toEqual([1]);
+    expect(modified).toBe(true);
+
+    saveIn('one');
+    await settle(2);
+    await act(async () => { await pause(300); });
+    expect(await editsOnDisk()).toEqual([1, 2]);
+    expect(modified).toBe(false);
+
+    saveIn('two');
+    await settle(3);
+    expect(await editsOnDisk()).toEqual([1, 2, 2]);
+  });
+
+  it('is not modified any more once other content was loaded', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await open(which);
+    await edit(1);
+    act(() => key());
+    await settle(1);
+    cleanup();
+    const marks: boolean[] = [];
+    const props: Props = { filePath: `/w/a.${which.kind}`, style: style as never, onSaved: () => {}, onModifiedChange: (m) => { marks.push(m); } };
+    const view = render(which.view(which === pdf ? `data:x;base64,${written[0].data}` : '', props));
+    await ready();
+    await edit(1);
+    expect(marks.at(-1)).toBe(true);
+    view.rerender(which.view(`data:application/x;base64,${written[0].data}`, props));
+    await act(async () => { await pause(500); });
+    expect(marks.at(-1)).toBe(false);
+    await edit(2);
+    expect(marks.at(-1)).toBe(true);
+  });
+
+  it('writes neither twice at once nor old content when opened again during a save', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await open(which, true);
+    await edit(1);
+    const release = await saveAndHold();
+    act(() => showTab(false));
+    act(() => showTab(true));
+    await ready();
+    act(() => key());
+    await act(async () => { await pause(300); });
+    expect(running).toBe(1);
+    release();
+    await settle(1);
+    await act(async () => { await pause(500); });
+    const before = written.length;
+    act(() => key());
+    await settle(before + 1);
+    expect(mostAtOnce).toBe(1);
+    expect([...new Set(await editsOnDisk())]).toEqual([1]);
+    expect(activeSaveQueues()).toBe(0);
+  });
+});
+
+it('a write that never ends is reported as failed, and the waiting save is written', async () => {
+  await open(pdf);
+  await edit(1);
+  gate = new Promise(() => {});
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    act(() => { key(); key(); });
+    await act(async () => {
+      for (let i = 0; i < 500 && !running; i += 1) {
+        await vi.advanceTimersByTimeAsync(1);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    });
+    expect(running).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(WRITE_TIMEOUT_MS - 1000); });
+    expect(written).toEqual([]);
+    gate = null;
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(report).toHaveBeenCalledWith('[PdfEditor] Save failed:', expect.any(Error));
+    report.mockRestore();
+    await act(async () => {
+      for (let i = 0; i < 500 && !written.length; i += 1) {
+        await vi.advanceTimersByTimeAsync(1);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await editsOnDisk()).toEqual([1]);
+  expect(modified).toBe(false);
+});
+
+describe('Save from the command palette', () => {
+  const file = { kind: 'docx', path: 'a' };
+  const notify = vi.fn();
+  const saved: string[] = [];
+  let unregister: Array<() => void> = [];
+  const mount = (html: string) => {
+    document.body.innerHTML = html;
+    document.querySelectorAll<HTMLElement>('.docx-editor').forEach((root) => {
+      unregister.push(registerSelfSavingEditor({ path: 'a', root: () => root, save: () => { saved.push(root.id); } }));
+    });
+  };
+  beforeEach(() => { notify.mockClear(); saved.length = 0; });
+  afterEach(() => { unregister.forEach((f) => f()); unregister = []; document.body.innerHTML = ''; });
+
+  it('saves the view in the active pane when the file is open in two', () => {
+    mount(`<div class="editor-area"><div class="editor-split-pane"><div class="docx-editor" id="left"></div></div>
+      <div class="editor-split-pane focused"><div class="docx-editor" id="right"></div></div></div>`);
+    saveActiveFile(file, () => {}, { notify });
+    expect(saved).toEqual(['right']);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('says that the file is not shown when the editor panel is hidden, and that it is not loaded when it is not', () => {
+    mount('');
+    saveActiveFile(file, () => {}, { notify });
+    runFileSaveShortcut(file, () => {}, { notify });
+    saveActiveFile({ ...file, loaded: false }, () => {}, { notify });
+    mount('<div class="editor-area"></div>');
+    saveActiveFile(file, () => {}, { notify });
+    expect(notify.mock.calls.flat()).toEqual(['notShown', 'notShown', 'notLoaded', 'notLoaded']);
+  });
 });
 
 it('a failed save does not stop the waiting one', async () => {

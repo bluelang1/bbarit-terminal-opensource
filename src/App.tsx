@@ -13565,9 +13565,13 @@ Office project scaffold created by BBARIT Terminal.
       isLoaded: (path) => openFilesRef.current.find((f) => f.path === path)?.loaded !== false,
       notify: (reason) => showTabLimitToast(reason === 'notLoaded'
         ? t('editor.saveFailedNotLoaded')
-        : locale === 'ko'
-          ? '저장하지 않았습니다: 문서가 여러 개 열려 있습니다. 저장할 문서를 클릭한 다음 다시 저장하세요.'
-          : 'Not saved: several documents are open. Click the one to save, then save again.'),
+        : reason === 'notShown'
+          ? locale === 'ko'
+            ? '저장하지 않았습니다: 이 파일이 화면에 열려 있지 않습니다. 파일 탭을 연 다음 다시 저장하세요.'
+            : "Not saved: this file is not on screen. Open the file's tab, then save again."
+          : locale === 'ko'
+            ? '저장하지 않았습니다: 문서가 여러 개 열려 있습니다. 저장할 문서를 클릭한 다음 다시 저장하세요.'
+            : 'Not saved: several documents are open. Click the one to save, then save again.'),
     },
   ), [showTabLimitToast, t, locale]);
 
@@ -14018,7 +14022,7 @@ Office project scaffold created by BBARIT Terminal.
       if (keybindingManagerRef.current === km) keybindingManagerRef.current = null;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeProject, activeProjectId, projects, terminalSplitMode, keybindingPreset, openDocumentQuick, openPreviousCompletedTask, revealActiveFileLocation, closeAllEditorFiles]);
+  }, [activeProject, activeProjectId, projects, terminalSplitMode, keybindingPreset, openDocumentQuick, openPreviousCompletedTask, revealActiveFileLocation, closeAllEditorFiles, requestSave]);
 
   const paletteCommands: PaletteCommand[] = [
     { id: 'cp.settings', label: t('cp.settings' as any), category: 'settings', shortcut: '⌘,', run: () => setShowGlobalSettings(true) },
