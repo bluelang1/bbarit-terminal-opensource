@@ -3577,6 +3577,9 @@ function App() {
   /** Button tooltip plus the current shortcut of the command the button runs. */
   const shortcutTitle = (label: string, commandId: string) =>
     withShortcut(label, shortcutKeysFor(commandId, keybindingPreset, isMacPlatform()));
+  /** Close button of a terminal pane: the shortcut closes the active terminal only. */
+  const closePaneTitle = (terminalId: string) =>
+    terminalId === activeProject?.activeTerminalId ? shortcutTitle(t('common.close'), 'terminal.close') : t('common.close');
 
   const [telegramLinkTarget, setTelegramLinkTarget] = useState<{ projectId: string; terminalId: string } | null>(null);
   const [telegramLinkChatId, setTelegramLinkChatId] = useState('');
@@ -23386,7 +23389,7 @@ Office project scaffold created by BBARIT Terminal.
 			                              >
 			                                <LucideIcons.PictureInPicture2 size={14} />
 			                              </button>
-			                              <button className="terminal-panel-action terminal-panel-action-close" onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }} title={t('common.close')}><X size={14} /></button>
+			                              <button className="terminal-panel-action terminal-panel-action-close" onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }} title={closePaneTitle(terminal.id)}><X size={14} /></button>
 			                            </div>
 			                          </div>
 			                        );
@@ -23779,7 +23782,7 @@ Office project scaffold created by BBARIT Terminal.
 	                            >
 	                              <LucideIcons.PictureInPicture2 size={14} />
 	                            </button>
-	                            <button className="terminal-panel-action terminal-panel-action-close" onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }} title={t('common.close')}><X size={14} /></button>
+	                            <button className="terminal-panel-action terminal-panel-action-close" onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }} title={closePaneTitle(terminal.id)}><X size={14} /></button>
 	                          </div>
 	                        </div>
                         <div className={`terminal-inner-wrapper ${terminalClickFlashId === terminal.id ? 'click-flash' : ''}`} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
@@ -24368,7 +24371,7 @@ Office project scaffold created by BBARIT Terminal.
 			                              <button
 			                                className="terminal-panel-action terminal-panel-action-close"
 			                                onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }}
-			                                title={t('common.close')}
+			                                title={closePaneTitle(terminal.id)}
 			                              ><X size={14} /></button>
 			                            </div>
 			                          </div>
@@ -24707,7 +24710,7 @@ Office project scaffold created by BBARIT Terminal.
 		                                  <button
 		                                    className="terminal-panel-action terminal-panel-action-close"
 		                                    onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }}
-		                                    title={t('common.close')}
+		                                    title={closePaneTitle(terminal.id)}
 		                                  ><X size={14} /></button>
 		                                </div>
 		                              </div>
@@ -25019,7 +25022,7 @@ Office project scaffold created by BBARIT Terminal.
 	                            <button
 	                              className="terminal-panel-action terminal-panel-action-close"
 	                              onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }}
-	                              title={t('common.close')}
+	                              title={closePaneTitle(terminal.id)}
 	                            ><X size={14} /></button>
 	                          </div>
 	                        </div>
