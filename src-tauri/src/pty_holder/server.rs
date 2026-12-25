@@ -10,8 +10,9 @@
 //! is dropped instead of slowing the pumps; it reconnects and resyncs from TAIL.
 
 use super::proto::{self, Frame};
+use crate::pty_backend::open_pty;
 use crate::pty_modes::ModeTracker;
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::unix::io::AsRawFd;
@@ -1186,14 +1187,7 @@ fn start_pty(spec: &proto::Spawn) -> Result<StartedPty, String> {
     if let Some(cwd) = &spec.cwd {
         cmd.cwd(cwd);
     }
-    let pair = native_pty_system()
-        .openpty(PtySize {
-            rows: spec.rows,
-            cols: spec.cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| e.to_string())?;
+    let pair = open_pty(spec.rows, spec.cols)?;
     let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
@@ -1205,4 +1199,28 @@ fn start_pty(spec: &proto::Spawn) -> Result<StartedPty, String> {
         master: pair.master,
         child,
     })
+}
+
+#[cfg(test)]
+mod start_pty_tests {
+    use super::*;
+    use crate::pty_backend::utf8_erase_test;
+
+    #[test]
+    fn utf8_erase_is_on_in_a_started_terminal() {
+        let mut started = start_pty(&proto::Spawn {
+            id: "t".into(),
+            argv: vec!["/bin/sleep".into(), "30".into()],
+            cwd: None,
+            env: Default::default(),
+            rows: 24,
+            cols: 80,
+            scope: "test-scope".into(),
+        })
+        .unwrap();
+        let on = utf8_erase_test::is_on(&*started.master);
+        started.child.kill().unwrap();
+        started.child.wait().unwrap();
+        assert!(on);
+    }
 }

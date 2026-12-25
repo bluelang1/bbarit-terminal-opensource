@@ -24,6 +24,7 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 - When a folder could not be shown in Finder (Explorer on Windows) from an "open folder" button in Settings, the file list or the editor, nothing happened. The reason is now shown in a notice.
 - Cmd+click (Ctrl+click on Windows and Linux) on a link printed by Claude only showed a warning window, and nothing opened after OK. The link now opens in the default browser right away, without the warning. On macOS, Ctrl+click on a web link or path only shows the menu, like a right-click. The clickable area of a link or path is also no longer shifted to the left when Korean or other wide characters come before it on the line.
 - Pressing Cmd (Ctrl on Windows and Linux) while the pointer already rests on a link or a file path in a terminal now shows the underline and the hand pointer at once. Before, the pointer had to leave the link and come back.
+- In programs that read input line by line (`read`, `cat`, commands that ask a simple question), erasing Korean text with Backspace passed broken characters to the program. Tabs that are already open are not changed. When terminals are kept running on quit (the default), the fix applies to tabs opened after you have quit once with "Quit and End All Terminals", or restarted the computer.
 
 ### Security
 

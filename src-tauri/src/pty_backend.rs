@@ -11,7 +11,9 @@
 //! so the resulting argv/cwd/env can be snapshot-tested.
 
 use crate::pty_modes::{ModeTracker, Modes};
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+#[cfg(unix)]
+use portable_pty::MasterPty;
+use portable_pty::{native_pty_system, CommandBuilder, PtyPair, PtySize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -441,6 +443,50 @@ struct PtyInstance {
     scope_token: String,
 }
 
+/// Opens the PTY of a new terminal. Everything that starts a program in a PTY (this
+/// backend, the PTY holder, the web terminal) goes through here, not `openpty` directly.
+///
+/// On Unix the tty gets IUTF8, like in Terminal.app and iTerm: without it a program that
+/// reads whole lines (`read`, `cat`, a simple prompt) loses one byte per Backspace, and an
+/// erased Hangul syllable leaves invalid UTF-8 in the line. A failure is only logged.
+pub(crate) fn open_pty(rows: u16, cols: u16) -> Result<PtyPair, String> {
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    if let Err(e) = enable_utf8_erase(&*pair.master) {
+        safe_eprintln!("[pty] could not set IUTF8 on a new terminal: {e}");
+    }
+    Ok(pair)
+}
+
+/// Sets IUTF8 on the tty behind a PTY's master. Both ends share one termios, so the program
+/// started on the slave sees it.
+#[cfg(unix)]
+fn enable_utf8_erase(master: &dyn MasterPty) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| Error::new(ErrorKind::Unsupported, "the PTY has no file descriptor"))?;
+    // SAFETY: termios is plain data, and `master` keeps the descriptor open for both calls.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut t) != 0 {
+            return Err(Error::last_os_error());
+        }
+        t.c_iflag |= libc::IUTF8;
+        if libc::tcsetattr(fd, libc::TCSANOW, &t) != 0 {
+            return Err(Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// PTYs owned by the app process itself (today's behavior; the only backend in phase 1).
 #[derive(Default)]
 pub struct InProcessBackend {
@@ -450,16 +496,7 @@ pub struct InProcessBackend {
 impl PtyBackend for InProcessBackend {
     fn spawn(&self, req: SpawnRequest) -> Result<(), String> {
         let SpawnRequest { terminal_id, cmd, rows, cols, scope_token, .. } = req;
-        let pty_system = native_pty_system();
-
-        let pty_pair = pty_system
-            .openpty(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| e.to_string())?;
+        let pty_pair = open_pty(rows, cols)?;
 
         let reader = pty_pair
             .master
@@ -1219,6 +1256,69 @@ fn apply_shell_env(cmd: &mut CommandBuilder, spec: &ShellSpawnSpec, deps: &Shell
     }
 }
 
+/// IUTF8 checks shared by everything that starts a program in a PTY (here, in pty_holder/
+/// and in web_terminal.rs).
+#[cfg(all(test, unix))]
+pub(crate) mod utf8_erase_test {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    pub(crate) fn termios(master: &dyn MasterPty) -> libc::termios {
+        // SAFETY: termios is plain data, and `master` keeps the descriptor open.
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(master.as_raw_fd().unwrap(), &mut t), 0);
+            t
+        }
+    }
+
+    pub(crate) fn is_on(master: &dyn MasterPty) -> bool {
+        termios(master).c_iflag & libc::IUTF8 != 0
+    }
+
+    /// Closes the terminal and removes the folder even when the test fails.
+    struct Cleanup<'a>(&'a dyn PtyBackend, &'a str, std::path::PathBuf);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.close(self.1);
+            let _ = std::fs::remove_dir_all(&self.2);
+        }
+    }
+
+    /// `cat` reads whole lines, so the kernel does the erasing. What it was handed goes to a
+    /// file: the terminal output also holds the echo.
+    pub(crate) fn backspace_erases_a_whole_character(b: &dyn PtyBackend) {
+        let dir = std::env::temp_dir().join(format!("bbarit-erase-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let id = "erase";
+        let _cleanup = Cleanup(b, id, dir.clone());
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "cat > got && echo SAVED; sleep 30"]);
+        cmd.cwd(&dir);
+        b.spawn(SpawnRequest {
+            terminal_id: id.into(),
+            cmd,
+            rows: 24,
+            cols: 80,
+            scope_token: "test-scope".into(),
+            replace: false,
+        })
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // Hangul, Backspace, y, Enter, Ctrl+D.
+        while let Err(e) = b.write(id, "가\x7fy\n\x04") {
+            assert!(Instant::now() < deadline, "write never succeeded: {e}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        while !b.tail(id).unwrap().contains("SAVED") {
+            assert!(Instant::now() < deadline, "cat never ended; got {:?}", b.tail(id));
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read(dir.join("got")).unwrap(), b"y\n");
+    }
+}
+
 /// `watch` scenarios with real programs, run against both backends (here and in
 /// pty_holder/integration_tests.rs).
 #[cfg(all(test, not(target_os = "windows")))]
@@ -1912,6 +2012,35 @@ mod tests {
                 replace: false,
             })
             .unwrap();
+    }
+
+    #[test]
+    fn utf8_erase_is_on_and_no_other_tty_setting_changes() {
+        let plain = native_pty_system().openpty(PtySize::default()).unwrap();
+        let ours = open_pty(24, 80).unwrap();
+        let (plain, ours) = (
+            utf8_erase_test::termios(&*plain.master),
+            utf8_erase_test::termios(&*ours.master),
+        );
+        assert_eq!(ours.c_iflag, plain.c_iflag | libc::IUTF8);
+        assert_eq!(ours.c_oflag, plain.c_oflag);
+        assert_eq!(ours.c_cflag, plain.c_cflag);
+        assert_eq!(ours.c_lflag, plain.c_lflag);
+        assert_eq!(ours.c_cc, plain.c_cc);
+    }
+
+    #[test]
+    fn utf8_erase_is_on_in_a_started_terminal() {
+        let b = InProcessBackend::default();
+        spawn(&b, "t-iutf8", "sleep 30");
+        let on = utf8_erase_test::is_on(&*b.ptys.lock().unwrap()["t-iutf8"].master);
+        b.close("t-iutf8").unwrap();
+        assert!(on);
+    }
+
+    #[test]
+    fn backspace_erases_a_whole_character_in_a_line_reading_program() {
+        utf8_erase_test::backspace_erases_a_whole_character(&InProcessBackend::default());
     }
 
     #[test]
