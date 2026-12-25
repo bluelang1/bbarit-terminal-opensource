@@ -17,7 +17,7 @@ import {
   askToEndShare, isShareable, openShareDialog, SHARE_ASK_EVENT, SHARE_PRESENCE_EVENT, useShareTab, type ShareAsk,
   type SharePresence,
 } from './shareUi';
-import { fill, useShareStrings } from './strings';
+import { fill, pauseNewsText, useShareStrings } from './strings';
 import { startAgentQuitPause } from './tabLifecycle';
 
 /**
@@ -190,7 +190,7 @@ function QuitToast({ terminalId, language, store }: { terminalId: string; langua
     if (notice.kind === 'paused' && notice.tab.terminalId === terminalId) showRef.current(notice);
   }), [store, terminalId]);
   if (paused === null) return null;
-  const text = paused.reason === 'agentUnknown' ? s.unknownText : s.quitText;
+  const text = pauseNewsText(paused.reason, s);
   // Not a neighbour of the terminal: the bar looks for that right before itself.
   return createPortal(
     <div role="alert" style={toastStyle}><strong>{fill(s.quitTitle, { tab: paused.tab.tabName })}</strong><br />{text}</div>,

@@ -2,6 +2,7 @@
 //! port, a WebSocket client, a store in memory, and a shell script in the place of cloudflared.
 
 use super::super::foreground::TabShells;
+use super::super::network::NetworkKind;
 use super::super::server::SHARE_PORT;
 use super::super::source::PtyScreens;
 use super::*;
@@ -101,7 +102,67 @@ struct Rig {
     store: Arc<Memory>,
     /// Every state and notice the app was told, as the UI gets it.
     told: Arc<Mutex<Vec<Value>>>,
+    network: Arc<Network>,
     dir: PathBuf,
+}
+
+const VPN: Ipv4Addr = Ipv4Addr::new(100, 64, 0, 7);
+const LAN: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 8);
+const PUBLIC_IP: Ipv4Addr = Ipv4Addr::new(8, 8, 8, 8);
+
+/// The private addresses of this computer. A free loopback port stands in for each.
+struct Network {
+    /// The last one should never be in there, and must not count.
+    addresses: Mutex<Vec<Ipv4Addr>>,
+    port: Mutex<Port>,
+    lookups: AtomicUsize,
+    /// A lookup of the addresses does not return.
+    stuck: AtomicBool,
+}
+
+#[derive(Clone, Copy)]
+enum Port {
+    Free,
+    Taken,
+    /// Taken, and the addresses are gone afterwards.
+    Vanishes,
+    /// Neither free nor taken for a long time.
+    Hangs,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self {
+            addresses: Mutex::new(vec![VPN, LAN, PUBLIC_IP]),
+            port: Mutex::new(Port::Free),
+            lookups: AtomicUsize::new(0),
+            stuck: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Network {
+    fn list(&self) -> Vec<PrivateAddress> {
+        self.lookups.fetch_add(1, SeqCst);
+        while self.stuck.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let kind = NetworkKind::Vpn;
+        locked(&self.addresses).iter().map(|a| PrivateAddress { address: *a, interface: "utun4".into(), kind }).collect()
+    }
+
+    async fn bind(self: Arc<Self>) -> Option<TcpListener> {
+        let port = *locked(&self.port);
+        match port {
+            Port::Free => TcpListener::bind("127.0.0.1:0").await.ok(),
+            Port::Taken => None,
+            Port::Vanishes => {
+                locked(&self.addresses).clear();
+                None
+            }
+            Port::Hangs => std::future::pending().await,
+        }
+    }
 }
 
 impl Drop for Rig {
@@ -109,6 +170,7 @@ impl Drop for Rig {
         self.host.close();
         // The runtime waits for every look.
         self.front.stuck.store(false, SeqCst);
+        self.network.stuck.store(false, SeqCst);
         for terminal in self.terminals.list() {
             let _ = self.terminals.close(&terminal.id);
         }
@@ -130,6 +192,8 @@ fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
     let (exists, told) = (terminals.clone(), Arc::new(Mutex::new(Vec::new())));
     let telling = told.clone();
     let front = Arc::<Front>::default();
+    let network = Arc::<Network>::default();
+    let (binding, listing) = (network.clone(), network.clone());
     let host = ShareHost::new(
         Registry::new(),
         Parts {
@@ -142,6 +206,8 @@ fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
             save_retry: Duration::from_millis(100),
             launcher: Launcher::with(dir.clone(), Arc::new(move || program.clone()), PATIENCE),
             bind: Arc::new(|| Box::pin(async { TcpListener::bind("127.0.0.1:0").await.ok() })),
+            bind_private: Arc::new(move |_| Box::pin(binding.clone().bind())),
+            private_addresses: Arc::new(move || listing.list()),
             tell: Box::new(move |news| {
                 let news = match news {
                     News::State(state) => serde_json::to_value(state),
@@ -152,11 +218,15 @@ fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
         },
     );
     tokio::spawn(host.clone().work());
-    Rig { front, host, terminals, store, told, dir }
+    Rig { front, host, terminals, store, told, network, dir }
 }
 
 fn rig() -> Rig {
     rig_with(Arc::default(), None)
+}
+
+fn reach(tunnel: bool) -> Reach {
+    if tunnel { Reach::Tunnel } else { Reach::Local }
 }
 
 fn guest(terminal_id: &str, tunnel: bool) -> NewGuest {
@@ -165,13 +235,22 @@ fn guest(terminal_id: &str, tunnel: bool) -> NewGuest {
         tab_name: "api".into(),
         cli_type: "claude".into(),
         guest_name: "Mina".into(),
-        tunnel,
+        reach: reach(tunnel),
         only_into: None,
     }
 }
 
 fn again(share_id: &str, tunnel: bool) -> Resume {
-    Resume { share_id: share_id.into(), tab_name: "api".into(), cli_type: "claude".into(), tunnel }
+    Resume { share_id: share_id.into(), tab_name: "api".into(), cli_type: "claude".into(), reach: reach(tunnel) }
+}
+
+/// The loopback port that stands in for the private address of this link.
+fn door(link: &str) -> u16 {
+    origin(link).rsplit(':').next().unwrap().parse().unwrap()
+}
+
+fn door_origin(link: &str) -> String {
+    format!("http://127.0.0.1:{}", door(link))
 }
 
 impl Rig {
@@ -189,6 +268,14 @@ impl Rig {
 
     async fn resume(&self, share_id: &str, tunnel: bool) -> Result<Resumed, ShareError> {
         self.host.resume(again(share_id, tunnel)).await
+    }
+
+    async fn invite_private(&self, terminal_id: &str, address: Ipv4Addr) -> Result<Invitation, ShareError> {
+        self.host.invite(NewGuest { reach: Reach::Private(address), ..guest(terminal_id, false) }).await
+    }
+
+    async fn resume_private(&self, share_id: &str, address: Ipv4Addr) -> Result<Resumed, ShareError> {
+        self.host.resume(Resume { reach: Reach::Private(address), ..again(share_id, false) }).await
     }
 
     fn share(&self) -> SharedTab {
@@ -369,6 +456,233 @@ async fn nothing_listens_unless_something_is_live() {
     assert_closed(origin).await;
     // Production uses the fixed port; no test may ever open it.
     assert!(!origin.ends_with(&SHARE_PORT.to_string()));
+}
+
+/// No cloudflared is installed here: whatever asked for a tunnel would fail.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_address_is_open_while_a_live_share_uses_it() {
+    let rig = rig();
+    for id in ["t1", "t2", "t3"] {
+        rig.terminal(id, PRINTS);
+    }
+    let one = rig.invite_private("t1", VPN).await.unwrap();
+    assert_eq!(one.link, format!("http://{VPN}:{}/share/{}", door(&one.link), one.share_id));
+    let state = serde_json::to_value(rig.host.state()).unwrap();
+    let share = &state["shares"][0];
+    assert_eq!((&share["reach"], &share["privateAddress"]), (&json!("private"), &json!("100.64.0.7")));
+    assert_eq!((&share["localOnly"], &share["link"], &state["tunnel"]), (&json!(false), &json!(one.link), &json!("off")));
+    let mut there = join_at(door(&one.link), &one.link, &one.token).await;
+    read_until(&mut there, |m| m["t"] == "history").await;
+
+    let two = rig.invite_private("t2", VPN).await.unwrap();
+    assert_eq!(origin(&two.link), origin(&one.link), "one listener for both");
+    let other = rig.invite_private("t3", LAN).await.unwrap();
+    assert!(other.link.starts_with("http://10.0.0.8:") && door(&other.link) != door(&one.link));
+
+    rig.host.pause(&one.share_id).await.unwrap();
+    assert_eq!(end_reason(&mut there).await, "closing");
+    let share = rig.share_of("t1");
+    assert_eq!((share.reach, share.private_address, share.link), ("private", Some(VPN), None));
+    assert!(listens(&door_origin(&two.link)).await, "the other tab still uses it");
+    rig.host.end(&two.share_id).await.unwrap();
+    assert_closed(&door_origin(&two.link)).await;
+    assert!(listens(&door_origin(&other.link)).await);
+
+    // Resumed at another address. While it is live it keeps that one, and its guests.
+    let resumed = rig.resume_private(&one.share_id, LAN).await.unwrap();
+    assert_eq!(origin(&resumed.link), origin(&other.link));
+    let mut there = join_at(door(&resumed.link), &resumed.link, &one.token).await;
+    read_until(&mut there, |m| m["t"] == "history").await;
+    for reach in [Reach::Private(VPN), Reach::Tunnel, Reach::Local] {
+        let error = rig.host.resume(Resume { reach, ..again(&one.share_id, false) }).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::ReachMismatch, "{reach:?}");
+    }
+    assert_eq!(rig.resume_private(&one.share_id, LAN).await.unwrap(), resumed);
+    let share = rig.share_of("t1");
+    assert_eq!((share.guests, share.link.as_ref()), (1, Some(&resumed.link)));
+    rig.host.pause(&one.share_id).await.unwrap();
+    assert_eq!(end_reason(&mut there).await, "closing");
+    let moved = rig.resume_private(&one.share_id, VPN).await.unwrap();
+    assert!(listens(&door_origin(&moved.link)).await && listens(&door_origin(&other.link)).await);
+    rig.host.pause(&one.share_id).await.unwrap();
+    let local = rig.resume(&one.share_id, false).await.unwrap();
+    assert_closed(&door_origin(&moved.link)).await;
+    assert!(rig.share_of("t1").local_only && listens(origin(&local.link)).await);
+
+    rig.host.end(&other.share_id).await.unwrap();
+    assert_closed(&door_origin(&other.link)).await;
+    rig.host.end(&one.share_id).await.unwrap();
+    assert!(rig.host.run.lock().await.is_none());
+    assert_closed(origin(&local.link)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_share_needs_an_address_this_computer_has() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let refused = |result: Result<Invitation, ShareError>| serde_json::to_value(result.err().unwrap().code).unwrap();
+    for address in [PUBLIC_IP, Ipv4Addr::UNSPECIFIED, Ipv4Addr::LOCALHOST, Ipv4Addr::new(10, 0, 0, 9)] {
+        assert_eq!(refused(rig.invite_private("t1", address).await), "privateAddressMissing", "{address}");
+    }
+    for (port, code) in [(Port::Taken, "portBusy"), (Port::Vanishes, "privateAddressMissing")] {
+        *locked(&rig.network.port) = port;
+        assert_eq!(refused(rig.invite_private("t1", VPN).await), code);
+        assert!(rig.host.run.lock().await.is_none() && rig.host.state().shares.is_empty());
+    }
+
+    *locked(&rig.network.addresses) = vec![VPN, LAN];
+    *locked(&rig.network.port) = Port::Free;
+    let invite = rig.invite_private("t1", VPN).await.unwrap();
+    // One more invite may not take the link away from those who have one.
+    assert_eq!(refused(rig.invite_private("t1", LAN).await), "reachMismatch");
+    assert_eq!(refused(rig.invite("t1", true).await), "reachMismatch");
+    assert_eq!(rig.invite("t1", false).await.unwrap().link, invite.link);
+    assert_eq!(rig.share().invites.len(), 2);
+
+    rig.host.pause(&invite.share_id).await.unwrap();
+    *locked(&rig.network.addresses) = vec![LAN];
+    let error = rig.resume_private(&invite.share_id, VPN).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::PrivateAddressMissing);
+    let share = rig.share();
+    assert_eq!((share.state, share.private_address), (ShareState::Paused, Some(VPN)));
+    assert!(rig.host.run.lock().await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_is_paused_when_its_private_address_is_gone() {
+    let rig = rig();
+    for id in ["t1", "t2", "t3"] {
+        rig.terminal(id, PRINTS);
+    }
+    let gone = rig.invite_private("t1", VPN).await.unwrap();
+    let (kept, local) = (rig.invite_private("t2", LAN).await.unwrap(), rig.invite("t3", false).await.unwrap());
+    let mut there = join_at(door(&gone.link), &gone.link, &gone.token).await;
+    read_until(&mut there, |m| m["t"] == "history").await;
+    sleep(LOOK_EVERY * 5).await;
+    assert_eq!(rig.share_of("t1").state, ShareState::Live, "the address is there");
+
+    *locked(&rig.network.addresses) = vec![LAN];
+    assert_eq!(end_reason(&mut there).await, "closing");
+    assert_closed(&door_origin(&gone.link)).await;
+    let share = serde_json::to_value(rig.share_of("t1")).unwrap();
+    assert_eq!((&share["state"], &share["pausedBy"]), (&json!("paused"), &json!("addressGone")));
+    rig.until("the notice", |r| r.told_kind("paused")).await;
+    let told: Vec<_> = locked(&rig.told).iter().filter(|news| news["kind"] == "paused").cloned().collect();
+    let tab = json!({ "terminalId": "t1", "shareId": gone.share_id, "tabName": "api" });
+    assert_eq!(told, [json!({ "kind": "paused", "tab": tab, "reason": "addressGone" })]);
+
+    // The others go on, and the address alone brings nothing back.
+    *locked(&rig.network.addresses) = vec![VPN, LAN];
+    sleep(LOOK_EVERY * 5).await;
+    assert_eq!(rig.share_of("t1").state, ShareState::Paused);
+    assert!(listens(&door_origin(&kept.link)).await && listens(origin(&local.link)).await);
+    assert_eq!((rig.share_of("t2").state, rig.share_of("t3").state), (ShareState::Live, ShareState::Live));
+    let resumed = rig.resume_private(&gone.share_id, VPN).await.unwrap();
+    assert!(listens(&door_origin(&resumed.link)).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lookup_of_the_addresses_that_hangs_holds_nothing_up() {
+    let rig = rig();
+    for id in ["t1", "t2", "t3"] {
+        rig.terminal(id, PRINTS);
+    }
+    let private = rig.invite_private("t2", VPN).await.unwrap();
+    rig.invite("t1", false).await.unwrap();
+
+    // One without an answer pauses nothing.
+    let before = rig.network.lookups.load(SeqCst);
+    rig.network.stuck.store(true, SeqCst);
+    // The one that was under way may have been counted already, so one of these is a whole one.
+    rig.until("a second lookup that hangs", |r| r.network.lookups.load(SeqCst) >= before + 2).await;
+    rig.network.stuck.store(false, SeqCst);
+    sleep(LOOK_EVERY * 5).await;
+    assert_eq!(rig.share_of("t2").state, ShareState::Live);
+
+    // An agent that quits is still caught, and before the private share is given up.
+    rig.front.say(&[Some(true)]);
+    rig.network.stuck.store(true, SeqCst);
+    rig.until("the pause of the other tab", |r| r.share_of("t1").state == ShareState::Paused).await;
+    assert_eq!(rig.share_of("t1").paused_by, Some(PausedBy::AgentQuit));
+    assert_eq!(rig.share_of("t2").state, ShareState::Live);
+    rig.until("the pause of the private share", |r| r.share_of("t2").state == ShareState::Paused).await;
+    assert_eq!(rig.share_of("t2").paused_by, Some(PausedBy::AddressGone));
+
+    // Nothing starts at an address nobody can confirm, and the answer comes soon.
+    let soon = Duration::from_secs(3);
+    let resumed = timeout(soon, rig.resume_private(&private.share_id, VPN)).await.expect("resume hangs");
+    assert_eq!(resumed.unwrap_err().code, ErrorCode::PrivateAddressMissing);
+    let invited = timeout(soon, rig.invite_private("t3", VPN)).await.expect("invite hangs");
+    assert_eq!(invited.err().unwrap().code, ErrorCode::PrivateAddressMissing);
+
+    rig.network.stuck.store(false, SeqCst);
+    rig.resume_private(&private.share_id, VPN).await.unwrap();
+}
+
+/// The share a start makes is not in the registry yet when somebody else tidies up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_address_stays_open_for_the_share_that_is_starting_there() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let invite = rig.invite_private("t1", VPN).await.unwrap();
+    // As if a start were under way, which found the address open.
+    let _run = rig.host.run.lock().await;
+    locked(&rig.host.shown).opening = Some(VPN);
+    assert!(rig.host.registry.pause(&invite.share_id));
+    rig.host.close_unused();
+    sleep(Duration::from_millis(100)).await;
+    assert!(listens(&door_origin(&invite.link)).await);
+    locked(&rig.host.shown).opening = None;
+    rig.host.close_unused();
+    assert_closed(&door_origin(&invite.link)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_tab_or_app_does_not_wait_for_a_private_address() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    *locked(&rig.network.port) = Port::Hangs;
+    let (host, new) = (rig.host.clone(), NewGuest { reach: Reach::Private(VPN), ..guest("t1", false) });
+    let inviting = tokio::spawn(async move { host.invite(new).await });
+    rig.until("the server", |r| r.host.state().link_base.is_some()).await;
+    assert!(!rig.host.end_for_terminal("t1").await.unwrap());
+    let result = timeout(Duration::from_secs(2), inviting).await.expect("it still waits").unwrap();
+    assert_eq!(result.err().unwrap().code, ErrorCode::Cancelled);
+    assert!(rig.host.run.lock().await.is_none());
+
+    // The app's exit frees the address without waiting, and nothing opens it again.
+    *locked(&rig.network.port) = Port::Free;
+    let invite = rig.invite_private("t1", VPN).await.unwrap();
+    rig.host.close();
+    assert_closed(&door_origin(&invite.link)).await;
+    rig.terminal("t2", PRINTS);
+    assert_eq!(rig.invite_private("t2", LAN).await.err().unwrap().code, ErrorCode::Closing);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_share_keeps_its_address_over_a_restart() {
+    let store = Arc::<Memory>::default();
+    let invite = {
+        let rig = rig_with(store.clone(), None);
+        rig.terminal("t1", PRINTS);
+        rig.invite_private("t1", VPN).await.unwrap()
+    };
+    // Written by a task of its own.
+    let written = async {
+        while !locked(&store.text).as_ref().is_some_and(|text| text.contains(&invite.share_id)) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(PATIENCE, written).await.expect("never saved");
+    let rig = rig_with(store, None);
+    rig.terminal("t1", PRINTS);
+    rig.until("loaded", |r| r.host.state().ready).await;
+    let share = rig.share();
+    assert_eq!((share.state, share.reach, share.private_address), (ShareState::Paused, "private", Some(VPN)));
+    assert!(rig.host.run.lock().await.is_none(), "nothing listens until the host resumes");
+    let resumed = rig.resume_private(&invite.share_id, VPN).await.unwrap();
+    let mut there = join_at(door(&resumed.link), &resumed.link, &invite.token).await;
+    read_until(&mut there, |m| m["t"] == "history").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -996,12 +1310,15 @@ mod with_tunnel {
         assert_eq!((state.tunnel, state.link_base.as_deref()), (TunnelState::Off, Some(origin(&local.link))));
         assert_eq!(rig.share_of("t1").guests, 1);
 
-        // Every resume decides anew, also for a share that is live.
+        // Every resume decides anew. One of a live share can only open it, like an invite.
         let resumed = rig.resume(&public.share_id, false).await.unwrap();
         assert_eq!(origin(&resumed.link), origin(&local.link));
         assert!(rig.share_of("t2").local_only && tunnel_pid(&rig).is_none());
         assert_eq!(rig.resume(&public.share_id, true).await.unwrap().link, public.link);
         let pid = tunnel_pid(&rig).unwrap();
+        assert_eq!(rig.resume(&public.share_id, false).await.unwrap_err().code, ErrorCode::ReachMismatch);
+        assert!(runs(pid) && !rig.share_of("t2").local_only);
+        rig.host.pause(&public.share_id).await.unwrap();
         assert_eq!(rig.resume(&public.share_id, false).await.unwrap().link, resumed.link);
         assert!(!runs(pid));
 
@@ -1010,6 +1327,58 @@ mod with_tunnel {
         assert_eq!(unsafe { libc::kill(tunnel_pid(&rig).unwrap() as i32, libc::SIGKILL) }, 0);
         rig.until("lost", |r| r.told_kind("tunnelLost")).await;
         assert_eq!(rig.host.state().tunnel, TunnelState::Lost);
+        assert_eq!((rig.share_of("t1").state, rig.share_of("t2").state), (ShareState::Live, ShareState::Lost));
+        assert_eq!(rig.share_of("t1").guests, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unused_private_address_closes_while_a_tunnel_starts() {
+        let rig = slow_rig();
+        for id in ["t1", "t2", "t3"] {
+            rig.terminal(id, PRINTS);
+        }
+        let (left, used) = (rig.invite_private("t1", VPN).await.unwrap(), rig.invite_private("t3", LAN).await.unwrap());
+        let inviting = rig.inviting("t2").await;
+        // Wants the same address, and gets its turn before the pause below can clean up.
+        rig.terminal("t4", PRINTS);
+        let (host, new) = (rig.host.clone(), NewGuest { reach: Reach::Private(VPN), ..guest("t4", false) });
+        let next = tokio::spawn(async move { host.invite(new).await });
+        sleep(Duration::from_millis(200)).await;
+
+        let (host, id) = (rig.host.clone(), left.share_id.clone());
+        let pausing = tokio::spawn(async move { host.pause(&id).await });
+        assert_closed(&door_origin(&left.link)).await;
+        assert!(rig.host.run.try_lock().is_err(), "the tunnel is still starting");
+        assert!(listens(&door_origin(&used.link)).await);
+
+        // It opens anew for the next one.
+        rig.let_tunnels_open(true);
+        inviting.await.unwrap().ok().unwrap();
+        pausing.await.unwrap().unwrap();
+        let next = next.await.unwrap().ok().unwrap();
+        let mut there = join_at(door(&next.link), &next.link, &next.token).await;
+        read_until(&mut there, |m| m["t"] == "history").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_private_share_has_nothing_to_do_with_the_tunnel() {
+        let rig = rig_with(Arc::default(), Some(GOOD));
+        rig.terminal("t1", PRINTS);
+        rig.terminal("t2", PRINTS);
+        let private = rig.invite_private("t1", VPN).await.unwrap();
+        assert!(tunnel_pid(&rig).is_none());
+        let mut there = join_at(door(&private.link), &private.link, &private.token).await;
+        read_until(&mut there, |m| m["t"] == "history").await;
+
+        let public = rig.invite("t2", true).await.unwrap();
+        assert_eq!(rig.invite_private("t2", VPN).await.err().unwrap().code, ErrorCode::ReachMismatch);
+        let pid = tunnel_pid(&rig).unwrap();
+        rig.host.pause(&public.share_id).await.unwrap();
+        assert!(!runs(pid), "a private share does not keep it");
+
+        rig.resume(&public.share_id, true).await.unwrap();
+        assert_eq!(unsafe { libc::kill(tunnel_pid(&rig).unwrap() as i32, libc::SIGKILL) }, 0);
+        rig.until("lost", |r| r.told_kind("tunnelLost")).await;
         assert_eq!((rig.share_of("t1").state, rig.share_of("t2").state), (ShareState::Live, ShareState::Lost));
         assert_eq!(rig.share_of("t1").guests, 1);
     }

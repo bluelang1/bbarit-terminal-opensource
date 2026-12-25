@@ -58,8 +58,9 @@ A share **pauses** by itself, and guests are cut off, when
 - the app cannot tell whether an agent is still running: no report is there 3 seconds after the
   start, five looks at the terminal in a row fail or get no answer (macOS and Linux), or the app
   lost the background process that keeps the terminal,
-- the app restarts, or
-- the tunnel breaks (this pauses only the shares that use it).
+- the app restarts,
+- the tunnel breaks (this pauses only the shares that use it), or
+- this computer loses the private address of the share.
 
 Nothing starts again by itself.
 
@@ -86,6 +87,60 @@ What the app does **not** notice:
 If you close the tab or stop sharing while the internet address is still being made, `cloudflared`
 is stopped at once. Only while the app is still looking for the `cloudflared` program (it may have
 to ask your login shell) does that wait until the search is over. Nobody can watch in the meantime.
+
+## Private network
+
+A tab can also be shared at one of this computer's own private addresses, for example the one it
+has from Tailscale, another VPN or the local network. Guests in the same network open
+`http://<address>:19995/share/…` (19996 in development builds). No tunnel program runs, and nothing
+passes through Cloudflare.
+
+How to use it:
+
+1. In **Share this tab…**, under **Who can open the link**, choose **Private network**.
+2. Pick the **Address of this computer** your guests can reach. Addresses of a VPN come first. The
+   app knows a VPN by the name of its network interface (`utun…`, `tun…`, `wg…`, `tailscale…`,
+   `zt…`), not by the address: hotspots and mobile providers give out 100.64.0.0/10 addresses too.
+   For every other address the dialog warns that nothing encrypts the connection there. If no
+   address is found, turn the VPN on or connect to the network, then press **Refresh**.
+3. Type the guest's name, press **Create**, and send the link and the token. The system's firewall
+   may ask once whether the app may accept incoming connections; allow it.
+4. The guest must be in the same private network, for example signed in to the same VPN, and opens
+   the link in a browser. It starts with `http://`, not `https://`.
+
+The bar below the terminal then shows **Private network** and the address. If the share pauses
+because the address is gone, connect to that network again and press **Start again**: the link
+stays the same. Or open **Manage invites**, pick another address and send the new link.
+
+What the app does:
+
+- It offers IPv4 addresses from 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and 100.64.0.0/10 that
+  this computer has at that moment, and never listens at any other address besides loopback.
+- It listens there only while at least one live share uses the address.
+- Such a share opens at its own address and on this computer. It does not exist for guests who
+  come through the tunnel or to another private address, not even with a valid token.
+- A request that names another host, comes from a page of another origin or was passed on by a
+  proxy is refused.
+- When this computer loses the address (VPN off, another network), the share pauses, usually
+  within 1 to 2 seconds. The same happens when the system fails to list its addresses even once,
+  or does not answer for a few seconds. The share does not start again by itself.
+- A live share keeps its way. To change it, pause the share and start it again in the new way. The
+  tokens stay the same, the link does not.
+
+What to know before you use it:
+
+- **The connection is plain http.** A VPN such as Tailscale or WireGuard encrypts it on its way.
+  In a local network nothing does: others there may be able to read the token and the screen. Do
+  not use a network you do not trust.
+- Everybody in that network can reach the port. Without a token they get the empty guest page.
+  The app listens at an address, not at a network interface. On some systems somebody in another
+  network of this computer, for example the same Wi-Fi, may therefore reach a VPN address without
+  being in the VPN. They still need a token.
+- **Another network can give this computer the same address**, 192.168.0.5 for example. The app
+  notices that the address was gone only if it looks in between. If the computer sleeps and wakes
+  up in the other network with the same address, the share goes on there. The tokens still
+  protect it. Stop sharing before you move.
+- The firewall of the system may ask whether the app may accept connections, or block them.
 
 ## Limits
 

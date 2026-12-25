@@ -11,7 +11,8 @@ use super::host::{
     ShareHost,
 };
 use super::foreground::TabShells;
-use super::registry::{Registry, MAX_NAME_CHARS};
+use super::network::{private_addresses, PrivateAddress};
+use super::registry::{Reach, Registry, MAX_NAME_CHARS};
 use super::source::PtyScreens;
 use super::store::KvStore;
 use super::tunnel::{Launcher, TunnelCheck};
@@ -57,6 +58,8 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
             save_retry: Duration::from_secs(30),
             launcher: Launcher::new(dir),
             bind: Arc::new(|| Box::pin(super::server::bind())),
+            bind_private: Arc::new(|address| Box::pin(super::server::bind_private(address))),
+            private_addresses: Arc::new(private_addresses),
             tell: Box::new(move |news| {
                 let _ = match news {
                     News::State(state) => windows.emit("share-state", state),
@@ -88,7 +91,8 @@ pub async fn share_invite_create(
     tab_name: String,
     cli_type: String,
     guest_name: String,
-    tunnel: bool,
+    reach: String,
+    private_address: Option<String>,
     share_id: Option<String>,
 ) -> Result<Invitation, ShareError> {
     let new = NewGuest {
@@ -96,7 +100,7 @@ pub async fn share_invite_create(
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
         guest_name: some_name(&guest_name)?,
-        tunnel,
+        reach: wanted_reach(&reach, private_address.as_deref())?,
         only_into: share_id.map(|share_id| id(share_id, "shareId")).transpose()?,
     };
     host.invite(new).await
@@ -118,13 +122,14 @@ pub async fn share_resume(
     share_id: String,
     tab_name: String,
     cli_type: String,
-    tunnel: bool,
+    reach: String,
+    private_address: Option<String>,
 ) -> Result<Resumed, ShareError> {
     let again = Resume {
         share_id: id(share_id, "shareId")?,
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
-        tunnel,
+        reach: wanted_reach(&reach, private_address.as_deref())?,
     };
     host.resume(again).await
 }
@@ -178,6 +183,34 @@ pub fn share_set_host_name(host: Host<'_>, name: String) -> Result<(), ShareErro
 #[tauri::command]
 pub async fn share_tunnel_check(host: Host<'_>) -> Result<TunnelCheck, ShareError> {
     Ok(host.check_tunnel().await)
+}
+
+/// The addresses a share with `reach: "private"` can use now, VPNs first.
+/// Empty when the system does not answer in time: the dialog then offers nothing and a refresh,
+/// and a lookup that hangs holds a blocking thread, not a worker of the runtime.
+#[tauri::command]
+pub async fn share_private_addresses() -> Vec<PrivateAddress> {
+    let lookup = tokio::task::spawn_blocking(private_addresses);
+    match tokio::time::timeout(ADDRESS_LIST_PATIENCE, lookup).await {
+        Ok(Ok(found)) => found,
+        _ => Vec::new(),
+    }
+}
+
+const ADDRESS_LIST_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Nothing is guessed: a missing or misspelt way must never open a share wider than asked. The
+/// host checks whether this computer has the address.
+fn wanted_reach(reach: &str, address: Option<&str>) -> Result<Reach, ShareError> {
+    match reach {
+        "tunnel" => Ok(Reach::Tunnel),
+        "local" => Ok(Reach::Local),
+        "private" => {
+            let address = address.and_then(|text| text.parse().ok());
+            address.map(Reach::Private).ok_or_else(|| invalid("privateAddress is not an IPv4 address"))
+        }
+        _ => Err(invalid("reach is not tunnel, private or local")),
+    }
 }
 
 /// Empty means a shell, which the host refuses with a better message.
@@ -284,6 +317,31 @@ mod tests {
             let error = id(bad.into(), "terminalId").unwrap_err();
             assert_eq!(error.code, ErrorCode::Invalid);
             assert!(!error.message.contains(' ') || error.message == "terminalId is not an id");
+        }
+    }
+
+    #[test]
+    fn the_way_is_named_and_nothing_is_guessed() {
+        let private = Reach::Private("100.64.0.7".parse().unwrap());
+        for (reach, address, expected) in [
+            ("tunnel", None, Reach::Tunnel),
+            ("local", Some("100.64.0.7"), Reach::Local),
+            ("private", Some("100.64.0.7"), private),
+        ] {
+            assert_eq!(wanted_reach(reach, address).unwrap(), expected, "{reach:?}");
+        }
+        for (reach, address) in [
+            ("", None),
+            ("", Some("100.64.0.7")),
+            ("Private", Some("100.64.0.7")),
+            ("private", None),
+            ("private", Some("")),
+            ("private", Some("100.64.0.7:80")),
+            ("private", Some("::1")),
+            ("private", Some("my-computer.local")),
+        ] {
+            let error = wanted_reach(reach, address).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Invalid, "{reach:?} {address:?}");
         }
     }
 

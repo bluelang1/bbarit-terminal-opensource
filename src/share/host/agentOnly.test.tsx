@@ -34,9 +34,9 @@ function host(shares: SharedTab[] = [], ready = true) {
   const calls = { create: vi.spyOn(api, 'inviteCreate'), resume: vi.spyOn(api, 'resume'), pause: vi.spyOn(api, 'pause') };
   return { api, calls, store: createShareStore(api) };
 }
-const invite = { terminalId: 't1', tabName: 'Claude', cliType: 'claude', guestName: '민수', tunnel: false };
-const paused = () => fakeShare({ state: 'paused', localOnly: true, invites: [fakeInvite('민수')] });
-const live = () => fakeShare({ localOnly: true, invites: [fakeInvite('민수')] });
+const invite = { terminalId: 't1', tabName: 'Claude', cliType: 'claude', guestName: '민수', reach: 'local' as const };
+const paused = () => fakeShare({ state: 'paused', reach: 'local', invites: [fakeInvite('민수')] });
+const live = () => fakeShare({ reach: 'local', invites: [fakeInvite('민수')] });
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const says = (name: string, detail: Record<string, unknown> = {}) =>
   act(async () => { window.dispatchEvent(new CustomEvent(name, { detail: { terminalId: 't1', ...detail } })); });
@@ -49,7 +49,7 @@ describe('starting', () => {
       await pass(0);
       presence = now;
       await expect(store.api.inviteCreate(invite)).rejects.toMatchObject({ code });
-      await expect(store.api.resume({ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', tunnel: false })).rejects.toMatchObject({ code });
+      await expect(store.api.resume({ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', reach: 'local' as const })).rejects.toMatchObject({ code });
       expect(calls.create).not.toHaveBeenCalled();
       expect(calls.resume).not.toHaveBeenCalled();
     },
@@ -119,11 +119,13 @@ it.each([
   ['agentUnknown', s.statePausedUnknown, s.pausedUnknownText],
   ['restart', s.statePaused, s.pausedRestartText],
   ['host', s.statePaused, s.pausedText],
+  ['addressGone', '공유 일시 중지: 이 컴퓨터에 100.64.0.7 주소가 더는 없음', s.pausedAddressText.replace('{address}', '100.64.0.7')],
   [null, s.statePaused, s.pausedText],
 ])('says why sharing is paused: %s', async (pausedBy, bar, dialog) => {
   const { toHostView } = await import('./shareApi');
   // As it comes from the Rust side.
-  const { store } = host(toHostView({ shares: [{ ...paused(), pausedBy }] }).shares);
+  const way = pausedBy === 'addressGone' ? { reach: 'private', privateAddress: '100.64.0.7' } : {};
+  const { store } = host(toHostView({ shares: [{ ...paused(), ...way, pausedBy }] }).shares);
   render(<CollabBar terminalId="t1" tabName="Claude" cliType="claude" language="ko" onManage={() => {}} store={store} />);
   render(<ShareDialog terminalId="t1" tabName="Claude" cliType="claude" language="ko" hostName="" onHostNameChange={() => {}} onClose={() => {}} store={store} />);
   await pass(0);

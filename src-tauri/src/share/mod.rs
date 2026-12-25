@@ -20,6 +20,7 @@ mod connection;
 mod foreground;
 mod host;
 mod lobby;
+mod network;
 pub mod registry;
 pub mod server;
 mod source;

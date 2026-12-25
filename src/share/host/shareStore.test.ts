@@ -19,7 +19,7 @@ import { createShareStore, STATE_RETRY_MS } from './shareStore';
 /** As src-tauri/src/share/host.rs (HostView, SharedTab) and registry.rs (InviteView) write it. */
 const invite = { id: 'i1', name: '민수', createdAt: 1, revokedAt: null, connected: true };
 const tab = {
-  terminalId: 't1', shareId: 's1', tabName: 'Claude', cliType: 'claude', state: 'live', localOnly: false,
+  terminalId: 't1', shareId: 's1', tabName: 'Claude', cliType: 'claude', state: 'live', reach: 'private', privateAddress: '100.64.0.7',
   link: 'https://a.example/share/s1', guests: 1, invites: [invite],
 };
 const wire = (more: object = {}, tabMore: object = {}) => ({
@@ -120,8 +120,20 @@ describe('share store', () => {
 describe('share api', () => {
   it('drops what it cannot read', () => {
     expect(toHostView(null).shares).toEqual([]);
-    const shares = [null, {}, { ...tab, state: 'odd' }, { ...tab, invites: [null, { name: 'x' }, invite] }];
+    const shares = [null, {}, { ...tab, state: 'odd' }, { ...tab, localOnly: false, invites: [null, { name: 'x' }, invite] }];
     expect(toHostView(wire({ shares, tunnel: 'odd' }))).toEqual(wire({ tunnel: 'off' }));
+    // A way it does not know never counts as the internet.
+    expect(toHostView(wire({}, { reach: 'odd', privateAddress: null })).shares[0]).toMatchObject({ reach: 'local', privateAddress: null });
+  });
+
+  it('reads the private addresses, and takes a kind it does not know for a network without encryption', async () => {
+    tauri.invoke.mockResolvedValue([
+      { address: '100.64.0.7', interface: 'utun4', kind: 'vpn' }, null, { interface: 'en1' }, { address: '10.0.0.8', interface: 'en0', kind: 'odd' },
+    ]);
+    expect(await tauriShareApi.privateAddresses()).toEqual([
+      { address: '100.64.0.7', interface: 'utun4', kind: 'vpn' }, { address: '10.0.0.8', interface: 'en0', kind: 'lan' },
+    ]);
+    expect(tauri.invoke).toHaveBeenCalledWith('share_private_addresses');
   });
 
   it('sends a null status, but not one that is left out', async () => {

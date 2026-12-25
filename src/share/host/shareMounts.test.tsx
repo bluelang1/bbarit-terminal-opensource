@@ -284,7 +284,7 @@ describe('notices', () => {
     expect(JSON.stringify(toast.mock.calls)).not.toMatch(/bbs_|token=/);
   });
 
-  it.each([['agentQuit', s.quitText], ['agentUnknown', s.unknownText]] as const)(
+  it.each([['agentQuit', s.quitText], ['agentUnknown', s.unknownText], ['addressGone', s.addressGoneText]] as const)(
     'says why sharing was paused, whatever this window knows itself: %s', async (reason, text) => {
       const { api, toast } = await setup({ shares: [fakeShare({ invites: guests })] });
       render(<PoppedOutShareBar terminalId="t1" tabName="Claude" cliType="claude" store={createShareStore(api)} />);

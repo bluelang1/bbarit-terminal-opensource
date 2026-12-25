@@ -12,6 +12,15 @@ import type { EndReason, HistoryItem, Status } from '../protocol';
 export type ShareLifeState = 'live' | 'paused' | 'lost';
 export type TunnelState = 'off' | 'starting' | 'on' | 'lost';
 
+/**
+ * From where a share can be watched, besides this computer: over the internet (tunnel), at one
+ * private address of this computer, or from nowhere else.
+ */
+export type Reach = 'tunnel' | 'private' | 'local';
+
+/** What a start asks for. The Rust side refuses `private` without an address. */
+export type ShareWay = { reach: Reach; privateAddress?: string };
+
 export interface ShareInviteView {
   id: string;
   name: string;
@@ -28,8 +37,9 @@ export interface SharedTab {
   state: ShareLifeState;
   /** Why it is not live. Left out while it is, or when the Rust side says something newer. */
   pausedBy?: PausedBy;
-  /** Out of reach for the tunnel: its link works on this computer only. */
-  localOnly: boolean;
+  reach: Reach;
+  /** Of a private share, also while this computer does not have it. */
+  privateAddress: string | null;
   /** The same for all guests of the tab. Only while live. */
   link: string | null;
   /** How many are watching now. */
@@ -37,10 +47,22 @@ export interface SharedTab {
   invites: ShareInviteView[];
 }
 
+/** The way a share has, to go on in the same one. Never a wider one, whatever is missing. */
+export const wayOf = ({ reach, privateAddress }: Pick<SharedTab, 'reach' | 'privateAddress'>): ShareWay =>
+  (reach === 'private' && privateAddress ? { reach, privateAddress } : { reach });
+
+export interface PrivateAddress {
+  address: string;
+  /** The network interface that has it, `utun4` for example. */
+  interface: string;
+  /** A VPN encrypts what passes through it, a local network does not. */
+  kind: 'vpn' | 'lan';
+}
+
 export interface ShareHostView {
   /** False until the saved shares are loaded, right after the start of the app. */
   ready: boolean;
-  /** One for all public shares. What it is says nothing about a local one. */
+  /** One for all public shares. What it is says nothing about the others. */
   tunnel: TunnelState;
   /** The public address; without a tunnel the one on this computer. No slash at the end. */
   linkBase: string | null;
@@ -75,11 +97,8 @@ export type ShareNotice =
   /** Without a reason the guest left by itself. */
   | { kind: 'disconnected'; guest: ShareGuest; reason: EndReason | null }
   | { kind: 'tunnelLost' }
-  /**
-   * The agent quit, was killed or suspended, or nobody can tell whether it is there. Said once,
-   * whether a window or the Rust side found out.
-   */
-  | { kind: 'paused'; tab: Pick<SharedTab, 'terminalId' | 'shareId' | 'tabName'>; reason: 'agentQuit' | 'agentUnknown' };
+  /** Not the host's own doing. Said once, whether a window or the Rust side found out. */
+  | { kind: 'paused'; tab: Pick<SharedTab, 'terminalId' | 'shareId' | 'tabName'>; reason: PauseNews };
 
 /** With one of the two reasons it is not the host's own doing, so all windows get the `paused` notice. */
 export type SharePauseArgs = { shareId: string; agentQuit?: boolean; agentUnknown?: boolean };
@@ -100,19 +119,21 @@ export interface SharePublishArgs {
 
 export interface ShareApi {
   state(): Promise<ShareHostView>;
+  /**
+   * `reach`: another one than that of a live share opens a local one, with its earlier invites, and
+   * is refused for any other (`reachMismatch`); `local` leaves the share as it is.
+   */
   inviteCreate(args: {
     terminalId: string; tabName: string; cliType: string; guestName: string;
-    /** true opens the whole share to the internet, a local one too. false leaves a public one public. */
-    tunnel: boolean;
     /** Only into this share: `notFound` when it has ended, instead of a new one. */
     shareId?: string;
-  }): Promise<NewShareInvite>;
+  } & ShareWay): Promise<NewShareInvite>;
   /** null: made before the app was last started, so nobody has its token any more but the guest. */
   inviteSecret(args: { inviteId: string }): Promise<ShareSecret | null>;
   /** The last usable invite takes the share with it. */
   inviteRevoke(args: { inviteId: string }): Promise<void>;
-  /** With what runs in the tab now, which may not be what was shared. `tunnel: false` makes it local. */
-  resume(args: { shareId: string; tabName: string; cliType: string; tunnel: boolean }): Promise<{ shareId: string; link: string }>;
+  /** With what runs in the tab now, which may not be what was shared. The share gets this `reach`. */
+  resume(args: { shareId: string; tabName: string; cliType: string } & ShareWay): Promise<{ shareId: string; link: string }>;
   pause(args: SharePauseArgs): Promise<void>;
   end(args: { shareId: string }): Promise<void>;
   /** For a tab that is being closed. False: it was not shared. */
@@ -122,6 +143,8 @@ export interface ShareApi {
   /** An empty name is refused. */
   setHostName(args: { name: string }): Promise<void>;
   tunnelCheck(): Promise<TunnelCheck>;
+  /** Those this computer has now, VPNs first. */
+  privateAddresses(): Promise<PrivateAddress[]>;
   /** Both resolve to the function that stops listening. */
   onState(fn: (view: ShareHostView) => void): Promise<() => void>;
   onNotice(fn: (notice: ShareNotice) => void): Promise<() => void>;
@@ -129,10 +152,15 @@ export interface ShareApi {
 
 export const EMPTY_VIEW: ShareHostView = { ready: false, tunnel: 'off', linkBase: null, unsaved: false, shares: [] };
 
-export type PausedBy = 'restart' | 'host' | 'agentQuit' | 'agentUnknown' | 'tunnelLost';
-const PAUSED_BY: readonly unknown[] = ['restart', 'host', 'agentQuit', 'agentUnknown', 'tunnelLost'] satisfies PausedBy[];
-const LIFE_STATES: readonly unknown[] =['live', 'paused', 'lost'] satisfies ShareLifeState[];
+/** addressGone: this computer lost the private address of the share. */
+export type PausedBy = 'restart' | 'host' | 'agentQuit' | 'agentUnknown' | 'tunnelLost' | 'addressGone';
+const PAUSED_BY: readonly unknown[] = ['restart', 'host', 'agentQuit', 'agentUnknown', 'tunnelLost', 'addressGone'] satisfies PausedBy[];
+/** The reasons that come with a notice. */
+export type PauseNews = Extract<PausedBy, 'agentQuit' | 'agentUnknown' | 'addressGone'>;
+const PAUSE_NEWS: readonly unknown[] = ['agentQuit', 'agentUnknown', 'addressGone'] satisfies PauseNews[];
+const LIFE_STATES: readonly unknown[] = ['live', 'paused', 'lost'] satisfies ShareLifeState[];
 const TUNNEL_STATES: readonly unknown[] = ['off', 'starting', 'on', 'lost'] satisfies TunnelState[];
+const REACHES: readonly unknown[] = ['tunnel', 'private', 'local'] satisfies Reach[];
 
 type Fields = Record<string, unknown>;
 const isObject = (v: unknown): v is Fields => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -161,11 +189,18 @@ function toSharedTab(v: unknown): SharedTab | null {
     cliType: text(v.cliType),
     state: v.state as ShareLifeState,
     ...(PAUSED_BY.includes(v.pausedBy) ? { pausedBy: v.pausedBy as PausedBy } : {}),
-    localOnly: v.localOnly === true,
+    // The narrowest one, because starting again uses it.
+    reach: REACHES.includes(v.reach) ? v.reach as Reach : 'local',
+    privateAddress: text(v.privateAddress) || null,
     link: text(v.link) || null,
     guests: number(v.guests),
     invites: list(v.invites, toInvite),
   };
+}
+
+function toPrivateAddress(v: unknown): PrivateAddress | null {
+  if (!isObject(v) || !text(v.address)) return null;
+  return { address: text(v.address), interface: text(v.interface), kind: v.kind === 'vpn' ? 'vpn' : 'lan' };
 }
 
 /** Copies the known fields only, so nothing else that may be in the payload is kept. */
@@ -184,9 +219,10 @@ export function toShareNotice(v: unknown): ShareNotice | null {
   if (!isObject(v)) return null;
   if (v.kind === 'tunnelLost') return { kind: 'tunnelLost' };
   if (v.kind === 'paused') {
-    if ((v.reason !== 'agentQuit' && v.reason !== 'agentUnknown') || !isObject(v.tab) || !text(v.tab.terminalId)) return null;
+    if (!PAUSE_NEWS.includes(v.reason) || !isObject(v.tab) || !text(v.tab.terminalId)) return null;
     const { terminalId, shareId, tabName } = v.tab;
-    return { kind: 'paused', tab: { terminalId: text(terminalId), shareId: text(shareId), tabName: text(tabName) }, reason: v.reason };
+    const tab = { terminalId: text(terminalId), shareId: text(shareId), tabName: text(tabName) };
+    return { kind: 'paused', tab, reason: v.reason as PauseNews };
   }
   if (!isObject(v.guest) || !text(v.guest.terminalId)) return null;
   const { terminalId, shareId, inviteId, name } = v.guest;
@@ -200,7 +236,7 @@ export const linkWithToken = (link: string, token: string) => `${link}#token=${t
 
 const ERROR_CODES = [
   'invalid', 'notFound', 'terminalGone', 'shell', 'noAgent', 'paused', 'cancelled', 'tooManyInvites', 'notReady', 'guestPageMissing',
-  'portBusy', 'tunnelMissing', 'tunnelTimeout', 'tunnelFailed', 'closing', 'internal',
+  'portBusy', 'tunnelMissing', 'tunnelTimeout', 'tunnelFailed', 'privateAddressMissing', 'reachMismatch', 'closing', 'internal',
   // Said by the window, not by the Rust side, which cannot tell (shareStore.ts).
   'agentGone', 'agentUnknown',
 ] as const;
@@ -241,6 +277,7 @@ export const tauriShareApi: ShareApi = {
   }),
   setHostName: (args) => invoke('share_set_host_name', args),
   tunnelCheck: () => invoke('share_tunnel_check'),
+  privateAddresses: async () => list(await invoke('share_private_addresses'), toPrivateAddress),
   onState: async (fn) => (isTauri() ? listen('share-state', (e) => fn(toHostView(e.payload))) : nothing),
   onNotice: async (fn) => (isTauri()
     ? listen('share-notice', (e) => {
