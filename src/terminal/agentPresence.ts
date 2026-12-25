@@ -20,11 +20,25 @@ export function agentPresenceOf(state: Pick<ProgramStatusHost, 'programStatus' |
   return state.programStatus?.reported ? 'shell' : 'unknown';
 }
 
+/**
+ * The agent of this tab is known to have quit to the shell prompt. Stricter than `shell` above: an
+ * agent that never reports may run behind a prompt mark when the shell does not mark command starts.
+ */
+export function agentQuitToShell(
+  state: Pick<ProgramStatusHost, 'programStatus' | 'agentLeft' | 'lastCommandStartAt' | 'replayingOutput'> | undefined,
+): boolean {
+  return !!state && !state.replayingOutput && agentPresenceOf(state) === 'shell'
+    && (!!state.programStatus?.reported || state.lastCommandStartAt !== undefined);
+}
+
 /** The saved output of a terminal was written into it again (XTerminal). */
 export const PTY_REPLAYED_EVENT = 'octo-pty-replayed';
 
 /** The shell prompt is back (OSC 133 A), or the terminal's process ended: no agent runs in it. */
 export const AGENT_GONE_EVENT = 'octo-agent-gone';
+
+/** A command was started at the shell prompt (OSC 133 C): it may be an agent that does not report. */
+export const SHELL_COMMAND_EVENT = 'octo-shell-command';
 
 export function reportAgentGone(terminalId: string): void {
   window.dispatchEvent(new CustomEvent(AGENT_GONE_EVENT, { detail: { terminalId } }));
@@ -60,5 +74,15 @@ export function subscribeAgentPresence(fn: () => void): () => void {
   return () => {
     listeners.delete(fn);
     EVENTS.forEach((name) => window.removeEventListener(name, fn));
+  };
+}
+
+/** Called when the answer of agentQuitToShell may have changed. */
+export function subscribeAgentQuit(fn: () => void): () => void {
+  const stop = subscribeAgentPresence(fn);
+  window.addEventListener(SHELL_COMMAND_EVENT, fn);
+  return () => {
+    stop();
+    window.removeEventListener(SHELL_COMMAND_EVENT, fn);
   };
 }

@@ -5,6 +5,7 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { Activity, ArrowLeft, ArrowRight, Bot, ChevronDown, ChevronRight, ChevronUp, Circle, Clock, Code2, Download, File, FileSearch, FlaskConical, Folder, FolderOpen, Globe2, Home, Loader2, PanelBottom, PanelLeft, Plus, RefreshCw, Search, Square, Star, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useTranslation, type Locale } from '../i18n';
+import { withShortcut } from '../shortcutLabel';
 import { kvGet, kvSet } from '../hooks/useKV';
 import { recordVisit, searchHistory, setBookmark, type HistoryEntry } from './browserHistoryStore';
 import { captureSession, restoreSession, sessionAgeLabel, serializeSession, SESSION_KV_KEY, type SessionSnapshot } from './browserSessionRecovery';
@@ -6065,7 +6066,7 @@ export default function BrowserPage({ embedded = false, embeddedProject, embedde
           <button className={'browser-icon-btn ' + (showNetworkPanel ? 'active' : '')} type="button" title={locale === 'ko' ? '패킷 분석 (Network · Composer · AutoResponder · Breakpoints)' : 'Packet analysis (Network · Composer · AutoResponder · Breakpoints)'} onClick={() => setShowNetworkPanel((v) => !v)}><Activity size={16} /></button>
           <button className={'browser-icon-btn ' + (showHistoryPanel ? 'active' : '')} type="button" title={locale === 'ko' ? '히스토리 · 즐겨찾기' : 'History & bookmarks'} onClick={() => setShowHistoryPanel((v) => !v)}><Clock size={16} /></button>
           <button className={'browser-icon-btn ' + (showImport ? 'active' : '')} type="button" title={locale === 'ko' ? 'Chrome에서 가져오기 (비밀번호 · 북마크 · 기록 · 로그인)' : 'Import from Chrome (passwords · bookmarks · history · logins)'} onClick={() => setShowImport(true)}><Download size={16} /></button>
-          <button className={'browser-icon-btn ' + (findOpen ? 'active' : '')} type="button" title={locale === 'ko' ? '페이지에서 찾기 (⌘F)' : 'Find in page (⌘F)'} onClick={() => { setFindOpen(true); window.setTimeout(() => findInputRef.current?.focus(), 30); }}><Search size={16} /></button>
+          <button className={'browser-icon-btn ' + (findOpen ? 'active' : '')} type="button" title={withShortcut(locale === 'ko' ? '페이지에서 찾기' : 'Find in page', 'mod+f')} onClick={() => { setFindOpen(true); window.setTimeout(() => findInputRef.current?.focus(), 30); }}><Search size={16} /></button>
           <button
             className={'browser-icon-btn browser-record-btn' + (recordingActive ? ' recording' : '')}
             type="button"

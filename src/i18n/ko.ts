@@ -3074,6 +3074,7 @@ export const ko: Record<TranslationKey, string> = {
   'skills.emojiTitle': "이모지",
   'skills.priorityTitle': "우선순위가 높은 스킬이 먼저 표시됩니다",
   // i18n batch: misc2
+  'terminal.editInEditor': "입력을 편집기로 열기",
   'terminal.clearInput': "입력 지우기",
   'terminal.clearInputAll': '입력 전체 지우기 (모든 줄)',
   'terminal.searchPlaceholder': "검색...",
@@ -3570,7 +3571,7 @@ export const ko: Record<TranslationKey, string> = {
   'guide.step.keep-running.caption': '설정 → 터미널',
   'guide.step.keep-running.missing': '설정 → 터미널에서 찾을 수 있어요.',
   'guide.step.git-keys.title': 'Git·검색·단축키',
-  'guide.step.git-keys.body': 'Git 버튼으로 바뀐 내용을 보고, 저장소 페이지도 바로 열 수 있어요. 검색(Cmd/Ctrl+P)으로 파일을 찾고, 터미널에서는 Enter로 보내고 Shift+Enter로 줄을 바꿔요. Cmd+Enter는 Claude Code의 보내기 키로 쓸 수 있습니다. 터미널에 나온 링크는 Cmd/Ctrl+클릭으로 열고, 오른쪽 클릭하면 브라우저를 고르거나 주소를 복사할 수 있어요. 파일 경로도 오른쪽 클릭하면 파일 위치를 보거나 경로를 복사할 수 있어요.',
+  'guide.step.git-keys.body': 'Git 버튼으로 바뀐 내용을 보고, 저장소 페이지도 바로 열 수 있어요. 검색(Cmd/Ctrl+P)으로 파일을 찾고, 터미널에서는 Enter로 보내고 Shift+Enter로 줄을 바꿔요. Cmd+Enter는 Claude Code의 보내기 키로 쓸 수 있습니다. 터미널에 나온 링크는 Cmd/Ctrl+클릭으로 열고, 오른쪽 클릭하면 브라우저를 고르거나 주소를 복사할 수 있어요. 파일 경로도 오른쪽 클릭하면 파일 위치를 보거나 경로를 복사할 수 있어요. 버튼에 마우스를 올리면 단축키가 함께 보이고, Claude·Codex·Gemini·pi 탭에서는 오른쪽 끝의 연필 버튼(Ctrl+G)으로 쓰던 글을 편집기에서 열 수 있어요.',
   'guide.step.git-keys.caption': 'Git 변경 사항은 여기서 봐요',
   'guide.step.git-keys.missing': '툴바가 접혀 있어요. 오른쪽 위 « 버튼을 눌러 펼치면 Git 버튼이 보여요.',
   'guide.step.hints.title': "키보드 힌트로 이동",
