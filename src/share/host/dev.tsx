@@ -26,6 +26,8 @@ const away = guests.map((g) => ({ ...g, connected: false }));
 const live = [fakeShare({ invites: guests })];
 const local = [fakeShare({ invites: guests, reach: 'local' })];
 const paused = [fakeShare({ invites: away, state: 'paused' })];
+const OWN = { certPath: '/Users/me/certs/fullchain.pem', keyPath: '/Users/me/certs/privkey.pem', hostName: 'mac.example.test' };
+const pausedWithOwn = fakeShare({ invites: away, state: 'paused', reach: 'private', privateAddress: VPN.address, privateTls: 'custom' });
 
 const STATES: Record<string, FakeOptions & { view?: Partial<ShareHostView> }> = {
   'not shared': {},
@@ -42,6 +44,23 @@ const STATES: Record<string, FakeOptions & { view?: Partial<ShareHostView> }> = 
   'live, one invite left': { view: { shares: [fakeShare({ invites: guests.slice(1) })] } },
   'paused, this computer only': { view: { shares: [fakeShare({ invites: away, state: 'paused', reach: 'local' })] } },
   'live, private network': { view: { shares: [fakeShare({ invites: guests, reach: 'private', privateAddress: VPN.address })] } },
+  'live, private network, certificate of the app': {
+    view: { shares: [fakeShare({ invites: guests, reach: 'private', privateAddress: VPN.address, privateTls: 'self' })] },
+  },
+  'live, private network, own certificate': {
+    view: { shares: [fakeShare({ invites: guests, reach: 'private', privateAddress: VPN.address, privateTls: 'custom' })] },
+    customTls: OWN,
+  },
+  // Off and the app's certificate can be chosen in "not shared" too: pick "Private network".
+  'paused, own certificate saved': { view: { shares: [pausedWithOwn] }, customTls: OWN },
+  'paused, own certificate has expired': { view: { shares: [pausedWithOwn] }, customTls: OWN, tlsFails: 'tlsExpired' },
+  'paused, own certificate not saved': { view: { shares: [pausedWithOwn] } },
+  'paused, another tab at the address without HTTPS': {
+    view: { shares: [
+      fakeShare({ invites: away, state: 'paused', reach: 'private', privateAddress: VPN.address, privateTls: 'self' }),
+      fakeShare({ terminalId: 't2', shareId: 'share-t2', reach: 'private', privateAddress: VPN.address }),
+    ] },
+  },
   'paused, private address gone': {
     view: { shares: [fakeShare({ invites: away, state: 'paused', pausedBy: 'addressGone', reach: 'private', privateAddress: '10.9.8.7' })] },
   },

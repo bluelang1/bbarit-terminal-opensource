@@ -13,7 +13,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   },
 }));
 
-import { shareError, tauriShareApi, tlsErrorCode, toHostView, wayOf } from './shareApi';
+import { shareError, tauriShareApi, toHostView, wayOf } from './shareApi';
 import { createShareStore, STATE_RETRY_MS } from './shareStore';
 
 /** As src-tauri/src/share/host.rs (HostView, SharedTab) and registry.rs (InviteView) write it. */
@@ -137,9 +137,9 @@ describe('share api', () => {
     }
     for (const privateTls of [undefined, null, 'better']) expect(wayFrom({ privateTls })).toEqual({ reach: 'local' });
     expect(wayFrom({ reach: 'tunnel', privateTls: 'self' })).toEqual({ reach: 'tunnel' });
-    // The dialog does not ask yet, and other ways have no such thing.
+    // Nothing is made up for one that was forgotten: the Rust side refuses it. Other ways have none.
     await tauriShareApi.resume({ ...again, reach: 'private', privateAddress: '10.0.0.8' });
-    expect(tauri.invoke).toHaveBeenLastCalledWith('share_resume', { ...again, reach: 'private', privateAddress: '10.0.0.8', privateTls: 'off' });
+    expect(tauri.invoke).toHaveBeenLastCalledWith('share_resume', { ...again, reach: 'private', privateAddress: '10.0.0.8' });
     await tauriShareApi.resume({ ...again, reach: 'local' });
     expect(tauri.invoke).toHaveBeenLastCalledWith('share_resume', { ...again, reach: 'local' });
   });
@@ -155,9 +155,7 @@ describe('share api', () => {
       ['share_custom_tls_check', files], ['share_custom_tls_set', files], ['share_custom_tls_clear'], ['share_custom_tls_get'],
     ]);
     const expired = { code: 'tlsExpired', message: 'the certificate has expired' };
-    expect(tlsErrorCode(expired)).toBe('tlsExpired');
-    expect(shareError(expired)).toEqual({ code: 'internal', message: expired.message });
-    expect([tlsErrorCode({ code: 'paused' }), tlsErrorCode('tlsExpired'), tlsErrorCode(null)]).toEqual([null, null, null]);
+    expect(shareError(expired)).toEqual(expired);
   });
 
   it('reads the private addresses, and takes a kind it does not know for a network without encryption', async () => {

@@ -77,7 +77,7 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
   const { label, detail } = barText(share, s);
   const { problem } = action;
   // News takes the place of the numbers: a narrow bar has no room for both.
-  const news = problem ? errorText(problem.code, s) : notice ? noticeText(notice, s) : '';
+  const news = problem ? errorText(problem.code, s, state === 'live' ? undefined : reach) : notice ? noticeText(notice, s) : '';
   // The label names the address when it is gone.
   const where = share.pausedBy === 'addressGone' ? '' : privateAddressText(share, s);
   const message = news || (state === 'live' && reach === 'tunnel' ? s.barOn : where);

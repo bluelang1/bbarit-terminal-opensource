@@ -1,7 +1,8 @@
 // Who can open the link of a share: anybody with an internet link, a private network, or nobody but
 // this computer. Part of the ShareDialog.
 import { useEffect, useId, useState } from 'react';
-import type { PrivateAddress, Reach, ShareApi, ShareWay } from './shareApi';
+import { ProtectionChoice, ProtectionNow } from './ProtectionChoice';
+import type { PrivateAddress, PrivateTls, Reach, ShareApi, ShareWay } from './shareApi';
 import { fill, type ShareStrings } from './strings';
 
 export interface PrivateAddresses {
@@ -51,13 +52,26 @@ export interface ReachChoiceProps {
   addresses: PrivateAddresses;
   /** The address chosen before, which this computer may not have now. */
   chosen: string | null;
+  /** The protection picked by hand, which goes along to another address. `way` has the one in use. */
+  picked?: PrivateTls;
+  /** Of the certificate that guests of the live share see. */
+  fingerprint: string | null;
   /** What the internet link still needs on this computer. */
   tunnelNeeds?: React.ReactNode;
+  /** The settings of the host's own certificate. */
+  ownCertificate?: React.ReactNode;
   onChange(way: ShareWay): void;
 }
 
-export function ReachChoice({ s, way, fixed, disabled, addresses, chosen, tunnelNeeds, onChange }: ReachChoiceProps) {
+export function ReachChoice({
+  s, way, fixed, disabled, addresses, chosen, picked, fingerprint, tunnelNeeds, ownCertificate, onChange,
+}: ReachChoiceProps) {
   const id = useId();
+  const isPrivate = way.reach === 'private';
+  /** None while the host has to pick one. */
+  const at = addresses.found?.find((a) => a.address === way.privateAddress);
+  const inPrivate = (privateAddress: string, privateTls?: PrivateTls) =>
+    onChange({ reach: 'private', privateAddress, ...(privateTls ? { privateTls } : {}) });
   const option = (reach: Reach, label: string, hint: string) => (
     <label className="share-host-check">
       <input
@@ -80,9 +94,20 @@ export function ReachChoice({ s, way, fixed, disabled, addresses, chosen, tunnel
         {/* Each right under its own option, so it reads as that option's setting. */}
         {way.reach === 'tunnel' && !fixed && tunnelNeeds}
         {option('private', s.reachPrivate, s.reachPrivateHint)}
-        {way.reach === 'private' && !fixed && (
-          <AddressChoice s={s} addresses={addresses} chosen={chosen} disabled={disabled} onPick={(privateAddress) => onChange({ reach: 'private', privateAddress })} />
+        {isPrivate && !fixed && (
+          <AddressChoice s={s} addresses={addresses} chosen={chosen} disabled={disabled} onPick={(address) => inPrivate(address, picked)} />
         )}
+        {isPrivate && !fixed && at && way.privateTls && (
+          <ProtectionChoice
+            s={s}
+            value={way.privateTls}
+            kind={at.kind}
+            disabled={disabled}
+            ownCertificate={ownCertificate}
+            onPick={(tls) => inPrivate(at.address, tls)}
+          />
+        )}
+        {isPrivate && fixed && way.privateTls && <ProtectionNow s={s} tls={way.privateTls} fingerprint={fingerprint} />}
         {option('local', s.reachLocal, s.reachLocalHint)}
       </div>
       {fixed && (
@@ -102,7 +127,6 @@ function AddressChoice({ s, addresses, chosen, disabled, onPick }: AddressChoice
   const id = useId();
   const { found, failed, busy, refresh } = addresses;
   const address = addressToUse(chosen, addresses);
-  const lan = found?.find((a) => a.address === address)?.kind === 'lan';
   return (
     <div className="share-host-section share-host-address">
       {!!found?.length && <label className="share-host-label" htmlFor={id}>{s.addressChoice}</label>}
@@ -130,7 +154,6 @@ function AddressChoice({ s, addresses, chosen, disabled, onPick }: AddressChoice
           {busy ? s.working : s.addressRefresh}
         </button>
       </div>
-      {lan && <p className="share-host-note share-host-warn" role="status">{s.lanWarning}</p>}
     </div>
   );
 }

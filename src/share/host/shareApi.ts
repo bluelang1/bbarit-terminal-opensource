@@ -39,8 +39,8 @@ export interface CustomTlsCheck {
 }
 
 /**
- * What a start asks for. The Rust side refuses `private` without an address, and without
- * `privateTls`: left out here, it is sent as `off`.
+ * What a start asks for. The Rust side refuses `private` without an address and without
+ * `privateTls`, so one that is forgotten never opens a share without HTTPS.
  */
 export type ShareWay = { reach: Reach; privateAddress?: string; privateTls?: PrivateTls };
 
@@ -180,7 +180,7 @@ export interface ShareApi {
   privateAddresses(): Promise<PrivateAddress[]>;
   /** The host's own certificate for `privateTls: 'custom'`. null: none is set. */
   customTls(): Promise<CustomTls | null>;
-  /** Changes nothing. What is wrong is told by the code it rejects with, see `tlsErrorCode`. */
+  /** Changes nothing. What is wrong is told by the `tls…` code it rejects with. */
   checkCustomTls(args: CustomTls): Promise<CustomTlsCheck>;
   /** Checks too, and keeps only what is fine. Live shares go on with what they have until a pause. */
   setCustomTls(args: CustomTls): Promise<CustomTlsCheck>;
@@ -283,6 +283,9 @@ export const linkWithToken = (link: string, token: string) => `${link}#token=${t
 const ERROR_CODES = [
   'invalid', 'notFound', 'terminalGone', 'shell', 'noAgent', 'paused', 'cancelled', 'tooManyInvites', 'notReady', 'guestPageMissing',
   'portBusy', 'tunnelMissing', 'tunnelTimeout', 'tunnelFailed', 'privateAddressMissing', 'reachMismatch', 'closing', 'internal',
+  // About HTTPS at a private address; all but the first about the host's own certificate.
+  'tlsFailed', 'tlsNotSet', 'tlsPathInvalid', 'tlsHostNameInvalid', 'tlsCertUnreadable', 'tlsKeyUnreadable', 'tlsNotACertificate',
+  'tlsNotAKey', 'tlsKeyMismatch', 'tlsExpired', 'tlsNotYetValid', 'tlsNameMismatch',
   // Said by the window, not by the Rust side, which cannot tell (shareStore.ts).
   'agentGone', 'agentUnknown',
 ] as const;
@@ -305,30 +308,14 @@ export function shareError(error: unknown): ShareError {
   };
 }
 
-/**
- * The Rust side's codes about HTTPS. They belong into ERROR_CODES once strings.ts has a text for
- * each, since a code without one does not compile. Until then `shareError` makes them `internal`.
- */
-const TLS_ERROR_CODES = [
-  'tlsFailed', 'tlsNotSet', 'tlsPathInvalid', 'tlsHostNameInvalid', 'tlsCertUnreadable', 'tlsKeyUnreadable', 'tlsNotACertificate',
-  'tlsNotAKey', 'tlsKeyMismatch', 'tlsExpired', 'tlsNotYetValid', 'tlsNameMismatch',
-] as const;
-export type TlsErrorCode = (typeof TLS_ERROR_CODES)[number];
-
-/** null when a command rejected with something that is not about HTTPS. */
-export const tlsErrorCode = (error: unknown): TlsErrorCode | null =>
-  TLS_ERROR_CODES.find((code) => isObject(error) && code === error.code) ?? null;
-
 const nothing = () => {};
-
-const withTls = <T extends ShareWay>(args: T): T => (args.reach === 'private' ? { privateTls: 'off', ...args } : args);
 
 export const tauriShareApi: ShareApi = {
   state: async () => (isTauri() ? toHostView(await invoke('share_state')) : { ...EMPTY_VIEW, ready: true }),
-  inviteCreate: (args) => invoke('share_invite_create', withTls(args)),
+  inviteCreate: (args) => invoke('share_invite_create', args),
   inviteSecret: (args) => invoke('share_invite_secret', args),
   inviteRevoke: (args) => invoke('share_invite_revoke', args),
-  resume: (args) => invoke('share_resume', withTls(args)),
+  resume: (args) => invoke('share_resume', args),
   pause: (args) => invoke('share_pause', args),
   end: (args) => invoke('share_end', args),
   endForTerminal: (args) => invoke('share_end_for_terminal', args),

@@ -275,7 +275,7 @@ describe('ShareDialog: states', () => {
   const box = () => radio(s.reachLocal) as HTMLInputElement;
   const answer = (label: string) => act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByText(label)); });
   const local = (more: Partial<SharedTab> = {}) => fakeShare({ reach: 'local', invites: [fakeInvite('민수')], ...more });
-  const PRIVATE = { reach: 'private', privateAddress: '100.64.0.7' } as const;
+  const PRIVATE = { reach: 'private', privateAddress: '100.64.0.7', privateTls: 'self' } as const;
 
   it('a private share stays at its address, for another invite and for starting again', async () => {
     const { calls, api } = await setup([fakeShare({ ...PRIVATE, invites: [fakeInvite('민수')] })]);

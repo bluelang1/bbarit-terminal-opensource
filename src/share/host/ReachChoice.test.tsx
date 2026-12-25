@@ -55,27 +55,27 @@ describe('the private network', () => {
     expect(calls.addresses).toHaveBeenCalledTimes(1);
   });
 
-  it('offers the addresses, the VPN first, and warns about a local network', async () => {
+  it('offers the addresses, the VPN first', async () => {
     const { calls } = await setup();
     await choose(s.reachPrivate);
     expect([...addresses().options].map((o) => o.text)).toEqual(['100.64.0.7 — utun4', '192.168.0.5 — en0']);
     expect(addresses().value).toBe(VPN.address);
-    expect(screen.queryByText(s.lanWarning)).toBeNull();
     pick(LAN.address);
-    expect(screen.getByText(s.lanWarning)).toBeTruthy();
     await invite('민수');
     expect(calls.create.mock.calls[0][0]).toMatchObject({ reach: 'private', privateAddress: LAN.address });
-    expect(screen.getByText('http://192.168.0.5:19996/share/share-t1')).toBeTruthy();
+    expect(screen.getByText('https://192.168.0.5:19996/share/share-t1')).toBeTruthy();
     // From here on it is fixed.
     expect(screen.getAllByRole<HTMLInputElement>('radio').map((r) => [r.checked, r.disabled])).toEqual([[false, true], [true, true], [false, true]]);
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(screen.getByText(fill(s.alreadyPrivate, { address: LAN.address }))).toBeTruthy();
   });
 
-  it('warns about a hotspot whose address looks like one of Tailscale', async () => {
+  it('takes a hotspot whose address looks like one of Tailscale for a local network', async () => {
     await setup([], { addresses: [{ address: '100.64.0.9', interface: 'en0', kind: 'lan' }] });
     await choose(s.reachPrivate);
     expect(addresses().value).toBe('100.64.0.9');
+    expect(radio(s.protectSelf).checked).toBe(true);
+    await choose(s.protectOff);
     expect(screen.getByText(s.lanWarning)).toBeTruthy();
   });
 
@@ -143,7 +143,10 @@ describe('a paused share', () => {
     expect(calls.resume).not.toHaveBeenCalled();
     await click(s.resume);
     await answer(s.movePrivateOk);
-    expect(calls.resume.mock.calls).toEqual([[{ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', reach: 'private', privateAddress: LAN.address }]]);
+    // It was without HTTPS at the VPN's address, which does not count here.
+    expect(calls.resume.mock.calls).toEqual([[
+      { shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', reach: 'private', privateAddress: LAN.address, privateTls: 'self' },
+    ]]);
   });
 
   it('whose address is there keeps it, although another one comes first', async () => {

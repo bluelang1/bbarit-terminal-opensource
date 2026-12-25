@@ -31,10 +31,15 @@ export const useShareStrings = shareStrings;
 
 export const SHARE_STRINGS: Readonly<Record<'ko' | 'en', ShareStrings>> = { ko: shareStrings('ko'), en: shareStrings('en') };
 
-/** `errorX` for every code; a code without a text does not compile. */
-export function errorText(code: ShareErrorCode, s: ShareStrings): string {
+/**
+ * `errorX` for every code; a code without a text does not compile. `starting`: the reach that a
+ * share was to start in, if it was not live.
+ */
+export function errorText(code: ShareErrorCode, s: ShareStrings, starting?: Reach): string {
   // The Rust side found out what the window also looks for.
   if (code === 'noAgent') return s.errorAgentGone;
+  // Not this share is in the way, but one at the same address.
+  if (code === 'reachMismatch' && starting === 'private') return s.errorAddressOtherWay;
   return s[`error${code[0].toUpperCase()}${code.slice(1)}` as `error${Capitalize<Exclude<ShareErrorCode, 'noAgent'>>}`];
 }
 

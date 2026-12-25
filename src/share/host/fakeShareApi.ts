@@ -3,8 +3,10 @@
 // share, and when a share ends.
 import type {
   CustomTls, PrivateAddress, PrivateTls, ShareApi, SharedTab, ShareErrorCode, ShareHostView, ShareInviteView, ShareNotice,
-  ShareWay, TlsErrorCode, TunnelState, InstallPlan,
+  ShareWay, TunnelState, InstallPlan,
 } from './shareApi';
+
+type TlsErrorCode = Extract<ShareErrorCode, `tls${string}`>;
 
 export const PUBLIC_BASE = 'https://quiet-river.example';
 export const LOCAL_BASE = 'http://127.0.0.1:19996';
@@ -22,7 +24,10 @@ export const fakeInvite = (name: string, more: Partial<ShareInviteView> = {}): S
   ...more,
 });
 
-/** Its link, fingerprint and number of guests follow from the rest (see createFakeShareApi). */
+/**
+ * Its link, fingerprint and number of guests follow from the rest (see createFakeShareApi). A
+ * private one is without HTTPS unless told otherwise.
+ */
 export const fakeShare = (more: Partial<SharedTab> = {}): SharedTab => ({
   terminalId: 't1',
   shareId: 'share-t1',
@@ -31,7 +36,7 @@ export const fakeShare = (more: Partial<SharedTab> = {}): SharedTab => ({
   state: 'live',
   reach: 'tunnel',
   privateAddress: null,
-  privateTls: null,
+  privateTls: more.reach === 'private' ? 'off' : null,
   certFingerprint: null,
   link: null,
   guests: 0,
@@ -109,18 +114,18 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     setShares(view.shares.map((s) => (s.shareId === shareId ? fn(s) : s)));
   const without = (shareId: string) => setShares(view.shares.filter((s) => s.shareId !== shareId));
 
-  /** Like the real one (withTls in shareApi.ts): without a word it is plain http. */
-  const tlsOf = ({ reach, privateTls }: ShareWay): PrivateTls | null => (reach === 'private' ? privateTls ?? 'off' : null);
+  const tlsOf = ({ reach, privateTls }: ShareWay): PrivateTls | null => (reach === 'private' ? privateTls ?? null : null);
   const start = async (way: ShareWay) => {
     const { reach, privateAddress } = way;
     const tunnel = reach === 'tunnel';
     if (tunnel && view.tunnel !== 'on') setView({ tunnel: 'starting' });
     await wait();
-    if (reach === 'private' && !privateAddress) throw refusal('invalid');
+    // Nothing is guessed: `wanted_reach` in commands.rs.
+    if (reach === 'private' && (!privateAddress || !tlsOf(way))) throw refusal('invalid');
     if (reach === 'private' && !addresses().some((a) => a.address === privateAddress)) throw refusal('privateAddressMissing');
     // One address is shared in one way.
     const isOther = (s: SharedTab) => isLive(s) && s.reach === 'private' && s.privateAddress === privateAddress
-      && (s.privateTls ?? 'off') !== tlsOf(way);
+      && s.privateTls !== tlsOf(way);
     if (reach === 'private' && view.shares.some(isOther)) throw refusal('reachMismatch');
     if (tlsOf(way) === 'custom' && !own) throw refusal('tlsNotSet');
     if (tlsOf(way) === 'custom' && options.tlsFails) throw refusal(options.tlsFails);
@@ -133,7 +138,7 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
   const joined = (old: SharedTab, way: ShareWay) => {
     const { reach, privateAddress = null } = way;
     if (old.reach === 'local') return { reach, privateAddress, privateTls: tlsOf(way) };
-    const same = reach === old.reach && privateAddress === old.privateAddress;
+    const same = reach === old.reach && privateAddress === old.privateAddress && tlsOf(way) === old.privateTls;
     if (reach !== 'local' && !same) throw refusal('reachMismatch');
     return {};
   };
@@ -207,7 +212,7 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     checkCustomTls,
     async setCustomTls(files) {
       const check = await checkCustomTls();
-      own = files;
+      own = { ...files, hostName: files.hostName.trim().toLowerCase() };
       return check;
     },
     async clearCustomTls() { own = null; },

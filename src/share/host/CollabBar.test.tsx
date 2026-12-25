@@ -50,7 +50,7 @@ describe('CollabBar', () => {
   });
 
   it.each<ShareWay>([
-    { reach: 'tunnel' }, { reach: 'private', privateAddress: '100.64.0.7' }, { reach: 'local' },
+    { reach: 'tunnel' }, { reach: 'private', privateAddress: '100.64.0.7', privateTls: 'self' }, { reach: 'local' },
   ])('paused: names the guests and starts again as it was: %j', async (way) => {
     const { bar, api } = await setup({ shares: [fakeShare({ state: 'paused', ...way, cliType: 'codex', invites: guests })] });
     const resume = vi.spyOn(api, 'resume');
