@@ -101,8 +101,10 @@ fn lock(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
 }
 
 impl Launcher {
+    /// `dir`: the app's folder, ~/.config/octo.
     pub fn new(dir: PathBuf) -> Self {
-        Self::with(dir, Arc::new(find_cloudflared), URL_TIMEOUT)
+        let own = dir.join("bin");
+        Self::with(dir, Arc::new(move || find_cloudflared(&own)), URL_TIMEOUT)
     }
 
     pub(super) fn with(dir: PathBuf, find: Find, url_timeout: Duration) -> Self {
@@ -331,18 +333,44 @@ const PROGRAM: &str = "cloudflared";
 #[cfg(windows)]
 const PROGRAM: &str = "cloudflared.exe";
 
-/// The usual install places first: an app started from the Dock has a short PATH.
-fn find_cloudflared() -> Option<PathBuf> {
+/// The usual install places first: an app started from the Dock has a short PATH. `own`: where
+/// scripts/install-cloudflared.sh puts it.
+fn find_cloudflared(own: &Path) -> Option<PathBuf> {
     #[cfg(not(windows))]
-    let usual = ["/opt/homebrew/bin", "/usr/local/bin"];
+    let usual = ["/opt/homebrew/bin", "/usr/local/bin", super::install::LINUXBREW_DIR].map(PathBuf::from);
     #[cfg(windows)]
     let usual = [
-        r"C:\Program Files\cloudflared",
-        r"C:\Program Files (x86)\cloudflared",
-        r"C:\ProgramData\chocolatey\bin",
+        r"C:\Program Files\cloudflared".into(),
+        r"C:\Program Files (x86)\cloudflared".into(),
+        r"C:\ProgramData\chocolatey\bin".into(),
+        // winget adds this one to the PATH, but not to that of an app that runs already.
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Microsoft\WinGet\Links"),
     ];
     let path = std::env::var_os("PATH").unwrap_or_default();
-    find_in(usual.iter().map(PathBuf::from).chain(std::env::split_paths(&path))).or_else(ask_login_shell)
+    find_in(usual.into_iter().chain(std::env::split_paths(&path)))
+        .or_else(|| own_copy(own))
+        .or_else(ask_login_shell)
+}
+
+/// Only a file that nobody but this user could have put or changed there.
+#[cfg(unix)]
+fn own_copy(dir: &Path) -> Option<PathBuf> {
+    copy_of(dir, unsafe { libc::geteuid() })
+}
+
+#[cfg(unix)]
+fn copy_of(dir: &Path, user: u32) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+    let file = dir.join(PROGRAM);
+    // Of the entry itself: a link is refused.
+    let found = std::fs::symlink_metadata(&file).ok()?;
+    (found.is_file() && found.uid() == user && found.mode() & 0o022 == 0).then_some(file)
+}
+
+/// The script does not run there.
+#[cfg(not(unix))]
+fn own_copy(_dir: &Path) -> Option<PathBuf> {
+    None
 }
 
 fn find_in(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
@@ -543,6 +571,30 @@ while :; do sleep 0.1; done";
         std::fs::remove_file(fake.dir.join(PROGRAM)).unwrap();
         assert_eq!(launcher.check().await, TunnelCheck { installed: false, path: None, version: None });
         assert_eq!(launcher.start(43210, pending()).await.err(), Some(TunnelError::Missing));
+    }
+
+    #[test]
+    fn our_own_copy_is_used_only_when_nobody_else_could_change_it() {
+        let fake = Fake::new("");
+        let file = fake.dir.join(PROGRAM);
+        let mode = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(own_copy(&fake.dir), Some(file.clone()));
+        assert_eq!(copy_of(&fake.dir, unsafe { libc::geteuid() } + 1), None, "of another user");
+        for open in [0o775, 0o757, 0o777] {
+            mode(open);
+            assert_eq!(own_copy(&fake.dir), None, "{open:o}");
+        }
+        mode(0o755);
+        assert_eq!(own_copy(&fake.dir), Some(file.clone()));
+
+        let linked = fake.dir.join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::os::unix::fs::symlink(&file, linked.join(PROGRAM)).unwrap();
+        assert_eq!(own_copy(&linked), None, "a link");
+        let folder = fake.dir.join("folder");
+        std::fs::create_dir_all(folder.join(PROGRAM)).unwrap();
+        assert_eq!(own_copy(&folder), None, "a folder");
+        assert_eq!(own_copy(&fake.dir.join("not-here")), None);
     }
 
     #[test]

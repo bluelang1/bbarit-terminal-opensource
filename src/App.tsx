@@ -25728,6 +25728,19 @@ Office project scaffold created by BBARIT Terminal.
             taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 10_000);
           }}
           notify={(title, body) => sendAgentOsNotification(title, body, agentSettings)}
+          installer={{
+            run: (command, tabName) => {
+              if (!activeProject) return 'failed';
+              // Every shell tab of an SSH project logs in there, so the command would run there.
+              if (isSshVirtualPath(activeProject.workDir)) return 'remote';
+              const terminalId = addTerminal('shell', false, tabName);
+              if (!terminalId) return 'failed';
+              queuePromptLibraryCommand(terminalId, command);
+              if (!terminalGridMounted) openProjectTerminal(activeProject.id);
+              return 'opened';
+            },
+            openPage: (url) => { void openExternalUrl(url); },
+          }}
         />
       )}
 

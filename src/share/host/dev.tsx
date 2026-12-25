@@ -123,6 +123,7 @@ function Preview() {
           hostName={hostName}
           onHostNameChange={setHostName}
           onClose={() => setOpen(false)}
+          installer={{ run: () => 'opened', openPage: () => {} }}
           store={store}
         />
       )}

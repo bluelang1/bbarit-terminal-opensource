@@ -11,6 +11,7 @@ use super::host::{
     ShareHost,
 };
 use super::foreground::TabShells;
+use super::install::{self, InstallPlan};
 use super::network::{private_addresses, PrivateAddress};
 use super::registry::{Reach, Registry, MAX_NAME_CHARS};
 use super::source::PtyScreens;
@@ -19,6 +20,7 @@ use super::tunnel::{Launcher, TunnelCheck};
 use super::{HistoryItem, Status};
 use crate::pty_backend::PtySelection;
 use serde::{Deserialize, Deserializer};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::ipc::{InvokeBody, Request};
@@ -183,6 +185,24 @@ pub fn share_set_host_name(host: Host<'_>, name: String) -> Result<(), ShareErro
 #[tauri::command]
 pub async fn share_tunnel_check(host: Host<'_>) -> Result<TunnelCheck, ShareError> {
     Ok(host.check_tunnel().await)
+}
+
+/// What installs cloudflared here. Runs nothing: the window types it into a new terminal tab.
+#[tauri::command(async)]
+pub fn share_tunnel_install_plan(app: AppHandle) -> InstallPlan {
+    install::plan(install_script(&app).as_deref())
+}
+
+/// The bundled script; in a debug build the one of the checkout it was built from. Tauri puts
+/// what is bundled from `../` under `_up_`.
+fn install_script(app: &AppHandle) -> Option<PathBuf> {
+    const SCRIPT: &str = "scripts/install-cloudflared.sh";
+    let bundled = app.path().resource_dir().ok().map(|dir| dir.join("_up_").join(SCRIPT));
+    #[cfg(debug_assertions)]
+    let source = Some(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/..")).join(SCRIPT));
+    #[cfg(not(debug_assertions))]
+    let source = None;
+    [source, bundled].into_iter().flatten().find(|file| file.is_file())
 }
 
 /// The addresses a share with `reach: "private"` can use now, VPNs first.

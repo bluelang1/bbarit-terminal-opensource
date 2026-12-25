@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { useDialogFocus } from '../../a11y/dialogFocus';
+import { CloudflaredInstall, type InstallHost } from './CloudflaredInstall';
 import { copyText } from './copyText';
 import { cleanName, guestNameProblem, NAME_MAX, nameLength } from './guestName';
 import { addressToUse, ReachChoice, usePrivateAddresses } from './ReachChoice';
@@ -41,6 +42,8 @@ export interface ShareDialogProps {
   /** To save it. The dialog itself tells the Rust side. */
   onHostNameChange(name: string): void;
   onClose(): void;
+  /** Without it the dialog does not offer to install cloudflared. */
+  installer?: InstallHost;
   store?: ShareStore;
 }
 
@@ -178,7 +181,7 @@ interface MadeInvite extends ShareInviteView {
 }
 
 function ShareSettings({
-  terminalId, tabName, cliType, hostName, onHostNameChange, onClose, store = shareStore, s, guestNameRef, onAsk,
+  terminalId, tabName, cliType, hostName, onHostNameChange, onClose, installer, store = shareStore, s, guestNameRef, onAsk,
 }: ShareSettingsProps) {
   const { api } = store;
   const view = useShareHostView(store);
@@ -327,6 +330,19 @@ function ShareSettings({
           disabled={opening.busy}
           addresses={addresses}
           chosen={chosen}
+          // Before that, a share that is on the internet already looks like none.
+          tunnelNeeds={installer && view.ready && (
+            <CloudflaredInstall
+              s={s}
+              api={api}
+              host={installer}
+              page={CLOUDFLARED_DOWNLOADS}
+              onFound={(hadFocus) => {
+                if (opening.problem?.code === 'tunnelMissing') opening.clearProblem();
+                if (hadFocus) guestNameRef.current?.focus();
+              }}
+            />
+          )}
           onChange={(next) => { setChoice(next); opening.clearProblem(); }}
         />
         {canInvite && openProblem}

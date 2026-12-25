@@ -7,6 +7,7 @@
 //! `host` runs both on the host's side: it starts and stops the server and the tunnel (`tunnel`)
 //! with the shares, and keeps the saved invites (`store`) up to date. `source` and `assets` give
 //! the server the app's terminals and the guest page; `commands` is what the app's windows call.
+//! `install` tells the window how cloudflared, which the tunnel needs, can be installed here.
 //!
 //! `foreground` tells whether a tab shows its shell. The host starts nothing then, and pauses a
 //! live share after two looks, a second apart. That does not work on Windows, and another program
@@ -19,6 +20,7 @@ pub mod commands;
 mod connection;
 mod foreground;
 mod host;
+mod install;
 mod lobby;
 mod network;
 pub mod registry;

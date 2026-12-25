@@ -58,7 +58,8 @@
       "../agent-browser-cli/bin/bbarit-browser-control.mjs",
       "../bbarit-agent/personas/**/*",
       "../scripts/tauri-dev-screen.mjs",
-      "../scripts/bbarit-ctl.mjs"
+      "../scripts/bbarit-ctl.mjs",
+      "../scripts/install-cloudflared.sh"
     ],
     "icon": [
       "icons/32x32.png",
