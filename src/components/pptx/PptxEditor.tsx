@@ -214,6 +214,7 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
   const cleanSlidesRef = useRef<Slide[]>(slides);
   const lastModifiedRef = useRef(false);
   const parsedDataRef = useRef<string | null>(null);
+  const deckParsedRef = useRef(false);
   const undoGuardRef = useRef<{ key: string; time: number } | null>(null);
   const saveToastTimerRef = useRef<number | null>(null);
   const slideRef = useRef<HTMLDivElement>(null);
@@ -322,6 +323,7 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
       // Flags are read defensively via cast — the parser sets them at runtime
       // regardless of whether the shared ParsedPptx type lists them yet.
       const meta = result as { parseError?: boolean; hasUnsupportedContent?: boolean };
+      deckParsedRef.current = true;
       setSlides(parsed);
       cleanSlidesRef.current = parsed;
       setSlideSize(sz);
@@ -1822,6 +1824,8 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
   const handleSave = useCallback(async (saveAs?: boolean): Promise<string | false> => {
     setSaving(true);
     try {
+      // Until the deck is parsed the editor holds one blank slide; it must not replace the file.
+      if (!saveAs && pptxData && !deckParsedRef.current) throw new Error('presentation is not loaded yet');
       const base64 = await exportSlidesToPptx(slides, slideSize);
       let targetPath = filePath;
       let savedCopy = false;
@@ -1852,7 +1856,7 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
     } finally {
       setSaving(false);
     }
-  }, [slides, slideSize, filePath, onSaved, markSaved, showSaveToast, sourceGuarded]);
+  }, [slides, slideSize, filePath, onSaved, markSaved, showSaveToast, sourceGuarded, pptxData]);
 
   useEffect(() => () => {
     if (saveToastTimerRef.current != null) window.clearTimeout(saveToastTimerRef.current);

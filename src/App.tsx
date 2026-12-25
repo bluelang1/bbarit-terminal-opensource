@@ -13812,8 +13812,8 @@ Office project scaffold created by BBARIT Terminal.
       } },
       { id: 'file.reveal-location', handler: () => revealActiveFileLocation() },
       { id: 'file.save', handler: () => {
-        const activeKind = openFilesRef.current.find((f) => f.path === activeFilePathRef.current)?.kind;
-        return runFileSaveShortcut(activeKind, () => { try { void handleFileSaveRef.current(); } catch { /* ignore */ } });
+        const active = openFilesRef.current.find((f) => f.path === activeFilePathRef.current);
+        return runFileSaveShortcut(active,() => { try { void handleFileSaveRef.current(); } catch { /* ignore */ } });
       } },
       { id: 'editor.close-all', handler: () => closeAllEditorFiles() },
       { id: 'file.rename', handler: () => {

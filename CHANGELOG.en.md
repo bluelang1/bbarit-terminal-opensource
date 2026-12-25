@@ -33,7 +33,7 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 - In programs that read input line by line (`read`, `cat`, commands that ask a simple question), erasing Korean text with Backspace passed broken characters to the program. Tabs that are already open are not changed. When terminals are kept running on quit (the default), the fix applies to tabs opened after you have quit once with "Quit and End All Terminals", or restarted the computer.
 - Closing all editors with Cmd+Option+W (Ctrl+Alt+W on Windows and Linux) or from the command palette also closed unsaved files without asking, and the changes were lost. It now asks about each unsaved file before closing it without saving, like the "Close all" button.
 - The tooltip of the button that closes all terminals wrongly said "Close Tab". It now says "Close All Terminals".
-- In the Word document editor, Cmd+S (Ctrl+S on Windows and Linux) did not save after you had used a button or list in the toolbar. It now saves.
+- In the Word, Excel, PowerPoint and PDF editors, Cmd+S (Ctrl+S on Windows and Linux) did not save after you had used a button or list in the toolbar. It now saves.
 
 ### Security
 

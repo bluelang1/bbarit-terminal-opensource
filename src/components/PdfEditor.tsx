@@ -28,6 +28,7 @@ import {
   ChevronUp, ChevronDown,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { focusOutsideEditor } from './editorKeyScope';
 import './PdfEditor.css';
 
 // Configure PDF.js worker (required by react-pdf)
@@ -293,6 +294,7 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
   const pageCount = pages.length;
 
   // Refs
+  const editorRootRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const drawCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfProxyRef = useRef<any>(null);
@@ -762,6 +764,11 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
 
   // ── Save ───────────────────────────────────────────────────────
   const handleSave = useCallback(async (saveAs?: boolean) => {
+    // No pages yet (still loading, or the load failed): saving would write one blank page.
+    if (!pagesRef.current.length) {
+      showToast('err', 'Save failed');
+      return;
+    }
     setSaveBusy(true);
     try {
       const { PDFDocument, rgb, StandardFonts, degrees } = await import('pdf-lib');
@@ -958,8 +965,13 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
       const target = e.target as HTMLElement;
       const inField = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
 
-      if (meta && e.key.toLowerCase() === 's' && !e.shiftKey) { e.preventDefault(); handleSave(); return; }
-      if (meta && e.key.toLowerCase() === 's' && e.shiftKey) { e.preventDefault(); handleSave(true); return; }
+      if (meta && e.key.toLowerCase() === 's') {
+        // A save meant for another editor on screen must not write this PDF too.
+        if (focusOutsideEditor(editorRootRef.current, e)) return;
+        e.preventDefault();
+        void handleSave(e.shiftKey);
+        return;
+      }
       if (meta && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
       if (meta && (e.key.toLowerCase() === 'z' && e.shiftKey || e.key.toLowerCase() === 'y')) { e.preventDefault(); redo(); return; }
       if (meta && e.key.toLowerCase() === 'f') { e.preventDefault(); openFind(); return; }
@@ -1020,7 +1032,7 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
     + `${tool === 'draw' ? ' pe-drawing' : ''}${isDragTool ? ' pe-crosshair' : ''}`;
 
   return (
-    <div className="pdf-editor" style={rootStyle}>
+    <div className="pdf-editor" ref={editorRootRef} style={rootStyle}>
       {/* Single top toolbar */}
       <div className="pe-toolbar">
         <div className="pe-toolbar-group">

@@ -35,7 +35,7 @@ beforeEach(() => {
   // The app's manager is attached first and listens in the capture phase, as in App.tsx.
   km = new KeybindingManager();
   km.init();
-  km.register('file.save', () => runFileSaveShortcut(activeKind, appSave));
+  km.register('file.save', () => runFileSaveShortcut({ kind: activeKind }, appSave));
   km.attach();
 });
 afterEach(() => { km.destroy(); cleanup(); });
