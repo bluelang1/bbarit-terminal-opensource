@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { advanceImeAnchor, shouldResyncImeAnchor } from './terminal/imeAnchor';
 import { tmuxAutoStartCommand } from './terminal/tmuxAutoStart';
-import { routeKeyDuringComposition } from './terminal/imeEscape';
+import { TERMINAL_CTRL_CODES, isImeKeyEvent, routeKeyDuringComposition, type KeyChord } from './terminal/imeEscape';
 import { applyWheelToScrollPin } from './terminal/scrollPin';
 import { wheelToTicks } from './terminal/wheelTicks';
 import { preserveTerminalViewport, writeXterm, shouldTrustScrollForPin, captureHiddenPin, restorePinAfterReveal, type HiddenPinSnapshot } from './terminal/scrollKeeper';
@@ -374,6 +374,13 @@ const getShortcutKey = (event: { key: string; code?: string | null }): string =>
   if (key.length === 1 && key.charCodeAt(0) <= 0x7f) return key;
   return shortcutKeyFromCode(event.code) || key;
 };
+
+const keyChord = (e: { key: string; code?: string | null; ctrlKey: boolean; altKey: boolean; metaKey: boolean }): KeyChord => ({
+  ctrlKey: e.ctrlKey,
+  altKey: e.altKey,
+  metaKey: e.metaKey,
+  shortcutKey: e.code === 'Space' ? ' ' : getShortcutKey(e),
+});
 
 // Enable IME bridge/preedit rendering for stable Korean composition in Tauri WebKit.
 const IME_SAFE_MODE = false;
@@ -1104,6 +1111,18 @@ const mirrorOctoCommand = (terminalId: string, input: string) => {
 const trimSelectionTrailingWhitespace = (text: string): string =>
   text.replace(/\r/g, '').split('\n').map((line) => line.replace(/[ \t]+$/g, '')).join('\n');
 
+/**
+ * What Ctrl+C copies: the selection on screen when the key goes down. Without one (or with only
+ * blank cells in it) Ctrl+C is an interrupt. Never the remembered text that Cmd+C and the
+ * right-click fall back to: that may be a program's own copy (OSC 52), and copying it again
+ * would swallow every interrupt from then on. xterm drops a selection only after the keydown.
+ */
+const ctrlCSelection = (term: Terminal | null): string => {
+  if (!term?.hasSelection()) return '';
+  const text = term.getSelection() || '';
+  return text.trim() ? text : '';
+};
+
 const fixWebKitImeForXterm = (wrap: HTMLElement | null, cursorX?: number, cursorY?: number, _cellW?: number, _cellH?: number) => {
   // In IME bridge mode, we use our own textarea for IME input.
   // xterm's helper textarea must be fully hidden to prevent double composition display
@@ -1461,9 +1480,11 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   const inputRef = useRef<HTMLInputElement>(null);
   const [inputValue, setInputValue] = useState('');
   const [isComposing, setIsComposing] = useState(false);
+  const inputBarPreeditRef = useRef('');
+  const inputBarDropUntilRef = useRef(0);
   const imeBridgeRef = useRef<HTMLTextAreaElement | null>(null);
   const imeBridgeComposingRef = useRef(false);
-  // Esc discarded the open composition: swallow the IME's late compositionend
+  // Esc or Ctrl+key discarded the open composition: swallow the IME's late compositionend
   // commit so the half-typed syllable doesn't get typed into the PTY.
   const imeBridgeDiscardCompositionEndRef = useRef(false);
   const imeBridgeCompositionTextRef = useRef('');
@@ -2467,25 +2488,35 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     };
   }, [isActive, useTauriImeBridge]);
 
-  // Global window-level handler for Ctrl+C (SIGINT) to ensure it always works in terminal
-  // This runs in ALL modes (bridge and non-bridge) to guarantee Ctrl+C functionality
+  // Ctrl+C on a selection: copy it and let go of it, so that the next Ctrl+C interrupts even when
+  // the selection has scrolled out of view. False = nothing to copy, the key is an interrupt.
+  const copyForCtrlC = useCallback((term: Terminal | null): boolean => {
+    const sel = ctrlCSelection(term);
+    if (!sel) return false;
+    void writeClipboardTextSafe(sel);
+    term?.clearSelection();
+    return true;
+  }, [writeClipboardTextSafe]);
+
+  // Window-level Ctrl+C / Cmd+C, in all modes. One press must send ^C exactly once, so each place
+  // the focus can be has one owner: the key handlers of our own inputs (IME textarea, input bar)
+  // when the key went there, this listener for everything else in the terminal (xterm's textarea).
   useEffect(() => {
     if (!isActive) return;
     const wrap = terminalWrapRef.current;
-    const term = termRef.current;
-    if (!wrap || !term) {
-      console.log('[SIGINT Debug] Effect skipped: wrap=', !!wrap, 'term=', !!term);
-      return;
-    }
+    if (!wrap) return;
 
     console.log('[SIGINT Debug] Installing global keydown handler for terminal:', terminalId);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (isHintModeActive()) return; // hint mode owns the keyboard (src/hints)
+      // Read per key: on the first activation the terminal is created after this effect.
+      const term = termRef.current;
+      if (!term) return;
       const k = getShortcutKey(e);
       const ctrl = e.ctrlKey;
       const meta = e.metaKey;
-      
+
       // Log all key events for debugging
       if (k === 'c' && (ctrl || meta)) {
         console.log('[SIGINT Debug] Ctrl/Cmd+C detected:', { ctrl, meta, key: e.key, defaultPrevented: e.defaultPrevented });
@@ -2521,24 +2552,15 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       }
       
       // Handle Ctrl+C at window level to ensure SIGINT always works in terminal
-      if (ctrl && !meta && k === 'c') {
+      if (ctrl && !meta && !e.altKey && k === 'c') {
+        if (t && (t === imeBridgeRef.current || t === inputRef.current)) return;
+        // Typed in another pane (the checks above accept any terminal): not ours to interrupt.
+        if (t && !(wrap.closest('[data-terminal-scope]') ?? wrap).contains(t)) return;
         // If text is selected, copy it directly. We stop the event so Ctrl+C does
         // not also reach the PTY as SIGINT.
-        const inputEl = inputRef.current;
-        if (
-          activeEl === inputEl &&
-          inputEl &&
-          ((inputEl.selectionStart ?? 0) !== (inputEl.selectionEnd ?? 0))
-        ) {
-          return;
-        }
-        const sel = ((term.getSelection?.() || '') as string) || lastTerminalSelectionRef.current;
-        if (sel) {
-          console.log('[SIGINT Debug] Copying selection via native copy event');
-          lastTerminalSelectionRef.current = sel;
+        if (copyForCtrlC(term)) {
           e.preventDefault();
           e.stopImmediatePropagation();
-          void writeClipboardTextSafe(sel);
           return;
         }
         // No selection: send SIGINT
@@ -2580,7 +2602,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       console.log('[SIGINT Debug] Handler removed');
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [isActive, sendToPty, writeClipboardTextSafe, terminalId]);
+  }, [copyForCtrlC, isActive, sendToPty, writeClipboardTextSafe, terminalId]);
 
   // Paste fallback: prefer native paste events, but if WebView fails to emit one for Ctrl/Cmd+V,
   // read clipboard text and inject it after a short delay.
@@ -2830,9 +2852,10 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       const shift = e.shiftKey;
       const meta = e.metaKey;
 
+      // Ctrl+C is not handled here (see the Ctrl+C listener above).
       const isCopy =
         (meta && k === 'c') ||
-        (ctrl && !meta && !e.altKey && (k === 'c' || (shift && k === 'c') || key === 'Insert'));
+        (ctrl && !meta && !e.altKey && key === 'Insert');
       const isPaste =
         (meta && k === 'v') ||
         (ctrl && !meta && !e.altKey && k === 'v') ||
@@ -2883,18 +2906,13 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           void writeClipboardTextSafe(selected);
           return;
         }
-        // Ctrl+C with no selection should still interrupt.
-        if (ctrl && !meta && !e.altKey && k === 'c') {
-          e.preventDefault();
-          sendToPty('\x03');
-        }
         return;
       }
     };
 
     window.addEventListener('keydown', onWindowKeyDown, true);
     return () => window.removeEventListener('keydown', onWindowKeyDown, true);
-  }, [isActive, sendToPty, useTauriImeBridge, writeClipboardTextSafe]);
+  }, [isActive, useTauriImeBridge, writeClipboardTextSafe]);
 
   // In direct shell mode on macOS WebKit, keep xterm's hidden helper textarea near the real cursor
   // so native IME preedit/candidate UI doesn't drift to screen edges.
@@ -4446,7 +4464,11 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
 
       // Copy: Cmd+C (macOS) or Ctrl+Shift+C (Linux/Windows) or Ctrl+C with selection
       if ((meta && k === 'c') || (ctrl && shift && k === 'c') || (ctrl && k === 'c' && term.hasSelection())) {
-        const selected = term.getSelection() || '';
+        if (ctrl && !meta && copyForCtrlC(term)) {
+          e.preventDefault();
+          return false;
+        }
+        const selected = meta ? term.getSelection() || '' : '';
         if (selected) {
           // Don't preventDefault — let native copy event fire (handleCopy listener will set clipboard)
           void writeClipboardTextSafe(selected);
@@ -4517,11 +4539,11 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
 
       // Copy:
       // - Cmd+C (macOS)
-      // - Ctrl+C / Ctrl+Shift+C (Windows/Linux)
       // - Ctrl+Insert (Windows/Linux)
+      // Ctrl+C has its own window listener (copy the selection, else ^C).
       const isCopyShortcut =
         (meta && k === 'c') ||
-        (ctrl && !meta && !e.altKey && (k === 'c' || (shift && k === 'c') || key === 'Insert'));
+        (ctrl && !meta && !e.altKey && key === 'Insert');
       if (isCopyShortcut) {
         const selected = term.getSelection() || window.getSelection()?.toString() || '';
         if (selected) {
@@ -4529,8 +4551,6 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           void writeClipboardTextSafe(selected);
           return;
         }
-        // No selection: keep Ctrl+C behavior for SIGINT.
-        if (ctrl && !meta && !e.altKey && k === 'c') return;
       }
 
       // Paste:
@@ -4583,7 +4603,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         window.removeEventListener('keydown', handleWindowKeyDown, true);
       }
     };
-  }, [sendToPty, terminalId, useTauriImeBridge, isActive, readClipboardTextSafe, writeClipboardTextSafe]);
+  }, [copyForCtrlC, sendToPty, terminalId, useTauriImeBridge, isActive, readClipboardTextSafe, writeClipboardTextSafe]);
 
   const enableImeInput = useCallback(() => {
     const state = terminalStates.get(terminalId);
@@ -5113,14 +5133,29 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     return (imeBridgeCompositionTextRef.current || '').toString();
   }, [writeClipboardTextSafe]);
 
+  // Close the open composition and ignore whatever the IME still commits for it. A caller that
+  // wants the syllable sends it first.
+  const discardImeBridgeComposition = useCallback((el: HTMLTextAreaElement) => {
+    imeBridgeDiscardCompositionEndRef.current = true;
+    imeBridgeComposingRef.current = false;
+    imeBridgeCompositionStartValueRef.current = '';
+    imeBridgeCompositionTextRef.current = '';
+    imeBridgePendingEnterRef.current = false;
+    setImePreeditText('');
+    el.value = '';
+    // Blur+refocus tears down the OS-level composition; otherwise the next
+    // keystroke resumes the stale preedit and re-arms the guard.
+    el.blur();
+    requestAnimationFrame(() => el.focus({ preventScroll: true }));
+  }, []);
+
   const handleImeBridgeKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // While composing, let the IME handle most keys. If Enter is pressed, we defer sending it to
     // the terminal until the composition commits.
-    const ne = e.nativeEvent as unknown as { isComposing?: boolean; keyCode?: number; which?: number };
-    const key229 = ne?.keyCode === 229 || ne?.which === 229;
-    const nativeIsComposing = ne?.isComposing === true || key229 || e.key === 'Process';
+    const nativeIsComposing = isImeKeyEvent(e.nativeEvent);
     // Note: Do NOT preventDefault for key229 — it blocks Windows IME from processing the keystroke.
     // keyCode 229 is the "IME is processing" signal; let it flow through to composition events.
+    // Esc, Ctrl+C and, on a Hangul syllable, Ctrl+key are the exceptions: they are for the terminal.
     // If the textarea currently holds any text, treat Enter as "commit first" (IME or in-flight input).
     if (e.key === 'Enter') {
       const current = (e.currentTarget.value || '').toString();
@@ -5135,29 +5170,39 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     // IME: macOS Hangul keeps a composition open indefinitely, so the old guard
     // swallowed every Esc until unrelated typing closed the syllable. Discard
     // the preedit and deliver the key (routeKeyDuringComposition contract).
-    if (routeKeyDuringComposition(e.key, imeBridgeComposingRef.current || nativeIsComposing) === 'esc') {
+    const composing = imeBridgeComposingRef.current || nativeIsComposing;
+    const route = routeKeyDuringComposition(e.key, composing, keyChord(e), imeBridgeCompositionTextRef.current);
+    if (route === 'esc') {
       e.preventDefault();
-      if (imeBridgeComposingRef.current || nativeIsComposing) {
-        imeBridgeDiscardCompositionEndRef.current = true;
-        imeBridgeComposingRef.current = false;
-        imeBridgeCompositionStartValueRef.current = '';
-        imeBridgeCompositionTextRef.current = '';
-        imeBridgePendingEnterRef.current = false;
-        setImePreeditText('');
-        const el = e.currentTarget;
-        el.value = '';
-        // Blur+refocus tears down the OS-level composition; otherwise the next
-        // keystroke resumes the stale preedit and re-arms the guard.
-        el.blur();
-        requestAnimationFrame(() => el.focus({ preventScroll: true }));
-      }
+      if (composing) discardImeBridgeComposition(e.currentTarget);
       sendToPty('\x1b');
       return;
     }
 
-    if (imeBridgeComposingRef.current || nativeIsComposing) {
-      if (e.key === 'Enter') imeBridgePendingEnterRef.current = enterKind(e);
-      return;
+    if (composing) {
+      if (route !== 'ctrl' && route !== 'interrupt') {
+        if (e.key === 'Enter') imeBridgePendingEnterRef.current = enterKind(e);
+        return;
+      }
+      const isCtrlC = getShortcutKey(e) === 'c';
+      // Ctrl+C on a selection only copies: the composition stays open.
+      if (isCtrlC && copyForCtrlC(termRef.current)) {
+        e.preventDefault();
+        return;
+      }
+      if (route === 'ctrl') {
+        // A Hangul syllable is entered first, as in a native terminal, and then the key goes out
+        // like without a composition. Before ^C it is dropped: the interrupt discards the line.
+        const syllable = resolveImeCommitText(e.currentTarget);
+        if (isCtrlC) {
+          // An input event may still bring the syllable after compositionend; it is known, not new.
+          imeBridgeLastCommittedRef.current = syllable.normalize('NFC');
+          imeBridgeLastCommittedAtRef.current = Date.now();
+        } else {
+          commitImeBridgeText(syllable);
+        }
+        discardImeBridgeComposition(e.currentTarget);
+      }
     }
 
     // Cmd-based shortcuts (macOS) in bridge mode.
@@ -5217,15 +5262,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       const k = getShortcutKey(e);
       // Smart Ctrl+C: Copy if selection exists, else send SIGINT
       if (k === 'c') {
-        if (term && term.hasSelection()) {
-          // Don't preventDefault — let native copy event fire as backup
-          const sel = term.getSelection() || '';
-          if (sel) void writeClipboardTextSafe(sel);
-          return;
-        }
-        // No selection: send SIGINT explicitly (disableStdin=true so xterm won't do it)
         e.preventDefault();
-        sendToPty('\x03');
+        // No selection: send SIGINT explicitly (disableStdin=true so xterm won't do it)
+        if (!copyForCtrlC(term)) sendToPty('\x03');
         return;
       }
       // Ctrl+Insert: Always copy selection
@@ -5344,22 +5383,11 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     // Note: Ctrl+C is handled above (copy/SIGINT), Ctrl+V is intentionally omitted
     // so native paste events can flow to the container paste handler.
     if (ctrl && !alt && !meta) {
-      const ctrlKey = getShortcutKey(e);
-      const ctrlCodes: Record<string, string> = {
-        'a': '\x01', 'b': '\x02', 'd': '\x04',
-        'e': '\x05', 'f': '\x06', 'g': '\x07', 'h': '\x08',
-        'i': '\x09', 'j': '\x0a', 'k': '\x0b', 'l': '\x0c',
-        'm': '\x0d', 'n': '\x0e', 'o': '\x0f', 'p': '\x10',
-        'q': '\x11', 'r': '\x12', 's': '\x13', 't': '\x14',
-        'u': '\x15', 'w': '\x17', 'x': '\x18',
-        'y': '\x19', 'z': '\x1a',
-        '[': '\x1b', '\\': '\x1c', ']': '\x1d', '^': '\x1e', '_': '\x1f',
-        ' ': '\x00', '?': '\x7f',
-      };
-      if (ctrlCodes[ctrlKey]) {
+      const code = TERMINAL_CTRL_CODES[getShortcutKey(e)];
+      if (code) {
         e.preventDefault();
         e.stopPropagation();
-        sendToPty(ctrlCodes[ctrlKey]);
+        sendToPty(code);
         return;
       }
     }
@@ -5382,7 +5410,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       sendToPty(fKeys[key]);
       return;
     }
-  }, [sendToPty]);
+  }, [commitImeBridgeText, copyForCtrlC, discardImeBridgeComposition, resolveImeCommitText, sendToPty]);
 
   const handleImeBridgeBeforeInput = useCallback((e: React.FormEvent<HTMLTextAreaElement>) => {
     const ne = e.nativeEvent as unknown as { inputType?: string; isComposing?: boolean; data?: string };
@@ -6228,13 +6256,11 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         (e.currentTarget.selectionStart ?? 0) !== (e.currentTarget.selectionEnd ?? 0);
 
       if (k === 'c') {
-        if (term && term.hasSelection()) {
-          // Don't preventDefault — let native copy event fire as backup
-          const sel = term.getSelection() || '';
-          if (sel) void writeClipboardTextSafe(sel);
+        if (hasInputSelection) return; // native input copy
+        if (copyForCtrlC(term)) {
+          e.preventDefault();
           return;
         }
-        if (hasInputSelection) return; // native input copy
       }
 
       if (k === 'v') {
@@ -6287,10 +6313,19 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     // Escape: cancel intent — never defer to the IME (a Hangul composition can
     // stay open indefinitely and would swallow every press). Close the stale
     // composition and deliver the key.
-    if (routeKeyDuringComposition(key, isComposing) === 'esc') {
+    // Ctrl+key on a Hangul syllable is for the terminal too: same closing, then the table below.
+    const composing = isComposing || e.nativeEvent.isComposing === true;
+    const route = routeKeyDuringComposition(key, composing, keyChord(e), inputBarPreeditRef.current);
+    if (route === 'interrupt') {
       e.preventDefault();
-      const nativeComposing = (e.nativeEvent as unknown as { isComposing?: boolean }).isComposing === true;
-      if (isComposing || nativeComposing) {
+      writeToPty?.('\x03');
+      return;
+    }
+    inputBarDropUntilRef.current = 0;
+    if (route === 'esc' || route === 'ctrl') {
+      if (composing) {
+        // Ctrl+C and Ctrl+U empty the bar (below); the IME's commit must not refill it.
+        if (route === 'ctrl' && /^[cu]$/.test(getShortcutKey(e))) inputBarDropUntilRef.current = Date.now() + 1200;
         setIsComposing(false);
         pendingSendOnCompositionEndRef.current = false;
         const el = e.currentTarget;
@@ -6299,12 +6334,15 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         el.blur();
         requestAnimationFrame(() => el.focus({ preventScroll: true }));
       }
+    }
+    if (route === 'esc') {
+      e.preventDefault();
       writeToPty?.('\x1b');
       return;
     }
 
     // 나머지 키는 조합 중이면 무시
-    if (isComposing) return;
+    if (composing && route !== 'ctrl') return;
 
     // Tab
     if (key === 'Tab') {
@@ -6402,23 +6440,13 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     // Ctrl+키 조합
     if (ctrl && !alt && !meta) {
       const ctrlKey = getShortcutKey(e);
-      const ctrlCodes: Record<string, string> = {
-        'a': '\x01', 'b': '\x02', 'c': '\x03', 'd': '\x04',
-        'e': '\x05', 'f': '\x06', 'g': '\x07', 'h': '\x08',
-        'i': '\x09', 'j': '\x0a', 'k': '\x0b', 'l': '\x0c',
-        'm': '\x0d', 'n': '\x0e', 'o': '\x0f', 'p': '\x10',
-        'q': '\x11', 'r': '\x12', 's': '\x13', 't': '\x14',
-        'u': '\x15', 'v': '\x16', 'w': '\x17', 'x': '\x18',
-        'y': '\x19', 'z': '\x1a',
-        '[': '\x1b', '\\': '\x1c', ']': '\x1d', '^': '\x1e', '_': '\x1f',
-        ' ': '\x00', '?': '\x7f',
-      };
-      if (ctrlCodes[ctrlKey]) {
+      const code = TERMINAL_CTRL_CODES[ctrlKey]; // Ctrl+V returned above
+      if (code) {
         e.preventDefault();
         if (ctrlKey === 'c' || ctrlKey === 'u') {
           setInputValue('');
         }
-        writeToPty?.(ctrlCodes[ctrlKey]);
+        writeToPty?.(code);
         return;
       }
     }
@@ -7418,18 +7446,26 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
               suppressNextOnChangeRef.current = false;
               return;
             }
-            setInputValue(e.target.value);
+            // The syllable Ctrl+C / Ctrl+U just threw away, committed late by the IME.
+            setInputValue(Date.now() < inputBarDropUntilRef.current ? '' : e.target.value);
           }}
           onKeyDown={handleKeyDown}
           onPaste={() => {
+            inputBarDropUntilRef.current = 0;
             lastNativePasteAtRef.current = Date.now();
             if (pendingPasteFallbackTimerRef.current != null) {
               window.clearTimeout(pendingPasteFallbackTimerRef.current);
               pendingPasteFallbackTimerRef.current = null;
             }
           }}
-          onCompositionStart={() => setIsComposing(true)}
+          onCompositionStart={() => {
+            inputBarPreeditRef.current = '';
+            inputBarDropUntilRef.current = 0;
+            setIsComposing(true);
+          }}
+          onCompositionUpdate={(e) => { inputBarPreeditRef.current = e.data ?? ''; }}
           onCompositionEnd={(e) => {
+            inputBarPreeditRef.current = '';
             setIsComposing(false);
             if (!pendingSendOnCompositionEndRef.current) return;
             pendingSendOnCompositionEndRef.current = false;
