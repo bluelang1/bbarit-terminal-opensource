@@ -5,6 +5,7 @@ import type { ServerMsg } from '../protocol';
 import fixture from '../protocolFixture.json';
 import { GuestShareView, historyTime } from './GuestShareView';
 import { createGuestTerminal, type GuestTerminalOptions } from './guestTerminal';
+import { layoutFor, loadPrefs } from './layout';
 import { GUEST_STRINGS, guestLanguage } from './strings';
 import { WEB_GUEST_THEME } from './theme';
 import type { TokenStore } from './token';
@@ -21,7 +22,24 @@ const ko = GUEST_STRINGS.ko;
 const { hello, snapshot, history } = fixture.server;
 type Msg = Exclude<ServerMsg, { t: 'end' }>;
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+
+describe('layoutFor', () => {
+  it.each([
+    [390, 844, 'tall'], [820, 1180, 'tall'], [899, 500, 'tall'],
+    [844, 390, 'short'], [390, 480, 'short'], [1440, 499, 'short'],
+    [900, 500, 'wide'], [1920, 1080, 'wide'], [0, 0, 'wide'],
+  ] as const)('%i x %i: %s', (width, height, layout) => {
+    expect(layoutFor({ width, height })).toBe(layout);
+  });
+
+  it('ignores stored choices it does not know', () => {
+    for (const stored of ['{', 'null', '{"zoom":900,"history":"yes"}', '{"zoom":"huge"}']) {
+      localStorage.setItem('bbarit-share-view', stored);
+      expect(loadPrefs()).toEqual({ zoom: 'auto', history: undefined });
+    }
+  });
+});
 
 function setup(strings = ko) {
   let listener!: ShareListener;
@@ -206,6 +224,80 @@ describe('GuestShareView', () => {
     fireEvent.change(field, { target: { value: 'https://x.example/share/7f3a#token=tok-of-t1' } });
     fireEvent.click(submit);
     expect(transport.submitToken).toHaveBeenCalledExactlyOnceWith('tok-of-t1');
+  });
+
+  describe('by the size of the view', () => {
+    const sized = (width: number, height: number) => {
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width);
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(height);
+      const view = setup();
+      view.state({ phase: 'live' });
+      view.message(hello);
+      view.message(history);
+      const root = view.container.querySelector<HTMLElement>('.share-guest')!;
+      return { ...view, root, panel: view.container.querySelector<HTMLElement>('.share-history')! };
+    };
+    const toggle = () => screen.getByRole('button', { name: new RegExp(`^${ko.history} \\d+$`) });
+
+    it('keeps the requests beside the terminal on a large screen, and remembers when they are closed', async () => {
+      const { root, panel, unmount } = sized(1440, 900);
+      expect([root.dataset.layout, panel.hidden]).toEqual(['wide', false]);
+      fireEvent.click(screen.getByRole('button', { name: ko.close }));
+      expect(panel.hidden).toBe(true);
+      expect(document.activeElement).toBe(toggle());
+      await waitFor(() => expect(loadPrefs().history).toBe(false));
+      unmount();
+      expect(sized(1440, 900).panel.hidden).toBe(true);
+    });
+
+    it('opens them in a sheet on a phone, which Escape closes', () => {
+      const { root, panel } = sized(390, 844);
+      expect([root.dataset.layout, panel.hidden]).toEqual(['tall', true]);
+      expect(toggle().getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(toggle());
+      expect(panel.hidden).toBe(false);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(panel.hidden).toBe(true);
+    });
+
+    it('leaves the whole height to the terminal on a phone on its side', () => {
+      const { root, panel, container } = sized(844, 390);
+      const tools = container.querySelector<HTMLElement>('.share-tools')!;
+      expect([root.dataset.layout, panel.hidden, tools.hidden]).toEqual(['short', true, true]);
+      fireEvent.click(screen.getByRole('button', { name: ko.more }));
+      expect([panel.hidden, tools.hidden]).toEqual([false, false]);
+    });
+  });
+
+  it('changes the font with the buttons, and remembers it', async () => {
+    const { container, unmount } = setup();
+    const shown = () => container.querySelector('.share-zoom')?.textContent;
+    expect(shown()).toBe('100%');
+    fireEvent.click(screen.getByRole('button', { name: ko.larger }));
+    expect(shown()).toBe('114%');
+    fireEvent.click(screen.getByRole('button', { name: ko.smaller }));
+    fireEvent.click(screen.getByRole('button', { name: ko.smaller }));
+    expect(shown()).toBe('93%');
+    await waitFor(() => expect(loadPrefs().zoom).toBe(13));
+    unmount();
+    setup();
+    expect(document.querySelector('.share-zoom')?.textContent).toBe('93%');
+    const all = screen.getByRole('button', { name: ko.fit });
+    fireEvent.click(all);
+    expect(all.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(all);
+    expect(all.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('says how old the picture is once it is not live, but not when there is none', () => {
+    const { state, message, container } = setup();
+    state({ phase: 'reconnecting' });
+    expect(container.querySelector('.share-last-update')).toBeNull();
+    state({ phase: 'live' });
+    message(snapshot);
+    expect(container.querySelector('.share-last-update')).toBeNull();
+    state({ phase: 'reconnecting' });
+    expect(container.querySelector('.share-last-update')?.textContent).toMatch(/\d\d:\d\d$/);
   });
 
   it('closes the connection when it goes away', () => {

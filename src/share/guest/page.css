@@ -7,6 +7,20 @@ body,
   background: #1e1e2e;
   color: #cdd6f4;
 }
+html {
+  color-scheme: dark;
+}
+/* The view scrolls inside itself: no bounce, no pull to reload, no going back by a sideways swipe. */
+html,
+body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+/* Without the part under a phone's address bar, also while that opens and closes. Browsers that
+   do not know the unit keep the 100% above. */
+#root {
+  height: 100dvh;
+}
 .share-bad-link {
   margin: 0;
   padding: 32px 16px;

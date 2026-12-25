@@ -19,6 +19,7 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 ### Changed
 
 - The project tab of the prompt panel shows the project's name instead of its work folder's name, so it is clear which project the tab belongs to when the two differ.
+- The page where guests watch a shared tab can now be read on a phone. Before, it always showed the whole screen at once, with text as small as 4 px. Text now stays at a readable size (11 to 20 px, from 10 px on a phone held sideways), and you drag with a finger to see what does not fit. The page follows the newest output; after looking elsewhere, "Latest" takes you back. The − / + buttons or two fingers change the text size, and "Show all" fits everything on the screen. On a phone the requests open with a button, and when the connection drops or the sharing stops, the screen dims and shows the reason and the time of the last screen.
 
 ### Fixed
 
