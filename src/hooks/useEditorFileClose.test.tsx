@@ -86,6 +86,25 @@ describe('useEditorFileClose', () => {
     await act(async () => { answer(CLOSE); });
     expect(open).toEqual([]);
   });
+
+  it('keeps an unsaved file open when the question cannot be shown, and asks again next time', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    dialog.mockRejectedValueOnce(new Error('no dialog'));
+    const files = [file('a', true)];
+    render(<Host files={files} start="/w/a" />);
+    await closeAll(files);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(open).toEqual(['a']);
+    expect(active).toBe('/w/a');
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
+    dialog.mockResolvedValueOnce(CLOSE);
+    await act(async () => {
+      api.requestCloseFile('/w/a');
+      await vi.waitFor(() => expect(dialog).toHaveBeenCalledTimes(2));
+    });
+    await vi.waitFor(() => expect(open).toEqual([]));
+  });
 });
 
 describe('App.tsx close wiring', () => {

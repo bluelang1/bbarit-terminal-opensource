@@ -56,8 +56,9 @@ export function useEditorFileClose<T extends ClosableFile>({
           { title: 'BBARIT Terminal', kind: 'warning', okLabel: 'Close Without Saving', cancelLabel: 'Cancel' },
         );
         if (ok) closeFileNow(path);
-      } catch {
-        closeFileNow(path);
+      } catch (error) {
+        // The question was never answered: the unsaved file stays open.
+        console.error('[editor] close question failed, file kept open:', path, error);
       } finally {
         confirmPendingRef.current.delete(path);
       }

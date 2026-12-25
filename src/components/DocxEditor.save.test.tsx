@@ -106,6 +106,6 @@ describe('Cmd/Ctrl+S in the Word editor', () => {
   it('is wired to the app shortcut', () => {
     const source = readFileSync(join(process.cwd(), 'src/App.tsx'), 'utf8');
     const start = source.indexOf("{ id: 'file.save', handler:");
-    expect(source.slice(start, source.indexOf("{ id: 'editor.close-all'", start))).toContain('return runFileSaveShortcut(');
+    expect(source.slice(start, source.indexOf("{ id: 'editor.close-all'", start))).toContain('requestSave(runFileSaveShortcut)');
   });
 });

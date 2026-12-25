@@ -41,8 +41,6 @@ interface ActiveFile {
 }
 
 interface SaveOptions {
-  /** The key is being held down (KeyboardEvent.repeat). */
-  repeat?: boolean;
   notify?: (reason: SaveSkipped) => void;
   /** Whether the app has read the file at `path`. */
   isLoaded?: (path: string) => boolean;
@@ -83,7 +81,6 @@ export function runFileSaveShortcut(
   const focused = document.activeElement === document.body ? null : document.activeElement;
   const unread = isUnread(activeFile);
   if (focused?.closest(ANY_SELF_SAVING_EDITOR) && !(unread && savesItself(activeFile))) return false;
-  if (options.repeat) return;
   if (unread) {
     options.notify?.('notLoaded');
     return;

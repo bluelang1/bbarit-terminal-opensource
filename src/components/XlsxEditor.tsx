@@ -34,7 +34,7 @@ interface XlsxEditorProps {
   /** base64 data URL (data:application/...;base64,...) */
   xlsxData: string;
   style: { bg: string; text: string; accent: string };
-  /** `savedBase64`: the new content, when the open file itself was written. */
+  /** `savedBase64`: what was written to `path`. */
   onSaved?: (path: string, savedBase64?: string) => void;
   onModifiedChange?: (modified: boolean) => void;
 }
@@ -7216,9 +7216,8 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
       const now = new Date();
       const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       showSaveToast('ok', `Saved ${hhmm}`);
-      const savedHere = targetPath === filePath;
-      if (savedHere) savedDataRef.current = base64;
-      onSaved?.(targetPath, savedHere ? base64 : undefined);
+      if (targetPath === filePath) savedDataRef.current = base64;
+      onSaved?.(targetPath, base64);
       if (stillModified) onModifiedChange?.(true);
       lastSaveErrorRef.current = '';
       return true;

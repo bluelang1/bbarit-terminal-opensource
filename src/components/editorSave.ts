@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { registerSelfSavingEditor } from './editorKeyScope';
 
 /**
@@ -75,4 +75,18 @@ export function withSavedData<T extends { content: string; mime?: string; sizeBy
     modified: false,
     loaded: true,
   };
+}
+
+/**
+ * The content an editor builds its document from. After `keep(saved)` the app handing `saved`
+ * back does not replace it: the document on screen already is that content, perhaps with newer
+ * edits, and is not to be loaded again. Any other new content replaces it.
+ */
+export function useEditorSource(content: string): [source: string, keep: (savedBase64: string) => void] {
+  const [state, setState] = useState({ content, source: content, saved: null as string | null });
+  if (state.content !== content) {
+    setState({ ...state, content, source: isOwnSavedData(content, state.saved) ? state.source : content });
+  }
+  const keep = useCallback((saved: string) => setState((prev) => ({ ...prev, saved })), []);
+  return [state.source, keep];
 }

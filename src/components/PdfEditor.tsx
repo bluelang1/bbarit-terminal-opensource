@@ -30,7 +30,7 @@ import {
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from '../i18n';
 import { focusOutsideEditor } from './editorKeyScope';
-import { isOwnSavedData, useEditorSave } from './editorSave';
+import { isOwnSavedData, useEditorSave, useEditorSource } from './editorSave';
 import './PdfEditor.css';
 
 // Configure PDF.js worker (required by react-pdf)
@@ -47,7 +47,7 @@ interface PdfEditorProps {
   filePath: string;
   pdfData: string; // base64 data URL (data:application/pdf;base64,...)
   style: { bg: string; text: string; accent: string };
-  /** `savedBase64`: the new content, when the open file itself was written. */
+  /** `savedBase64`: what was written to `path`. */
   onSaved?: (path: string, savedBase64?: string) => void;
   onModifiedChange?: (modified: boolean) => void;
 }
@@ -267,8 +267,10 @@ interface Snapshot {
   pages: PageSlot[];
 }
 
-export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange }: PdfEditorProps) {
+export function PdfEditor({ filePath, pdfData: openData, style, onSaved, onModifiedChange }: PdfEditorProps) {
   const { t } = useTranslation();
+  // The file `pages` and `annotations` belong to.
+  const [pdfData, keepSource] = useEditorSource(openData);
   const [originalCount, setOriginalCount] = useState(0);
   const [pages, setPages] = useState<PageSlot[]>([]);
   const [currentPage, setCurrentPage] = useState(1); // 1-based slot position
@@ -950,8 +952,12 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
 
       // Edited while the file was being written: those edits are not in it. Keep everything on
       // top of the old source and stay modified; the next save writes it all.
-      if (annotationsRef.current === curAnnos && pagesRef.current === curPages) {
-        const savedHere = targetPath === filePath;
+      const savedHere = targetPath === filePath;
+      if (annotationsRef.current !== curAnnos || pagesRef.current !== curPages) {
+        if (savedHere) keepSource(savedBase64);
+        onSaved?.(targetPath, savedBase64);
+        onModifiedChange?.(true);
+      } else {
         // Clear the overlay so the reloaded (already-baked) file doesn't double-bake. After a
         // Save As elsewhere this file is unchanged, so its own pages come back.
         const finalCount = savedHere ? curPages.length : srcDoc.getPageCount();
@@ -968,7 +974,7 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
         setModified(false);
         pageTextCache.current.clear();
 
-        onSaved?.(targetPath, savedHere ? savedBase64 : undefined);
+        onSaved?.(targetPath, savedBase64);
       }
       const now = new Date();
       const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -979,7 +985,7 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
     } finally {
       setSaveBusy(false);
     }
-  }, [pdfData, filePath, onSaved, showToast, t]);
+  }, [pdfData, filePath, onSaved, onModifiedChange, keepSource, showToast, t]);
   const handleSave = useEditorSave(filePath, editorRootRef, saveNow);
 
   // ── Keyboard shortcuts ─────────────────────────────────────────

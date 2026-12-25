@@ -17,6 +17,17 @@ vi.mock('react-pdf', () => ({
   Page: () => null,
 }));
 
+// Vitest resolves mammoth's Node build, which takes the file as `buffer`.
+vi.mock('mammoth', async (importActual) => {
+  const actual = await importActual<typeof import('mammoth')>();
+  const lib = (actual as { default?: typeof actual }).default ?? actual;
+  return {
+    ...lib,
+    convertToHtml: (input: { arrayBuffer: ArrayBuffer }, options: object) =>
+      lib.convertToHtml({ buffer: Buffer.from(new Uint8Array(input.arrayBuffer)) }, options),
+  };
+});
+
 import { KeybindingManager } from '../keybindings/KeybindingManager';
 import { DocxEditor } from './DocxEditor';
 import { registerSelfSavingEditor, runFileSaveShortcut, saveActiveFile } from './editorKeyScope';
@@ -220,7 +231,42 @@ describe.each(editors)('saving in the $kind editor', (which) => {
   });
 });
 
-describe.each(editors.filter((e) => e.kind !== 'docx'))('content handed back to the $kind editor', (which) => {
+it('saves a text file unless it was not read and not edited', () => {
+  const save = vi.fn();
+  const notify = vi.fn();
+  runFileSaveShortcut({ kind: 'text', path: 't', loaded: true, modified: false }, save, { notify });
+  runFileSaveShortcut({ kind: 'text', path: 't' }, save, { notify });
+  runFileSaveShortcut({ kind: 'text', path: 't', loaded: false, modified: true }, save, { notify });
+  expect(save).toHaveBeenCalledTimes(3);
+  expect(notify).not.toHaveBeenCalled();
+  runFileSaveShortcut({ kind: 'text', path: 't', loaded: false, modified: false }, save, { notify });
+  expect(save).toHaveBeenCalledTimes(3);
+  expect(notify).toHaveBeenCalledWith('notLoaded');
+});
+
+describe.each(editors)('content handed back to the $kind editor', (which) => {
+  // Word asks before it rewrites a file that had content when it was opened.
+  beforeEach(() => { vi.spyOn(window, 'confirm').mockReturnValue(true); });
+
+  it('does not bring the old file back when the tab is left with a newer edit pending', async () => {
+    await open(which, true);
+    await edit(1);
+    let release = () => {};
+    gate = new Promise((resolve) => { release = resolve; });
+    act(() => key());
+    await act(async () => { await vi.waitFor(() => expect(running).toBe(1), { timeout: 4000 }); });
+    await edit(2);
+    release();
+    await settle(1);
+    act(() => showTab(false));
+    act(() => showTab(true));
+    await ready();
+    await act(async () => { await pause(500); });
+    act(() => key());
+    await settle(2);
+    expect(await editsOnDisk()).toEqual([1, 1]);
+  });
+
   it('stays modified when edited during a save, and the next save has everything', async () => {
     await open(which, true);
     await edit(1);

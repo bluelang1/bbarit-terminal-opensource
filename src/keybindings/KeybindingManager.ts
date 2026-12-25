@@ -185,6 +185,12 @@ export class KeybindingManager {
     this.listener = (e: KeyboardEvent) => {
       // Hint mode owns the keyboard while it is open (src/hints/useHintMode.tsx).
       if (isHintModeActive()) return;
+      // A held Save key saves once. Stopped here, before the editors with their own Save key.
+      if (e.repeat && this.bindings.some((b) => b.id === 'file.save' && matchesEvent(b.binding, e))) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       // Always allow Ctrl+C in terminal to send SIGINT - check this first before any other logic
       const k = normalizeEventKeyForShortcut(e);
       const target = e.target as HTMLElement;

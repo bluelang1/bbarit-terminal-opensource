@@ -8,7 +8,7 @@ export interface PptxEditorProps {
   filePath: string;
   pptxData: string; // base64 data URL
   style: { bg: string; text: string; accent: string };
-  /** `savedBase64`: the new content, when the open file itself was written. */
+  /** `savedBase64`: what was written to `path`. */
   onSaved?: (path: string, savedBase64?: string) => void;
   onModifiedChange?: (modified: boolean) => void;
 }

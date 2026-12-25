@@ -1858,9 +1858,8 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
       const now = new Date();
       const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       showSaveToast('success', savedCopy ? `Saved a copy ${hhmm} (original preserved)` : `Saved ${hhmm}`);
-      const savedHere = targetPath === filePath;
-      if (savedHere) savedDataRef.current = base64;
-      onSaved?.(targetPath, savedHere ? base64 : undefined);
+      if (targetPath === filePath) savedDataRef.current = base64;
+      onSaved?.(targetPath, base64);
       markSaved(slides);
       return targetPath;
     } catch (err) {
