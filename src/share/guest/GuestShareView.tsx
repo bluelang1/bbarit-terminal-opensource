@@ -1,11 +1,12 @@
 // What a guest sees of a shared terminal (stage 2: watching only). One module for the web page
 // (main.tsx) and, later, a tab in the app, so it must not import anything that needs Tauri.
 
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import 'xterm/css/xterm.css';
 import './guest.css';
 import type { HistoryItem, ServerMsg, Status } from '../protocol';
-import { createGuestTerminal, type GuestTerminal, type GuestTerminalLook } from './guestTerminal';
+import { minFontFor } from './fit';
+import { createGuestTerminal, type GuestTerminal, type GuestTerminalLook, type GuestTerminalView } from './guestTerminal';
 import type { GuestStrings } from './strings';
 import { parseTokenInput } from './token';
 import type { ShareState, ShareTransport } from './transport';
@@ -85,7 +86,10 @@ function TokenForm({ strings, message, onToken }: { strings: GuestStrings; messa
   );
 }
 
+const LIVE_VIEW: GuestTerminalView = { font: 0, live: true };
+
 export function GuestShareView({ transport, strings, theme }: GuestShareViewProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<GuestTerminal | null>(null);
@@ -95,6 +99,28 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
   const [hello, setHello] = useState<Hello | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [view, setView] = useState<GuestTerminalView>(LIVE_VIEW);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  // Not measured (yet): treated as a large view.
+  const minFont = minFontFor(size.height || Infinity);
+  const minFontRef = useRef(minFont);
+  minFontRef.current = minFont;
+
+  // The view's own size, not the window's: in the app it is only a part of the window.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const measure = () => setSize(old => (
+      old.width === root.clientWidth && old.height === root.clientHeight ? old : { width: root.clientWidth, height: root.clientHeight }
+    ));
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => { terminalRef.current?.setMinFont(minFont); }, [minFont]);
 
   useEffect(() => {
     if (!areaRef.current || !mountRef.current) return;
@@ -103,7 +129,10 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
     /** An empty screen that does not wait for output still queued in the old one. */
     const freshTerminal = () => {
       terminalRef.current?.dispose();
-      terminalRef.current = createGuestTerminal(area, mount, themeRef.current);
+      setView(LIVE_VIEW);
+      terminalRef.current = createGuestTerminal(area, mount, themeRef.current, {
+        minFont: minFontRef.current, onView: setView,
+      });
     };
     freshTerminal();
     const close = transport.open({
@@ -149,6 +178,7 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
   return (
     <div
       className="share-guest"
+      ref={rootRef}
       data-phase={state.phase}
       style={{ '--share-bg': theme.colors.background, '--share-fg': theme.colors.foreground } as CSSProperties}
     >
@@ -156,7 +186,7 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
       <div className="share-layout" data-hidden={asksToken || undefined}>
         <main className="share-main">
           <header className="share-header">
-            <h1>{hello ? strings.title(hello.host, hello.tab) : strings.loadingTitle}</h1>
+            <h1>{hello ? `${hello.tab || strings.tabFallback} · ${hello.host || strings.hostFallback}` : strings.loadingTitle}</h1>
             {/* Both role="status" elements stay mounted: screen readers announce changed text only. */}
             <span className="share-status" data-status={status?.state} role="status">
               {status && strings.status[status.state]}
@@ -166,8 +196,17 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
             <span role="status">{notice}</span>
             {canReconnect && <button type="button" onClick={() => transport.reconnect()}>{strings.reconnect}</button>}
           </div>
-          <div className="share-screen" ref={areaRef}>
-            <div className="share-screen-scaled" ref={mountRef} />
+          <div className="share-stage">
+            <div className="share-screen" ref={areaRef}>
+              <div className="share-screen-box">
+                <div className="share-screen-scaled" ref={mountRef} />
+              </div>
+            </div>
+            {!view.live && (
+              <button type="button" className="share-live" onClick={() => terminalRef.current?.goLive()}>
+                <span aria-hidden="true">↓ </span>{strings.live}
+              </button>
+            )}
           </div>
           <footer className="share-footer">{strings.viewOnly}</footer>
         </main>

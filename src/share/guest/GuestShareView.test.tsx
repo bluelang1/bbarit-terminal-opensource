@@ -4,7 +4,7 @@ import { Terminal } from 'xterm';
 import type { ServerMsg } from '../protocol';
 import fixture from '../protocolFixture.json';
 import { GuestShareView, historyTime } from './GuestShareView';
-import { createGuestTerminal } from './guestTerminal';
+import { createGuestTerminal, type GuestTerminalOptions } from './guestTerminal';
 import { GUEST_STRINGS, guestLanguage } from './strings';
 import { WEB_GUEST_THEME } from './theme';
 import type { TokenStore } from './token';
@@ -49,9 +49,10 @@ describe('GuestShareView', () => {
     message({ ...snapshot, data: 'first screen\r\n' });
     message({ t: 'out', data: 'and more' });
     await waitFor(() => expect(rows()).toMatch(/first screen.*and more/));
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('희성의 Claude (보기)');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Claude · 희성');
     expect(rowCount()).toBe(40);
-    expect(screen.getByText('보기 전용입니다')).toBeTruthy();
+    expect(screen.getByText('보기 전용')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: ko.live })).toBeNull();
     expect(container.querySelector('.share-notice')?.textContent).toBe('');
     expect(container.querySelector('input')).toBeNull();
   });
@@ -238,14 +239,91 @@ describe('GuestShareView', () => {
 const QUERIES = '\u001b[c\u001b[>c\u001b[6n\u001b]10;?\u0007\u001b]11;?\u0007\u001b]4;1;?\u0007\u001b[18t\u001b[?1$p\u001bP$qm\u001b\\\u001b[?1004h\u001b[?1003h\u001b[?1006h';
 
 describe('createGuestTerminal', () => {
-  const open = () => {
+  const open = (view = { width: 0, height: 0 }, options: GuestTerminalOptions = {}) => {
     const area = document.createElement('div');
+    const box = document.createElement('div');
     const mount = document.createElement('div');
-    area.appendChild(mount);
+    area.append(box);
+    box.append(mount);
     document.body.appendChild(area);
-    return createGuestTerminal(area, mount, WEB_GUEST_THEME);
+    Object.defineProperties(area, { clientWidth: { value: view.width }, clientHeight: { value: view.height } });
+    return Object.assign(createGuestTerminal(area, mount, WEB_GUEST_THEME, options), { area, mount });
   };
   const written = (terminal: ReturnType<typeof open>) => new Promise<void>(resolve => terminal.term.write('', resolve));
+
+  /** A phone on its side, showing a terminal whose cells are 8 x 16 px at 14 px (jsdom has no layout). */
+  const openMeasured = async (rows: number, data: string, options: GuestTerminalOptions = {}) => {
+    const screenOf = (el: HTMLElement) => el.closest('.xterm-screen') && el.classList.contains('xterm-screen');
+    let shown: Terminal | null = null;
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return screenOf(this) ? (shown?.cols ?? 80) * 8 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return screenOf(this) ? (shown?.rows ?? 24) * 16 : 0;
+    });
+    const onView = vi.fn();
+    const terminal = open({ width: 844, height: 390 }, { minFont: 10, onView, ...options });
+    shown = terminal.term;
+    terminal.show({ t: 'snapshot', cols: 160, rows, decset: [], data });
+    await written(terminal);
+    // Follows once more after everything is parsed, like onWriteParsed in a browser.
+    terminal.fit();
+    return Object.assign(terminal, { onView, row: (16 * 10) / 14 });
+  };
+  const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i}`).join('\r\n');
+
+  it('follows the newest output, lets the guest scroll away, and comes back', async () => {
+    const terminal = await openMeasured(45, lines(100));
+    const { area, term, onView, row } = terminal;
+    const end = Math.ceil(45 * row + 16) - 390;
+    expect(area.scrollTop).toBe(end);
+    expect(onView).toHaveBeenLastCalledWith({ font: 10, live: true });
+
+    const wheel = (deltaY: number, deltaX = 0) => {
+      const event = new WheelEvent('wheel', { deltaY, deltaX, bubbles: true, cancelable: true });
+      terminal.mount.querySelector('.xterm-screen')!.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(wheel(-end - 3.5 * row)).toBe(true); // whole rows only: the half waits for the next move
+    expect([area.scrollTop, term.buffer.active.viewportY]).toEqual([0, 100 - 45 - 3]);
+    expect(onView).toHaveBeenLastCalledWith({ font: 10, live: false });
+
+    // New output does not take the guest away from what is being read.
+    terminal.show({ t: 'out', data: '\r\nmore' });
+    await written(terminal);
+    terminal.fit();
+    expect([area.scrollTop, term.buffer.active.viewportY]).toEqual([0, 100 - 45 - 3]);
+
+    wheel(0, 50);
+    expect(area.scrollLeft).toBe(50);
+    terminal.goLive();
+    expect([area.scrollTop, area.scrollLeft]).toEqual([end, 0]);
+    expect(term.buffer.active.viewportY).toBe(term.buffer.active.baseY);
+    expect(onView).toHaveBeenLastCalledWith({ font: 10, live: true });
+    terminal.dispose();
+  });
+
+  it('keeps the chosen zoom when the terminal changes its size', async () => {
+    const terminal = await openMeasured(45, 'x', { zoom: 'whole' });
+    expect(terminal.onView.mock.lastCall![0].font).toBeCloseTo(((390 - 16) / (45 * 16)) * 14);
+    terminal.setZoom(16);
+    expect(terminal.onView).toHaveBeenLastCalledWith({ font: 16, live: true });
+    terminal.show({ t: 'size', cols: 80, rows: 24 });
+    await written(terminal);
+    expect(terminal.onView).toHaveBeenLastCalledWith({ font: 16, live: true });
+    terminal.setZoom('auto');
+    expect(terminal.onView.mock.lastCall![0].font).toBeCloseTo(((390 - 16) / (24 * 16)) * 14);
+    terminal.dispose();
+  });
+
+  it('leaves the area alone once it is gone', async () => {
+    const { area, mount, dispose } = await openMeasured(45, lines(100));
+    dispose();
+    const event = new WheelEvent('wheel', { deltaY: -50, bubbles: true, cancelable: true });
+    mount.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(area.isConnected).toBe(true);
+  });
 
   it('produces no data at all, not even when somebody listens', async () => {
     const terminal = open();

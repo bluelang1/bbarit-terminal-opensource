@@ -1,19 +1,142 @@
 import { describe, expect, it } from 'vitest';
-import { fitTerminal, unscalePoint } from './fit';
+import { fontFor, followTop, minFontFor, placeTerminal, splitPan, stepFont, unscalePoint, type Zoom } from './fit';
 
-describe('fitTerminal', () => {
-  it('shrinks to the tighter side', () => {
-    expect(fitTerminal({ width: 1000, height: 500 }, { width: 500, height: 500 })).toEqual({ scale: 0.5, left: 0 });
-    expect(fitTerminal({ width: 1000, height: 500 }, { width: 1000, height: 100 })).toEqual({ scale: 0.2, left: 400 });
+/** Size at 14 px, as measured in Chrome: 8.43 x 16 per cell and a 14 px lane for the scroll bar. */
+const terminal = (cols: number, rows: number) => ({ width: Math.round(cols * 8.43) + 14, height: rows * 16 });
+
+const place = (view: [number, number], cols: number, rows: number, zoom: Zoom = 'auto', viewHeight = view[1]) => {
+  const placed = placeTerminal(
+    terminal(cols, rows), 14, { width: view[0], height: view[1] }, { zoom, minFont: minFontFor(viewHeight), pad: 8 },
+  );
+  return { ...placed, font: Math.round(placed.font * 10) / 10 };
+};
+
+describe('placeTerminal', () => {
+  it.each([
+    // view of the terminal, cols, rows -> font, pans sideways, pans up and down
+    ['phone', [390, 750], 160, 45, 11, true, false],
+    ['phone', [390, 750], 80, 24, 11, true, false],
+    ['phone', [390, 750], 40, 24, 14.9, false, false],
+    ['phone, many rows', [390, 750], 40, 80, 11, false, true],
+    ['phone on its side', [844, 390], 160, 45, 10, true, true],
+    ['phone on its side', [844, 390], 80, 24, 13.6, false, false],
+    ['tablet', [820, 1080], 160, 45, 11, true, false],
+    ['tablet', [820, 1080], 80, 24, 16.4, false, false],
+    ['laptop', [999, 672], 160, 45, 11, true, false],
+    ['desktop', [1160, 852], 160, 45, 11.8, false, false],
+    ['desktop', [1160, 852], 80, 24, 20, false, false],
+    ['large', [1640, 1032], 80, 24, 20, false, false],
+    ['large', [1640, 1032], 160, 45, 16.7, false, false],
+    ['large, small terminal', [1640, 1032], 40, 10, 20, false, false],
+  ] as const)('%s %j, %i x %i: %f px', (_name, view, cols, rows, font, overflowX, overflowY) => {
+    expect(place([...view], cols, rows)).toMatchObject({ font, overflowX, overflowY });
   });
 
-  it('does not enlarge, and centres a small terminal', () => {
-    expect(fitTerminal({ width: 400, height: 200 }, { width: 1000, height: 1000 })).toEqual({ scale: 1, left: 300 });
+  it('centres what fits', () => {
+    const { left, top, scale, box } = place([1640, 1032], 80, 24);
+    const { width, height } = terminal(80, 24);
+    expect(left).toBeCloseTo((1640 - width * scale) / 2);
+    expect(top).toBeCloseTo((1032 - height * scale) / 2);
+    expect(box).toEqual({ width: 1640, height: 1032 });
   });
 
-  it('stays at full size while something is not measured yet', () => {
-    expect(fitTerminal({ width: 0, height: 0 }, { width: 500, height: 500 })).toEqual({ scale: 1, left: 0 });
-    expect(fitTerminal({ width: 500, height: 500 }, { width: 0, height: 0 })).toEqual({ scale: 1, left: 0 });
+  it('starts at the edge and scrolls where it does not fit', () => {
+    const { left, top, scale, box } = place([844, 390], 160, 45);
+    expect([left, top]).toEqual([8, 8]);
+    expect(box).toEqual({
+      width: Math.ceil(terminal(160, 45).width * scale + 16), height: Math.ceil(terminal(160, 45).height * scale + 16),
+    });
+  });
+
+  it('shows all of it when asked, however small', () => {
+    const placed = place([390, 750], 160, 45, 'whole');
+    expect(placed).toMatchObject({ font: 3.8, overflowX: false, overflowY: false });
+    expect(place([1640, 1032], 80, 24, 'whole').font).toBe(20);
+  });
+
+  it('uses the font the guest chose, within limits', () => {
+    expect(place([1640, 1032], 160, 45, 28)).toMatchObject({ font: 28, overflowX: true, overflowY: true });
+    expect(place([390, 750], 160, 45, 2).font).toBe(8);
+    expect(place([390, 750], 160, 45, 90).font).toBe(28);
+  });
+
+  it('stays at the normal font while something is not measured yet', () => {
+    expect(fontFor({ width: 0, height: 0 }, 14, { width: 500, height: 500 }, 'auto', 11)).toBe(14);
+    expect(fontFor({ width: 500, height: 500 }, 14, { width: 0, height: 0 }, 'whole', 11)).toBe(14);
+  });
+});
+
+describe('minFontFor', () => {
+  it('is smaller in a low view', () => {
+    expect([390, 499, 500, 844].map(minFontFor)).toEqual([10, 10, 11, 11]);
+  });
+});
+
+describe('stepFont', () => {
+  it('goes to the next step from any font', () => {
+    expect([4, 8, 10.98, 11.7, 20, 28].map(font => stepFont(font, 1))).toEqual([8, 9, 12, 12, 24, 28]);
+    expect([4, 8, 11.02, 11.7, 20, 28].map(font => stepFont(font, -1))).toEqual([8, 8, 10, 11, 18, 24]);
+  });
+});
+
+describe('followTop', () => {
+  // 45 rows of 12 px in a box of 556 px (8 px around), 390 px in view.
+  const at = (current: number, cursorRow: number) => followTop(current, 8 + cursorRow * 12, 12, 556, 390);
+
+  it('goes to the end when the cursor is in the last rows', () => {
+    expect(at(0, 44)).toBe(166);
+    expect(at(0, 42)).toBe(166);
+  });
+
+  it('stays while the cursor and the rows under it are in view', () => {
+    expect(at(0, 10)).toBe(0);
+    expect(at(100, 20)).toBe(100);
+  });
+
+  it('moves no further than needed', () => {
+    expect(at(0, 30)).toBe(8 + 34 * 12 - 390);
+    expect(at(166, 5)).toBe(8 + 4 * 12);
+    expect(at(166, 0)).toBe(0);
+  });
+
+  it('shows the cursor in a view of a few rows, and does nothing when all of it fits', () => {
+    expect(followTop(0, 100, 12, 556, 40)).toBe(100 + 48 - 40);
+    expect(followTop(0, 300, 12, 390, 390)).toBe(0);
+  });
+});
+
+describe('splitPan', () => {
+  const live = { top: 100, maxTop: 100, above: 200, below: 0, row: 10 };
+
+  it('moves up through the screen first, then through the scrollback', () => {
+    expect(splitPan(live, -60)).toEqual({ top: 40, lines: 0, rest: 0 });
+    expect(splitPan(live, -125)).toEqual({ top: 0, lines: -2, rest: -5 });
+  });
+
+  it('comes back the same way', () => {
+    const back = { ...live, top: 0, above: 198, below: 2 };
+    expect(splitPan(back, 15)).toEqual({ top: 0, lines: 1, rest: 5 });
+    expect(splitPan(back, 60)).toEqual({ top: 40, lines: 2, rest: 0 });
+    expect(splitPan(back, 500)).toEqual({ top: 100, lines: 2, rest: 0 });
+  });
+
+  it('stops at the oldest row and does not save up what went past it', () => {
+    expect(splitPan({ ...live, top: 0, above: 3 }, -500)).toEqual({ top: 0, lines: -3, rest: 0 });
+    expect(splitPan({ ...live, top: 0, above: 0 }, -4)).toEqual({ top: 0, lines: 0, rest: 0 });
+  });
+
+  it('follows the finger exactly however small the steps are', () => {
+    for (const step of [1, 4, 7, 30]) {
+      const at = { ...live, top: 0, maxTop: 0 };
+      let carry = 0;
+      for (let moved = 0; moved < 420; moved += step) {
+        const { lines, rest } = splitPan(at, carry - step);
+        at.above += lines;
+        at.below -= lines;
+        carry = rest;
+      }
+      expect(at.below * 10 - carry).toBe(Math.ceil(420 / step) * step);
+    }
   });
 });
 

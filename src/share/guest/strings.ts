@@ -3,8 +3,6 @@
 import type { AgentState, EndReason } from '../protocol';
 
 export interface GuestStrings {
-  /** `host` / `tab` can be empty until the host has named them. */
-  title(host: string, tab: string): string;
   loadingTitle: string;
   status: Record<AgentState, string>;
   connecting: string;
@@ -14,14 +12,28 @@ export interface GuestStrings {
   /** Shown while reconnecting: why it may never succeed. */
   reconnectingHint: string;
   end: Record<EndReason, string>;
+  /** How old the picture under a message is. */
+  lastUpdate(time: string): string;
   reconnect: string;
   viewOnly: string;
+  /** Back to the newest output. */
+  live: string;
+  smaller: string;
+  larger: string;
+  fit: string;
+  /** Opens zoom and requests where there is no room for a bar. */
+  more: string;
+  close: string;
   history: string;
   historyEmpty: string;
   hostMark: string;
+  /** Names until the host has given them. */
   hostFallback: string;
+  tabFallback: string;
   automatic: string;
   truncated: string;
+  /** Above the token field: what this page is. */
+  tokenIntro: string;
   tokenTitle: string;
   tokenHint: string;
   tokenLabel: string;
@@ -31,7 +43,6 @@ export interface GuestStrings {
 }
 
 const ko: GuestStrings = {
-  title: (host, tab) => `${host || '주인'}의 ${tab || '터미널'} (보기)`,
   loadingTitle: '공유 터미널',
   status: { working: '작업 중', blocked: '승인 대기 중', done: '완료', idle: '대기 중' },
   connecting: '연결하는 중…',
@@ -39,22 +50,31 @@ const ko: GuestStrings = {
   reconnecting: '연결이 끊겼습니다. 다시 연결하는 중…',
   reconnectingHint: '계속 연결되지 않으면 공유한 사람에게 새 링크를 받으세요.',
   end: {
-    ended: '공유가 끝났습니다.',
+    ended: '공유가 끝났습니다. 다시 보려면 공유한 사람에게 새 초대를 요청하세요.',
     revoked: '이 초대는 더 이상 쓸 수 없습니다. 새 토큰을 받았다면 입력하세요.',
     replaced: '같은 토큰으로 다른 곳에서 접속해 이 연결이 끊겼습니다.',
-    closing: '주인이 공유를 멈췄습니다. 다시 시작하면 자동으로 연결됩니다.',
+    closing: '공유한 사람이 공유를 멈췄습니다. 다시 시작하면 자동으로 연결됩니다.',
     slow: '네트워크가 느려 화면을 따라가지 못해 연결을 끊었습니다.',
     refused: '접속할 수 없습니다. 링크와 토큰을 확인하세요.',
     busy: '지금은 연결할 수 없습니다. 잠시 후 자동으로 다시 연결합니다.',
   },
+  lastUpdate: time => `마지막 화면: ${time}`,
   reconnect: '다시 연결',
-  viewOnly: '보기 전용입니다',
+  viewOnly: '보기 전용',
+  live: '최신 화면',
+  smaller: '글자 작게',
+  larger: '글자 크게',
+  fit: '전체 보기',
+  more: '메뉴',
+  close: '닫기',
   history: '요청 이력',
   historyEmpty: '아직 요청이 없습니다.',
   hostMark: '(주인)',
   hostFallback: '주인',
+  tabFallback: '터미널',
   automatic: '자동',
   truncated: '잘림',
+  tokenIntro: '다른 사람의 터미널을 보도록 초대받았습니다. 보기만 할 수 있고 입력은 할 수 없습니다.',
   tokenTitle: '토큰 입력',
   tokenHint: '초대받을 때 받은 토큰이나 링크 전체를 붙여 넣으세요.',
   tokenLabel: '토큰',
@@ -64,7 +84,6 @@ const ko: GuestStrings = {
 };
 
 const en: GuestStrings = {
-  title: (host, tab) => `${host || 'Host'}'s ${tab || 'terminal'} (view)`,
   loadingTitle: 'Shared terminal',
   status: { working: 'Working', blocked: 'Waiting for approval', done: 'Done', idle: 'Idle' },
   connecting: 'Connecting…',
@@ -72,7 +91,7 @@ const en: GuestStrings = {
   reconnecting: 'Connection lost. Reconnecting…',
   reconnectingHint: 'If this does not succeed, ask the person who shared it for a new link.',
   end: {
-    ended: 'The sharing has ended.',
+    ended: 'The sharing has ended. To watch again, ask the person who shared it for a new invitation.',
     revoked: 'This invitation is no longer valid. If you received a new token, enter it.',
     replaced: 'The same token connected from another place, so this connection was closed.',
     closing: 'The host has stopped sharing for now. This page reconnects by itself when it starts again.',
@@ -80,14 +99,23 @@ const en: GuestStrings = {
     refused: 'Could not connect. Check the link and the token.',
     busy: 'Cannot connect right now. This page tries again by itself in a moment.',
   },
+  lastUpdate: time => `Last screen: ${time}`,
   reconnect: 'Reconnect',
   viewOnly: 'View only',
+  live: 'Latest',
+  smaller: 'Smaller text',
+  larger: 'Larger text',
+  fit: 'Show all',
+  more: 'Menu',
+  close: 'Close',
   history: 'Requests',
   historyEmpty: 'No requests yet.',
   hostMark: '(host)',
   hostFallback: 'Host',
+  tabFallback: 'Terminal',
   automatic: 'auto',
   truncated: 'Cut',
+  tokenIntro: "You were invited to watch someone's terminal. You can only watch, not type.",
   tokenTitle: 'Enter your token',
   tokenHint: 'Paste the token from your invitation, or the whole link.',
   tokenLabel: 'Token',

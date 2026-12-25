@@ -74,10 +74,20 @@
   padding: 8px 12px;
   background: rgba(245, 158, 11, 0.18);
 }
-.share-screen {
+.share-stage {
   position: relative;
   flex: 1;
   min-height: 0;
+}
+/* Scrolls when the picture is larger. The sizes come from guestTerminal.ts. */
+.share-screen {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: none;
+}
+.share-screen-box {
+  position: relative;
   overflow: hidden;
 }
 .share-screen-scaled {
@@ -85,6 +95,19 @@
   top: 0;
   left: 0;
   transform-origin: 0 0;
+  /* Where the host's screen ends. */
+  outline: 1px solid rgba(128, 128, 128, 0.35);
+}
+.share-guest .share-live {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  min-height: 44px;
+  border-color: transparent;
+  border-radius: 22px;
+  background: #89b4fa;
+  color: #1e1e2e;
+  font-weight: 600;
 }
 .share-screen-scaled .xterm {
   height: 100%;
