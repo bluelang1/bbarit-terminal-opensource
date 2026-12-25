@@ -115,12 +115,13 @@ describe('starting', () => {
 });
 
 it.each([
-  ['agentQuit', s.statePausedQuit, s.pausedQuitText],
-  ['agentUnknown', s.statePausedUnknown, s.pausedUnknownText],
-  ['restart', s.statePaused, s.pausedRestartText],
-  ['host', s.statePaused, s.pausedText],
-  ['addressGone', '공유 일시 중지: 이 컴퓨터에 100.64.0.7 주소가 더는 없음', s.pausedAddressText.replace('{address}', '100.64.0.7')],
-  [null, s.statePaused, s.pausedText],
+  // Paused on this computer only, so the link stays.
+  ['agentQuit', s.statePausedQuit, `${s.pausedQuitText} ${s.pausedSameLink}`],
+  ['agentUnknown', s.statePausedUnknown, `${s.pausedUnknownText} ${s.pausedSameLink}`],
+  ['restart', s.statePaused, `${s.pausedRestartText} ${s.pausedSameLink}`],
+  ['host', '공유 일시 중지: 직접 멈춤', `${s.pausedHostText} ${s.pausedSameLink}`],
+  ['addressGone', '공유 일시 중지: 이 컴퓨터에 100.64.0.7 주소가 더는 없음', `${s.pausedAddressText.replace('{address}', '100.64.0.7')} ${s.pausedSameLink}`],
+  [null, s.statePaused, `${s.pausedText} ${s.pausedSameLink}`],
 ])('says why sharing is paused: %s', async (pausedBy, bar, dialog) => {
   const { toHostView } = await import('./shareApi');
   // As it comes from the Rust side.
@@ -140,6 +141,32 @@ describe('pausing', () => {
     await pass(0);
     return h;
   }
+
+  it('by the host is undone by nothing but the host', async () => {
+    const { api, store, calls } = await watching([live()]);
+    render(<CollabBar terminalId="t1" tabName="Claude" cliType="claude" language="ko" onManage={() => {}} store={store} />);
+    await pass(0);
+    await act(async () => { fireEvent.click(screen.getByText(s.pause)); });
+    // The agent goes on working, and one quits and comes back.
+    await says(AGENT_STATUS_EVENT, { state: 'working' });
+    presence = 'shell';
+    await act(async () => { reportAgentGone('t1'); });
+    presence = 'running';
+    await says(AGENT_STATUS_EVENT, { state: 'idle' });
+    // The terminal goes to a window of its own and comes back with its saved output.
+    presence = undefined;
+    await says(AGENT_STATUS_EVENT, { state: 'working', replaying: true });
+    presence = 'running';
+    await says(PTY_REPLAYED_EVENT);
+    // The Rust side tells its state again, for another tab for example.
+    act(() => api.setView({}));
+    await pass(NO_REPORT_MS + RESET_PLACEHOLDER_MS + QUIT_GRACE_MS);
+    expect(calls.resume).not.toHaveBeenCalled();
+    expect(calls.pause.mock.calls).toEqual([[{ shareId: 'share-t1' }]]);
+    expect(store.shareForTerminal('t1')).toMatchObject({ state: 'paused', pausedBy: 'host', invites: [{ name: '민수' }] });
+    await act(async () => { fireEvent.click(screen.getByText(s.resume)); });
+    expect(store.shareForTerminal('t1')!.state).toBe('live');
+  });
 
   it('a share that went live without a report, after a moment', async () => {
     const { api, calls } = await watching();

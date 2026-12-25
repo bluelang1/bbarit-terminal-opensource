@@ -55,27 +55,27 @@ describe('the private network', () => {
     expect(calls.addresses).toHaveBeenCalledTimes(1);
   });
 
-  it('offers the addresses, the VPN first, and warns about a local network', async () => {
+  it('offers the addresses, the VPN first', async () => {
     const { calls } = await setup();
     await choose(s.reachPrivate);
     expect([...addresses().options].map((o) => o.text)).toEqual(['100.64.0.7 — utun4', '192.168.0.5 — en0']);
     expect(addresses().value).toBe(VPN.address);
-    expect(screen.queryByText(s.lanWarning)).toBeNull();
     pick(LAN.address);
-    expect(screen.getByText(s.lanWarning)).toBeTruthy();
     await invite('민수');
     expect(calls.create.mock.calls[0][0]).toMatchObject({ reach: 'private', privateAddress: LAN.address });
-    expect(screen.getByText('http://192.168.0.5:19996/share/share-t1')).toBeTruthy();
+    expect(screen.getByText('https://192.168.0.5:19996/share/share-t1')).toBeTruthy();
     // From here on it is fixed.
     expect(screen.getAllByRole<HTMLInputElement>('radio').map((r) => [r.checked, r.disabled])).toEqual([[false, true], [true, true], [false, true]]);
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(screen.getByText(fill(s.alreadyPrivate, { address: LAN.address }))).toBeTruthy();
   });
 
-  it('warns about a hotspot whose address looks like one of Tailscale', async () => {
+  it('takes a hotspot whose address looks like one of Tailscale for a local network', async () => {
     await setup([], { addresses: [{ address: '100.64.0.9', interface: 'en0', kind: 'lan' }] });
     await choose(s.reachPrivate);
     expect(addresses().value).toBe('100.64.0.9');
+    expect(radio(s.protectSelf).checked).toBe(true);
+    await choose(s.protectOff);
     expect(screen.getByText(s.lanWarning)).toBeTruthy();
   });
 
@@ -143,7 +143,10 @@ describe('a paused share', () => {
     expect(calls.resume).not.toHaveBeenCalled();
     await click(s.resume);
     await answer(s.movePrivateOk);
-    expect(calls.resume.mock.calls).toEqual([[{ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', reach: 'private', privateAddress: LAN.address }]]);
+    // It was without HTTPS at the VPN's address, which does not count here.
+    expect(calls.resume.mock.calls).toEqual([[
+      { shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', reach: 'private', privateAddress: LAN.address, privateTls: 'self' },
+    ]]);
   });
 
   it('whose address is there keeps it, although another one comes first', async () => {
@@ -177,6 +180,47 @@ describe('a paused share', () => {
     await click(s.resume);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls.resume.mock.calls[0][0].reach).toBe(to);
+  });
+});
+
+describe('a share that the host pauses', () => {
+  const pause = (api: { pause(args: { shareId: string }): Promise<void> }) => act(async () => { await api.pause({ shareId: 'share-t1' }); });
+
+  it.each([
+    ['tunnel', shared({}), { reach: 'tunnel' }, s.pausedNewLink],
+    ['private', privately({ privateTls: 'self' }), { reach: 'private', privateAddress: VPN.address, privateTls: 'self' }, s.pausedSameLink],
+    // The name of the certificate is in the link, and can be changed meanwhile.
+    ['own certificate', privately({ privateTls: 'custom' }), { reach: 'private', privateAddress: VPN.address, privateTls: 'custom' }, s.pausedOwnNameLink],
+    ['local', shared({ reach: 'local' }), { reach: 'local' }, s.pausedSameLink],
+  ] as const)('says whether the link stays, and starts again as it was without a question: %s', async (_, share, way, link) => {
+    const { api, calls } = await setup([share], { customTls: { certPath: '/a/cert.pem', keyPath: '/a/key.pem', hostName: 'mac.example.test' } });
+    await pause(api);
+    expect(screen.getByText(`${s.pausedHostText} ${link}`)).toBeTruthy();
+    await click(s.resume);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls.resume.mock.calls).toEqual([[{ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', ...way }]]);
+  });
+
+  it('can change its way and its protection from then on, with the usual questions', async () => {
+    const { api, calls } = await setup([privately({ privateTls: 'self' })]);
+    const disabled = () => [s.reachTunnel, s.reachPrivate, s.reachLocal].map((name) => radio(name).disabled);
+    expect(disabled()).toEqual([true, true, true]);
+    expect(screen.queryByRole('radio', { name: s.protectOff })).toBeNull();
+    await pause(api);
+    expect(disabled()).toEqual([false, false, false]);
+    expect(screen.queryByText(fill(s.alreadyPrivate, { address: VPN.address }))).toBeNull();
+    await choose(s.protectOff);
+    await click(s.resume);
+    expect(calls.resume).not.toHaveBeenCalled();
+    await answer(s.goUnprotectedOk);
+    expect(calls.resume.mock.calls[0][0]).toMatchObject({ reach: 'private', privateAddress: VPN.address, privateTls: 'off' });
+    await pause(api);
+    await choose(s.reachTunnel);
+    await click(s.resume);
+    expect(calls.resume).toHaveBeenCalledTimes(1);
+    await answer(s.goPublicOk);
+    expect(calls.resume.mock.calls[1][0].reach).toBe('tunnel');
+    expect(disabled()).toEqual([true, true, true]);
   });
 });
 

@@ -24,7 +24,8 @@ the tab's right-click menu, opens the list of invites again.
 | --- | --- |
 | remove one guest | **Disconnect** next to the invite. The connection is cut right away and the token stops working. With the last invite the share ends too. |
 | end sharing | **Stop sharing** in the bar or the dialog, or close the tab. All its links and tokens stop working. |
-| start again after a pause | **Start again** (or **Reconnect**) in the bar, then send the new link. The tokens stay the same. |
+| hide the tab for a moment | **Pause** in the bar. Guests are cut off and told that you stopped sharing for now. The invites and their tokens stay. |
+| start again after a pause | **Start again** (or **Reconnect**) in the bar. The tokens stay the same. An internet link is a new one: send it. In the private network and on this computer the link stays the same, with **My own certificate** as long as its host name does. |
 
 ## What guests see
 
@@ -53,7 +54,8 @@ So a plain shell and an agent without such reports cannot be shared. Neither can
 - a tab whose shell was replaced with `exec`, for example `exec claude` or `exec tmux`. The program
   then is the tab's own process, and looks like its shell to the app.
 
-A share **pauses** by itself, and guests are cut off, when
+A share **pauses** when you press **Pause** in the bar. It also pauses by itself, and guests are cut
+off, when
 
 - the agent quits, crashes, is killed or is suspended with Ctrl-Z, and the tab shows the shell,
 - the app cannot tell whether an agent is still running: no report is there 3 seconds after the
@@ -123,8 +125,8 @@ described there.
 
 A tab can also be shared at one of this computer's own private addresses, for example the one it
 has from Tailscale, another VPN or the local network. Guests in the same network open
-`http://<address>:19995/share/…` (19996 in development builds). No tunnel program runs, and nothing
-passes through Cloudflare.
+`http://<address>:19995/share/…`, or `https://…` with HTTPS (port 19996 in development builds). No
+tunnel program runs, and nothing passes through Cloudflare.
 
 How to use it:
 
@@ -132,16 +134,18 @@ How to use it:
 2. Pick the **Address of this computer** your guests can reach. Addresses of a VPN come first. The
    app knows a VPN by the name of its network interface (`utun…`, `tun…`, `wg…`, `tailscale…`,
    `zt…`), not by the address: hotspots and mobile providers give out 100.64.0.0/10 addresses too.
-   For every other address the dialog warns that nothing encrypts the connection there. If no
-   address is found, turn the VPN on or connect to the network, then press **Refresh**.
-3. Type the guest's name, press **Create**, and send the link and the token. The system's firewall
+   If no address is found, turn the VPN on or connect to the network, then press **Refresh**.
+3. Choose the **Protection** below the address, or leave it as it is ([below](#protection-https)).
+4. Type the guest's name, press **Create**, and send the link and the token. The system's firewall
    may ask once whether the app may accept incoming connections; allow it.
-4. The guest must be in the same private network, for example signed in to the same VPN, and opens
-   the link in a browser. It starts with `http://`, not `https://`.
+5. The guest must be in the same private network, for example signed in to the same VPN, and opens
+   the link in a browser, exactly as it is, with its `http://` or `https://`.
 
 The bar below the terminal then shows **Private network** and the address. If the share pauses
 because the address is gone, connect to that network again and press **Start again**: the link
-stays the same. Or open **Manage invites**, pick another address and send the new link.
+stays the same. Or open **Manage invites**, pick another address and send the new link. With
+your own certificate the link holds its host name, not the address: it stays the same, and the
+name must then lead to the new address.
 
 What the app does:
 
@@ -155,14 +159,112 @@ What the app does:
 - When this computer loses the address (VPN off, another network), the share pauses, usually
   within 1 to 2 seconds. The same happens when the system fails to list its addresses even once,
   or does not answer for a few seconds. The share does not start again by itself.
-- A live share keeps its way. To change it, pause the share and start it again in the new way. The
-  tokens stay the same, the link does not.
+- A live share keeps its way. To change it, press **Pause** in the bar, choose the new way in **Manage
+  invites** and press **Start again** there: the tokens stay the same then, the link does not (only
+  a move to another address with your own certificate keeps the link). The
+  dialog asks first when that opens the share to more people or at another address.
 
-What to know before you use it:
+### Protection (HTTPS)
 
-- **The connection is plain http.** A VPN such as Tailscale or WireGuard encrypts it on its way.
-  In a local network nothing does: others there may be able to read the token and the screen. Do
-  not use a network you do not trust.
+| Protection | What it does | Chosen at first for |
+| --- | --- | --- |
+| **Off** | Plain http. In a local network the dialog warns that others there may be able to read along. | the address of a VPN |
+| **Certificate made by this app** | HTTPS. The guest's browser shows a warning the first time. | every other address |
+| **My own certificate** | HTTPS. Guests see no warning only if their browser trusts your certificate; the app does not check that. | never |
+
+A live share keeps its protection, and the dialog shows which one it is. To change it, press
+**Pause** in the bar, choose another protection in **Manage invites** and press **Start again** there:
+the link is a new one then, the tokens stay the same. The dialog
+asks first when a share that had HTTPS is to go on without. What you chose also stays when you pick
+another address.
+
+With **Certificate made by this app**:
+
+1. The guest opens the link. The browser says that the connection is not private or not secure.
+2. The guest chooses **Advanced** and then **Proceed**, or what these are called in their browser.
+3. To be sure that it is really your computer, the guest opens the certificate details in the browser
+   and compares the SHA-256 fingerprint with yours. The dialog shows it while the tab is shared, with
+   a button to copy it. Read it out by phone, for example.
+
+With **My own certificate**:
+
+1. Enter the **Certificate file**, the **Key file** and the **Host name**. **Choose…** opens a window
+   for choosing a file.
+2. Press **Save**. The app checks the files and says until when the certificate is valid, or what is
+   wrong. Only what is saved is used. **Clear** makes the app forget the paths and the name; it does
+   not touch the files.
+3. Create the invite. The link has the host name in it.
+
+What to know about the app's certificate:
+
+- The app makes the certificate itself, one per address, and keeps it for about a year. The key and
+  the certificates are in `share-tls` (development builds: `share-tls.dev`) beside the app's
+  settings file. Only your user account can read the key, and the app never shows or logs it.
+- The link starts with `https://`. Loopback and the tunnel are not affected.
+- Nobody vouches for such a certificate, so the guest's browser warns once and the guest has to go
+  on past the warning. The connection is encrypted then. That it really leads to you is certain
+  only if the guest compares the certificate's SHA-256 fingerprint with the one you read out.
+- A certificate that ends within 30 days is made anew the next time sharing starts at that address.
+  Guests see the warning again then, and the fingerprint is a new one.
+- One address is shared without HTTPS, with the app's certificate or with your own. While a tab is
+  live there, another tab can be shared at that address only in the same way.
+
+What to know about a certificate of your own:
+
+- The app needs the full paths of two PEM files, the certificate (with those that vouch for it
+  after it) and its key without a password, and the host name the certificate is for. It saves the
+  paths and the name, never what is in the files.
+- Links then start with `https://<host name>:19995`. The name has to lead guests to the private
+  address you share at. The app does not check that, and it still listens only at that address.
+- The files are read when the first tab goes live at that address. After a renewal, pause every tab
+  that is shared there, and only when all of them are paused start them again; until then guests get
+  the earlier certificate. Another tab cannot be shared at that address meanwhile.
+- **If somebody else may have the key**, new files alone do not help, and neither does a pause.
+  A live share keeps the certificate and the key it started with. And whoever has the key may have
+  read the tokens too, which a pause leaves valid. **Stop sharing** every tab that is shared at that
+  address, then start anew with the new files and new invites. Have the old certificate revoked by
+  whoever issued it.
+- The app refuses files it cannot read, a key that belongs to another certificate, a certificate
+  that has expired or is not valid yet, and one that is not for the host name. If that happens when
+  you start again, the share stays paused.
+
+#### Using a Tailscale certificate
+
+This recipe was written from Tailscale's documentation. It has not been tried with this app.
+
+1. In the Tailscale admin console, on the **DNS** page, turn on **MagicDNS** and **HTTPS
+   Certificates**.
+2. On this computer, run `tailscale cert <machine>.<tailnet>.ts.net` with the full name of this
+   computer. It writes two files, `<machine>.<tailnet>.ts.net.crt` and
+   `<machine>.<tailnet>.ts.net.key`.
+3. In the dialog, pick the Tailscale address of this computer, then **My own certificate**. The
+   `.crt` file is the certificate file, the `.key` file the key file, and
+   `<machine>.<tailnet>.ts.net` the host name. Press **Save**.
+
+- **The names of the machine and of the tailnet become public**: every such certificate is listed in
+  public certificate logs. Rename the machine first if its name should stay private.
+- The certificate is valid for 90 days, and the app does not renew it. Run the command again before
+  it ends, with the files in the same place. Then pause every tab that is shared at that address, and
+  only when all of them are paused start them again.
+- Guests have to be in your tailnet, and use its DNS to find the name.
+
+#### Using a Let's Encrypt certificate for your own domain
+
+Let's Encrypt gives out certificates for a name such as `mac.example.com` also when that computer
+cannot be reached from the internet, through the DNS challenge: an ACME program such as certbot puts
+a TXT record into your domain's DNS to show that the domain is yours. Get the certificate that way,
+point an A record of the name to this computer's private address, and enter `fullchain.pem`,
+`privkey.pem` and the name under **My own certificate**. Some routers refuse DNS answers that lead to
+private addresses; guests cannot open the link there. The name becomes public in the certificate
+logs, and whoever looks it up sees the private address. The certificate has to be renewed in time,
+by you or that program. After that, pause every tab that is shared at that address, and only when all
+of them are paused start them again. This was not tried with this app either.
+
+### What to know before you use it
+
+- **Without HTTPS the connection is plain http.** A VPN such as Tailscale or WireGuard encrypts it
+  on its way. In a local network nothing does: others there may be able to read the token and the
+  screen. Do not use a network you do not trust.
 - Everybody in that network can reach the port. Without a token they get the empty guest page.
   The app listens at an address, not at a network interface. On some systems somebody in another
   network of this computer, for example the same Wi-Fi, may therefore reach a VPN address without
@@ -170,7 +272,8 @@ What to know before you use it:
 - **Another network can give this computer the same address**, 192.168.0.5 for example. The app
   notices that the address was gone only if it looks in between. If the computer sleeps and wakes
   up in the other network with the same address, the share goes on there. The tokens still
-  protect it. Stop sharing before you move.
+  protect it. Pause before you move, and start again only when you are back: the app cannot tell that
+  the same address belongs to another network, and would open the share there without a question.
 - The firewall of the system may ask whether the app may accept connections, or block them.
 
 ## Limits
@@ -189,10 +292,15 @@ What to know before you use it:
 | "cloudflared must be installed" | Install it, then press **Check again**. The app looks in the usual install folders, in `PATH`, and asks the login shell. |
 | "No internet address came in time" | cloudflared got no address within 40 seconds. Check the internet connection and whether a firewall blocks it, then try again. |
 | "Sharing: connection lost" | The tunnel broke. Press **Reconnect** and send the new link. |
-| A guest's link stopped working after a restart | Every new tunnel has a new address. Press **Start again** and send the new link; the token stays the same. |
+| A guest's link stopped working after a restart | The share is paused: press **Start again**. The token stays the same. An internet link is a new one, because every new tunnel has a new address: send it. |
 | "The app cannot tell whether an agent is running in this tab" | The agent has sent no status. Update Claude Code to 2.1.295 or newer. If you have that, send the agent a message and try again. |
-| "Sharing paused: cannot tell whether an agent is running" | The app did not see the agent quit, but has no sign of it either. If it is still running, press **Start again** and send the new link. If that is refused, send the agent a message first. |
+| "Sharing paused: cannot tell whether an agent is running" | The app did not see the agent quit, but has no sign of it either. If it is still running, press **Start again**, and send the new link if it is an internet link. If that is refused, send the agent a message first. |
 | "A tab can be shared only while an agent is running in it" | The tab shows its shell, the agent is suspended (type `fg`), job control is off in the shell, or the agent was started with `exec`. Start the agent in a normal shell, then try again. |
+| "Another tab is already shared at this address with a different protection" | One address is shared in one way at a time. Choose the same **Protection** as for the other tab, or pause that one. |
+| "Another tab is still shared at this address with the certificate from before" | You changed or renewed **My own certificate** while a tab was shared with it. A live share keeps the one it started with. Pause every tab at that address, and only when all of them are paused start them again. If somebody else may have the old key, stop sharing them instead ([why](#protection-https)). |
+| "The certificate for HTTPS could not be prepared" | The small text below says why. If it says that `share-tls` or `key.der` is a link, belongs to another user or is open to other users, the app does not trust the key in it. Stop sharing, delete the `share-tls` folder (development builds: `share-tls.dev`) and try again. The app makes a new key and certificate: the fingerprint is a new one, and guests have to accept the certificate again. |
+| A guest's browser says that the connection is not private | Expected with **Certificate made by this app**, see [Protection](#protection-https). |
+| A guest's browser does not find the host name | With **My own certificate**, the name has to lead to the address you share at, also for the guest. |
 | "Another program uses the port for sharing" | Port 19995 (19996 in development builds) is taken, for example by a second copy of the app. Quit that program. |
 | "The web page for guests is not built" | Development builds only: run `npm run build:share` once. Release builds contain the page. |
 

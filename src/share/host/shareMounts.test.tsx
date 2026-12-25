@@ -217,6 +217,23 @@ describe('when the agent quits', () => {
     expect(screen.getByRole('alert').textContent).toBe('공유 일시 중지: Claude' + s.quitText);
   });
 
+  it('a popped-out window pauses its share itself, says why in the bar and starts it again', async () => {
+    const api = createFakeShareApi(live());
+    const [pause, resume] = [vi.spyOn(api, 'pause'), vi.spyOn(api, 'resume')];
+    render(<PoppedOutShareBar terminalId="t1" tabName="Claude" cliType="claude" store={createShareStore(api)} />);
+    await act(async () => {});
+    tauri.emitTo.mockClear();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: s.pause })); });
+    expect(pause.mock.calls).toEqual([[{ shareId: 'share-t1' }]]);
+    expect(document.querySelector('.share-bar-label strong')!.textContent).toBe(s.statePausedHost);
+    // The host knows that already, and the main window has nothing to do with it.
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(tauri.emitTo).not.toHaveBeenCalledWith('main', 'share-ask-main', expect.anything());
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: s.resume })); });
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: s.pause })).toBeTruthy();
+  });
+
   it.each(['rejected', 'false'])('a popped-out window tries a failed status again, until it is closed (%s)', async (how) => {
     vi.useFakeTimers();
     const api = createFakeShareApi(live());

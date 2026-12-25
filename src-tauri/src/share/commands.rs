@@ -7,7 +7,7 @@
 
 use super::assets::GuestPage;
 use super::host::{
-    ErrorCode, HostView, Invitation, NewGuest, News, Parts, PausedBy, Resume, Resumed, Secret, ShareError,
+    CustomTlsCheck, ErrorCode, HostView, Invitation, NewGuest, News, Parts, PausedBy, Resume, Resumed, Secret, ShareError,
     ShareHost,
 };
 use super::foreground::TabShells;
@@ -16,6 +16,7 @@ use super::network::{private_addresses, PrivateAddress};
 use super::registry::{Reach, Registry, MAX_NAME_CHARS};
 use super::source::PtyScreens;
 use super::store::KvStore;
+use super::tls::{Certificates, CustomTls, PrivateTls};
 use super::tunnel::{Launcher, Look, TunnelCheck};
 use super::{HistoryItem, Status};
 use crate::pty_backend::PtySelection;
@@ -43,7 +44,10 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
     let exists = terminals.clone();
     // Beside config.json. Not in run/, whose permissions the PTY holder is strict about.
     let config = crate::config_file_path().ok();
-    let dir = config.and_then(|file| file.parent().map(Into::into)).unwrap_or_else(std::env::temp_dir);
+    let dir = config.as_deref().and_then(std::path::Path::parent);
+    // The key for HTTPS is kept in no other folder.
+    let certificates = Certificates::new(dir);
+    let launcher = Launcher::new(dir.map_or_else(std::env::temp_dir, Into::into));
     let host = ShareHost::new(
         registry,
         Parts {
@@ -58,7 +62,8 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
             }),
             store: Arc::new(KvStore),
             save_retry: Duration::from_secs(30),
-            launcher: Launcher::new(dir),
+            certificates,
+            launcher,
             bind: Arc::new(|| Box::pin(super::server::bind())),
             bind_private: Arc::new(|address| Box::pin(super::server::bind_private(address))),
             private_addresses: Arc::new(private_addresses),
@@ -95,6 +100,7 @@ pub async fn share_invite_create(
     guest_name: String,
     reach: String,
     private_address: Option<String>,
+    private_tls: Option<String>,
     share_id: Option<String>,
 ) -> Result<Invitation, ShareError> {
     let new = NewGuest {
@@ -102,7 +108,7 @@ pub async fn share_invite_create(
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
         guest_name: some_name(&guest_name)?,
-        reach: wanted_reach(&reach, private_address.as_deref())?,
+        reach: wanted_reach(&reach, private_address.as_deref(), private_tls.as_deref())?,
         only_into: share_id.map(|share_id| id(share_id, "shareId")).transpose()?,
     };
     host.invite(new).await
@@ -126,12 +132,13 @@ pub async fn share_resume(
     cli_type: String,
     reach: String,
     private_address: Option<String>,
+    private_tls: Option<String>,
 ) -> Result<Resumed, ShareError> {
     let again = Resume {
         share_id: id(share_id, "shareId")?,
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
-        reach: wanted_reach(&reach, private_address.as_deref())?,
+        reach: wanted_reach(&reach, private_address.as_deref(), private_tls.as_deref())?,
     };
     host.resume(again).await
 }
@@ -221,15 +228,52 @@ pub async fn share_private_addresses() -> Vec<PrivateAddress> {
 
 const ADDRESS_LIST_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The files and the name for `privateTls: "custom"`. Never what is in the files.
+#[tauri::command]
+pub async fn share_custom_tls_get(host: Host<'_>) -> Result<Option<CustomTls>, ShareError> {
+    host.custom_tls().await
+}
+
+/// Changes nothing. Every fault has a code of its own, see [`ErrorCode`].
+#[tauri::command]
+pub async fn share_custom_tls_check(
+    host: Host<'_>,
+    cert_path: String,
+    key_path: String,
+    host_name: String,
+) -> Result<CustomTlsCheck, ShareError> {
+    host.check_custom_tls(CustomTls::new(&cert_path, &key_path, &host_name)?).await
+}
+
+/// Checks them too, and keeps them only when they are fine. A share that is live at a
+/// private address keeps the certificate and the link it has until it is paused or ended. Until
+/// then another tab cannot be shared there with a certificate of one's own (`tlsEarlierInUse`).
+#[tauri::command]
+pub async fn share_custom_tls_set(
+    host: Host<'_>,
+    cert_path: String,
+    key_path: String,
+    host_name: String,
+) -> Result<CustomTlsCheck, ShareError> {
+    host.set_custom_tls(CustomTls::new(&cert_path, &key_path, &host_name)?).await
+}
+
+#[tauri::command]
+pub async fn share_custom_tls_clear(host: Host<'_>) -> Result<(), ShareError> {
+    host.clear_custom_tls().await
+}
+
 /// Nothing is guessed: a missing or misspelt way must never open a share wider than asked. The
-/// host checks whether this computer has the address.
-fn wanted_reach(reach: &str, address: Option<&str>) -> Result<Reach, ShareError> {
+/// host checks whether this computer has the address. The other two arguments are for `private`.
+fn wanted_reach(reach: &str, address: Option<&str>, tls: Option<&str>) -> Result<Reach, ShareError> {
     match reach {
         "tunnel" => Ok(Reach::Tunnel),
         "local" => Ok(Reach::Local),
         "private" => {
             let address = address.and_then(|text| text.parse().ok());
-            address.map(Reach::Private).ok_or_else(|| invalid("privateAddress is not an IPv4 address"))
+            let address = address.ok_or_else(|| invalid("privateAddress is not an IPv4 address"))?;
+            let tls = tls.and_then(PrivateTls::named).ok_or_else(|| invalid("privateTls is not off, self or custom"))?;
+            Ok(Reach::Private(address, tls))
         }
         _ => Err(invalid("reach is not tunnel, private or local")),
     }
@@ -344,26 +388,32 @@ mod tests {
 
     #[test]
     fn the_way_is_named_and_nothing_is_guessed() {
-        let private = Reach::Private("100.64.0.7".parse().unwrap());
-        for (reach, address, expected) in [
-            ("tunnel", None, Reach::Tunnel),
-            ("local", Some("100.64.0.7"), Reach::Local),
-            ("private", Some("100.64.0.7"), private),
+        let private = |tls| Reach::Private("100.64.0.7".parse().unwrap(), tls);
+        for (reach, address, tls, expected) in [
+            ("tunnel", None, None, Reach::Tunnel),
+            ("local", Some("100.64.0.7"), Some("self"), Reach::Local),
+            ("private", Some("100.64.0.7"), Some("off"), private(PrivateTls::Off)),
+            ("private", Some("100.64.0.7"), Some("self"), private(PrivateTls::SelfMade)),
+            ("private", Some("100.64.0.7"), Some("custom"), private(PrivateTls::Custom)),
         ] {
-            assert_eq!(wanted_reach(reach, address).unwrap(), expected, "{reach:?}");
+            assert_eq!(wanted_reach(reach, address, tls).unwrap(), expected, "{reach:?} {tls:?}");
         }
-        for (reach, address) in [
-            ("", None),
-            ("", Some("100.64.0.7")),
-            ("Private", Some("100.64.0.7")),
-            ("private", None),
-            ("private", Some("")),
-            ("private", Some("100.64.0.7:80")),
-            ("private", Some("::1")),
-            ("private", Some("my-computer.local")),
+        for (reach, address, tls) in [
+            ("", None, None),
+            ("", Some("100.64.0.7"), Some("off")),
+            ("Private", Some("100.64.0.7"), Some("off")),
+            ("private", None, Some("off")),
+            ("private", Some(""), Some("off")),
+            ("private", Some("100.64.0.7:80"), Some("off")),
+            ("private", Some("::1"), Some("off")),
+            ("private", Some("my-computer.local"), Some("off")),
+            ("private", Some("100.64.0.7"), None),
+            ("private", Some("100.64.0.7"), Some("")),
+            ("private", Some("100.64.0.7"), Some("Self")),
+            ("private", Some("100.64.0.7"), Some("true")),
         ] {
-            let error = wanted_reach(reach, address).unwrap_err();
-            assert_eq!(error.code, ErrorCode::Invalid, "{reach:?} {address:?}");
+            let error = wanted_reach(reach, address, tls).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Invalid, "{reach:?} {address:?} {tls:?}");
         }
     }
 

@@ -217,7 +217,7 @@ describe('ShareDialog: ending', () => {
 
 describe('ShareDialog: states', () => {
   it.each([
-    ['paused' as const, s.statePaused, s.pausedText, s.resume],
+    ['paused' as const, s.statePaused, `${s.pausedText} ${s.pausedNewLink}`, s.resume],
     ['lost' as const, s.stateLost, s.lostText, s.reconnect],
   ])('%s: explains, starts again, and makes no invites until then', async (state, label, text, action) => {
     const { calls } = await setup([fakeShare({ state, invites: [fakeInvite('민수')] })]);
@@ -275,7 +275,7 @@ describe('ShareDialog: states', () => {
   const box = () => radio(s.reachLocal) as HTMLInputElement;
   const answer = (label: string) => act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByText(label)); });
   const local = (more: Partial<SharedTab> = {}) => fakeShare({ reach: 'local', invites: [fakeInvite('민수')], ...more });
-  const PRIVATE = { reach: 'private', privateAddress: '100.64.0.7' } as const;
+  const PRIVATE = { reach: 'private', privateAddress: '100.64.0.7', privateTls: 'self' } as const;
 
   it('a private share stays at its address, for another invite and for starting again', async () => {
     const { calls, api } = await setup([fakeShare({ ...PRIVATE, invites: [fakeInvite('민수')] })]);
@@ -390,6 +390,7 @@ describe('ShareDialog: states', () => {
     ['tunnelFailed', s.errorTunnelFailed, true],
     ['privateAddressMissing', s.errorPrivateAddressMissing, false],
     ['reachMismatch', s.errorReachMismatch, false],
+    ['tlsFailed', s.errorTlsFailed, true],
     ['internal', s.errorInternal, true],
   ])('explains %s, for an invite and for starting again', async (fails, text, detail) => {
     const wanted = text + (detail ? `made-up ${fails}` : '');

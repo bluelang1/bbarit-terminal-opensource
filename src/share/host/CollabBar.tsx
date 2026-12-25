@@ -2,6 +2,7 @@
 // is fixed (COLLAB_BAR_HEIGHT), so the terminal above can be sized without measuring it.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Pause, Play, Users, type LucideIcon } from 'lucide-react';
 import { errorText, fill, noticeText, privateAddressText, reachBadge, useShareStrings, type GuestNotice, type ShareStrings } from './strings';
 import { wayOf, type SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
@@ -40,8 +41,24 @@ function barText(share: SharedTab, s: ShareStrings): { label: string; detail: st
   }
   const paused = share.pausedBy === 'agentQuit' ? s.statePausedQuit
     : share.pausedBy === 'agentUnknown' ? s.statePausedUnknown
-      : share.pausedBy === 'addressGone' ? fill(s.statePausedAddress, { address: share.privateAddress ?? '' }) : s.statePaused;
+      : share.pausedBy === 'addressGone' ? fill(s.statePausedAddress, { address: share.privateAddress ?? '' })
+        : share.pausedBy === 'host' ? s.statePausedHost : s.statePaused;
   return { label: share.state === 'lost' ? s.stateLost : paused, detail: invites.map((i) => i.name).join(', ') };
+}
+
+interface BarButtonProps extends React.ComponentPropsWithRef<'button'> {
+  icon: LucideIcon;
+  text: string;
+}
+
+/** Shows its text, or only its icon in a narrow bar (share-host.css). */
+function BarButton({ icon: Icon, text, ...props }: BarButtonProps) {
+  return (
+    <button type="button" aria-label={text} title={text} {...props}>
+      <Icon className="share-bar-icon" size={12} aria-hidden="true" />
+      <span className="share-bar-text">{text}</span>
+    </button>
+  );
 }
 
 function Bar({ share, store, terminalId, tabName, cliType, language, onManage, onEnd }: CollabBarProps & { share: SharedTab; store: ShareStore }) {
@@ -75,9 +92,26 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
   useEffect(() => { clearRef.current(); }, [state]);
 
   const { label, detail } = barText(share, s);
-  const { problem } = action;
+  const { problem, busy } = action;
+
+  // "Pause" and "Start again" take each other's place. The one that was pressed with the keyboard is
+  // disabled first and gone then, so the focus goes to the other one, or back to it after a failure.
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const pressedWhile = useRef<SharedTab['state'] | null>(null);
+  const toggle = (work: () => Promise<unknown>) => {
+    if (!busy && document.activeElement === toggleRef.current) pressedWhile.current = state;
+    void action.run(work);
+  };
+  useEffect(() => {
+    if (busy || !pressedWhile.current) return;
+    const at = document.activeElement;
+    // Unless the user went on to something else.
+    const lost = !at || at === document.body || at === toggleRef.current;
+    if (lost) toggleRef.current?.focus();
+    if (!lost || problem || pressedWhile.current !== state) pressedWhile.current = null;
+  }, [state, busy, problem]);
   // News takes the place of the numbers: a narrow bar has no room for both.
-  const news = problem ? errorText(problem.code, s) : notice ? noticeText(notice, s) : '';
+  const news = problem ? errorText(problem.code, s, state === 'live' ? undefined : reach) : notice ? noticeText(notice, s) : '';
   // The label names the address when it is gone.
   const where = share.pausedBy === 'addressGone' ? '' : privateAddressText(share, s);
   const message = news || (state === 'live' && reach === 'tunnel' ? s.barOn : where);
@@ -87,8 +121,8 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
   return (
     <div ref={barRef} className="share-bar" data-state={state} style={{ height: COLLAB_BAR_HEIGHT }}>
       <span className="share-bar-dot" aria-hidden="true" />
-      {/* Both can be cut off in a narrow bar, the message first. */}
-      <span className="share-bar-label" title={summary}><strong>{label}</strong>{summary.slice(label.length)}</span>
+      {/* All three can be cut off or left out in a narrow bar, the message first and the label last. */}
+      <span className="share-bar-label" title={[summary, badge, !news && message].filter(Boolean).join('\n')}><strong>{label}</strong>{summary.slice(label.length)}</span>
       {badge && <span className="share-host-badge">{badge}</span>}
       <span
         className={`share-bar-message ${problem && problem.code !== 'cancelled' ? 'share-host-bad' : ''}`}
@@ -98,17 +132,21 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
         {message}
       </span>
       {state !== 'live' && (
-        <button
-          type="button"
-          disabled={action.busy}
+        <BarButton
+          ref={toggleRef}
+          className="share-bar-resume"
+          icon={Play}
+          text={busy ? s.working : state === 'lost' ? s.reconnect : s.resume}
+          disabled={busy}
           // As it was: only the dialog opens a share to more people, after a question.
-          onClick={() => { void action.run(() => api.resume({ shareId, tabName, cliType, ...wayOf(share) })); }}
-        >
-          {action.busy ? s.working : state === 'lost' ? s.reconnect : s.resume}
-        </button>
+          onClick={() => toggle(() => api.resume({ shareId, tabName, cliType, ...wayOf(share) }))}
+        />
       )}
-      <button type="button" onClick={() => onManage(terminalId)}>{s.manage}</button>
-      <button type="button" className="share-bar-stop" disabled={action.busy} onClick={() => (onEnd ? onEnd(terminalId) : setConfirming(true))}>{s.end}</button>
+      <BarButton icon={Users} text={s.manage} onClick={() => onManage(terminalId)} />
+      {state === 'live' && (
+        <BarButton ref={toggleRef} icon={Pause} text={s.pause} disabled={busy} onClick={() => toggle(() => api.pause({ shareId }))} />
+      )}
+      <button type="button" className="share-bar-stop" disabled={busy} onClick={() => (onEnd ? onEnd(terminalId) : setConfirming(true))}>{s.end}</button>
       {/* Out of the terminal pane, which may clip it, but inside the element with the theme. */}
       {confirming && createPortal(
         <ShareConfirm

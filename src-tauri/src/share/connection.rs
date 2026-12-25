@@ -2,24 +2,67 @@
 //! connections there may be, how long one may take to ask for something, and a look at the
 //! WebSocket frames themselves, because the library reports a message only once it is complete.
 
+use super::registry::Way;
 use super::server::stopping;
+use super::tls::{Identity, PrivateTls};
 use axum::extract::connect_info::Connected;
 use axum::serve::{IncomingStream, Listener};
 use std::future::Future;
 use std::io::{self, IoSlice};
-use std::net::{SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{ready, Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
+use tokio_rustls::{server::TlsStream, Accept, TlsAcceptor};
+
+/// How guests get in at a private address of ours, and what they have to call it.
+pub struct Entrance {
+    address: Ipv4Addr,
+    tls: PrivateTls,
+    /// Host and port, as in the links.
+    authority: String,
+    acceptor: Option<TlsAcceptor>,
+}
+
+impl Entrance {
+    /// Without an identity it is plain http.
+    pub fn new(at: SocketAddrV4, identity: Option<&Identity>) -> Self {
+        let name = identity.and_then(|identity| identity.host_name.as_ref());
+        Self {
+            address: *at.ip(),
+            tls: identity.map_or(PrivateTls::Off, |identity| identity.tls),
+            authority: name.map_or_else(|| at.to_string(), |name| format!("{name}:{}", at.port())),
+            acceptor: identity.map(|identity| identity.config.clone().into()),
+        }
+    }
+
+    /// Where the links start, which is also the origin of the pages here.
+    pub fn base(&self) -> String {
+        format!("{}://{}", if self.acceptor.is_some() { "https" } else { "http" }, self.authority)
+    }
+
+    /// The same for WebSockets.
+    pub fn socket_base(&self) -> String {
+        format!("{}://{}", if self.acceptor.is_some() { "wss" } else { "ws" }, self.authority)
+    }
+
+    pub fn is_called(&self, host: &str) -> bool {
+        host.eq_ignore_ascii_case(&self.authority)
+    }
+
+    pub fn way(&self) -> Way {
+        Way::Private(self.address, self.tls)
+    }
+}
 
 /// The part of a connection the request handler can reach (as `ConnectInfo`).
 #[derive(Clone)]
-pub struct Conn(Arc<Flags>, Option<SocketAddrV4>);
+pub struct Conn(Arc<Flags>, Option<Arc<Entrance>>);
 
 #[derive(Default)]
 struct Flags {
@@ -30,8 +73,8 @@ struct Flags {
 impl Conn {
     /// Where it was accepted, if that was not at the loopback address. Known from the listening
     /// socket and not from anything the other side says.
-    pub fn private_address(&self) -> Option<SocketAddrV4> {
-        self.1
+    pub fn entrance(&self) -> Option<&Entrance> {
+        self.1.as_deref()
     }
 
     /// The WebSocket task took over: from now on it does the timing.
@@ -52,9 +95,43 @@ impl Connected<IncomingStream<'_, GuardedListener>> for Conn {
     }
 }
 
+trait Bytes: AsyncRead + AsyncWrite + Send + Unpin {}
+impl Bytes for TcpStream {}
+impl Bytes for TlsStream<TcpStream> {}
+
+/// What was accepted, without its encryption. The handshake is part of the first read or write:
+/// so it does not hold up the next guest, and the time limit counts for it too.
+enum Wire {
+    Handshake(Box<Accept<TcpStream>>),
+    Open(Box<dyn Bytes>),
+    /// No handshake came about.
+    Failed,
+}
+
+impl Wire {
+    fn new(tcp: TcpStream, acceptor: Option<&TlsAcceptor>) -> Self {
+        match acceptor {
+            Some(acceptor) => Self::Handshake(Box::new(acceptor.accept(tcp))),
+            None => Self::Open(Box::new(tcp)),
+        }
+    }
+
+    fn poll_open(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Pin<&mut dyn Bytes>>> {
+        if let Self::Handshake(accept) = self {
+            let accepted = ready!(Pin::new(accept).poll(cx));
+            *self = Self::Failed;
+            *self = Self::Open(Box::new(accepted?));
+        }
+        Poll::Ready(match self {
+            Self::Open(bytes) => Ok(Pin::new(&mut **bytes)),
+            _ => Err(io::ErrorKind::NotConnected.into()),
+        })
+    }
+}
+
 pub struct GuardedListener {
     tcp: TcpListener,
-    private: Option<SocketAddrV4>,
+    private: Option<Arc<Entrance>>,
     slots: Arc<Semaphore>,
     http_time: Duration,
     closing: watch::Receiver<bool>,
@@ -63,10 +140,10 @@ pub struct GuardedListener {
 impl GuardedListener {
     /// At most `connections` at once; more wait in the system's queue. A connection that has not
     /// become a guest's WebSocket is cut after `http_time`, or as soon as the server closes.
-    /// `private` is what [`Conn::private_address`] says of all of them.
+    /// `private` is what [`Conn::entrance`] says of all of them.
     pub fn new(
         tcp: TcpListener,
-        private: Option<SocketAddrV4>,
+        private: Option<Arc<Entrance>>,
         connections: usize,
         http_time: Duration,
         closing: watch::Receiver<bool>,
@@ -93,8 +170,8 @@ impl Listener for GuardedListener {
             }
         });
         let io = GuardedIo {
-            tcp,
-            conn: Conn(Arc::default(), self.private),
+            wire: Wire::new(tcp, self.private.as_ref().and_then(|entrance| entrance.acceptor.as_ref())),
+            conn: Conn(Arc::default(), self.private.clone()),
             give_up: Some(give_up),
             frames: FrameWatch::default(),
             _slot: slot,
@@ -108,7 +185,7 @@ impl Listener for GuardedListener {
 }
 
 pub struct GuardedIo {
-    tcp: TcpStream,
+    wire: Wire,
     conn: Conn,
     /// `None` once it has fired.
     give_up: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
@@ -140,7 +217,7 @@ impl AsyncRead for GuardedIo {
     ) -> Poll<io::Result<()>> {
         self.check_time(cx)?;
         let before = buf.filled().len();
-        let read = Pin::new(&mut self.tcp).poll_read(cx, buf);
+        let read = ready!(self.wire.poll_open(cx))?.poll_read(cx, buf);
         if self.frames.unwanted(&buf.filled()[before..]) {
             self.conn.0.unwanted.store(true, Relaxed);
         }
@@ -155,7 +232,7 @@ impl AsyncWrite for GuardedIo {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         self.check_time(cx)?;
-        Pin::new(&mut self.tcp).poll_write(cx, buf)
+        ready!(self.wire.poll_open(cx))?.poll_write(cx, buf)
     }
 
     fn poll_write_vectored(
@@ -164,19 +241,31 @@ impl AsyncWrite for GuardedIo {
         bufs: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         self.check_time(cx)?;
-        Pin::new(&mut self.tcp).poll_write_vectored(cx, bufs)
+        ready!(self.wire.poll_open(cx))?.poll_write_vectored(cx, bufs)
     }
 
     fn is_write_vectored(&self) -> bool {
-        self.tcp.is_write_vectored()
+        matches!(&self.wire, Wire::Open(bytes) if bytes.is_write_vectored())
     }
 
+    /// Before the handshake nothing has been written.
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.tcp).poll_flush(cx)
+        self.check_time(cx)?;
+        match &mut self.wire {
+            Wire::Open(bytes) => Pin::new(bytes).poll_flush(cx),
+            _ => Poll::Ready(Ok(())),
+        }
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.tcp).poll_shutdown(cx)
+        self.check_time(cx)?;
+        match &mut self.wire {
+            Wire::Open(bytes) => Pin::new(bytes).poll_shutdown(cx),
+            other => {
+                *other = Wire::Failed;
+                Poll::Ready(Ok(()))
+            }
+        }
     }
 }
 

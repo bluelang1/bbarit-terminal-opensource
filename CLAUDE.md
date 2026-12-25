@@ -73,7 +73,12 @@ Build/test gotchas:
   Third way, `reach: "private"` + `privateAddress` (`reach` is required: tunnel, private or local): the
   server also listens on that address (network.rs: RFC 1918 and 100.64/10 only, never a wildcard),
   only while a live share uses it. How a guest came is decided by the accepting listener
-  (`Conn::private_address`), not by headers; a share opens to its own way and to loopback only.
+  (`Conn::entrance`), not by headers; a share opens to its own way and to loopback only.
+  `private` also needs `privateTls`: `off`, `self` (HTTPS with a certificate from share/tls.rs, kept
+  in ~/.config/octo/share-tls[.dev]/; `share_state` has `certFingerprint`, never the key) or `custom`
+  (the host's PEM files and host name, set with `share_custom_tls_*`, saved in the share store's
+  `customTls`, read again at each listener start; the link names the host name). The mode is
+  part of `Reach`/`Way`: one address has one mode at a time, another one is `reachMismatch`.
   The 1 s watch pauses it with `addressGone` when this computer loses the address. An invite with
   another reach than the live share has is refused with `reachMismatch`. Tests never bind a real
   private address: they inject a loopback listener.
@@ -89,8 +94,10 @@ Build/test gotchas:
   `noAgent`). While live either signal pauses: tabLifecycle.ts, or `watch_agents` in host.rs, which
   looks every second, also at terminals no window has mounted, and pauses on the second look in a
   row, so 1–2 s of shell can be seen. Both send the one `paused` notice (`share_pause` with
-  `agentQuit`). Rust cannot tell which program is in front (vim, ssh, tmux, a second shell pass),
-  answers nothing on Windows (reports only), and refuses a shell with job control off.
+  `agentQuit`). The bar's Pause button is `share_pause` without a reason (`pausedBy: "host"`, no
+  notice; the only reason that is saved, the others are `restart` after one). Nothing resumes a
+  paused share but the host. Rust cannot tell which program is in front (vim, ssh, tmux, a second
+  shell pass), answers nothing on Windows (reports only), and refuses a shell with job control off.
 - tauri-plugin-mcp-bridge is vendored (src-tauri/vendor); upgrade by re-copying
   the crate and re-applying `upgrade_allowed` in websocket.rs.
 - Fork auto-update: `npm run tauri:build:fork` layers src-tauri/tauri.fork.conf.json

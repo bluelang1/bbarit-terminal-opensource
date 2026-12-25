@@ -427,10 +427,13 @@ fn ask_login_shell_within(_limit: Duration) -> Option<PathBuf> {
     None
 }
 
-/// What the command says first. It does not run on after this, nor after `limit`.
+/// What the command says first. Neither it nor what it started runs on after this, nor after
+/// `limit`: a child that hangs would also keep the thread below waiting.
 #[cfg(not(windows))]
 fn first_line_within(mut command: Command, limit: Duration) -> Option<String> {
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let group = child.id() as i32;
     let output = child.stdout.take();
     let (tell, heard) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -439,6 +442,8 @@ fn first_line_within(mut command: Command, limit: Duration) -> Option<String> {
         let _ = tell.send(line);
     });
     let line = heard.recv_timeout(limit).ok();
+    // Before `wait`: until then nobody else can have this number.
+    unsafe { libc::kill(-group, libc::SIGKILL) };
     let _ = child.kill();
     let _ = child.wait();
     line
@@ -657,8 +662,19 @@ while :; do sleep 0.1; done";
         let begun = Instant::now();
         assert_eq!(first_line_within(hangs, Duration::from_millis(700)), None);
         assert!(begun.elapsed() < PATIENCE);
-        let pid = std::fs::read_to_string(pid_file).unwrap().trim().parse().unwrap();
+        let pid = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
         assert!(!runs(pid));
+
+        // The shell waits for a child that hangs, like a profile would.
+        let hangs = shell(format!("sleep 30 & echo $! > '{}'; wait", pid_file.display()));
+        assert_eq!(first_line_within(hangs, Duration::from_millis(700)), None);
+        let pid = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let begun = Instant::now();
+        // It is not ours to wait for, so it may take a moment to be gone.
+        while runs(pid) {
+            assert!(begun.elapsed() < PATIENCE, "the child still runs");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

@@ -50,7 +50,7 @@ describe('CollabBar', () => {
   });
 
   it.each<ShareWay>([
-    { reach: 'tunnel' }, { reach: 'private', privateAddress: '100.64.0.7' }, { reach: 'local' },
+    { reach: 'tunnel' }, { reach: 'private', privateAddress: '100.64.0.7', privateTls: 'self' }, { reach: 'local' },
   ])('paused: names the guests and starts again as it was: %j', async (way) => {
     const { bar, api } = await setup({ shares: [fakeShare({ state: 'paused', ...way, cliType: 'codex', invites: guests })] });
     const resume = vi.spyOn(api, 'resume');
@@ -61,6 +61,85 @@ describe('CollabBar', () => {
     expect(bar()!.dataset.state).toBe('live');
     expect(!!screen.queryByText(s.localBadge)).toBe(way.reach === 'local');
     expect(said() === s.barOn).toBe(way.reach === 'tunnel');
+  });
+
+  it.each<ShareWay>([
+    { reach: 'tunnel' }, { reach: 'private', privateAddress: '100.64.0.7', privateTls: 'self' }, { reach: 'local' },
+  ])('pauses without a question, keeps the invites, and starts again as it was: %j', async (way) => {
+    const { bar, api } = await setup({ shares: [fakeShare({ ...way, invites: guests })] });
+    const calls = { pause: vi.spyOn(api, 'pause'), resume: vi.spyOn(api, 'resume') };
+    const buttons = () => screen.getAllByRole('button').map((b) => b.textContent);
+    expect(buttons()).toEqual([s.manage, s.pause, s.end]);
+    await act(async () => { fireEvent.click(screen.getByText(s.pause)); });
+    // Without a reason: it is the host's own doing.
+    expect(calls.pause.mock.calls).toEqual([[{ shareId: 'share-t1' }]]);
+    expect(bar()!.dataset.state).toBe('paused');
+    expect(bar()!.textContent).toContain('공유 일시 중지: 직접 멈춤 · 민수, 지영');
+    expect(buttons()).toEqual([s.resume, s.manage, s.end]);
+    await act(async () => { fireEvent.click(screen.getByText(s.resume)); });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls.resume.mock.calls).toEqual([[{ shareId: 'share-t1', tabName: 'My tab', cliType: 'claude', ...way }]]);
+    expect(bar()!.textContent).toContain('공유 중 · 접속 0명 / 초대 2명');
+  });
+
+  it('pauses once for a double click', async () => {
+    const { api } = await setup({ shares: [fakeShare()] });
+    let done = () => {};
+    const pause = vi.spyOn(api, 'pause').mockImplementation(() => new Promise((resolve) => { done = resolve; }));
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: s.pause });
+    // Both before the bar is drawn again.
+    act(() => { button().click(); button().click(); });
+    expect(button().disabled).toBe(true);
+    fireEvent.click(button());
+    await act(async () => { done(); });
+    expect(pause).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands the keyboard focus from "Pause" to "Start again" and back, and keeps it after a failure', async () => {
+    const { api } = await setup({ shares: [fakeShare({ invites: guests })] });
+    const button = (name: string) => screen.getByRole('button', { name });
+    const press = (name: string) => act(async () => { fireEvent.click(button(name)); });
+    button(s.pause).focus();
+    await press(s.pause);
+    expect(document.activeElement).toBe(button(s.resume));
+    await press(s.resume);
+    expect(document.activeElement).toBe(button(s.pause));
+    vi.spyOn(api, 'pause').mockRejectedValueOnce({ code: 'internal', message: '' });
+    await press(s.pause);
+    expect(document.activeElement).toBe(button(s.pause));
+  });
+
+  it('waits with the focus until the new state is there, and takes it from nobody', async () => {
+    const { api } = await setup({ shares: [fakeShare()] });
+    const button = (name: string) => screen.getByRole('button', { name });
+    const paused = () => act(() => api.setView({ shares: [fakeShare({ state: 'paused', pausedBy: 'host' })] }));
+    // The answer first, the state after it.
+    vi.spyOn(api, 'pause').mockResolvedValue(undefined);
+    button(s.pause).focus();
+    await act(async () => { fireEvent.click(button(s.pause)); });
+    paused();
+    expect(document.activeElement).toBe(button(s.resume));
+    act(() => api.setView({ shares: [fakeShare()] }));
+    // The user went on to another button meanwhile.
+    button(s.pause).focus();
+    await act(async () => { fireEvent.click(button(s.pause)); });
+    button(s.manage).focus();
+    paused();
+    expect(document.activeElement).toBe(button(s.manage));
+    act(() => api.setView({ shares: [fakeShare()] }));
+    // A click with the mouse does not focus a button in WebKit: the terminal keeps the keyboard.
+    button(s.manage).blur();
+    await act(async () => { fireEvent.click(button(s.pause)); });
+    paused();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('says why pausing failed, and stays live', async () => {
+    const { bar, api } = await setup({ shares: [fakeShare()] });
+    vi.spyOn(api, 'pause').mockRejectedValueOnce({ code: 'internal', message: '' });
+    await act(async () => { fireEvent.click(screen.getByText(s.pause)); });
+    expect(said()).toBe(s.errorInternal);
+    expect(bar()!.dataset.state).toBe('live');
   });
 
   it('says that a share is open to the private network, and where', async () => {

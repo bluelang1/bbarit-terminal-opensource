@@ -113,6 +113,7 @@ describe.skipIf(process.platform === 'win32')('install-cloudflared.sh', () => {
     const res = run(pinned(), []);
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('is a link');
+    expect(readdirSync(path.join(dir, 'elsewhere'))).toEqual([]);
     expect(existsSync(path.join(dir, 'curl.log'))).toBe(false);
   });
 });

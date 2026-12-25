@@ -27,6 +27,7 @@ pub mod registry;
 pub mod server;
 mod source;
 mod store;
+mod tls;
 mod tunnel;
 
 pub use store::KV_KEY;
