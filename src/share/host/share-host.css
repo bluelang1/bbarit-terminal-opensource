@@ -191,10 +191,11 @@
 .share-mark[data-state='lost'] { background: transparent; box-shadow: inset 0 0 0 2px var(--share-bad); }
 .share-bar-label,
 .share-bar-message { overflow: hidden; text-overflow: ellipsis; }
-/* The message gives way first; the label only when there is nothing left of it. The number is that
-   large because the label shows "…" as soon as it gives up a fraction of a pixel. */
+/* The message gives way first, then the badge; the label only when there is nothing left of them. The
+   numbers are that large because each shows "…" as soon as it gives up a fraction of a pixel. */
 .share-bar-label { flex: 0 1 auto; }
-.share-bar-message { flex: 1 1000000 auto; opacity: 0.85; }
+.share-bar > .share-host-badge { flex: 0 1000000 auto; box-sizing: border-box; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
+.share-bar-message { flex: 1 1000000000000 auto; opacity: 0.85; }
 .share-host-badge {
   flex-shrink: 0;
   padding: 0 6px;
@@ -217,3 +218,31 @@
 .share-bar > button:hover:not(:disabled) { border-color: var(--accent-color); }
 .share-bar > button:disabled { opacity: 0.5; cursor: default; }
 .share-bar > .share-bar-stop { color: var(--share-bad); }
+.share-bar-icon { display: none; vertical-align: -2px; }
+
+/* A narrow pane: "Stop sharing" is always there, so the others give way step by step. The widths are
+   those inside the bar's padding, 16px less than the bar, and leave room for the English texts. A
+   WebView that is too old for this keeps the texts. */
+.share-bar { container-type: inline-size; width: 100%; }
+@container (max-width: 480px) {
+  .share-bar > .share-host-badge { display: none; }
+}
+@container (max-width: 372px) {
+  .share-bar > button { padding: 0 5px; }
+  .share-bar-icon { display: inline-block; }
+  .share-bar-text { display: none; }
+  .share-bar > .share-bar-resume .share-bar-icon { display: none; }
+  .share-bar > .share-bar-resume .share-bar-text { display: inline; }
+}
+@container (max-width: 272px) {
+  .share-bar > .share-bar-resume .share-bar-icon { display: inline-block; }
+  .share-bar > .share-bar-resume .share-bar-text { display: none; }
+}
+@container (max-width: 200px) {
+  .share-bar > .share-bar-dot,
+  .share-bar > .share-bar-label { display: none; }
+  /* Still read out. */
+  .share-bar > .share-bar-message { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .share-bar > button:first-of-type { margin-left: auto; }
+  .share-bar > .share-bar-stop { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}

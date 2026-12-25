@@ -1020,6 +1020,97 @@ async fn a_private_share_keeps_its_address_over_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pause_by_the_host_is_still_one_after_a_restart() {
+    let store = Arc::<Memory>::default();
+    let saved = |needle: String| {
+        let store = store.clone();
+        async move {
+            let written = async {
+                while !locked(&store.text).as_ref().is_some_and(|text| text.contains(&needle)) {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            };
+            timeout(PATIENCE, written).await.expect("never saved");
+        }
+    };
+    let ids = {
+        let rig = rig_with(store.clone(), None);
+        let mut ids = Vec::new();
+        for id in ["t1", "t2", "t3"] {
+            rig.terminal(id, PRINTS);
+            ids.push(rig.invite(id, false).await.unwrap().share_id);
+        }
+        // t1 by the host, t2 not by the host, t3 by the host and then resumed.
+        rig.host.pause(&ids[2]).await.unwrap();
+        rig.resume(&ids[2], false).await.unwrap();
+        rig.host.pause_by(&ids[1], PausedBy::AgentQuit).await.unwrap();
+        rig.host.pause(&ids[0]).await.unwrap();
+        ids
+    };
+    saved(format!("\"hostPaused\":[\"{}\"]", ids[0])).await;
+
+    let rig = rig_with(store.clone(), None);
+    rig.terminal("t1", PRINTS);
+    rig.until("loaded", |r| r.host.state().ready).await;
+    let why = |id| (rig.share_of(id).state, rig.share_of(id).paused_by);
+    assert_eq!(why("t1"), (ShareState::Paused, Some(PausedBy::Host)));
+    for id in ["t2", "t3"] {
+        assert_eq!(why(id), (ShareState::Paused, Some(PausedBy::Restart)), "{id}");
+    }
+    // Forgotten once it is live again.
+    rig.resume(&ids[0], false).await.unwrap();
+    assert_eq!(why("t1"), (ShareState::Live, None));
+    assert!(rig.host.save().await);
+    assert!(!locked(&store.text).as_ref().unwrap().contains("hostPaused"));
+}
+
+/// What the docs say about a renewal: one tab that is still live keeps the certificate from before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewed_certificate_is_shown_once_every_tab_at_the_address_was_paused() {
+    let rig = rig();
+    let files = own_files(&rig.dir, "share.example.test");
+    let other = CustomTls { host_name: "other.example.test".into(), ..files.clone() };
+    let names = [files.host_name.as_str(), &other.host_name];
+    let old = write_pair(&files, &names, 60);
+    rig.host.set_custom_tls(files.clone()).await.unwrap();
+    let mut invites = Vec::new();
+    for id in ["t1", "t2"] {
+        rig.terminal(id, PRINTS);
+        let reach = Reach::Private(VPN, PrivateTls::Custom);
+        invites.push(rig.host.invite(NewGuest { reach, ..guest(id, false) }).await.unwrap());
+    }
+    let ids = [&invites[0].share_id, &invites[1].share_id];
+    let name = |name: &str| rustls::pki_types::ServerName::try_from(name.to_string()).unwrap();
+    let shown = async |link: &str, host: &str, cert: &rustls::pki_types::CertificateDer<'static>| {
+        encrypted_to(name(host), cert.clone(), door(link)).await.is_ok()
+    };
+
+    let new = write_pair(&files, &names, 90);
+    rig.host.pause(ids[0]).await.unwrap();
+    assert_eq!(rig.resume_custom(ids[0]).await.unwrap_err().code, ErrorCode::TlsEarlierInUse);
+    let live = rig.share_of("t2").link.unwrap();
+    assert!(shown(&live, "share.example.test", &old).await && !shown(&live, "share.example.test", &new).await);
+    assert_eq!(rig.share_of("t1").paused_by, Some(PausedBy::Host));
+
+    rig.host.pause(ids[1]).await.unwrap();
+    for (id, tab) in [(ids[0], "t1"), (ids[1], "t2")] {
+        let link = rig.resume_custom(id).await.unwrap().link;
+        assert!(shown(&link, "share.example.test", &new).await && !shown(&link, "share.example.test", &old).await);
+        assert_eq!(rig.share_of(tab).link, Some(link));
+    }
+
+    // Another name while everything is paused: the links have it from then on.
+    for id in ids {
+        rig.host.pause(id).await.unwrap();
+    }
+    rig.host.set_custom_tls(other).await.unwrap();
+    let link = rig.resume_custom(ids[0]).await.unwrap().link;
+    assert!(link.starts_with("https://other.example.test:") && link.ends_with(ids[0]), "{link}");
+    assert_eq!(rig.share_of("t1").link.as_ref(), Some(&link));
+    assert!(shown(&link, "other.example.test", &new).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn revoking_the_last_invite_ends_the_share() {
     let rig = rig();
     rig.terminal("t1", PRINTS);

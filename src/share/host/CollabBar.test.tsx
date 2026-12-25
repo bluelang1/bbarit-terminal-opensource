@@ -82,6 +82,58 @@ describe('CollabBar', () => {
     expect(bar()!.textContent).toContain('공유 중 · 접속 0명 / 초대 2명');
   });
 
+  it('pauses once for a double click', async () => {
+    const { api } = await setup({ shares: [fakeShare()] });
+    let done = () => {};
+    const pause = vi.spyOn(api, 'pause').mockImplementation(() => new Promise((resolve) => { done = resolve; }));
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: s.pause });
+    // Both before the bar is drawn again.
+    act(() => { button().click(); button().click(); });
+    expect(button().disabled).toBe(true);
+    fireEvent.click(button());
+    await act(async () => { done(); });
+    expect(pause).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands the keyboard focus from "Pause" to "Start again" and back, and keeps it after a failure', async () => {
+    const { api } = await setup({ shares: [fakeShare({ invites: guests })] });
+    const button = (name: string) => screen.getByRole('button', { name });
+    const press = (name: string) => act(async () => { fireEvent.click(button(name)); });
+    button(s.pause).focus();
+    await press(s.pause);
+    expect(document.activeElement).toBe(button(s.resume));
+    await press(s.resume);
+    expect(document.activeElement).toBe(button(s.pause));
+    vi.spyOn(api, 'pause').mockRejectedValueOnce({ code: 'internal', message: '' });
+    await press(s.pause);
+    expect(document.activeElement).toBe(button(s.pause));
+  });
+
+  it('waits with the focus until the new state is there, and takes it from nobody', async () => {
+    const { api } = await setup({ shares: [fakeShare()] });
+    const button = (name: string) => screen.getByRole('button', { name });
+    const paused = () => act(() => api.setView({ shares: [fakeShare({ state: 'paused', pausedBy: 'host' })] }));
+    // The answer first, the state after it.
+    vi.spyOn(api, 'pause').mockResolvedValue(undefined);
+    button(s.pause).focus();
+    await act(async () => { fireEvent.click(button(s.pause)); });
+    paused();
+    expect(document.activeElement).toBe(button(s.resume));
+    act(() => api.setView({ shares: [fakeShare()] }));
+    // The user went on to another button meanwhile.
+    button(s.pause).focus();
+    await act(async () => { fireEvent.click(button(s.pause)); });
+    button(s.manage).focus();
+    paused();
+    expect(document.activeElement).toBe(button(s.manage));
+    act(() => api.setView({ shares: [fakeShare()] }));
+    // A click with the mouse does not focus a button in WebKit: the terminal keeps the keyboard.
+    button(s.manage).blur();
+    await act(async () => { fireEvent.click(button(s.pause)); });
+    paused();
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it('says why pausing failed, and stays live', async () => {
     const { bar, api } = await setup({ shares: [fakeShare()] });
     vi.spyOn(api, 'pause').mockRejectedValueOnce({ code: 'internal', message: '' });

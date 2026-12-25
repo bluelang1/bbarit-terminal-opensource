@@ -189,9 +189,11 @@ describe('a share that the host pauses', () => {
   it.each([
     ['tunnel', shared({}), { reach: 'tunnel' }, s.pausedNewLink],
     ['private', privately({ privateTls: 'self' }), { reach: 'private', privateAddress: VPN.address, privateTls: 'self' }, s.pausedSameLink],
+    // The name of the certificate is in the link, and can be changed meanwhile.
+    ['own certificate', privately({ privateTls: 'custom' }), { reach: 'private', privateAddress: VPN.address, privateTls: 'custom' }, s.pausedOwnNameLink],
     ['local', shared({ reach: 'local' }), { reach: 'local' }, s.pausedSameLink],
   ] as const)('says whether the link stays, and starts again as it was without a question: %s', async (_, share, way, link) => {
-    const { api, calls } = await setup([share]);
+    const { api, calls } = await setup([share], { customTls: { certPath: '/a/cert.pem', keyPath: '/a/key.pem', hostName: 'mac.example.test' } });
     await pause(api);
     expect(screen.getByText(`${s.pausedHostText} ${link}`)).toBeTruthy();
     await click(s.resume);

@@ -120,7 +120,7 @@ it.each([
   ['agentUnknown', s.statePausedUnknown, `${s.pausedUnknownText} ${s.pausedSameLink}`],
   ['restart', s.statePaused, `${s.pausedRestartText} ${s.pausedSameLink}`],
   ['host', '공유 일시 중지: 직접 멈춤', `${s.pausedHostText} ${s.pausedSameLink}`],
-  ['addressGone', '공유 일시 중지: 이 컴퓨터에 100.64.0.7 주소가 더는 없음', s.pausedAddressText.replace('{address}', '100.64.0.7')],
+  ['addressGone', '공유 일시 중지: 이 컴퓨터에 100.64.0.7 주소가 더는 없음', `${s.pausedAddressText.replace('{address}', '100.64.0.7')} ${s.pausedSameLink}`],
   [null, s.statePaused, `${s.pausedText} ${s.pausedSameLink}`],
 ])('says why sharing is paused: %s', async (pausedBy, bar, dialog) => {
   const { toHostView } = await import('./shareApi');

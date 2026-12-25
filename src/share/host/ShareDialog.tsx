@@ -456,7 +456,7 @@ interface StateLineProps {
 }
 
 function StateLine({ share, view: { linkBase }, s, busy, canResume, onResume }: StateLineProps) {
-  const { state, pausedBy, reach, privateAddress } = share;
+  const { state, pausedBy, reach, privateAddress, privateTls } = share;
   const lost = state === 'lost';
   const badge = reachBadge(reach, s);
   const address = reach === 'tunnel' ? fill(s.addressOn, { address: linkBase ?? '' })
@@ -465,9 +465,12 @@ function StateLine({ share, view: { linkBase }, s, busy, canResume, onResume }: 
   const why = pausedBy === 'agentQuit' ? s.pausedQuitText
     : pausedBy === 'agentUnknown' ? s.pausedUnknownText
       : pausedBy === 'restart' ? s.pausedRestartText
-        : pausedBy === 'host' ? s.pausedHostText : s.pausedText;
-  const pausedText = pausedBy === 'addressGone' ? fill(s.pausedAddressText, { address: privateAddress ?? '' })
-    : `${why} ${reach === 'tunnel' ? s.pausedNewLink : s.pausedSameLink}`;
+        : pausedBy === 'addressGone' ? fill(s.pausedAddressText, { address: privateAddress ?? '' })
+          : pausedBy === 'host' ? s.pausedHostText : s.pausedText;
+  // A tunnel has a new address each time. The name of the host's own certificate is in the link, and
+  // may be changed until sharing starts again, also in the dialog of another tab.
+  const link = reach === 'tunnel' ? s.pausedNewLink : privateTls === 'custom' ? s.pausedOwnNameLink : s.pausedSameLink;
+  const pausedText = `${why} ${link}`;
   const detail = lost ? s.lostText
     : state === 'paused' ? pausedText
       : address;

@@ -554,7 +554,12 @@ impl ShareHost {
             match self.parts.store.load().await {
                 Ok(text) => {
                     *locked(&self.custom_tls) = text.as_deref().and_then(store::decode_custom_tls);
-                    self.registry.load(text.as_deref().map(store::decode).unwrap_or_default());
+                    {
+                        let mut shown = locked(&self.shown);
+                        let by_host = text.as_deref().map(store::decode_host_paused).unwrap_or_default();
+                        shown.paused.extend(by_host.into_iter().map(|id| (id, PausedBy::Host)));
+                        self.registry.load(text.as_deref().map(store::decode).unwrap_or_default());
+                    }
                     *self.saved.lock().await = text;
                     break;
                 }
@@ -595,7 +600,13 @@ impl ShareHost {
         }
         let mut saved = self.saved.lock().await;
         let custom_tls = locked(&self.custom_tls).clone();
-        let text = store::encode(self.registry.stored(), custom_tls);
+        let host_paused = {
+            let shown = locked(&self.shown);
+            // The reason of one that was resumed may still be in there.
+            let by_host = |s: &ShareView| s.paused && shown.paused.get(&s.share_id) == Some(&PausedBy::Host);
+            self.registry.states().into_iter().filter(by_host).map(|s| s.share_id).collect()
+        };
+        let text = store::encode(self.registry.stored(), custom_tls, host_paused);
         let result = match &*saved {
             Some(old) if *old == text => Ok(()),
             _ => self.parts.store.save(text.clone()).await,

@@ -20,14 +20,27 @@ struct Saved {
     /// Read by [`decode_custom_tls`], so that no fault in it costs the invites.
     #[serde(rename = "customTls", skip_deserializing, skip_serializing_if = "Option::is_none")]
     custom_tls: Option<CustomTls>,
+    /// By share id. Read by [`decode_host_paused`], for the same reason.
+    #[serde(rename = "hostPaused", skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    host_paused: Vec<String>,
 }
 
 /// Same shares, same text, whatever their order. Revoked invites are left out, and so are shares
-/// nobody could use any more: what is not saved cannot come back.
-pub fn encode(shares: Vec<Share>, custom_tls: Option<CustomTls>) -> String {
+/// nobody could use any more: what is not saved cannot come back. `host_paused`: the ids of those
+/// their host paused, which only decides what is said about them.
+pub fn encode(shares: Vec<Share>, custom_tls: Option<CustomTls>, mut host_paused: Vec<String>) -> String {
     let mut shares = usable(shares);
     shares.sort_by(|a, b| a.share_id.cmp(&b.share_id));
-    serde_json::to_string(&Saved { v: VERSION, shares, custom_tls }).unwrap_or_default()
+    host_paused.retain(|id| shares.iter().any(|s| s.share_id == *id));
+    host_paused.sort();
+    serde_json::to_string(&Saved { v: VERSION, shares, custom_tls, host_paused }).unwrap_or_default()
+}
+
+/// Which shares their host had paused. Empty for an entry of an older version.
+pub fn decode_host_paused(text: &str) -> Vec<String> {
+    let saved = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+    let ids = saved["hostPaused"].as_array().filter(|_| saved["v"] == VERSION);
+    ids.into_iter().flatten().filter_map(|id| id.as_str()).map(str::to_string).collect()
 }
 
 /// Where the host's own certificate is, `None` also when that cannot be read.
@@ -126,8 +139,9 @@ mod tests {
             (private(PrivateTls::SelfMade), "private", Some("100.64.0.7"), Some("self"), true),
             (Reach::Local, "local", None, None, true),
         ] {
-            let text = encode(vec![Share { reach, ..share.clone() }], None);
+            let text = encode(vec![Share { reach, ..share.clone() }], None, Vec::new());
             assert!(decode_custom_tls(&text).is_none() && !text.contains("customTls"));
+            assert!(decode_host_paused(&text).is_empty() && !text.contains("hostPaused"));
             let saved = &serde_json::from_str::<serde_json::Value>(&text).unwrap()["shares"][0];
             assert_eq!(saved["reach"], word);
             assert_eq!((saved["privateAddress"].as_str(), saved["privateTls"].as_str()), (address, tls));
@@ -170,11 +184,29 @@ mod tests {
         let registry = Registry::new();
         invite(&registry, "t1");
         let own = CustomTls { cert_path: "/a/cert.pem".into(), key_path: "/a/key.pem".into(), host_name: "a.test".into() };
-        let text = encode(registry.stored(), Some(own.clone()));
+        let text = encode(registry.stored(), Some(own.clone()), Vec::new());
         assert_eq!((decode_custom_tls(&text), decode(&text).len()), (Some(own), 1));
         let broken = text.replace("\"certPath\"", "\"path\"");
         assert_eq!((decode_custom_tls(&broken), decode(&broken).len()), (None, 1));
         assert_eq!(decode_custom_tls("no json"), None);
+    }
+
+    #[test]
+    fn it_is_known_which_shares_the_host_paused_and_a_fault_there_costs_nothing() {
+        let registry = Registry::new();
+        let ids = ["t1", "t2"].map(|id| invite(&registry, id).share_id);
+        let text = encode(registry.stored(), None, vec!["gone".into(), ids[1].clone()]);
+        assert_eq!((decode_host_paused(&text), decode(&text).len()), (vec![ids[1].clone()], 2));
+        let list = format!("[\"{}\"]", ids[1]);
+        for (broken, left) in [("7", 0), ("[7]", 0), ("[7,\"x\"]", 1)] {
+            let text = text.replace(&list, broken);
+            assert_eq!((decode_host_paused(&text).len(), decode(&text).len()), (left, 2), "{broken}");
+        }
+        // Saved by an older version, or a newer one, or not readable.
+        let old = encode(registry.stored(), None, Vec::new());
+        assert_eq!((decode_host_paused(&old).len(), decode(&old).len()), (0, 2));
+        assert!(decode_host_paused(&text.replace("\"v\":1", "\"v\":2")).is_empty());
+        assert!(decode_host_paused("no json").is_empty());
     }
 
     #[test]
@@ -186,11 +218,11 @@ mod tests {
         assert!(before.revoke(&revoked.share_id, &revoked.invite_id));
         assert!(before.revoke(&empty.share_id, &empty.invite_id));
         assert!(before.end(&ended.share_id));
-        let text = encode(before.stored(), None);
+        let text = encode(before.stored(), None, Vec::new());
         for invite in [&kept, &revoked, &ended, &empty] {
             assert!(!text.contains(invite.token.expose()));
         }
-        assert_eq!(text, encode(before.stored(), None));
+        assert_eq!(text, encode(before.stored(), None, Vec::new()));
 
         let after = Registry::new();
         after.load(decode(&text));
