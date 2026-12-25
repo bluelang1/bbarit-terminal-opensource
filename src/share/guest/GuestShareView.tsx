@@ -3,7 +3,7 @@
 
 import {
   useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
-  type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
+  type ComponentProps, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
 } from 'react';
 import 'xterm/css/xterm.css';
 import './guest.css';
@@ -19,7 +19,8 @@ import {
   roomAboveFor, savePrefs, type GuestPrefs,
 } from './layout';
 import { FontMenu, Menu, SettingsMenu } from './Menus';
-import type { GuestStrings } from './strings';
+import { Stamp } from './Stamp';
+import type { GuestStamp, GuestStrings } from './strings';
 import { parseTokenInput } from './token';
 import type { ShareState, ShareTransport } from './transport';
 
@@ -47,7 +48,20 @@ function noticeText(state: ShareState, strings: GuestStrings): string {
   }
 }
 
-function TokenForm({ strings, message, onToken }: { strings: GuestStrings; message?: string; onToken: (token: string) => void }) {
+/** The word in the burst over it. */
+const stampOf = (state: ShareState): GuestStamp => {
+  if (state.phase === 'ended') return state.reason;
+  if (state.phase === 'token') return state.reason ?? 'token';
+  return state.phase === 'live' ? 'connecting' : state.phase;
+};
+const TONES: Record<GuestStamp, ComponentProps<typeof Stamp>['tone']> = {
+  connecting: 'cyan', waiting: 'yellow', reconnecting: 'red', token: 'mint',
+  ended: 'pink', closing: 'yellow', replaced: 'pink', slow: 'red', busy: 'yellow', refused: 'red', revoked: 'red',
+};
+
+function TokenForm({ strings, stamp, message, onToken }: {
+  strings: GuestStrings; stamp: GuestStamp; message?: string; onToken: (token: string) => void;
+}) {
   const [text, setText] = useState('');
   const [invalid, setInvalid] = useState(false);
   const submit = (event: FormEvent) => {
@@ -60,6 +74,7 @@ function TokenForm({ strings, message, onToken }: { strings: GuestStrings; messa
   return (
     <div className="share-token">
       <form onSubmit={submit}>
+        <Stamp key={stamp} word={strings.stamp[stamp]} tone={TONES[stamp]} />
         <p className="share-token-product">BBARIT Terminal</p>
         <p>{strings.tokenIntro}</p>
         <h2>{strings.tokenTitle}</h2>
@@ -338,7 +353,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
         <header className="share-header" data-compact={compact || undefined}>
           {/* Both role="status" elements stay mounted: screen readers announce changed text only. */}
           <span className="share-status" data-status={status?.state} role="status">
-            {status && strings.status[status.state]}
+            {status && <span className="share-bubble" key={status.state}>{strings.status[status.state]}</span>}
           </span>
           <h1 title={hello ? `${tab} · ${host}` : undefined}>
             {hello
@@ -370,6 +385,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
             )}
           </div>
           <div className="share-notice" data-shown={notice ? true : undefined}>
+            {notice && <Stamp key={stampOf(state)} word={strings.stamp[stampOf(state)]} tone={TONES[stampOf(state)]} />}
             <span role="status">{notice}</span>
             {notice && lastUpdate > 0 && <span className="share-last-update">{strings.lastUpdate(historyTime(lastUpdate))}</span>}
             {canReconnect && (
@@ -468,6 +484,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
       {state.phase === 'token' && (
         <TokenForm
           strings={strings}
+          stamp={stampOf(state)}
           message={state.reason && strings.end[state.reason]}
           onToken={token => transport.submitToken(token)}
         />

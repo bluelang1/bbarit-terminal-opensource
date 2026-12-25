@@ -3,7 +3,12 @@
 
 import type { AgentState, EndReason } from '../protocol';
 
+/** What the page is about when the screen is not live. */
+export type GuestStamp = 'connecting' | 'waiting' | 'reconnecting' | 'token' | EndReason;
+
 export interface GuestStrings {
+  /** One loud word for each; the sentences below say what happened. */
+  stamp: Record<GuestStamp, string>;
   loadingTitle: string;
   /** Name of the terminal for a screen reader: also says what the keys do. */
   screen: string;
@@ -93,19 +98,23 @@ export interface GuestStrings {
 }
 
 const ko: GuestStrings = {
+  stamp: {
+    connecting: '똑똑!', waiting: '쿨쿨…', reconnecting: '끊김!', token: '어서 와요!',
+    ended: '끝!', closing: '잠깐!', replaced: '교대!', slow: '헉헉…', busy: '북적북적', refused: '앗!', revoked: '앗!',
+  },
   loadingTitle: '공유 터미널',
   screen: '터미널 화면. 방향키로 움직이고 End 키로 최신 화면으로 돌아갑니다.',
   status: { working: '작업 중', blocked: '승인 대기 중', done: '완료', idle: '대기 중' },
-  connecting: '연결하는 중…',
+  connecting: '연결하는 중… 잠시만 기다려 주세요.',
   waiting: '주인의 터미널이 실행 중이 아닙니다. 다시 켜지기를 기다리는 중…',
   reconnecting: '연결이 끊겼습니다. 다시 연결하는 중…',
   reconnectingHint: '계속 연결되지 않으면 주인에게 새 링크를 받으세요.',
   end: {
     ended: '공유가 끝났습니다. 다시 보려면 주인에게 새 초대를 요청하세요.',
     revoked: '이 초대는 더 이상 쓸 수 없습니다. 새 토큰을 받았다면 입력하세요.',
-    replaced: '같은 토큰으로 다른 곳에서 접속해 이 연결이 끊겼습니다.',
+    replaced: '같은 토큰으로 다른 곳에서 접속해 이 연결이 끊겼습니다. 여기서 보려면 다시 연결하세요.',
     closing: '주인이 공유를 멈췄습니다. 다시 시작하면 자동으로 연결됩니다.',
-    slow: '네트워크가 느려 화면을 따라가지 못해 연결을 끊었습니다.',
+    slow: '네트워크가 느려 화면을 따라가지 못해 연결을 끊었습니다. 다시 연결해 보세요.',
     refused: '접속할 수 없습니다. 링크와 토큰을 확인하세요.',
     busy: '지금은 연결할 수 없습니다. 잠시 후 자동으로 다시 연결합니다.',
   },
@@ -148,8 +157,8 @@ const ko: GuestStrings = {
   openHistory: '요청 이력 열기',
   closeHistory: '요청 이력 닫기',
   resizeHistory: '요청 이력 너비',
-  sheetFull: '크게',
-  sheetHalf: '작게',
+  sheetFull: '전체로',
+  sheetHalf: '절반으로',
   search: '요청 검색',
   found: (shown, all) => `${all}개 중 ${shown}개`,
   newestFirst: '최신순',
@@ -181,19 +190,23 @@ const ko: GuestStrings = {
 };
 
 const en: GuestStrings = {
+  stamp: {
+    connecting: 'Knock!', waiting: 'Zzz…', reconnecting: 'Snap!', token: 'Hello!',
+    ended: 'The end', closing: 'Pause!', replaced: 'Swap!', slow: 'Phew…', busy: 'Crowded!', refused: 'Oops!', revoked: 'Oops!',
+  },
   loadingTitle: 'Shared terminal',
   screen: 'Terminal screen. Arrow keys move the view, End goes back to the newest output.',
   status: { working: 'Working', blocked: 'Waiting for approval', done: 'Done', idle: 'Idle' },
-  connecting: 'Connecting…',
+  connecting: 'Connecting… One moment, please.',
   waiting: "The host's terminal is not running. Waiting for it to start…",
   reconnecting: 'Connection lost. Reconnecting…',
   reconnectingHint: 'If this does not succeed, ask the host for a new link.',
   end: {
     ended: 'The sharing has ended. To watch again, ask the host for a new invitation.',
     revoked: 'This invitation is no longer valid. If you received a new token, enter it.',
-    replaced: 'The same token connected from another place, so this connection was closed.',
+    replaced: 'The same token connected from another place, so this connection was closed. Reconnect to watch here.',
     closing: 'The host has stopped sharing for now. This page reconnects by itself when it starts again.',
-    slow: 'The network was too slow to keep up with the screen, so the connection was closed.',
+    slow: 'The network was too slow to keep up with the screen, so the connection was closed. Try to reconnect.',
     refused: 'Could not connect. Check the link and the token.',
     busy: 'Cannot connect right now. This page tries again by itself in a moment.',
   },

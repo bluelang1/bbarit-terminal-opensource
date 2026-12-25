@@ -5,6 +5,7 @@ import type { HistoryItem } from '../protocol';
 import { copyText } from './browser';
 import { arrangeHistory, historyTime, markWords, senderName } from './historyList';
 import type { GuestLayout } from './layout';
+import { EmptyBubble } from './Stamp';
 import type { GuestStrings } from './strings';
 
 /** Lines of a request that is not opened: `-webkit-line-clamp` in guest.css. */
@@ -57,19 +58,19 @@ const HistoryRow = memo(function HistoryRow({ item, strings, query, isNew, size 
         <span className="share-request-sender">{senderName(item, strings)}</span>
         <time title={new Date(item.at).toLocaleString()}>{historyTime(item.at)}</time>
         {item.truncated && <span className="share-request-cut" title={strings.truncatedHint}>{strings.truncated}</span>}
+        <button type="button" className="share-copy" data-copy={copy ?? undefined} onClick={onCopy}>
+          <span aria-live="polite">{copy === 'copied' ? strings.copied : strings.copy}</span>
+        </button>
       </div>
       <div className="share-request-text" ref={textRef}>
         {markWords(item.text, query).map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part))}
       </div>
       {open && item.truncated && <p className="share-request-note">{strings.truncatedHint}</p>}
-      <div className="share-request-tools">
-        {long && (
-          <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? strings.showLess : strings.showMore}</button>
-        )}
-        <button type="button" className="share-copy" data-copy={copy ?? undefined} onClick={onCopy}>
-          <span aria-live="polite">{copy === 'copied' ? strings.copied : strings.copy}</span>
+      {long && (
+        <button type="button" className="share-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? strings.showLess : strings.showMore}
         </button>
-      </div>
+      )}
       {copy === 'failed' && <p className="share-request-note" role="alert">{strings.copyFailed}</p>}
     </li>
   );
@@ -163,6 +164,7 @@ export function HistoryPanel({
         </ol>
       ) : (
         <div className="share-history-empty">
+          <EmptyBubble />
           <p>{items.length === 0 ? strings.historyEmpty : strings.noMatch}</p>
           <p>{items.length === 0 ? strings.historyEmptyHint : strings.noMatchHint}</p>
           {items.length > 0 && <button type="button" onClick={() => setQuery('')}>{strings.clearSearch}</button>}
