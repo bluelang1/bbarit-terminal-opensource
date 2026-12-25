@@ -4,6 +4,8 @@ import { listen } from '@tauri-apps/api/event';
 import { advanceImeAnchor, shouldResyncImeAnchor } from './terminal/imeAnchor';
 import { tmuxAutoStartCommand } from './terminal/tmuxAutoStart';
 import { TERMINAL_CTRL_CODES, isImeKeyEvent, routeKeyDuringComposition, type KeyChord } from './terminal/imeEscape';
+import { HELD_JAMO_MS, heldJamoInput, heldJamoKey, isLoneJamo } from './terminal/heldJamo';
+import { attachImeTrace } from './terminal/imeTrace';
 import { applyWheelToScrollPin } from './terminal/scrollPin';
 import { wheelToTicks } from './terminal/wheelTicks';
 import { preserveTerminalViewport, writeXterm, shouldTrustScrollForPin, captureHiddenPin, restorePinAfterReveal, type HiddenPinSnapshot } from './terminal/scrollKeeper';
@@ -2006,6 +2008,70 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     if (st?.writeToPty) writeHumanInput(terminalId, data, st.writeToPty, captureLine);
   }, [terminalId, skills, onRunSkill, cliType, workDir]);
 
+  const sendImeText = useCallback((text: string) => {
+    sendToPty(normalizeInputNewlines(text));
+    imeLastPtySendAtRef.current = Date.now();
+    // The cursor-overlay anchor is frozen during composition (see the
+    // tracking effect); when the next syllable's composition starts right
+    // after this commit, the PTY echo hasn't come back yet, so advance the
+    // anchor locally by the committed width — otherwise the new preedit
+    // draws on top of the syllable just committed. Line wraps and TUI
+    // composer re-layout are corrected by the settled-cursor resync in the
+    // tracking effect; the advance only clamps at the right edge.
+    setCursorOverlay((prev) => {
+      if (!prev) return prev;
+      // Clamp at the terminal area's right edge, left of the button strip.
+      const mount = terminalMountRef.current;
+      const wrapWidth = mount ? mount.offsetLeft + mount.clientWidth : (terminalWrapRef.current?.clientWidth ?? Infinity);
+      return advanceImeAnchor(prev, text, wrapWidth);
+    });
+  }, [sendToPty]);
+
+  // Hangul letter that came as a plain character and waits in the bridge field for the input
+  // method to replace it (terminal/heldJamo.ts). null = none.
+  const heldJamoRef = useRef<string | null>(null);
+  const heldJamoTimerRef = useRef<number | null>(null);
+  /** Ends the hold without sending; returns what was held. */
+  const takeHeldJamo = useCallback((): string => {
+    const held = heldJamoRef.current;
+    if (held === null) return '';
+    if (heldJamoTimerRef.current != null) window.clearTimeout(heldJamoTimerRef.current);
+    heldJamoTimerRef.current = null;
+    heldJamoRef.current = null;
+    imeBridgeCompositionTextRef.current = '';
+    setImePreeditText('');
+    if (imeBridgeRef.current) imeBridgeRef.current.value = '';
+    return held;
+  }, []);
+  // Not noted as the last IME commit: the next lone letter is typed, not an echo of this one.
+  const sendHeldJamo = useCallback(() => {
+    const held = takeHeldJamo();
+    if (held) sendImeText(held.normalize('NFC'));
+  }, [sendImeText, takeHeldJamo]);
+  // Listeners and the timer take the latest one, so that a re-render never ends a hold.
+  const sendHeldJamoRef = useRef(sendHeldJamo);
+  useEffect(() => { sendHeldJamoRef.current = sendHeldJamo; }, [sendHeldJamo]);
+  const holdJamo = useCallback((text: string) => {
+    if (heldJamoTimerRef.current != null) window.clearTimeout(heldJamoTimerRef.current);
+    heldJamoTimerRef.current = window.setTimeout(() => sendHeldJamoRef.current(), HELD_JAMO_MS);
+    heldJamoRef.current = text;
+    // Shown, and seen by the Ctrl key rules, like a composing syllable.
+    imeBridgeCompositionTextRef.current = text;
+    setImePreeditText(text.slice(-24));
+  }, []);
+  useEffect(() => {
+    if (!useTauriImeBridge) return;
+    // Any click: a strip button or a quick command may type into this terminal without a blur.
+    const onPointerDown = () => sendHeldJamoRef.current();
+    window.addEventListener('pointerdown', onPointerDown, true);
+    const detachTrace = imeBridgeRef.current ? attachImeTrace(imeBridgeRef.current) : null;
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      detachTrace?.();
+      sendHeldJamoRef.current();
+    };
+  }, [useTauriImeBridge]);
+
   // IME 입력 막대·붙여넣기 이벤트 경로의 사람 입력(sendToPty 를 거치지 않는 곳).
   const writeHumanToPty = useCallback((data: string) => {
     const w = writeToPtyRef.current;
@@ -2029,6 +2095,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       if (!detail || detail.terminalId !== terminalId) return;
       const paths = Array.isArray(detail.paths) ? detail.paths.filter(Boolean) : [];
       if (!paths.length) return;
+      sendHeldJamoRef.current();
       // The internal bbarit agent attaches images given as `@<path>` tokens.
       if (isBbaritAgentCli(cliType) && paths.every(isImagePath)) {
         sendToPty(paths.map(bbaritImageToken).join(''));
@@ -2436,6 +2503,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     lineBufferRef.current = '';
     lineCaptureRef.current.clear();
     if (inputRef.current) inputRef.current.value = '';
+    takeHeldJamo();
     if (imeBridgeRef.current) imeBridgeRef.current.value = '';
     imeBridgeComposingRef.current = false;
     imeBridgeCompositionTextRef.current = '';
@@ -2703,7 +2771,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       }
 
       e.preventDefault();
-      e.stopImmediatePropagation();
+      e.stopImmediatePropagation(); // so the key handler of the IME bridge never sees this key
+      sendHeldJamoRef.current();
       if (pendingPasteFallbackTimerRef.current != null) {
         window.clearTimeout(pendingPasteFallbackTimerRef.current);
         pendingPasteFallbackTimerRef.current = null;
@@ -4999,7 +5068,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       // the echo has painted and the terminal goes quiet, resync the frozen
       // anchor to the real cursor — it is where the next preedit belongs in
       // any layout.
-      if (imeBridgeComposingRef.current) {
+      const isTextOpen = () => imeBridgeComposingRef.current || heldJamoRef.current !== null;
+      if (isTextOpen()) {
         if (!shouldResyncImeAnchor(
           Date.now(),
           imeLastRenderAtRef.current,
@@ -5009,7 +5079,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         if (resyncRaf != null) return;
         resyncRaf = window.requestAnimationFrame(() => {
           resyncRaf = null;
-          if (!imeBridgeComposingRef.current) return;
+          if (!isTextOpen()) return;
           const next = computeCursorOverlay();
           if (!next) return;
           setCursorOverlay((prev) =>
@@ -5028,7 +5098,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       raf = window.requestAnimationFrame(() => {
         raf = null;
         // A composition may have started between queueing and this frame.
-        if (imeBridgeComposingRef.current) return;
+        if (isTextOpen()) return;
         const next = computeCursorOverlay();
         setCursorOverlay((prev) => {
           // If we temporarily fail to compute dimensions, keep the last known cursor position
@@ -5124,25 +5194,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
 
     imeBridgeLastCommittedRef.current = finalText;
     imeBridgeLastCommittedAtRef.current = now;
-    if (finalText) {
-      sendToPty(normalizeInputNewlines(finalText));
-      imeLastPtySendAtRef.current = now;
-      // The cursor-overlay anchor is frozen during composition (see the
-      // tracking effect); when the next syllable's composition starts right
-      // after this commit, the PTY echo hasn't come back yet, so advance the
-      // anchor locally by the committed width — otherwise the new preedit
-      // draws on top of the syllable just committed. Line wraps and TUI
-      // composer re-layout are corrected by the settled-cursor resync in the
-      // tracking effect; the advance only clamps at the right edge.
-      setCursorOverlay((prev) => {
-        if (!prev) return prev;
-        // Clamp at the terminal area's right edge, left of the button strip.
-        const mount = terminalMountRef.current;
-        const wrapWidth = mount ? mount.offsetLeft + mount.clientWidth : (terminalWrapRef.current?.clientWidth ?? Infinity);
-        return advanceImeAnchor(prev, finalText, wrapWidth);
-      });
-    }
-  }, [sendToPty, readClipboardTextSafe, writeClipboardTextSafe]);
+    if (finalText) sendImeText(finalText);
+  }, [sendImeText]);
 
   const resolveImeCommitText = useCallback((el: HTMLTextAreaElement, eventData?: string | null) => {
     const current = (el.value || '').toString();
@@ -5185,7 +5238,35 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   const handleImeBridgeKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // While composing, let the IME handle most keys. If Enter is pressed, we defer sending it to
     // the terminal until the composition commits.
-    const nativeIsComposing = isImeKeyEvent(e.nativeEvent);
+    let nativeIsComposing = isImeKeyEvent(e.nativeEvent);
+    const isJisYen = jisYenRef.current && !e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'IntlYen' || e.key === '¥');
+    if (heldJamoRef.current && !imeBridgeComposingRef.current) {
+      const action = isJisYen ? 'send' : heldJamoKey(e.key, keyChord(e), nativeIsComposing);
+      if (action === 'keep') return;
+      if (action === 'erase') {
+        e.preventDefault();
+        const left = heldJamoRef.current.slice(0, -1);
+        if (left) {
+          e.currentTarget.value = left;
+          holdJamo(left);
+        } else {
+          takeHeldJamo();
+        }
+        return;
+      }
+      if (action === 'drop') {
+        // Ctrl+C on a selection only copies: the letter stays, like a composition.
+        if (copyForCtrlC(termRef.current)) {
+          e.preventDefault();
+          return;
+        }
+        takeHeldJamo();
+      } else {
+        sendHeldJamo();
+      }
+      // No composition was open, so the key is not the input method's. Option/Cmd+letter stays as is.
+      if (e.ctrlKey || e.key.length > 1) nativeIsComposing = false;
+    }
     // Note: Do NOT preventDefault for key229 — it blocks Windows IME from processing the keystroke.
     // keyCode 229 is the "IME is processing" signal; let it flow through to composition events.
     // Esc, Ctrl+C and, on a Hangul syllable, Ctrl+key are the exceptions: they are for the terminal.
@@ -5329,7 +5410,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     }
 
     // JIS keyboards: physical Yen key types a backslash instead of ¥
-    if (jisYenRef.current && !ctrl && !meta && !alt && (e.code === 'IntlYen' || key === '¥')) {
+    if (isJisYen) {
       e.preventDefault();
       sendToPty('\\');
       return;
@@ -5442,7 +5523,18 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       sendToPty(fKeys[key]);
       return;
     }
-  }, [copyForCtrlC, discardImeBridgeComposition, enterOpenImeComposition, resolveImeCommitText, sendToPty]);
+  }, [copyForCtrlC, discardImeBridgeComposition, enterOpenImeComposition, holdJamo, resolveImeCommitText, sendHeldJamo, sendToPty, takeHeldJamo]);
+
+  // A composition takes over the field with the held letter in it: whether the input method replaced
+  // the letter or added to it, the whole value is the text to commit. True = there was a letter.
+  const composeOverHeldJamo = useCallback((): boolean => {
+    if (heldJamoRef.current === null) return false;
+    if (heldJamoTimerRef.current != null) window.clearTimeout(heldJamoTimerRef.current);
+    heldJamoTimerRef.current = null;
+    heldJamoRef.current = null;
+    imeBridgeCompositionStartValueRef.current = '';
+    return true;
+  }, []);
 
   const handleImeBridgeBeforeInput = useCallback((e: React.FormEvent<HTMLTextAreaElement>) => {
     const ne = e.nativeEvent as unknown as { inputType?: string; isComposing?: boolean; data?: string };
@@ -5458,6 +5550,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       return;
     }
     if (inputType !== 'insertParagraph' && inputType !== 'insertLineBreak') return;
+    sendHeldJamo();
 
     const value = (e.currentTarget.value || '').toString();
     const hasJamo = /[\u1100-\u11FF\u3130-\u318F]/.test(value);
@@ -5469,7 +5562,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
 
     e.preventDefault();
     sendToPty('\x0d');
-  }, [sendToPty, updateImeBridgeComposition]);
+  }, [sendHeldJamo, sendToPty, updateImeBridgeComposition]);
 
   const handleImeBridgePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     lastNativePasteAtRef.current = Date.now();
@@ -5483,16 +5576,41 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     e.preventDefault();
   }, []);
 
+  // IME 조합 시작 시 스크롤을 맨 아래로 리셋 (위로 스크롤된 상태에서 입력하면 조합창 위치가 어긋남)
+  const scrollDownForIme = useCallback(() => {
+    const st = terminalStates.get(terminalId);
+    if (!st?.userScrolledUp) return;
+    st.userScrolledUp = false;
+    st.scrollOffsetFromBottom = 0;
+    try { st.term?.scrollToBottom(); } catch { /* ignore */ }
+  }, [terminalId]);
+
   const handleImeBridgeInput = useCallback((e: React.FormEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
     const value = el.value || '';
-    if (!value) return;
 
     const ne = e.nativeEvent as unknown as { isComposing?: boolean; inputType?: string };
     const nativeIsComposing = ne?.isComposing === true;
     const inputType = ne?.inputType || '';
     const looksLikeComposition =
       nativeIsComposing || /composition/i.test(inputType) || inputType === 'insertCompositionText';
+
+    if (heldJamoRef.current !== null && !imeBridgeComposingRef.current) {
+      if (looksLikeComposition && value) {
+        composeOverHeldJamo();
+      } else {
+        const next = heldJamoInput(heldJamoRef.current, value);
+        if (next.held !== null) {
+          holdJamo(next.held);
+          return;
+        }
+        if (next.sendHeld) sendHeldJamo();
+        else takeHeldJamo();
+        sendToPty(normalizeInputNewlines(next.rest));
+        return;
+      }
+    }
+    if (!value) return;
 
     // Strict rule: while composing, never send text directly to PTY.
     // We only commit on compositionend to avoid preedit/output overlap.
@@ -5531,29 +5649,34 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       }
     }
 
+    // macOS inserts the first letter after an input source switch like this: keep it for a moment.
+    if (IS_MAC_IME && isLoneJamo(value)) {
+      scrollDownForIme();
+      holdJamo(value);
+      return;
+    }
+
     sendToPty(normalizeInputNewlines(value));
     el.value = '';
-  }, [commitImeBridgeText, sendToPty, updateImeBridgeComposition]);
+  }, [composeOverHeldJamo, holdJamo, scrollDownForIme, sendHeldJamo, sendToPty, takeHeldJamo, updateImeBridgeComposition]);
 
   const handleImeBridgeCompositionStart = useCallback((e: React.CompositionEvent<HTMLTextAreaElement>) => {
-    // IME 조합 시작 시 스크롤을 맨 아래로 리셋 (위로 스크롤된 상태에서 입력하면 조합창 위치가 어긋남)
-    const st = terminalStates.get(terminalId);
-    if (st?.userScrolledUp) {
-      st.userScrolledUp = false;
-      st.scrollOffsetFromBottom = 0;
-      try { st.term?.scrollToBottom(); } catch { /* ignore */ }
-    }
+    scrollDownForIme();
     imeBridgeComposingRef.current = true;
     imeBridgeDiscardCompositionEndRef.current = false;
-    imeBridgeCompositionStartValueRef.current = (e.currentTarget.value || '').toString();
-    imeBridgeCompositionTextRef.current = '';
+    // Over a held letter the preedit goes on showing that letter until the first update.
+    if (!composeOverHeldJamo()) {
+      imeBridgeCompositionStartValueRef.current = (e.currentTarget.value || '').toString();
+      imeBridgeCompositionTextRef.current = '';
+      setImePreeditText('');
+    }
     imeBridgeLastCommittedRef.current = '';
     imeBridgeLastCommittedAtRef.current = 0;
     imeBridgePendingEnterRef.current = false;
-    setImePreeditText('');
-  }, [terminalId]);
+  }, [composeOverHeldJamo, scrollDownForIme]);
 
   const handleImeBridgeCompositionUpdate = useCallback((e: React.CompositionEvent<HTMLTextAreaElement>) => {
+    composeOverHeldJamo();
     if (!imeBridgeComposingRef.current) imeBridgeComposingRef.current = true;
     // On Windows, e.data contains the full preedit text (e.g. "한").
     // On macOS, e.currentTarget.value may include prior committed text as prefix.
@@ -5571,7 +5694,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       // Fallback: use textarea value with startedFrom stripping
       updateImeBridgeComposition(e.currentTarget.value ?? '');
     }
-  }, [updateImeBridgeComposition]);
+  }, [composeOverHeldJamo, updateImeBridgeComposition]);
 
   const handleImeBridgeCompositionEnd = useCallback((e: React.CompositionEvent<HTMLTextAreaElement>) => {
     if (imeBridgeDiscardCompositionEndRef.current) {
@@ -5986,6 +6109,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     if (!container) return;
 
     const handlePaste = async (e: ClipboardEvent) => {
+      sendHeldJamoRef.current();
       lastNativePasteAtRef.current = Date.now();
       if (pendingPasteFallbackTimerRef.current != null) {
         window.clearTimeout(pendingPasteFallbackTimerRef.current);
@@ -6985,6 +7109,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
             ref={imeBridgeRef}
             tabIndex={-1}
             onBlur={() => {
+              sendHeldJamo();
               imeBridgeComposingRef.current = false;
               imeBridgeCompositionTextRef.current = '';
             }}
