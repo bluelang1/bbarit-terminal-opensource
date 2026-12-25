@@ -38,6 +38,22 @@ the tab's right-click menu, opens the list of invites again.
 
 They see no other tab, and nothing of the app around the terminal.
 
+### What guests can do on their page
+
+Guests cannot type into the tab or approve anything. On their own page they can:
+
+- **Text size**: `−` / `+` change it by 1 px, and the menu between them has small (11), normal
+  (14), large (18), "fit automatically" and "show the whole terminal". Keys `+`, `-`, `0`.
+  On a phone two fingers zoom, and one finger moves the terminal.
+- **Request history**: open and close it (`h`), drag its edge to resize it, search, expand a long
+  request, copy one, and switch between newest first and oldest first. On a phone it is a sheet
+  from the bottom that can take half or all of the height.
+- **Full screen** (`f`, where the browser allows it), **light / dark / system theme**, **keep the
+  screen on**, and **copy the selected text** of the terminal.
+- `?` lists the keys (on wide screens).
+
+These choices are saved in the guest's browser only. The invite token is never saved there.
+
 ## When a tab can be shared
 
 Only while an agent runs in it. To start sharing, or to start again after a pause, both of these

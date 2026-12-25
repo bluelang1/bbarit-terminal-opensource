@@ -3,8 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Terminal } from 'xterm';
 import type { ServerMsg } from '../protocol';
 import fixture from '../protocolFixture.json';
-import { GuestShareView, historyTime } from './GuestShareView';
-import { createGuestTerminal } from './guestTerminal';
+import { GuestShareView } from './GuestShareView';
+import { createGuestTerminal, type GuestTerminalOptions } from './guestTerminal';
+import { historyTime } from './historyList';
+import { layoutFor, loadPrefs } from './layout';
 import { GUEST_STRINGS, guestLanguage } from './strings';
 import { WEB_GUEST_THEME } from './theme';
 import type { TokenStore } from './token';
@@ -20,8 +22,34 @@ import { createWsTransport } from './wsTransport';
 const ko = GUEST_STRINGS.ko;
 const { hello, snapshot, history } = fixture.server;
 type Msg = Exclude<ServerMsg, { t: 'end' }>;
+/** `points` are the fingers that are down after it, on the whole page; the last one is the one that came down. */
+function touchEvent(type: string, points: [number, number][]): Event {
+  const touches = points.map(([clientX, clientY], identifier) => ({ clientX, clientY, identifier }));
+  return Object.defineProperties(new Event(type, { bubbles: true, cancelable: true }), {
+    touches: { value: touches }, changedTouches: { value: type === 'touchstart' ? touches.slice(-1) : [] },
+  });
+}
+/** The keys that move the guest's view. */
+const VIEW_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Escape'];
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+
+describe('layoutFor', () => {
+  it.each([
+    [390, 844, 'tall'], [820, 1180, 'tall'], [899, 500, 'tall'],
+    [844, 390, 'short'], [390, 480, 'short'], [1440, 499, 'short'],
+    [900, 500, 'wide'], [1920, 1080, 'wide'], [0, 0, 'wide'],
+  ] as const)('%i x %i: %s', (width, height, layout) => {
+    expect(layoutFor({ width, height })).toBe(layout);
+  });
+
+  it('ignores stored choices it does not know', () => {
+    for (const stored of ['{', 'null', '{"zoom":900,"history":"yes"}', '{"zoom":"huge"}']) {
+      localStorage.setItem('bbarit-share-view', stored);
+      expect(loadPrefs()).toEqual({ zoom: 'auto', history: undefined });
+    }
+  });
+});
 
 function setup(strings = ko) {
   let listener!: ShareListener;
@@ -49,9 +77,10 @@ describe('GuestShareView', () => {
     message({ ...snapshot, data: 'first screen\r\n' });
     message({ t: 'out', data: 'and more' });
     await waitFor(() => expect(rows()).toMatch(/first screen.*and more/));
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('희성의 Claude (보기)');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Claude · 희성');
     expect(rowCount()).toBe(40);
-    expect(screen.getByText('보기 전용입니다')).toBeTruthy();
+    expect(screen.getByText('보기 전용')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: ko.live })).toBeNull();
     expect(container.querySelector('.share-notice')?.textContent).toBe('');
     expect(container.querySelector('input')).toBeNull();
   });
@@ -207,6 +236,130 @@ describe('GuestShareView', () => {
     expect(transport.submitToken).toHaveBeenCalledExactlyOnceWith('tok-of-t1');
   });
 
+  describe('by the size of the view', () => {
+    const sized = (width: number, height: number) => {
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width);
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(height);
+      const view = setup();
+      view.state({ phase: 'live' });
+      view.message(hello);
+      view.message(history);
+      const root = view.container.querySelector<HTMLElement>('.share-guest')!;
+      return { ...view, root, panel: view.container.querySelector<HTMLElement>('.share-history')! };
+    };
+    const toggle = () => screen.getByRole('button', { name: new RegExp(`^${ko.history} \\d+$`) });
+
+    it('keeps the requests beside the terminal on a large screen, and remembers when they are closed', async () => {
+      const { root, panel, unmount } = sized(1440, 900);
+      expect([root.dataset.layout, panel.hidden]).toEqual(['wide', false]);
+      fireEvent.click(screen.getByRole('button', { name: ko.close }));
+      expect(panel.hidden).toBe(true);
+      expect(document.activeElement).toBe(toggle());
+      await waitFor(() => expect(loadPrefs().history).toBe(false));
+      unmount();
+      expect(sized(1440, 900).panel.hidden).toBe(true);
+    });
+
+    it('opens them in a sheet on a phone, which Escape closes', () => {
+      const { root, panel } = sized(390, 844);
+      expect([root.dataset.layout, panel.hidden]).toEqual(['tall', true]);
+      expect(toggle().getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(toggle());
+      expect(panel.hidden).toBe(false);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(panel.hidden).toBe(true);
+    });
+
+    it('leaves the whole height to the terminal on a phone on its side', () => {
+      const { root, panel, container } = sized(844, 390);
+      const tools = container.querySelector<HTMLElement>('.share-tools')!;
+      expect([root.dataset.layout, panel.hidden, tools.hidden]).toEqual(['short', true, true]);
+      fireEvent.click(screen.getByRole('button', { name: ko.more }));
+      expect([panel.hidden, tools.hidden]).toEqual([false, false]);
+      // The small header leaves these out.
+      expect(panel.querySelector('.share-about')?.textContent).toBe('Claude · 희성 · 보기 전용');
+    });
+
+    it('shrinks what floats over the terminal, also while the agent waits for approval', () => {
+      vi.useFakeTimers();
+      try {
+        const { message, container } = sized(844, 390);
+        const compact = () => container.querySelector<HTMLElement>('.share-header')!.dataset.compact === 'true';
+        const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+        expect(compact()).toBe(false);
+        wait(4_000);
+        expect(compact()).toBe(true);
+        message({ t: 'status', status: { state: 'blocked' } });
+        expect(compact()).toBe(false);
+        wait(4_000);
+        expect(compact()).toBe(true);
+        expect(container.querySelector('.share-status')?.textContent).toBe('승인 대기 중');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it('goes back to the automatic font, and remembers that too', async () => {
+    setup();
+    const now = screen.getByRole('button', { name: '글자 14 자동' });
+    fireEvent.click(screen.getByRole('button', { name: ko.larger }));
+    expect(now.textContent).toBe('글자 15 직접');
+    await waitFor(() => expect(loadPrefs().zoom).toBe(15));
+    fireEvent.click(now);
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${ko.fontAuto}`) }));
+    expect(now.textContent).toBe('글자 14 자동');
+    // The menu is done; the focus is back where it was opened.
+    expect([screen.queryByText(ko.fontWhole), document.activeElement]).toEqual([null, now]);
+    await waitFor(() => expect(loadPrefs().zoom).toBe('auto'));
+  });
+
+  it('remembers the font of a pinch, but takes no thumb on the bar for one', async () => {
+    const { container } = setup();
+    const area = container.querySelector('.share-screen')!;
+    const touch = (type: string, ...points: [number, number][]) => act(() => { area.dispatchEvent(touchEvent(type, points)); });
+    // Longer than it takes to save.
+    const saved = async () => {
+      await act(() => new Promise<void>(resolve => { setTimeout(resolve, 350); }));
+      return loadPrefs().zoom;
+    };
+    touch('touchstart', [60, 800], [100, 300]); // the thumb was there first: only the last one came down here
+    touch('touchmove', [60, 800], [100, 100]);
+    touch('touchend', [60, 800]);
+    expect(await saved()).toBe('auto');
+    touch('touchstart', [100, 200]);
+    touch('touchstart', [100, 200], [200, 200]);
+    touch('touchmove', [100, 200], [250, 200]);
+    touch('touchend');
+    expect(await saved()).toBe(21);
+  });
+
+  it('changes the font with the buttons, and remembers it', async () => {
+    const { container, unmount } = setup();
+    const shown = () => container.querySelector('.share-font-now')?.textContent;
+    expect(shown()).toBe('글자 14 자동');
+    fireEvent.click(screen.getByRole('button', { name: ko.larger }));
+    expect(shown()).toBe('글자 15 직접');
+    fireEvent.click(screen.getByRole('button', { name: ko.smaller }));
+    fireEvent.click(screen.getByRole('button', { name: ko.smaller }));
+    expect(shown()).toBe('글자 13 직접');
+    await waitFor(() => expect(loadPrefs().zoom).toBe(13));
+    unmount();
+    setup();
+    expect(document.querySelector('.share-font-now')?.textContent).toBe('글자 13 직접');
+  });
+
+  it('says how old the picture is once it is not live, but not when there is none', () => {
+    const { state, message, container } = setup();
+    state({ phase: 'reconnecting' });
+    expect(container.querySelector('.share-last-update')).toBeNull();
+    state({ phase: 'live' });
+    message(snapshot);
+    expect(container.querySelector('.share-last-update')).toBeNull();
+    state({ phase: 'reconnecting' });
+    expect(container.querySelector('.share-last-update')?.textContent).toMatch(/\d\d:\d\d$/);
+  });
+
   it('closes the connection when it goes away', () => {
     const { unmount, close } = setup();
     unmount();
@@ -229,6 +382,16 @@ describe('GuestShareView', () => {
     fireEvent.keyDown(textarea, { key: 'a', keyCode: 65 });
     fireEvent.paste(textarea, { clipboardData: { getData: () => 'pasted' } });
     fireEvent.mouseDown(container.querySelector('.xterm-screen')!, { button: 0, clientX: 5, clientY: 5 });
+    const region = screen.getByRole('region', { name: ko.screen });
+    region.focus();
+    expect(document.activeElement).toBe(region);
+    for (const on of [region, textarea]) {
+      // Not prevented = left to the browser. fireEvent returns false when it was.
+      for (const key of VIEW_KEYS) expect(fireEvent.keyDown(on, { key })).toBe(false);
+      for (const key of ['a', 'Enter', 'Tab', ' ']) expect(fireEvent.keyDown(on, { key })).toBe(true);
+      expect(fireEvent.keyDown(on, { key: 'ArrowUp', metaKey: true })).toBe(true);
+      expect(fireEvent.keyDown(on, { key: 'c', ctrlKey: true })).toBe(true);
+    }
     await act(() => new Promise<void>(resolve => { setTimeout(resolve, 50); }));
     expect(sent).toEqual([JSON.stringify(fixture.client.auth)]);
   });
@@ -238,14 +401,171 @@ describe('GuestShareView', () => {
 const QUERIES = '\u001b[c\u001b[>c\u001b[6n\u001b]10;?\u0007\u001b]11;?\u0007\u001b]4;1;?\u0007\u001b[18t\u001b[?1$p\u001bP$qm\u001b\\\u001b[?1004h\u001b[?1003h\u001b[?1006h';
 
 describe('createGuestTerminal', () => {
-  const open = () => {
+  const open = (view = { width: 0, height: 0 }, options: GuestTerminalOptions = {}) => {
     const area = document.createElement('div');
+    const box = document.createElement('div');
     const mount = document.createElement('div');
-    area.appendChild(mount);
+    area.append(box);
+    box.append(mount);
     document.body.appendChild(area);
-    return createGuestTerminal(area, mount, WEB_GUEST_THEME);
+    let top = 0;
+    Object.defineProperties(area, {
+      clientWidth: { value: view.width },
+      clientHeight: { value: view.height },
+      // Kept within the box, as a browser does.
+      scrollTop: {
+        get: () => (top = Math.max(0, Math.min(top, parseFloat(box.style.height || '0') - view.height))),
+        set: (value: number) => { top = value; },
+      },
+    });
+    return Object.assign(createGuestTerminal(area, mount, WEB_GUEST_THEME, options), { area, mount });
   };
   const written = (terminal: ReturnType<typeof open>) => new Promise<void>(resolve => terminal.term.write('', resolve));
+
+  /** A phone on its side, showing a terminal whose cells are 8 x 16 px at 14 px (jsdom has no layout). */
+  const openMeasured = async (rows: number, data: string, options: GuestTerminalOptions = {}) => {
+    const screenOf = (el: HTMLElement) => el.closest('.xterm-screen') && el.classList.contains('xterm-screen');
+    let shown: Terminal | null = null;
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return screenOf(this) ? (shown?.cols ?? 80) * 8 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return screenOf(this) ? (shown?.rows ?? 24) * 16 : 0;
+    });
+    const onView = vi.fn();
+    const terminal = open({ width: 844, height: 390 }, { frame: { minFont: 10, roomAbove: 0 }, onView, ...options });
+    shown = terminal.term;
+    terminal.show({ t: 'snapshot', cols: 160, rows, decset: [], data });
+    await written(terminal);
+    // Follows once more after everything is parsed, like onWriteParsed in a browser.
+    terminal.fit();
+    return Object.assign(terminal, { onView, row: (16 * 10) / 14 });
+  };
+  const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i}`).join('\r\n');
+
+  it('follows the newest output, lets the guest scroll away, and comes back', async () => {
+    const terminal = await openMeasured(45, lines(100));
+    const { area, term, onView, row } = terminal;
+    const end = Math.ceil(45 * row + 16) - 390;
+    expect(area.scrollTop).toBe(end);
+    expect(onView).toHaveBeenLastCalledWith({ font: 10, live: true });
+
+    const wheel = (deltaY: number, deltaX = 0) => {
+      const event = new WheelEvent('wheel', { deltaY, deltaX, bubbles: true, cancelable: true });
+      terminal.mount.querySelector('.xterm-screen')!.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(wheel(-end - 3.5 * row)).toBe(true); // whole rows only: the half waits for the next move
+    expect([area.scrollTop, term.buffer.active.viewportY]).toEqual([0, 100 - 45 - 3]);
+    expect(onView).toHaveBeenLastCalledWith({ font: 10, live: false });
+
+    // New output does not take the guest away from what is being read.
+    terminal.show({ t: 'out', data: '\r\nmore' });
+    await written(terminal);
+    terminal.fit();
+    expect([area.scrollTop, term.buffer.active.viewportY]).toEqual([0, 100 - 45 - 3]);
+
+    wheel(0, 50);
+    expect(area.scrollLeft).toBe(50);
+    terminal.goLive();
+    expect([area.scrollTop, area.scrollLeft]).toEqual([end, 0]);
+    expect(term.buffer.active.viewportY).toBe(term.buffer.active.baseY);
+    expect(onView).toHaveBeenLastCalledWith({ font: 10, live: true });
+    terminal.dispose();
+  });
+
+  it('keeps the chosen zoom when the terminal changes its size', async () => {
+    const terminal = await openMeasured(45, 'x', { zoom: 'whole' });
+    expect(terminal.onView.mock.lastCall![0].font).toBeCloseTo(((390 - 16) / (45 * 16)) * 14);
+    terminal.setZoom(16);
+    expect(terminal.onView).toHaveBeenLastCalledWith({ font: 16, live: true });
+    terminal.show({ t: 'size', cols: 80, rows: 24 });
+    await written(terminal);
+    expect(terminal.onView).toHaveBeenLastCalledWith({ font: 16, live: true });
+    terminal.setZoom('auto');
+    expect(terminal.onView.mock.lastCall![0].font).toBeCloseTo(((390 - 16) / (24 * 16)) * 14);
+    terminal.dispose();
+  });
+
+  const live = (terminal: { onView: ReturnType<typeof vi.fn> }) => terminal.onView.mock.lastCall![0].live as boolean;
+  const press = (on: Element, key: string) => on.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+
+  it('is live again when a new size leaves nothing to go back to', async () => {
+    const terminal = await openMeasured(45, 'x\r\n'.repeat(44));
+    terminal.area.scrollTop -= 60;
+    terminal.area.dispatchEvent(new Event('scroll'));
+    expect(live(terminal)).toBe(false);
+    terminal.setZoom('whole');
+    expect([terminal.area.scrollTop, live(terminal)]).toEqual([0, true]);
+    terminal.setZoom(12);
+    expect(terminal.area.scrollTop).toBeGreaterThan(0); // follows again
+    terminal.dispose();
+  });
+
+  it('follows a fresh snapshot, whatever was looked at before', async () => {
+    const terminal = await openMeasured(45, lines(100));
+    const { area, term } = terminal;
+    const end = area.scrollTop;
+    press(area, 'Home');
+    expect([area.scrollTop, term.buffer.active.viewportY, live(terminal)]).toEqual([0, 0, false]);
+    terminal.show({ t: 'snapshot', cols: 160, rows: 45, decset: [], data: lines(120) });
+    await written(terminal);
+    expect([area.scrollTop, live(terminal)]).toEqual([end, true]);
+    expect(term.buffer.active.viewportY).toBe(120 - 45);
+    terminal.dispose();
+  });
+
+  it('moves the view with the keys', async () => {
+    const terminal = await openMeasured(45, lines(200));
+    const { area, term, row } = terminal;
+    const end = area.scrollTop;
+    const at = () => [area.scrollTop, term.buffer.active.viewportY];
+    press(area, 'ArrowUp');
+    expect(at()).toEqual([end - row, 155]);
+    press(area, 'ArrowDown');
+    expect([at(), live(terminal)]).toEqual([[end, 155], true]);
+    press(area, 'PageUp');
+    press(area, 'PageUp');
+    expect(term.buffer.active.viewportY).toBeLessThan(155);
+    press(area, 'PageDown');
+    press(area, 'PageDown');
+    expect(live(terminal)).toBe(true);
+    press(area, 'ArrowRight');
+    expect(area.scrollLeft).toBe(40);
+    for (const back of ['End', 'Escape']) {
+      press(area, 'Home');
+      expect([at(), area.scrollLeft, live(terminal)]).toEqual([[0, 0], 0, false]);
+      press(area, back);
+      expect([at(), live(terminal)]).toEqual([[end, 155], true]);
+    }
+    terminal.dispose();
+  });
+
+  it('follows again after a finger whose text was drawn again under it', async () => {
+    const terminal = await openMeasured(45, lines(100));
+    const { area, mount, term } = terminal;
+    const text = mount.querySelector('.xterm-rows > div')!.appendChild(document.createElement('span'));
+    const touch = (type: string, ...points: [number, number][]) => text.dispatchEvent(touchEvent(type, points));
+    const end = area.scrollTop;
+    touch('touchstart', [300, 100]);
+    text.remove();
+    touch('touchmove', [260, 100]);
+    expect(area.scrollLeft).toBe(40);
+    await new Promise<void>(resolve => term.write('\u001b[H', resolve)); // the cursor goes to the first row
+    expect(area.scrollTop).toBe(end);
+    touch('touchend');
+    expect(area.scrollTop).toBe(0);
+    terminal.dispose();
+  });
+
+  it('leaves the area alone once it is gone', async () => {
+    const { area, mount, dispose } = await openMeasured(45, lines(100));
+    dispose();
+    const event = new WheelEvent('wheel', { deltaY: -50, bubbles: true, cancelable: true });
+    mount.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(area.isConnected).toBe(true);
+  });
 
   it('produces no data at all, not even when somebody listens', async () => {
     const terminal = open();
@@ -255,6 +575,13 @@ describe('createGuestTerminal', () => {
     terminal.show({ t: 'snapshot', cols: 80, rows: 24, decset: [1003, 1006], data: QUERIES });
     terminal.term.paste('pasted');
     terminal.term.focus();
+    await written(terminal);
+    // With the cursor key mode and mouse reports on, a terminal that takes input would answer all of these.
+    terminal.show({ t: 'out', data: '\u001b[?1h\u001b[?1049h' });
+    await written(terminal);
+    for (const on of [terminal.area, terminal.mount.querySelector('textarea')!]) {
+      for (const key of VIEW_KEYS) press(on, key);
+    }
     await written(terminal);
     expect(heard).not.toHaveBeenCalled();
     terminal.dispose();
