@@ -86,6 +86,45 @@ describe('one finger', () => {
     expect(target.panBy).not.toHaveBeenCalled();
   });
 
+  it('goes on when the text under it is drawn again, and lets go of it at the end', () => {
+    touch('touchstart', [[190, 60]]);
+    touch('touchmove', [[190, 100]]);
+    inner.remove(); // events of this finger still go there, and nowhere else
+    for (let y = 104; y <= 300; y += 4) touch('touchmove', [[190, y]]);
+    expect(moved()).toEqual([0, -240]);
+    touch('touchend', [], 200);
+    expect(target.hold.mock.calls).toEqual([[true], [false]]);
+    touch('touchmove', [[190, 400]]);
+    expect(moved()).toEqual([0, -240]);
+  });
+
+  it('counts each movement once, also when it began beside the text', () => {
+    inner.remove();
+    inner = area;
+    touch('touchstart', [[190, 60]]);
+    touch('touchmove', [[190, 100]]);
+    expect(moved()).toEqual([0, -40]);
+  });
+
+  it('glides also when the first frame is older than the lift', () => {
+    const frames: FrameRequestCallback[] = [];
+    const request = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(frame => frames.push(frame));
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(500);
+    touch('touchstart', [[100, 300]]);
+    for (const y of [280, 260, 240]) touch('touchmove', [[100, y]]);
+    touch('touchend', [], 1);
+    target.panBy.mockClear();
+    frames.shift()!(496);
+    frames.shift()!(500);
+    expect(target.panBy).not.toHaveBeenCalled();
+    frames.shift()!(512);
+    expect(target.panBy).toHaveBeenCalledOnce();
+    expect(target.panBy.mock.calls[0][1]).toBeGreaterThan(5);
+    expect(frames).toHaveLength(1);
+    request.mockRestore();
+    clock.mockRestore();
+  });
+
   it('stops where it is when the finger rested before it was lifted', () => {
     touch('touchstart', [[100, 300]]);
     for (const y of [280, 260, 240]) touch('touchmove', [[100, y]]);

@@ -21,6 +21,8 @@ const numberParam = (name: string): number | undefined => {
 };
 const cols = numberParam('cols') || fixture.server.snapshot.cols;
 const rows = numberParam('rows') || fixture.server.snapshot.rows;
+/** ?every=50  ms between two pieces of output of `claude` and `log`, 0 = none */
+const every = numberParam('every');
 
 function wantedState(name: string | null): ShareState {
   switch (name) {
@@ -106,13 +108,15 @@ function fakeTransport(): ShareTransport {
     if (output === 'claude') {
       send({ ...snapshot, cols, rows, decset: [1049, 2004], data: claudeScreen() });
       if (!params.has('status')) send({ ...status, status: { state: 'working' } });
+      // Like a busy agent, which draws its whole screen again and again.
+      if (every) timer = setInterval(() => send({ t: 'out', data: `\u001b[H${claudeScreen()}` }), every);
       return;
     }
     let n = 0;
     if (output === 'log') {
       const old = Array.from({ length: 200 }, (_, i) => `old line ${i + 1}\r\n`).join('');
       send({ ...snapshot, cols, rows, decset: [], data: old });
-      timer = setInterval(() => send({ t: 'out', data: `line ${++n}\r\n` }), 1_000);
+      if (every !== 0) timer = setInterval(() => send({ t: 'out', data: `line ${++n}\r\n` }), every ?? 1_000);
       return;
     }
     const box = `┌${'─'.repeat(cols - 2)}┐\r\n│ 한글 폭 확인 ABC\u001b[${cols}G│\r\n└${'─'.repeat(cols - 2)}┘\r\n`;

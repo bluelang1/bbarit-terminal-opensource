@@ -51,26 +51,29 @@ export interface Placement {
   overflowY: boolean;
 }
 
-/** Centred where it fits; from the edge, with `pad` around it, where it does not. */
+/** Centred where all of it fits; from the left and the top, with `pad` around it, where it does not.
+ *  `roomAbove`: something floats over the top of the view. That much more can be scrolled to above
+ *  the first row, so no row stays under it; the font does not get smaller for it. */
 export function placeTerminal(
-  natural: Size, baseFont: number, view: Size, options: { zoom: Zoom; minFont: number; pad: number },
+  natural: Size, baseFont: number, view: Size, options: { zoom: Zoom; minFont: number; pad: number; roomAbove?: number },
 ): Placement {
-  const { zoom, minFont, pad } = options;
+  const { zoom, minFont, pad, roomAbove = 0 } = options;
   const area = { width: view.width - 2 * pad, height: view.height - 2 * pad };
   const font = fontFor(natural, baseFont, area, zoom, minFont);
   const scale = font / baseFont;
   const picture = { width: natural.width * scale, height: natural.height * scale };
+  const first = pad + roomAbove;
   // Half a pixel of rounding is not worth a scroll bar.
   const overflowX = picture.width > area.width + 0.5;
-  const overflowY = picture.height > area.height + 0.5;
+  const overflowY = picture.height > area.height - roomAbove + 0.5;
   return {
     font,
     scale,
     left: overflowX ? pad : Math.max(0, (view.width - picture.width) / 2),
-    top: overflowY ? pad : Math.max(0, (view.height - picture.height) / 2),
+    top: overflowX || overflowY ? first : Math.max(roomAbove && first, (view.height - picture.height) / 2),
     box: {
       width: overflowX ? Math.ceil(picture.width + 2 * pad) : view.width,
-      height: overflowY ? Math.ceil(picture.height + 2 * pad) : view.height,
+      height: overflowY ? Math.ceil(picture.height + first + pad) : view.height,
     },
     overflowX,
     overflowY,

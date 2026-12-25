@@ -25,10 +25,17 @@ export interface GuestTerminalView {
   live: boolean;
 }
 
+/** What the layout around the terminal asks of it. */
+export interface GuestTerminalFrame {
+  /** Smallest font of the `auto` zoom, see minFontFor. */
+  minFont: number;
+  /** Height of what floats over the top of the area, see placeTerminal. */
+  roomAbove: number;
+}
+
 export interface GuestTerminalOptions {
   zoom?: Zoom;
-  /** Smallest font of the `auto` zoom, see minFontFor. */
-  minFont?: number;
+  frame?: GuestTerminalFrame;
   onView?(view: GuestTerminalView): void;
   /** Two fingers changed the zoom to this font. */
   onPinch?(font: number): void;
@@ -40,7 +47,7 @@ export interface GuestTerminal {
   show(msg: ScreenMsg): void;
   setLook(look: GuestTerminalLook): void;
   setZoom(zoom: Zoom): void;
-  setMinFont(minFont: number): void;
+  setFrame(frame: GuestTerminalFrame): void;
   /** Back to the newest output, and follow it. */
   goLive(): void;
   /** Scales the picture to the area it is in. */
@@ -52,6 +59,8 @@ export interface GuestTerminal {
 const SCROLLBAR_LANE = 14;
 /** Room around the picture. */
 const PAD = 8;
+/** How far the left and right arrow keys move the view, in px. */
+const KEY_STEP = 40;
 
 // In band, so output that is still queued cannot land on the new screen. CAN ends a sequence
 // that was cut off; RIS resets all but changed colours (OSC 104, 110-112) and the cursor
@@ -89,7 +98,7 @@ export function createGuestTerminal(
 
   let baseFont = look.fontSize;
   let zoom = options.zoom ?? 'auto';
-  let minFont = options.minFont ?? MIN_FONT;
+  let frame = options.frame ?? { minFont: MIN_FONT, roomAbove: 0 };
   let placed: Placement = { font: baseFont, scale: 1, left: 0, top: 0, box: { width: 0, height: 0 }, overflowX: false, overflowY: false };
   let view: Size = { width: 0, height: 0 };
   let following = true;
@@ -138,11 +147,11 @@ export function createGuestTerminal(
     if (following && !held) area.scrollTop = liveTop();
   };
 
-  const fit = () => {
+  const place = () => {
     if (!screen) return;
     const natural = { width: screen.offsetWidth + SCROLLBAR_LANE, height: screen.offsetHeight };
     view = { width: area.clientWidth, height: area.clientHeight };
-    placed = placeTerminal(natural, baseFont, view, { zoom, minFont, pad: PAD });
+    placed = placeTerminal(natural, baseFont, view, { zoom, ...frame, pad: PAD });
     // Set from script, which the page's CSP allows whatever its style-src says.
     box.style.width = `${placed.box.width}px`;
     box.style.height = `${placed.box.height}px`;
@@ -151,8 +160,16 @@ export function createGuestTerminal(
     mount.style.left = `${placed.left}px`;
     mount.style.top = `${placed.top}px`;
     mount.style.transform = `scale(${placed.scale})`;
+  };
+  /** After a new size: there may be nothing left to go back to. */
+  const settle = () => {
+    if (!following) following = isLive();
     follow();
     report();
+  };
+  const fit = () => {
+    place();
+    settle();
   };
 
   /** Moves the view by this many px on the screen, on into the scrollback. */
@@ -168,7 +185,8 @@ export function createGuestTerminal(
     if (next.lines) term.scrollLines(next.lines);
     area.scrollTop = next.top;
     carry.y = next.rest + (next.top - area.scrollTop);
-    following = isLive();
+    // Not for a move sideways: the output may have gone on under a finger that rests.
+    if (dy) following = isLive();
     report();
     return next.lines !== 0 || [area.scrollLeft, area.scrollTop, carry.x, carry.y].some((value, i) => value !== before[i]);
   };
@@ -178,11 +196,22 @@ export function createGuestTerminal(
     const textX = (area.scrollLeft + x - placed.left) / placed.scale;
     const textY = (area.scrollTop + y - placed.top) / placed.scale;
     zoom = next;
-    fit();
+    place();
     area.scrollLeft = textX * placed.scale + placed.left - x;
     if (!following) area.scrollTop = textY * placed.scale + placed.top - y;
     carry.x = 0;
     carry.y = 0;
+    settle();
+  };
+
+  const goLive = () => {
+    term.scrollToBottom();
+    area.scrollLeft = 0;
+    carry.x = 0;
+    carry.y = 0;
+    following = true;
+    follow();
+    report();
   };
 
   // Before xterm sees them: it would scroll by its own unscaled measure, or turn a wheel into
@@ -197,6 +226,28 @@ export function createGuestTerminal(
     const sideways = event.shiftKey && !event.deltaX;
     panBy((sideways ? event.deltaY : event.deltaX) * unit, sideways ? 0 : event.deltaY * unit);
   }, { capture: true, passive: false, signal });
+
+  // Keys only move the view. They are not given to xterm, and there is nobody else to give them to.
+  const onKey = (key: string): boolean => {
+    const page = Math.max(rowHeight(), view.height - 2 * rowHeight());
+    switch (key) {
+      case 'ArrowUp': panBy(0, -rowHeight()); return true;
+      case 'ArrowDown': panBy(0, rowHeight()); return true;
+      case 'ArrowLeft': panBy(-KEY_STEP, 0); return true;
+      case 'ArrowRight': panBy(KEY_STEP, 0); return true;
+      case 'PageUp': panBy(0, -page); return true;
+      case 'PageDown': panBy(0, page); return true;
+      case 'Home': panBy(-Infinity, -Infinity); return true;
+      case 'End': case 'Escape': goLive(); return true;
+      default: return false;
+    }
+  };
+  area.addEventListener('keydown', event => {
+    // Copying and the browser's own shortcuts stay as they are.
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    // It goes on to the page, where Escape also closes the requests.
+    if (onKey(event.key)) event.preventDefault();
+  }, { capture: true, signal });
 
   attachTouchPan(area, {
     panBy,
@@ -214,6 +265,7 @@ export function createGuestTerminal(
 
   // The scroll bars, dragged with a mouse. A new size also moves the view, but fit() follows then.
   const onScrolled = () => {
+    if (held) return; // panBy() has seen to it
     if (area.clientHeight !== view.height || area.clientWidth !== view.width) return;
     following = isLive();
     report();
@@ -245,7 +297,8 @@ export function createGuestTerminal(
       } else if (msg.t === 'size') {
         resizeInOrder(msg.cols, msg.rows);
       } else {
-        term.write(RESET);
+        // Another screen, not more of the old one: what the guest was looking at is gone.
+        term.write(RESET, () => { following = true; });
         resizeInOrder(msg.cols, msg.rows);
         term.write(msg.decset.map(mode => `\x1b[?${mode}h`).join('') + msg.data);
       }
@@ -260,19 +313,11 @@ export function createGuestTerminal(
     setZoom(next) {
       zoomAt(next, 0, view.height / 2);
     },
-    setMinFont(next) {
-      minFont = next;
+    setFrame(next) {
+      frame = next;
       fit();
     },
-    goLive() {
-      term.scrollToBottom();
-      area.scrollLeft = 0;
-      carry.x = 0;
-      carry.y = 0;
-      following = true;
-      follow();
-      report();
-    },
+    goLive,
     fit,
     dispose() {
       disposed = true;

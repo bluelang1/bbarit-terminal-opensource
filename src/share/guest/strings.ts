@@ -1,9 +1,12 @@
 // Texts of the guest view. The page runs outside the app, so it does not use the app's i18n.
+// The Korean word for the host is "주인", as in the app (share.host.hostFallback in src/i18n/share.ts).
 
 import type { AgentState, EndReason } from '../protocol';
 
 export interface GuestStrings {
   loadingTitle: string;
+  /** Name of the terminal for a screen reader: also says what the keys do. */
+  screen: string;
   status: Record<AgentState, string>;
   connecting: string;
   /** Connected, but the host has no such terminal running. */
@@ -20,6 +23,9 @@ export interface GuestStrings {
   live: string;
   smaller: string;
   larger: string;
+  /** Under the percentage: back to the automatic size. */
+  auto: string;
+  autoHint: string;
   fit: string;
   /** Opens zoom and requests where there is no room for a bar. */
   more: string;
@@ -44,16 +50,17 @@ export interface GuestStrings {
 
 const ko: GuestStrings = {
   loadingTitle: '공유 터미널',
+  screen: '터미널 화면. 방향키로 움직이고 End 키로 최신 화면으로 돌아갑니다.',
   status: { working: '작업 중', blocked: '승인 대기 중', done: '완료', idle: '대기 중' },
   connecting: '연결하는 중…',
-  waiting: '공유한 사람의 터미널이 실행 중이 아닙니다. 다시 켜지기를 기다리는 중…',
+  waiting: '주인의 터미널이 실행 중이 아닙니다. 다시 켜지기를 기다리는 중…',
   reconnecting: '연결이 끊겼습니다. 다시 연결하는 중…',
-  reconnectingHint: '계속 연결되지 않으면 공유한 사람에게 새 링크를 받으세요.',
+  reconnectingHint: '계속 연결되지 않으면 주인에게 새 링크를 받으세요.',
   end: {
-    ended: '공유가 끝났습니다. 다시 보려면 공유한 사람에게 새 초대를 요청하세요.',
+    ended: '공유가 끝났습니다. 다시 보려면 주인에게 새 초대를 요청하세요.',
     revoked: '이 초대는 더 이상 쓸 수 없습니다. 새 토큰을 받았다면 입력하세요.',
     replaced: '같은 토큰으로 다른 곳에서 접속해 이 연결이 끊겼습니다.',
-    closing: '공유한 사람이 공유를 멈췄습니다. 다시 시작하면 자동으로 연결됩니다.',
+    closing: '주인이 공유를 멈췄습니다. 다시 시작하면 자동으로 연결됩니다.',
     slow: '네트워크가 느려 화면을 따라가지 못해 연결을 끊었습니다.',
     refused: '접속할 수 없습니다. 링크와 토큰을 확인하세요.',
     busy: '지금은 연결할 수 없습니다. 잠시 후 자동으로 다시 연결합니다.',
@@ -64,6 +71,8 @@ const ko: GuestStrings = {
   live: '최신 화면',
   smaller: '글자 작게',
   larger: '글자 크게',
+  auto: '자동',
+  autoHint: '글자 크기를 화면에 맞춰 자동으로 정합니다',
   fit: '전체 보기',
   more: '메뉴',
   close: '닫기',
@@ -85,13 +94,14 @@ const ko: GuestStrings = {
 
 const en: GuestStrings = {
   loadingTitle: 'Shared terminal',
+  screen: 'Terminal screen. Arrow keys move the view, End goes back to the newest output.',
   status: { working: 'Working', blocked: 'Waiting for approval', done: 'Done', idle: 'Idle' },
   connecting: 'Connecting…',
   waiting: "The host's terminal is not running. Waiting for it to start…",
   reconnecting: 'Connection lost. Reconnecting…',
-  reconnectingHint: 'If this does not succeed, ask the person who shared it for a new link.',
+  reconnectingHint: 'If this does not succeed, ask the host for a new link.',
   end: {
-    ended: 'The sharing has ended. To watch again, ask the person who shared it for a new invitation.',
+    ended: 'The sharing has ended. To watch again, ask the host for a new invitation.',
     revoked: 'This invitation is no longer valid. If you received a new token, enter it.',
     replaced: 'The same token connected from another place, so this connection was closed.',
     closing: 'The host has stopped sharing for now. This page reconnects by itself when it starts again.',
@@ -105,6 +115,8 @@ const en: GuestStrings = {
   live: 'Latest',
   smaller: 'Smaller text',
   larger: 'Larger text',
+  auto: 'Auto',
+  autoHint: 'Choose the text size automatically to suit the screen',
   fit: 'Show all',
   more: 'Menu',
   close: 'Close',

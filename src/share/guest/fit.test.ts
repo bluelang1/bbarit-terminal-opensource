@@ -40,6 +40,34 @@ describe('placeTerminal', () => {
     expect(box).toEqual({ width: 1640, height: 1032 });
   });
 
+  it('starts at the top when it is too wide, without an empty band above it', () => {
+    // A phone held upright: all rows fit, not all columns.
+    expect(place([390, 750], 160, 45)).toMatchObject({ left: 8, top: 8, overflowX: true, overflowY: false });
+    expect(place([390, 750], 80, 24).box.height).toBe(750);
+  });
+
+  describe('with something floating over the top', () => {
+    const under = (cols: number, rows: number) => placeTerminal(
+      terminal(cols, rows), 14, { width: 844, height: 390 }, { zoom: 'auto', minFont: 10, pad: 8, roomAbove: 44 },
+    );
+
+    it('can be scrolled until the first row is below it, with the same font', () => {
+      for (const [cols, rows] of [[80, 24], [160, 45]]) {
+        const { font, top, scale, box } = under(cols, rows);
+        expect(font).toBe(placeTerminal(terminal(cols, rows), 14, { width: 844, height: 390 }, { zoom: 'auto', minFont: 10, pad: 8 }).font);
+        expect(top).toBe(52);
+        // At the other end the last row is at the bottom, as without it.
+        expect(box.height).toBe(Math.ceil(terminal(cols, rows).height * scale + 52 + 8));
+      }
+    });
+
+    it('stays centred when it is clear of it anyway', () => {
+      const { top, scale, box, overflowY } = under(80, 10);
+      expect(top).toBeCloseTo((390 - 160 * scale) / 2);
+      expect([box.height, overflowY]).toEqual([390, false]);
+    });
+  });
+
   it('starts at the edge and scrolls where it does not fit', () => {
     const { left, top, scale, box } = place([844, 390], 160, 45);
     expect([left, top]).toEqual([8, 8]);

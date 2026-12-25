@@ -51,25 +51,24 @@ export function attachTouchPan(area: HTMLElement, target: TouchPanTarget, signal
 
   const glide = (vx: number, vy: number, before: number) => {
     frame = requestAnimationFrame(now => {
-      const ms = Math.min(50, Math.max(0, now - before));
+      // The time of a frame can be before the lift that asked for it: nothing to move yet.
+      if (now <= before) { glide(vx, vy, before); return; }
+      const ms = Math.min(50, now - before);
       const slower = FRICTION ** ms;
       if (Math.hypot(vx, vy) < SLOWEST || !target.panBy(vx * ms, vy * ms)) { frame = 0; return; }
       glide(vx * slower, vy * slower, now);
     });
   };
 
-  // xterm has its own touch scrolling, which loses most of a slow drag: it never sees these.
-  const listen = (type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel', handler: (event: TouchEvent) => void) => {
-    area.addEventListener(type, event => { event.stopPropagation(); handler(event); }, { capture: true, passive: false, signal });
-  };
-
-  listen('touchstart', event => {
+  const onStart = (event: TouchEvent) => {
     stopGlide();
+    if (event.touches.length === 1) letGo(); // of a finger whose lift never came
+    if (event.target && event.target !== area) followFinger(event.target);
     target.hold(true);
     begin(event.touches);
-  });
+  };
 
-  listen('touchmove', event => {
+  const onMove = (event: TouchEvent) => {
     // For browsers that do not know `touch-action`.
     if (event.cancelable) event.preventDefault();
     if (pinch && event.touches.length === 2) {
@@ -94,10 +93,11 @@ export function attachTouchPan(area: HTMLElement, target: TouchPanTarget, signal
     recent.push({ at: event.timeStamp, dx, dy });
     recent = recent.filter(move => event.timeStamp - move.at <= FLICK_MS);
     target.panBy(dx, dy);
-  });
+  };
 
-  const lift = (event: TouchEvent) => {
+  const onLift = (event: TouchEvent) => {
     if (event.touches.length) return begin(event.touches);
+    letGo();
     target.hold(false);
     const moves = recent.filter(move => event.timeStamp - move.at <= FLICK_MS);
     begin(event.touches);
@@ -108,6 +108,35 @@ export function attachTouchPan(area: HTMLElement, target: TouchPanTarget, signal
     const sum = (key: 'dx' | 'dy') => moves.slice(1).reduce((total, move) => total + move[key], 0);
     glide(sum('dx') / ms, sum('dy') / ms, performance.now());
   };
-  listen('touchend', lift);
-  listen('touchcancel', lift);
+
+  type TouchType = 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel';
+  // xterm has its own touch scrolling, which loses most of a slow drag: it never sees these.
+  const listen = (on: EventTarget, type: TouchType, handler: (event: TouchEvent) => void, until: AbortSignal) => {
+    on.addEventListener(type, event => { event.stopPropagation(); handler(event as TouchEvent); }, { capture: true, passive: false, signal: until });
+  };
+  const listenToFinger = (on: EventTarget, until: AbortSignal) => {
+    listen(on, 'touchmove', onMove, until);
+    listen(on, 'touchend', onLift, until);
+    listen(on, 'touchcancel', onLift, until);
+  };
+
+  // All events of a finger go to the element it came down on, also when that is no longer in the
+  // page. xterm replaces the text of a row each time it draws it, so a drag that began on text
+  // would never reach `area` again. While the element is in the page `area` stops the event before
+  // it gets there, so each one is handled once.
+  let fingers = new Map<EventTarget, AbortController>();
+  const followFinger = (element: EventTarget) => {
+    if (fingers.has(element)) return;
+    const following = new AbortController();
+    fingers.set(element, following);
+    listenToFinger(element, following.signal);
+  };
+  const letGo = () => {
+    for (const following of fingers.values()) following.abort();
+    fingers = new Map();
+  };
+  signal.addEventListener('abort', letGo);
+
+  listen(area, 'touchstart', onStart, signal);
+  listenToFinger(area, signal);
 }

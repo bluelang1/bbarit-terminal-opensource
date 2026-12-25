@@ -7,7 +7,7 @@ import './guest.css';
 import type { HistoryItem, ServerMsg, Status } from '../protocol';
 import { LARGEST_FONT, minFontFor, SMALLEST_FONT, stepFont, type Zoom } from './fit';
 import { createGuestTerminal, type GuestTerminal, type GuestTerminalLook, type GuestTerminalView } from './guestTerminal';
-import { historyOpenAtFirst, layoutFor, loadPrefs, savePrefs } from './layout';
+import { HEADER_SHRINKS_AFTER, historyOpenAtFirst, layoutFor, loadPrefs, roomAboveFor, savePrefs } from './layout';
 import type { GuestStrings } from './strings';
 import { parseTokenInput } from './token';
 import type { ShareState, ShareTransport } from './transport';
@@ -119,8 +119,10 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
   const historyOpen = layout === 'wide' ? beside ?? historyOpenAtFirst(size.width) : sheet;
   // Not measured (yet): treated as a large view.
   const minFont = minFontFor(size.height || Infinity);
-  const minFontRef = useRef(minFont);
-  minFontRef.current = minFont;
+  const roomAbove = roomAboveFor(layout);
+  const frameRef = useRef({ minFont, roomAbove });
+  frameRef.current = { minFont, roomAbove };
+  const [compact, setCompact] = useState(false);
   const historyId = useId();
 
   // The view's own size, not the window's: in the app it is only a part of the window.
@@ -137,9 +139,17 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => { terminalRef.current?.setMinFont(minFont); }, [minFont]);
+  useEffect(() => { terminalRef.current?.setFrame({ minFont, roomAbove }); }, [minFont, roomAbove]);
   // A phone that was turned shows the terminal first again.
   useEffect(() => { setSheet(false); }, [layout]);
+  // Over the terminal the names and the status are shown in full only when they are news.
+  const statusName = status?.state;
+  useEffect(() => {
+    setCompact(false);
+    if (layout !== 'short' || sheet) return;
+    const timer = setTimeout(() => setCompact(true), HEADER_SHRINKS_AFTER);
+    return () => clearTimeout(timer);
+  }, [layout, sheet, statusName]);
   // Not on every step of a pinch.
   useEffect(() => {
     const timer = setTimeout(() => savePrefs({ zoom, history: beside }), 300);
@@ -157,7 +167,7 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
       setView(LIVE_VIEW);
       terminalRef.current = createGuestTerminal(area, mount, themeRef.current, {
         zoom: zoomRef.current,
-        minFont: minFontRef.current,
+        frame: frameRef.current,
         onView: setView,
         onPinch: font => { zoomRef.current = font; setZoom(font); },
       });
@@ -248,7 +258,7 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
     >
       {/* Kept in the layout while the token is asked for, so the font can be measured. */}
       <div className="share-layout" data-hidden={asksToken || undefined}>
-        <header className="share-header" data-status={status?.state}>
+        <header className="share-header" data-compact={compact || undefined}>
           {/* Both role="status" elements stay mounted: screen readers announce changed text only. */}
           <span className="share-status" data-status={status?.state} role="status">
             {status && strings.status[status.state]}
@@ -262,7 +272,8 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
           {layout === 'short' && <button {...toggle} aria-label={strings.more}>⋯</button>}
         </header>
         <main className="share-main" aria-label={strings.loadingTitle}>
-          <div className="share-screen" ref={areaRef}>
+          {/* Focusable for the arrow keys, which only move the view (guestTerminal.ts). */}
+          <div className="share-screen" ref={areaRef} tabIndex={0} role="region" aria-label={strings.screen}>
             <div className="share-screen-box">
               <div className="share-screen-scaled" ref={mountRef} />
             </div>
@@ -285,7 +296,14 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
             type="button" aria-label={strings.smaller} title={strings.smaller}
             disabled={view.font > 0 && view.font <= SMALLEST_FONT} onClick={() => changeZoom(stepFont(view.font, -1))}
           >−</button>
-          <span className="share-zoom">{Math.round(((view.font || theme.fontSize) / theme.fontSize) * 100)}%</span>
+          <button
+            type="button" className="share-zoom" title={strings.autoHint}
+            aria-pressed={zoom === 'auto'} onClick={() => changeZoom('auto')}
+          >
+            <span className="share-percent">{Math.round(((view.font || theme.fontSize) / theme.fontSize) * 100)}%</span>
+            {' '}
+            <span className="share-auto">{strings.auto}</span>
+          </button>
           <button
             type="button" aria-label={strings.larger} title={strings.larger}
             disabled={view.font >= LARGEST_FONT} onClick={() => changeZoom(stepFont(view.font, 1))}
@@ -304,6 +322,10 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
             <h2>{strings.history}</h2>
             <button type="button" aria-label={strings.close} onClick={() => showHistory(false)}>×</button>
           </div>
+          {/* What the small header over the terminal leaves out. */}
+          {layout === 'short' && (
+            <p className="share-about">{hello ? `${tab} · ${host}` : strings.loadingTitle} · {strings.viewOnly}</p>
+          )}
           {requests.length === 0 ? <p className="share-history-empty">{strings.historyEmpty}</p> : <ol>{requests}</ol>}
         </aside>
       </div>
