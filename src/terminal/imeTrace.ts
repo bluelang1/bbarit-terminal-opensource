@@ -2,8 +2,8 @@
 // method cannot be driven from a test, so this shows what it does. Off unless
 // `localStorage['bbarit.imeTrace'] = '1'`; then `window.__imeTrace` holds the last events.
 //
-// Typed text stays out of it: only a single Hangul letter or syllable is written down, anything else
-// as its length. Nothing is stored or sent.
+// Typed text stays out of it: only a lone Hangul letter (jamo) is written down, a single syllable as
+// `<syllable>`, anything else as its length. Nothing is stored or sent.
 
 import { isHangul } from './imeEscape';
 import { isLoneJamo } from './heldJamo';
@@ -27,7 +27,10 @@ export interface ImeTraceEvent {
   targetRanges?: number;
 }
 
-const redact = (text: string): string => (text === '' || (text.length === 1 && isHangul(text)) ? text : `<${text.length}>`);
+const redact = (text: string): string => {
+  if (text === '' || (text.length === 1 && isLoneJamo(text))) return text;
+  return text.length === 1 && isHangul(text) ? '<syllable>' : `<${text.length}>`;
+};
 
 const isOn = (): boolean => {
   try { return localStorage.getItem(IME_TRACE_KEY) === '1'; } catch { return false; }

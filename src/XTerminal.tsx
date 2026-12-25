@@ -42,7 +42,7 @@ import {
 import { decodeOsc52Payload } from './terminal/osc52';
 import { createSelectionCopyState, type SelectionCopyState } from './terminal/selectionCopy';
 import { writePasteChunked } from './terminal/pasteChunks';
-import { disposeInputGate, setInputGateHost, writeHumanInput, type LineTap } from './terminal/inputGate';
+import { disposeInputGate, noteHumanInput, setInputGateHost, writeHumanInput, type LineTap } from './terminal/inputGate';
 import {
   agentProgramRunning,
   createProgramStatusStore,
@@ -2055,10 +2055,12 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     if (heldJamoTimerRef.current != null) window.clearTimeout(heldJamoTimerRef.current);
     heldJamoTimerRef.current = window.setTimeout(() => sendHeldJamoRef.current(), HELD_JAMO_MS);
     heldJamoRef.current = text;
+    // A person is typing: automatic input must not be pasted in front of the held letter.
+    noteHumanInput(terminalId);
     // Shown, and seen by the Ctrl key rules, like a composing syllable.
     imeBridgeCompositionTextRef.current = text;
     setImePreeditText(text.slice(-24));
-  }, []);
+  }, [terminalId]);
   useEffect(() => {
     if (!useTauriImeBridge) return;
     // Any click: a strip button or a quick command may type into this terminal without a blur.
@@ -5708,6 +5710,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       e.currentTarget.value = '';
       return;
     }
+    // A composition that ends without a start still owns the field: the held letter is part of its
+    // commit and must not be sent a second time by the timer.
+    composeOverHeldJamo();
     const raw = resolveImeCommitText(e.currentTarget, e.data);
 
     imeBridgeComposingRef.current = false;
@@ -5727,7 +5732,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       imeBridgePendingEnterRef.current = false;
       sendToPty(ENTER_BYTES[pending]);
     }
-  }, [commitImeBridgeText, resolveImeCommitText, sendToPty]);
+  }, [commitImeBridgeText, composeOverHeldJamo, resolveImeCommitText, sendToPty]);
 
   const requestResize = useCallback((job?: ResizeJob, delayMs?: number) => {
     resizeSeqRef.current?.request(job, delayMs);
