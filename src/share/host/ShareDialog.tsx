@@ -3,7 +3,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { useDialogFocus } from '../../a11y/dialogFocus';
-import { focusActiveTerminalSoon, keepKeyboardInDialog } from '../../a11y/regions';
+import { focusActiveTerminalSoon, keepKeyboardInDialog, noteTerminalNavigation } from '../../a11y/regions';
 import { CloudflaredInstall, type InstallHost } from './CloudflaredInstall';
 import { copyText } from './copyText';
 import { CustomCertificate } from './CustomCertificate';
@@ -89,7 +89,11 @@ export function ShareDialog(props: ShareDialogProps) {
     const release = keepKeyboardInDialog();
     return () => {
       release();
-      if (installed.current) focusActiveTerminalSoon(0);
+      if (installed.current) {
+        // Also for someone who came here with F6 or Tab: the install tab is what they want next.
+        noteTerminalNavigation();
+        focusActiveTerminalSoon(0);
+      }
     };
   }, []);
   useEffect(() => {
