@@ -3074,6 +3074,7 @@ export const ko: Record<TranslationKey, string> = {
   'skills.emojiTitle': "이모지",
   'skills.priorityTitle': "우선순위가 높은 스킬이 먼저 표시됩니다",
   // i18n batch: misc2
+  'terminal.editInEditor': "입력을 편집기로 열기",
   'terminal.clearInput': "입력 지우기",
   'terminal.clearInputAll': '입력 전체 지우기 (모든 줄)',
   'terminal.searchPlaceholder': "검색...",

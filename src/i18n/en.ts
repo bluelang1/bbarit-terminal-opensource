@@ -3072,6 +3072,7 @@ export const en = {
   'skills.emojiTitle': "Emoji",
   'skills.priorityTitle': "Higher priority skills appear first",
   // i18n batch: misc2
+  'terminal.editInEditor': "Edit input in editor",
   'terminal.clearInput': "Clear input",
   'terminal.clearInputAll': 'Clear all input (every line)',
   'terminal.searchPlaceholder': "Search...",

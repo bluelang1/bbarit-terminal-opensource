@@ -70,7 +70,9 @@ import { htmlClipboardToText } from './terminal/htmlClipboard';
 import { attachWindowFocusRestore } from './terminal/windowFocusRestore';
 import { detectCliLaunchFailure, buildCliInstallGuide, type CliLaunchFailureKind, type CliInstallGuide } from './terminal/cliInstallGuard';
 import { AGENT_INSTALL_COMMAND } from './config/endpoints';
-import { Delete, Eraser, ListX } from 'lucide-react';
+import { Delete, Eraser, ListX, SquarePen } from 'lucide-react';
+import { withShortcut } from './shortcutLabel';
+import { EDIT_IN_EDITOR_SHORTCUT, canEditInputInEditor, sendEditInEditor } from './terminal/editInEditor';
 import * as LucideIcons from 'lucide-react';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { quickCommandColumn, quickCommandDisplayName } from './terminal/quickCommandColumn';
@@ -7271,6 +7273,21 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
             pointerEvents: 'auto',
           }}
         >
+          {canEditInputInEditor(cliType) && (
+            <button
+              type="button"
+              title={withShortcut(t('terminal.editInEditor'), EDIT_IN_EDITOR_SHORTCUT)}
+              onMouseDown={keepTerminalFocus}
+              onClick={(e) => {
+                keepTerminalFocus(e);
+                void sendEditInEditor(terminalId);
+                focusActiveInput();
+              }}
+              style={{ ...columnButtonStyle, marginTop: 'auto' }}
+            >
+              <SquarePen size={10} />
+            </button>
+          )}
           <button
             type="button"
             title={t('terminal.clearInput')}
@@ -7279,7 +7296,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
               keepTerminalFocus(e);
               clearTerminalInput();
             }}
-            style={{ ...columnButtonStyle, marginTop: 'auto' }}
+            style={canEditInputInEditor(cliType) ? columnButtonStyle : { ...columnButtonStyle, marginTop: 'auto' }}
           >
             <Delete size={10} />
           </button>

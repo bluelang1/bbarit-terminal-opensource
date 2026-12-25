@@ -3016,6 +3016,7 @@ export const de: Record<TranslationKey, string> = {
   'skills.emojiTitle': "Emoji",
   'skills.priorityTitle': "Skills mit höherer Priorität erscheinen zuerst",
   // i18n batch: misc2
+  'terminal.editInEditor': "Eingabe im Editor bearbeiten",
   'terminal.clearInput': "Eingabe löschen",
   'terminal.clearInputAll': 'Gesamte Eingabe löschen (alle Zeilen)',
   'terminal.searchPlaceholder': "Suchen...",
