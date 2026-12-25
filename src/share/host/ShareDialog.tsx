@@ -1,8 +1,10 @@
 // "Share this tab": invite people to watch one terminal, and end that again. View only.
 // Tokens are in this component's state while it is open, and nowhere else in the window.
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { useDialogFocus } from '../../a11y/dialogFocus';
+import { focusActiveTerminalSoon, keepKeyboardInDialog } from '../../a11y/regions';
+import { CloudflaredInstall, type InstallHost } from './CloudflaredInstall';
 import { copyText } from './copyText';
 import { cleanName, guestNameProblem, NAME_MAX, nameLength } from './guestName';
 import { addressToUse, ReachChoice, usePrivateAddresses } from './ReachChoice';
@@ -41,6 +43,8 @@ export interface ShareDialogProps {
   /** To save it. The dialog itself tells the Rust side. */
   onHostNameChange(name: string): void;
   onClose(): void;
+  /** Without it the dialog does not offer to install cloudflared. */
+  installer?: InstallHost;
   store?: ShareStore;
 }
 
@@ -74,7 +78,18 @@ export function ShareDialog(props: ShareDialogProps) {
   useDialogFocus(rootRef, true, {
     initialFocus: () => (warned ? firstField() : cancelRef.current),
     onEscape: () => { if (confirm) setConfirm(null); else close(); },
+    restoreFocus: () => !installed.current,
   });
+  // The tab that installs cloudflared opens behind this dialog. What is typed here must not go
+  // there; after the dialog it may.
+  const installed = useRef(false);
+  useLayoutEffect(() => {
+    const release = keepKeyboardInDialog();
+    return () => {
+      release();
+      if (installed.current) focusActiveTerminalSoon(0);
+    };
+  }, []);
   useEffect(() => {
     if (confirm || !beforeConfirm.current) return;
     const back = beforeConfirm.current;
@@ -129,7 +144,7 @@ export function ShareDialog(props: ShareDialogProps) {
           </button>
         </div>
         {warned
-          ? <ShareSettings {...props} s={s} guestNameRef={guestNameRef} onAsk={ask} />
+          ? <ShareSettings {...props} s={s} guestNameRef={guestNameRef} onAsk={ask} onInstall={() => { installed.current = true; }} />
           : (
             <div className="share-host-body">
               <h3>{s.warningTitle}</h3>
@@ -169,6 +184,8 @@ interface ShareSettingsProps extends ShareDialogProps {
   s: ShareStrings;
   guestNameRef: React.RefObject<HTMLInputElement | null>;
   onAsk(confirm: Confirm): void;
+  /** A terminal tab is about to be opened for cloudflared. */
+  onInstall(): void;
 }
 
 /** The invite made last, with its token. The store hears about the invite on its own. */
@@ -178,9 +195,10 @@ interface MadeInvite extends ShareInviteView {
 }
 
 function ShareSettings({
-  terminalId, tabName, cliType, hostName, onHostNameChange, onClose, store = shareStore, s, guestNameRef, onAsk,
+  terminalId, tabName, cliType, hostName, onHostNameChange, onClose, installer, store = shareStore, s, guestNameRef, onAsk, onInstall,
 }: ShareSettingsProps) {
   const { api } = store;
+  const askedShell = useRef(false);
   const view = useShareHostView(store);
   const share = useShareForTerminal(terminalId, store);
   // Said before anybody tries. The store refuses all the same, but only a start: a live share takes
@@ -239,8 +257,9 @@ function ShareSettings({
   const listed = share?.invites ?? [];
   const invites = [...listed, ...(made && !listed.some((i) => i.id === made.id) ? [made] : [])]
     .sort((a, b) => Number(isRevoked(a)) - Number(isRevoked(b)) || b.createdAt - a.createdAt);
-  const openProblem = opening.problem?.code === 'tunnelMissing'
-    ? <CloudflaredHelp s={s} api={api} />
+  const cloudflaredMissing = opening.problem?.code === 'tunnelMissing';
+  const openProblem = cloudflaredMissing
+    ? <CloudflaredHelp s={s} api={api} installable={!!installer} />
     : <Problem problem={opening.problem} s={s} />;
 
   const submit = (e: FormEvent) => {
@@ -327,6 +346,22 @@ function ShareSettings({
           disabled={opening.busy}
           addresses={addresses}
           chosen={chosen}
+          // Before that, a share that is on the internet already looks like none.
+          tunnelNeeds={installer && view.ready && (
+            <CloudflaredInstall
+              s={s}
+              api={api}
+              host={installer}
+              page={CLOUDFLARED_DOWNLOADS}
+              failed={cloudflaredMissing}
+              askedShell={askedShell}
+              onRun={onInstall}
+              onFound={(hadFocus) => {
+                if (cloudflaredMissing) opening.clearProblem();
+                if (hadFocus) guestNameRef.current?.focus();
+              }}
+            />
+          )}
           onChange={(next) => { setChoice(next); opening.clearProblem(); }}
         />
         {canInvite && openProblem}
@@ -542,7 +577,8 @@ function InviteRow({ s, api, invite, link, token, busy, onRevoke }: InviteRowPro
 
 const isMac = () => /mac/i.test(navigator.platform);
 
-function CloudflaredHelp({ s, api }: { s: ShareStrings; api: ShareApi }) {
+/** `installable`: CloudflaredInstall, under the internet link, says how. Two ways would contradict. */
+function CloudflaredHelp({ s, api, installable }: { s: ShareStrings; api: ShareApi; installable: boolean }) {
   const [found, setFound] = useState<boolean | null>(null);
   const checking = useShareAction();
   const check = async () => {
@@ -554,8 +590,8 @@ function CloudflaredHelp({ s, api }: { s: ShareStrings; api: ShareApi }) {
     <div className="share-host-missing" role="alert">
       <strong>{s.missingTitle}</strong>
       <p>{s.missingText}</p>
-      <p>{isMac() ? s.missingMac : s.missingOther}</p>
-      <code>{isMac() ? 'brew install cloudflared' : CLOUDFLARED_DOWNLOADS}</code>
+      <p>{installable ? s.missingInstall : isMac() ? s.missingMac : s.missingOther}</p>
+      {!installable && <code>{isMac() ? 'brew install cloudflared' : CLOUDFLARED_DOWNLOADS}</code>}
       <div className="share-host-row">
         <button type="button" className="ui-button" disabled={checking.busy} onClick={() => { void check(); }}>
           {checking.busy ? s.working : s.missingCheck}

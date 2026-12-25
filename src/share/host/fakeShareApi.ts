@@ -3,7 +3,7 @@
 // share, and when a share ends.
 import type {
   CustomTls, PrivateAddress, PrivateTls, ShareApi, SharedTab, ShareErrorCode, ShareHostView, ShareInviteView, ShareNotice,
-  ShareWay, TlsErrorCode, TunnelState,
+  ShareWay, TlsErrorCode, TunnelState, InstallPlan,
 } from './shareApi';
 
 export const PUBLIC_BASE = 'https://quiet-river.example';
@@ -57,6 +57,8 @@ export interface FakeOptions {
   customTls?: CustomTls;
   /** What checking it fails with, and so setting it and starting with it. Can be changed later. */
   tlsFails?: TlsErrorCode;
+  /** Left out: our own script, as on a computer without Homebrew. */
+  installPlan?: InstallPlan;
 }
 
 const isLive = (s: SharedTab) => s.state === 'live';
@@ -196,6 +198,7 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       await wait();
       return { installed: fails !== 'tunnelMissing', path: null, version: null };
     },
+    tunnelInstallPlan: async () => options.installPlan ?? { kind: 'command', command: 'sh /app/scripts/install-cloudflared.sh' },
     async privateAddresses() {
       await wait();
       return addresses();

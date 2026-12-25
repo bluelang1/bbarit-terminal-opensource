@@ -11,7 +11,7 @@ use super::registry::{is_shell, CreateError, GuestRef, InviteView, NewShare, Rea
 use super::server::{self, ScreenSource, ShareServer};
 use super::store::{self, Store};
 use super::tls::{Certificates, CustomTls, Identity, PrivateTls};
-use super::tunnel::{Launcher, Tunnel, TunnelCheck, TunnelError};
+use super::tunnel::{Launcher, Look, Tunnel, TunnelCheck, TunnelError};
 use super::{EndReason, HistoryItem, Status};
 use futures::future::{join_all, BoxFuture};
 use serde::Serialize;
@@ -894,8 +894,8 @@ impl ShareHost {
         shown.host_name = name;
     }
 
-    pub async fn check_tunnel(&self) -> TunnelCheck {
-        self.parts.launcher.check().await
+    pub async fn check_tunnel(&self, look: Look) -> TunnelCheck {
+        self.parts.launcher.check(look).await
     }
 
     /// The app quits or relaunches: no tunnel of ours may outlive it, and none may start any

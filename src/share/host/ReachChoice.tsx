@@ -51,10 +51,12 @@ export interface ReachChoiceProps {
   addresses: PrivateAddresses;
   /** The address chosen before, which this computer may not have now. */
   chosen: string | null;
+  /** What the internet link still needs on this computer. */
+  tunnelNeeds?: React.ReactNode;
   onChange(way: ShareWay): void;
 }
 
-export function ReachChoice({ s, way, fixed, disabled, addresses, chosen, onChange }: ReachChoiceProps) {
+export function ReachChoice({ s, way, fixed, disabled, addresses, chosen, tunnelNeeds, onChange }: ReachChoiceProps) {
   const id = useId();
   const option = (reach: Reach, label: string, hint: string) => (
     <label className="share-host-check">
@@ -75,8 +77,9 @@ export function ReachChoice({ s, way, fixed, disabled, addresses, chosen, onChan
       <div className="share-host-section" role="radiogroup" aria-labelledby={`${id}-label`}>
         <span id={`${id}-label`} className="share-host-label">{s.reach}</span>
         {option('tunnel', s.reachTunnel, s.reachTunnelHint)}
+        {/* Each right under its own option, so it reads as that option's setting. */}
+        {way.reach === 'tunnel' && !fixed && tunnelNeeds}
         {option('private', s.reachPrivate, s.reachPrivateHint)}
-        {/* Right under its own option, so it reads as that option's setting. */}
         {way.reach === 'private' && !fixed && (
           <AddressChoice s={s} addresses={addresses} chosen={chosen} disabled={disabled} onPick={(privateAddress) => onChange({ reach: 'private', privateAddress })} />
         )}

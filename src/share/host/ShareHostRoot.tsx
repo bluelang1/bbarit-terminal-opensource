@@ -6,6 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { noteAgentPresenceElsewhere } from '../../terminal/agentPresence';
 import type { EndReason } from '../protocol';
+import type { InstallHost } from './CloudflaredInstall';
 import { shareError, type ShareNotice } from './shareApi';
 import { ShareConfirm } from './ShareConfirm';
 import { ShareDialog } from './ShareDialog';
@@ -27,6 +28,7 @@ export interface ShareToast {
 }
 
 export interface ShareHostRootProps {
+  installer: InstallHost;
   projects: readonly { terminals: readonly { id: string; name: string; cliType?: string }[] }[];
   /** The app's language setting. */
   language: string;
@@ -158,6 +160,7 @@ export function ShareHostRoot(props: ShareHostRootProps) {
           hostName={hostName}
           onHostNameChange={onHostNameChange}
           onClose={closeShareDialog}
+          installer={props.installer}
           store={store}
         />
       )}

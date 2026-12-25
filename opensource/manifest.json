@@ -141,6 +141,7 @@
     "scripts/app-bootstrap-smoke.mjs",
     "scripts/tauri-dev-screen.mjs",
     "scripts/bbarit-ctl.mjs",
+    "scripts/install-cloudflared.sh",
     "scripts/octo-code-search.mjs",
     "scripts/octo-code-graph.mjs",
     "scripts/editor-control.mjs",

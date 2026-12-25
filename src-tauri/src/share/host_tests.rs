@@ -206,7 +206,7 @@ fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
             page: Arc::new(|| GuestPage::load(|name| Some(name.as_bytes().to_vec()))),
             store: store.clone(),
             save_retry: Duration::from_millis(100),
-            launcher: Launcher::with(dir.clone(), Arc::new(move || program.clone()), PATIENCE),
+            launcher: Launcher::with(dir.clone(), Arc::new(move |_| program.clone()), PATIENCE),
             bind: Arc::new(|| Box::pin(async { TcpListener::bind("127.0.0.1:0").await.ok() })),
             bind_private: Arc::new(move |_| Box::pin(binding.clone().bind())),
             private_addresses: Arc::new(move || listing.list()),
