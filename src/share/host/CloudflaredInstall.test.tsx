@@ -219,6 +219,16 @@ describe('the keyboard', () => {
     off();
   });
 
+  it('goes to the internet link when it is found while the share is paused, which takes no names', async () => {
+    const { check } = await setup(undefined, [fakeShare({ state: 'paused', invites: [fakeInvite('민수')] })]);
+    expect((screen.getByLabelText(s.invite) as HTMLInputElement).disabled).toBe(true);
+    button(s.install).focus();
+    check.mockResolvedValue(FOUND);
+    await pass(3_000);
+    expect(offered()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: s.reachTunnel }));
+  });
+
   it('goes back to where it was when nothing was installed', async () => {
     const before = document.body.appendChild(document.createElement('button'));
     before.focus();
