@@ -161,6 +161,7 @@ import {
 import type { GanttEventLite, GanttStatus, KanbanTaskSyncDetail } from './kanban/ganttSync';
 import { useSkills } from './skills/useSkills';
 import { useFileWatcher } from './hooks/useFileWatcher';
+import { useEditorFileClose } from './hooks/useEditorFileClose';
 import type { Skill } from './skills/types';
 import type { McpServerConfig, ShellType } from './config/schema';
 import { effectiveKeepRunningOnQuit } from './config/schema';
@@ -5825,6 +5826,7 @@ Office project scaffold created by BBARIT Terminal.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hideChromeForWorkspace, makekeFileTreeWorkspace, sidebarHidden, sidebarTab]);
   const activeFilePathRef = useRef<string | null>(activeFilePath);
+  const { closeFileNow, requestCloseFile, requestCloseFiles } = useEditorFileClose({ openFilesRef, activeFilePathRef, setOpenFiles, setActiveFilePath });
 
   const editorTerminalAreaRef = useRef<HTMLDivElement>(null);
   const editorAreaRef = useRef<HTMLDivElement>(null);
@@ -13555,18 +13557,8 @@ Office project scaffold created by BBARIT Terminal.
 
   const closeAllEditorFiles = useCallback(() => {
     const root = activeProject?.workDir;
-    const current = openFilesRef.current;
-    const remaining = root
-      ? current.filter((file) => !isSameOrChildFsPath(file.path, root))
-      : [];
-    const activePath = activeFilePathRef.current;
-    const nextActivePath = activePath && remaining.some((file) => file.path === activePath)
-      ? activePath
-      : remaining[0]?.path || null;
-
-    setOpenFiles(remaining);
-    setActiveFilePath(nextActivePath);
-  }, [activeProject?.workDir, isSameOrChildFsPath]);
+    requestCloseFiles((path) => !root || isSameOrChildFsPath(path, root));
+  }, [activeProject?.workDir, isSameOrChildFsPath, requestCloseFiles]);
 
   // Keybindings (Default / VSCode / IntelliJ presets)
   useEffect(() => {
@@ -15596,44 +15588,6 @@ Office project scaffold created by BBARIT Terminal.
     // Keep Vim mode in sync when toggled in Settings.
     syncVimMode();
   }, [syncVimMode]);
-
-  const closeFileNow = (path: string) => {
-    setOpenFiles(prev => prev.filter(f => f.path !== path));
-    if (activeFilePath === path) {
-      const remaining = openFiles.filter(f => f.path !== path);
-      setActiveFilePath(remaining.length > 0 ? remaining[0].path : null);
-    }
-  };
-
-  // Paths with an unsaved-changes confirm dialog currently on screen.
-  const closeConfirmPendingRef = useRef<Set<string>>(new Set());
-
-  const handleFileClose = (path: string) => {
-    const target = openFilesRef.current.find((f) => f.path === path);
-    if (target?.modified) {
-      // One confirm per file: clicking X again while the native dialog is up
-      // must not stack another dialog behind it (answering "Yes" then seeing
-      // the next queued dialog read as "closing does nothing").
-      if (closeConfirmPendingRef.current.has(path)) return;
-      closeConfirmPendingRef.current.add(path);
-      void (async () => {
-        try {
-          const { ask } = await import('@tauri-apps/plugin-dialog');
-          const ok = await ask(
-            `"${target.name}" has unsaved changes.\nClose without saving?`,
-            { title: 'BBARIT Terminal', kind: 'warning', okLabel: 'Close Without Saving', cancelLabel: 'Cancel' },
-          );
-          if (ok) closeFileNow(path);
-        } catch {
-          closeFileNow(path);
-        } finally {
-          closeConfirmPendingRef.current.delete(path);
-        }
-      })();
-      return;
-    }
-    closeFileNow(path);
-  };
 
   // After an editor writes to disk (image/pdf/office), resync the open tab and file tree.
   const handleEditorFileSaved = useCallback((path: string) => {
@@ -18335,7 +18289,7 @@ Office project scaffold created by BBARIT Terminal.
           fallbackWrite: (data) => { void invoke('write_to_pty', { terminalId: tid, data }).catch(() => {}); },
         });
       }}
-      onFileClose={handleFileClose}
+      onFileClose={requestCloseFile}
       onFileSelect={handleFileSelect}
       onFileModifiedChange={handleFileModifiedChange}
       onImageSaved={handleEditorFileSaved}
@@ -22713,7 +22667,7 @@ Office project scaffold created by BBARIT Terminal.
                       fallbackWrite: (data) => { void invoke('write_to_pty', { terminalId: tid, data }).catch(() => {}); },
                     });
                   }}
-                  onFileClose={handleFileClose}
+                  onFileClose={requestCloseFile}
                   onFileSelect={handleFileSelect}
                   onFileModifiedChange={handleFileModifiedChange}
                   onImageSaved={handleEditorFileSaved}
