@@ -46,13 +46,18 @@ elif command -v shasum >/dev/null; then sum="shasum -a 256"
 else fail "neither sha256sum nor shasum is there to check the download"
 fi
 
-umask 022
-mkdir -p "$dest"
 # The app uses the file only if neither folder is a link and nobody else can write to them.
-for folder in ${app:+"$app"} "$dest"; do
-  [ ! -L "$folder" ] || fail "$folder is a link, so the app would not use what is in it; nothing was installed"
-  chmod go-w "$folder"
-done
+no_links() {
+  for folder in ${app:+"$app"} "$dest"; do
+    [ ! -L "$folder" ] || fail "$folder is a link, so the app would not use what is in it; nothing was installed"
+  done
+}
+umask 022
+# First, or mkdir would make a folder where a link leads. And again, for one that came meanwhile.
+no_links
+mkdir -p "$dest"
+no_links
+chmod go-w ${app:+"$app"} "$dest"
 [ ! -d "$dest/cloudflared" ] || fail "$dest/cloudflared is a folder"
 # Beside the target, so that the last step only renames: an app that looks never finds half a file,
 # and a cloudflared that runs keeps its own.

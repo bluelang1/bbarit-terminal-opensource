@@ -7,7 +7,7 @@
 
 use super::assets::GuestPage;
 use super::host::{
-    CustomTlsCheck, ErrorCode,HostView, Invitation, NewGuest, News, Parts, PausedBy, Resume, Resumed, Secret, ShareError,
+    CustomTlsCheck, ErrorCode, HostView, Invitation, NewGuest, News, Parts, PausedBy, Resume, Resumed, Secret, ShareError,
     ShareHost,
 };
 use super::foreground::TabShells;

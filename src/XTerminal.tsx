@@ -2666,7 +2666,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       // already runs only for the single active terminal (isActive gate above), so route the
       // paste here — but skip when the terminal panel is hidden (editor-only/kanban view),
       // matching the user's intent rather than silently dropping the paste.
-      if (!inTerm && !isTerminalVisible()) {
+      // Also not while a dialog holds the keyboard, or the user moved it to another region.
+      if (!inTerm && (!isTerminalVisible() || !shouldTerminalTakeFocus())) {
         return;
       }
 
