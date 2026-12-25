@@ -5,7 +5,7 @@ use super::client::HolderBackend;
 use super::multi::HolderSet;
 use super::proto::{self, Frame};
 use super::server::{self, Config, Holder, TailRing, TAIL_BYTES};
-use crate::pty_backend::{watch_test, PtyBackend, SpawnRequest, WatchEvent};
+use crate::pty_backend::{utf8_erase_test, watch_test, PtyBackend, SpawnRequest, WatchEvent};
 use crate::pty_modes::ModeTracker;
 use portable_pty::CommandBuilder;
 use std::collections::BTreeMap;
@@ -740,6 +740,12 @@ fn holder_backend_end_to_end_without_duplicates() {
     b2.close("h1").unwrap();
     assert_eq!(b2.read("h1"), Err("PTY not found".to_string()));
     wait_gone(pid, "released shell");
+}
+
+#[test]
+fn backspace_erases_a_whole_character_in_a_line_reading_program() {
+    let th = TestHolder::default();
+    utf8_erase_test::backspace_erases_a_whole_character(&HolderBackend::connect(&th.socket).unwrap());
 }
 
 /// Runs one of the shared `watch` scenarios against a fresh holder.
