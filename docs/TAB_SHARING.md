@@ -143,7 +143,9 @@ How to use it:
 
 The bar below the terminal then shows **Private network** and the address. If the share pauses
 because the address is gone, connect to that network again and press **Start again**: the link
-stays the same. Or open **Manage invites**, pick another address and send the new link.
+stays the same. Or open **Manage invites**, pick another address and send the new link. With
+your own certificate the link holds its host name, not the address: it stays the same, and the
+name must then lead to the new address.
 
 What the app does:
 
@@ -158,7 +160,8 @@ What the app does:
   within 1 to 2 seconds. The same happens when the system fails to list its addresses even once,
   or does not answer for a few seconds. The share does not start again by itself.
 - A live share keeps its way. To change it, press **Pause** in the bar, choose the new way in **Manage
-  invites** and press **Start again** there: the tokens stay the same then, the link does not. The
+  invites** and press **Start again** there: the tokens stay the same then, the link does not (only
+  a move to another address with your own certificate keeps the link). The
   dialog asks first when that opens the share to more people or at another address.
 
 ### Protection (HTTPS)
