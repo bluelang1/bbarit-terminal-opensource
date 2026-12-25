@@ -56,7 +56,7 @@ async function setup(view: Partial<ShareHostView> = {}, hostName = '') {
   const [toast, notify, onHostNameChange, onDone] = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
   const ui = (tabs: typeof projects, name: string) => (
     <>
-      <ShareHostRoot projects={tabs} language="ko" hostName={name} onHostNameChange={onHostNameChange} toast={toast} notify={notify} store={store} installer={{ run: () => 'failed', openPage: () => {} }} />
+      <ShareHostRoot projects={tabs} language="ko" hostName={name} onHostNameChange={onHostNameChange} toast={toast} notify={notify} store={store} installer={{ run: async () => 'failed', openPage: () => {} }} />
       {['t1', 't2', 't3'].map((id) => (
         <div key={id} data-testid={`menu-${id}`}><ShareTabMenuItems terminalId={id} language="ko" onDone={onDone} store={store} /></div>
       ))}

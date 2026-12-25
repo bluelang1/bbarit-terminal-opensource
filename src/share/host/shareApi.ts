@@ -145,7 +145,8 @@ export interface ShareApi {
   publish(args: SharePublishArgs): Promise<boolean>;
   /** An empty name is refused. */
   setHostName(args: { name: string }): Promise<void>;
-  tunnelCheck(): Promise<TunnelCheck>;
+  /** `quick`: only in folders, without asking the login shell. For looking again and again. */
+  tunnelCheck(args?: { quick: boolean }): Promise<TunnelCheck>;
   /** Installs nothing itself. */
   tunnelInstallPlan(): Promise<InstallPlan>;
   /** Those this computer has now, VPNs first. */
@@ -281,7 +282,7 @@ export const tauriShareApi: ShareApi = {
     ...(history === undefined ? {} : { history }),
   }),
   setHostName: (args) => invoke('share_set_host_name', args),
-  tunnelCheck: () => invoke('share_tunnel_check'),
+  tunnelCheck: (args) => invoke('share_tunnel_check', args),
   tunnelInstallPlan: () => invoke('share_tunnel_install_plan'),
   privateAddresses: async () => list(await invoke('share_private_addresses'), toPrivateAddress),
   onState: async (fn) => (isTauri() ? listen('share-state', (e) => fn(toHostView(e.payload))) : nothing),

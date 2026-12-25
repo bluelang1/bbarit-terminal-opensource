@@ -235,6 +235,7 @@ import { approvalsShortcutLabel, sessionPromptPanelTab, type PromptPanelTab } fr
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
 import { startClaudePromptHistory } from './terminal/claudePromptReport';
 import { dropRequestHistory } from './terminal/requestHistory';
+import { runInNewTab } from './share/host/installTab';
 import { ShareHostRoot } from './share/host/ShareHostRoot';
 import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
 import { SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
@@ -25729,16 +25730,13 @@ Office project scaffold created by BBARIT Terminal.
           }}
           notify={(title, body) => sendAgentOsNotification(title, body, agentSettings)}
           installer={{
-            run: (command, tabName) => {
-              if (!activeProject) return 'failed';
-              // Every shell tab of an SSH project logs in there, so the command would run there.
-              if (isSshVirtualPath(activeProject.workDir)) return 'remote';
-              const terminalId = addTerminal('shell', false, tabName);
-              if (!terminalId) return 'failed';
-              queuePromptLibraryCommand(terminalId, command);
-              if (!terminalGridMounted) openProjectTerminal(activeProject.id);
-              return 'opened';
-            },
+            run: (command, tabName) => runInNewTab(command, tabName, {
+              project: activeProject,
+              openShellTab: (name) => addTerminal('shell', false, name),
+              changeMonitorSelection: isMonitorMode ? setMixSelectedTerminals : undefined,
+              showTerminals: terminalGridMounted ? undefined : openProjectTerminal,
+              isReady: (id) => !!terminalWritersRef.current[id],
+            }),
             openPage: (url) => { void openExternalUrl(url); },
           }}
         />

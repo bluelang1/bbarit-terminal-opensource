@@ -16,7 +16,7 @@ use super::network::{private_addresses, PrivateAddress};
 use super::registry::{Reach, Registry, MAX_NAME_CHARS};
 use super::source::PtyScreens;
 use super::store::KvStore;
-use super::tunnel::{Launcher, TunnelCheck};
+use super::tunnel::{Launcher, Look, TunnelCheck};
 use super::{HistoryItem, Status};
 use crate::pty_backend::PtySelection;
 use serde::{Deserialize, Deserializer};
@@ -182,9 +182,11 @@ pub fn share_set_host_name(host: Host<'_>, name: String) -> Result<(), ShareErro
     Ok(())
 }
 
+/// `quick`: for looking again and again. It does not ask the login shell.
 #[tauri::command]
-pub async fn share_tunnel_check(host: Host<'_>) -> Result<TunnelCheck, ShareError> {
-    Ok(host.check_tunnel().await)
+pub async fn share_tunnel_check(host: Host<'_>, quick: Option<bool>) -> Result<TunnelCheck, ShareError> {
+    let look = if quick == Some(true) { Look::Quick } else { Look::Thorough };
+    Ok(host.check_tunnel(look).await)
 }
 
 /// What installs cloudflared here. Runs nothing: the window types it into a new terminal tab.

@@ -2,7 +2,7 @@
 // downloaded, and always with --dest or a made-up HOME. docs/TAB_SHARING.md
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -78,8 +78,41 @@ describe.skipIf(process.platform === 'win32')('install-cloudflared.sh', () => {
     expect(existsSync(dest)).toBe(false);
   });
 
-  it('should_install_into_the_folder_the_app_looks_in', () => {
+  it('should_unpack_only_the_program_on_a_mac', () => {
+    fake('uname', '[ "$1" = -s ] && echo Darwin || echo arm64');
+    const packed = path.join(dir, 'packed');
+    mkdirSync(packed);
+    writeFileSync(path.join(packed, 'cloudflared'), PROGRAM);
+    writeFileSync(path.join(packed, 'extra'), 'not wanted');
+    expect(spawnSync('tar', ['-czf', path.join(dir, 'served'), '-C', packed, 'cloudflared', 'extra']).status).toBe(0);
+    const sum = createHash('sha256').update(readFileSync(path.join(dir, 'served'))).digest('hex');
+    const copy = path.join(dir, 'pinned-mac.sh');
+    writeFileSync(copy, readFileSync(SCRIPT, 'utf8').replace(/^(SHA256_DARWIN_ARM64)=.*$/m, `$1=${sum}`));
+    const res = run(copy);
+    expect(res.stderr).toBe('');
+    expect(res.status).toBe(0);
+    expect(readdirSync(dest)).toEqual(['cloudflared']);
+    expect(readFileSync(path.join(dest, 'cloudflared'), 'utf8')).toBe(PROGRAM);
+    expect(statSync(path.join(dest, 'cloudflared')).mode & 0o777).toBe(0o755);
+    expect(readFileSync(path.join(dir, 'curl.log'), 'utf8')).toContain('/cloudflared-darwin-arm64.tgz');
+  });
+
+  it('should_install_into_the_folder_the_app_looks_in_and_close_it_to_others', () => {
+    const octo = path.join(dir, 'home/.config/octo');
+    mkdirSync(octo, { recursive: true });
+    chmodSync(octo, 0o775);
     expect(run(pinned(), []).status).toBe(0);
-    expect(readdirSync(path.join(dir, 'home/.config/octo/bin'))).toEqual(['cloudflared']);
+    expect(readdirSync(path.join(octo, 'bin'))).toEqual(['cloudflared']);
+    for (const folder of [octo, path.join(octo, 'bin')]) expect(statSync(folder).mode & 0o777).toBe(0o755);
+  });
+
+  it('should_refuse_a_linked_folder_which_the_app_would_not_use', () => {
+    mkdirSync(path.join(dir, 'elsewhere'));
+    mkdirSync(path.join(dir, 'home/.config'), { recursive: true });
+    symlinkSync(path.join(dir, 'elsewhere'), path.join(dir, 'home/.config/octo'));
+    const res = run(pinned(), []);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('is a link');
+    expect(existsSync(path.join(dir, 'curl.log'))).toBe(false);
   });
 });

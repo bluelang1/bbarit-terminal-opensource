@@ -137,7 +137,8 @@ export const shareEn = {
   'share.host.installTab': 'Install cloudflared',
   'share.host.installOpened': 'The command runs in the new tab "Install cloudflared", behind this window. This note goes away once the app finds cloudflared.',
   'share.host.installRemote': 'The open project is on another computer, but cloudflared is needed on this one. Open a project on this computer first, or run the command in a terminal of this computer.',
-  'share.host.installFailed': 'Could not open a terminal tab. Run the command in a terminal yourself.',
+  'share.host.installFailed': 'Could not run the command in a new terminal tab. Run it in a terminal yourself.',
+  'share.host.missingInstall': 'How to install it is shown under "Internet link".',
 
   'share.host.barCount': '{connected} connected / {invited} invited',
   'share.host.barOn': 'Internet address on',
@@ -291,7 +292,8 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.installTab': 'cloudflared 설치',
   'share.host.installOpened': '이 창 뒤에 새로 열린 "cloudflared 설치" 탭에서 명령을 실행합니다. 앱이 cloudflared 를 찾으면 이 안내는 사라집니다.',
   'share.host.installRemote': '지금 열린 프로젝트는 다른 컴퓨터에 있는데, cloudflared 는 이 컴퓨터에 필요합니다. 이 컴퓨터의 프로젝트를 먼저 열거나, 이 컴퓨터의 터미널에서 명령을 직접 실행하세요.',
-  'share.host.installFailed': '터미널 탭을 열지 못했습니다. 터미널에서 명령을 직접 실행하세요.',
+  'share.host.installFailed': '새 터미널 탭에서 명령을 실행하지 못했습니다. 터미널에서 직접 실행하세요.',
+  'share.host.missingInstall': '설치 방법은 "인터넷 링크" 아래에 있습니다.',
 
   'share.host.barCount': '접속 {connected}명 / 초대 {invited}명',
   'share.host.barOn': '인터넷 주소 켜짐',

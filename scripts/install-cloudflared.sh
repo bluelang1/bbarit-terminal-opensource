@@ -23,8 +23,8 @@ fail() {
 }
 
 case "$#:${1:-}" in
-  0:) [ -n "${HOME:-}" ] || fail "HOME is not set"; dest="$HOME/.config/octo/bin" ;;
-  2:--dest) dest=$2 ;;
+  0:) [ -n "${HOME:-}" ] || fail "HOME is not set"; app="$HOME/.config/octo" dest="$HOME/.config/octo/bin" ;;
+  2:--dest) app='' dest=$2 ;;
   *) fail "usage: sh install-cloudflared.sh [--dest <folder>]" ;;
 esac
 case "$dest" in
@@ -48,6 +48,11 @@ fi
 
 umask 022
 mkdir -p "$dest"
+# The app uses the file only if neither folder is a link and nobody else can write to them.
+for folder in ${app:+"$app"} "$dest"; do
+  [ ! -L "$folder" ] || fail "$folder is a link, so the app would not use what is in it; nothing was installed"
+  chmod go-w "$folder"
+done
 [ ! -d "$dest/cloudflared" ] || fail "$dest/cloudflared is a folder"
 # Beside the target, so that the last step only renames: an app that looks never finds half a file,
 # and a cloudflared that runs keeps its own.
