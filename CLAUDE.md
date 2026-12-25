@@ -63,7 +63,8 @@ Build/test gotchas:
   our own cloudflared, store = kv key `octo-share-registry` (refused by the kv commands too),
   commands = `share_*` + events `share-state` / `share-notice`. Port 19995/19996 is bound only
   while a share is live. Debug builds read the guest page from dist/: run `npm run build:share`
-  once. Two promises: every terminal start and holder reconnect must reach
+  once; the files are read when a share's listener starts, so pause and start the share again
+  after a rebuild. Two promises: every terminal start and holder reconnect must reach
   `Registry::terminal_started` (`PtySelection::on_terminal_started`; spawn only through
   `AppState.pty`), and the frontend calls `share_end_for_terminal` on tab close and pauses or
   ends the share when the agent quits (Rust cannot tell a close from a restart).
@@ -246,7 +247,12 @@ Build/test gotchas:
   inode (cargo/mv/codesign are; in-place `cp` gets SIGKILL). The holder survives app
   death and the BBARIT_TERM_SCOPE sweep; `dev:screen:start`'s sweep skips `--mode pty-holder`.
 - PRs are squash-merged: a branch stacked on a merged branch needs
-  `git rebase --onto main <old-base-sha>` or it carries duplicate commits.
+  `git rebase --onto main <old-base-sha>` or it carries duplicate commits. With merge commits
+  in the stack instead: retarget the next PR (`gh pr edit <n> --base main`) before deleting the
+  merged branch, merge the merged branch into the next one, check `git rev-parse
+  origin/main^{tree} <merged-branch>^{tree}` are equal, then `git merge -s ours origin/main`.
+- Tests that mount XTerminal mock `@tauri-apps/api/core` with `isTauri` too (tab sharing asks it
+  on unmount), or every test in the file fails after the first unmount.
 - Agent relay: tabs can run `node "$BBARIT_CTL" agent run|send|wait|status|list`
   (docs/AGENT_RELAY.md). Children open as background tabs in the caller's project with
   their own Claude session; blocked/done/exit notes are typed into the parent as one
