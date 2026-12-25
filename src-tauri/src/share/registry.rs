@@ -7,6 +7,7 @@
 //! Saving is left to a subscriber: on every [`ShareEvent::Changed`] (or a lagged receiver) it
 //! writes [`Registry::stored`] somewhere, and gives that back to [`Registry::load`] at startup.
 
+use super::tls::PrivateTls;
 use super::{EndReason, HistoryItem, Status};
 use crate::agent_gateway::ct_eq;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -54,8 +55,8 @@ pub struct Share {
 pub enum Reach {
     /// Through the tunnel, so from anywhere.
     Tunnel,
-    /// At this address of ours, by those in the same private network.
-    Private(Ipv4Addr),
+    /// At this address of ours, by those in the same private network, and encrypted like this.
+    Private(Ipv4Addr, PrivateTls),
     /// From nowhere else.
     Local,
 }
@@ -65,14 +66,21 @@ impl Reach {
     pub fn name(self) -> &'static str {
         match self {
             Self::Tunnel => "tunnel",
-            Self::Private(_) => "private",
+            Self::Private(..) => "private",
             Self::Local => "local",
         }
     }
 
     pub fn private_address(self) -> Option<Ipv4Addr> {
         match self {
-            Self::Private(address) => Some(address),
+            Self::Private(address, _) => Some(address),
+            _ => None,
+        }
+    }
+
+    pub fn private_tls(self) -> Option<PrivateTls> {
+        match self {
+            Self::Private(_, tls) => Some(tls),
             _ => None,
         }
     }
@@ -97,7 +105,10 @@ struct SavedReach {
     reach: Option<String>,
     #[serde(default)]
     private_address: Option<String>,
-    /// All that those versions read. They must not take a private share for a public one, so it
+    /// Missing in what app versions without HTTPS saved: they had plain http only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_tls: Option<String>,
+    /// All that the versions before those read. They must not take a private share for a public one, so it
     /// is true for every share but a public one.
     #[serde(default)]
     local_only: bool,
@@ -106,10 +117,11 @@ struct SavedReach {
 impl From<SavedReach> for Reach {
     fn from(saved: SavedReach) -> Self {
         let address = saved.private_address.and_then(|a| a.parse().ok());
-        match (saved.reach.as_deref(), address) {
-            (None, _) if !saved.local_only => Self::Tunnel,
-            (Some("tunnel"), _) => Self::Tunnel,
-            (Some("private"), Some(address)) => Self::Private(address),
+        let tls = saved.private_tls.map_or(Some(PrivateTls::Off), |tls| PrivateTls::named(&tls));
+        match (saved.reach.as_deref(), address, tls) {
+            (None, ..) if !saved.local_only => Self::Tunnel,
+            (Some("tunnel"), ..) => Self::Tunnel,
+            (Some("private"), Some(address), Some(tls)) => Self::Private(address, tls),
             _ => Self::Local,
         }
     }
@@ -120,6 +132,7 @@ impl From<Reach> for SavedReach {
         Self {
             reach: Some(reach.name().into()),
             private_address: reach.private_address().map(|a| a.to_string()),
+            private_tls: reach.private_tls().map(|tls| tls.name().into()),
             local_only: reach != Reach::Tunnel,
         }
     }
@@ -132,8 +145,9 @@ pub enum Way {
     Local,
     /// Through the tunnel, or anything else that passes requests on.
     Public,
-    /// Straight to this private address of ours.
-    Private(Ipv4Addr),
+    /// Straight to this private address of ours, encrypted like this. A share with HTTPS never
+    /// opens for a connection that was accepted without, not even while its listener changes.
+    Private(Ipv4Addr, PrivateTls),
 }
 
 /// One person's access to one tab. For storage only; everybody else gets an [`InviteView`].
@@ -301,7 +315,7 @@ impl Entry {
         match way {
             Way::Local => true,
             Way::Public => self.share.reach == Reach::Tunnel,
-            Way::Private(address) => self.share.reach == Reach::Private(address),
+            Way::Private(address, tls) => self.share.reach == Reach::Private(address, tls),
         }
     }
 }
@@ -785,6 +799,7 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use super::PrivateTls::{Off, SelfMade};
     use super::*;
 
     fn new_share<'a>(terminal_id: &'a str, guest_name: &'a str) -> NewShare<'a> {
@@ -796,37 +811,38 @@ mod tests {
         let [a, b] = [Ipv4Addr::new(100, 64, 0, 7), Ipv4Addr::new(10, 0, 0, 8)];
         let registry = Registry::new();
         let new = |reach| NewShare { reach, ..new_share("t1", "Mina") };
-        let invite = registry.create(new(Reach::Private(a))).unwrap();
+        let invite = registry.create(new(Reach::Private(a, Off))).unwrap();
         let (id, token) = (invite.share_id.as_str(), invite.token.expose());
         let refused = |way| registry.admit(id, token, way).err();
-        for way in [Way::Public, Way::Private(b)] {
+        for way in [Way::Public, Way::Private(b, Off), Way::Private(a, SelfMade)] {
             assert_eq!(refused(way), Some(Refused::Token), "{way:?}");
             registry.pause(id);
             assert_eq!(refused(way), Some(Refused::Token), "{way:?}: not even that it is paused");
             registry.resume(id);
             assert!(!registry.is_live(id, way), "{way:?}");
         }
-        for way in [Way::Local, Way::Private(a)] {
+        for way in [Way::Local, Way::Private(a, Off)] {
             assert!(registry.is_live(id, way) && refused(way).is_none(), "{way:?}");
         }
 
         // One more invite never takes the link away from those who have one.
-        for other in [Reach::Tunnel, Reach::Private(b)] {
+        for other in [Reach::Tunnel, Reach::Private(b, Off), Reach::Private(a, SelfMade)] {
             assert_eq!(registry.create(new(other)).unwrap_err(), CreateError::OtherReach);
         }
         registry.create(new(Reach::Local)).unwrap();
-        registry.create(new(Reach::Private(a))).unwrap();
+        registry.create(new(Reach::Private(a, Off))).unwrap();
         let state = registry.states().remove(0);
-        assert_eq!((state.reach, state.invites.len()), (Reach::Private(a), 3));
+        assert_eq!((state.reach, state.invites.len()), (Reach::Private(a, Off), 3));
 
         // Every change of the reach cuts, unless it only adds a way.
         for (from, to, cut) in [
-            (Reach::Private(a), Reach::Private(a), false),
-            (Reach::Private(a), Reach::Private(b), true),
-            (Reach::Private(b), Reach::Tunnel, true),
-            (Reach::Tunnel, Reach::Private(a), true),
-            (Reach::Private(a), Reach::Local, true),
-            (Reach::Local, Reach::Private(a), false),
+            (Reach::Private(a, Off), Reach::Private(a, Off), false),
+            (Reach::Private(a, Off), Reach::Private(a, SelfMade), true),
+            (Reach::Private(a, Off), Reach::Private(b, Off), true),
+            (Reach::Private(b, Off), Reach::Tunnel, true),
+            (Reach::Tunnel, Reach::Private(a, Off), true),
+            (Reach::Private(a, Off), Reach::Local, true),
+            (Reach::Local, Reach::Private(a, Off), false),
         ] {
             let registry = Registry::new();
             let invite = registry.create(new(from)).unwrap();
@@ -843,7 +859,7 @@ mod tests {
         let (public, local) = (new_share("t1", "Mina"), NewShare { reach: Reach::Local, ..new_share("t2", "Mina") });
         for (new, ways) in [(public, [true, true, false]), (local, [true, false, false])] {
             let id = registry.create(new).unwrap().share_id;
-            let open = [Way::Local, Way::Public, Way::Private(address)].map(|way| registry.is_live(&id, way));
+            let open = [Way::Local, Way::Public, Way::Private(address, Off)].map(|way| registry.is_live(&id, way));
             assert_eq!(open, ways);
         }
     }

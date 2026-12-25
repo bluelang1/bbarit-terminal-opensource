@@ -10,6 +10,7 @@ use super::network::{is_private, PrivateAddress};
 use super::registry::{is_shell, CreateError, GuestRef, InviteView, NewShare, Reach, Registry, ShareEvent, ShareView};
 use super::server::{self, ScreenSource, ShareServer};
 use super::store::{self, Store};
+use super::tls::{Certificates, Identity, PrivateTls};
 use super::tunnel::{Launcher, Tunnel, TunnelCheck, TunnelError};
 use super::{EndReason, HistoryItem, Status};
 use futures::future::{join_all, BoxFuture};
@@ -31,6 +32,8 @@ const STOP_PATIENCE: Duration = Duration::from_secs(5);
 /// One look at a terminal's foreground takes microseconds, one at this computer's addresses a few
 /// milliseconds.
 const LOOK_PATIENCE: Duration = Duration::from_millis(500);
+/// Making or reading a certificate takes milliseconds.
+const DISK_PATIENCE: Duration = Duration::from_secs(5);
 /// How many looks in a row have to find the shell. One alone could fall between two programs, or
 /// into a restart of the terminal.
 const SHELL_LOOKS: u32 = 2;
@@ -67,8 +70,11 @@ pub enum ErrorCode {
     /// The address is not a private one, or this computer does not have it (any more).
     PrivateAddressMissing,
     /// The live share is reached in another way, and its guests would lose their link: pause it
-    /// and resume it in the new way.
+    /// and resume it in the new way. Also when another tab is shared at the same private address
+    /// with HTTPS and this one is to be without, or the other way round.
     ReachMismatch,
+    /// The certificate for HTTPS could not be made or saved.
+    TlsFailed,
     /// cloudflared is not installed.
     TunnelMissing,
     TunnelTimeout,
@@ -194,6 +200,11 @@ pub struct SharedTab {
     pub reach: &'static str,
     /// For `private`.
     pub private_address: Option<Ipv4Addr>,
+    /// For `private`: `off` or `self`.
+    pub private_tls: Option<&'static str>,
+    /// Of the certificate guests are shown, for the host to read out. Only while live, and only
+    /// for `self`.
+    pub cert_fingerprint: Option<String>,
     /// The link works on this computer only: true exactly for `local`.
     pub local_only: bool,
     /// Only while live.
@@ -314,6 +325,8 @@ pub struct Parts {
     pub bind_private: Arc<dyn Fn(Ipv4Addr) -> BoxFuture<'static, Option<TcpListener>> + Send + Sync>,
     /// Those this computer has now. May block.
     pub private_addresses: Arc<dyn Fn() -> Vec<PrivateAddress> + Send + Sync>,
+    /// For HTTPS at private addresses.
+    pub certificates: Certificates,
     pub tell: Box<dyn Fn(News) + Send + Sync>,
 }
 
@@ -321,6 +334,8 @@ pub struct Parts {
 struct Listening {
     /// Where links start.
     base: String,
+    tls: PrivateTls,
+    fingerprint: Option<String>,
     /// True stops it.
     closing: watch::Sender<bool>,
 }
@@ -599,13 +614,17 @@ impl ShareHost {
                 Some(PausedBy::TunnelLost) => ShareState::Lost,
                 Some(_) => ShareState::Paused,
             };
+            let listening = s.reach.private_address().and_then(|address| shown.private.get(&address));
+            let listening = listening.filter(|_| state == ShareState::Live);
             let base = match s.reach {
                 Reach::Tunnel => shown.public_base.as_deref(),
-                Reach::Private(address) => shown.private.get(&address).map(|l| l.base.as_str()),
+                Reach::Private(..) => listening.map(|l| l.base.as_str()),
                 Reach::Local => shown.local_base.as_deref(),
             };
             let base = base.filter(|_| state == ShareState::Live);
             SharedTab {
+                private_tls: s.reach.private_tls().map(PrivateTls::name),
+                cert_fingerprint: listening.and_then(|l| l.fingerprint.clone()),
                 link: base.map(|base| format!("{base}/share/{}", s.share_id)),
                 guests: s.invites.iter().filter(|i| i.connected).count(),
                 state,
@@ -911,18 +930,53 @@ impl ShareHost {
         Err(ShareError::new(ErrorCode::PrivateAddressMissing, "this computer has no such private address"))
     }
 
-    /// Unless the server listens there already. A cancelled start does not wait for the port.
+    /// What guests are shown at this address, nothing without HTTPS. A cancelled start does not
+    /// wait for the disk.
+    async fn identity(
+        &self,
+        address: Ipv4Addr,
+        tls: PrivateTls,
+        start: &Start,
+    ) -> Result<Option<Identity>, ShareError> {
+        let certificates = self.parts.certificates.clone();
+        let made = match tls {
+            PrivateTls::Off => return Ok(None),
+            PrivateTls::SelfMade => tokio::task::spawn_blocking(move || certificates.self_made(address)),
+        };
+        let made = tokio::select! {
+            biased;
+            () = start.cancelled() => return Err(ShareError::cancelled()),
+            made = timeout(DISK_PATIENCE, made) => made,
+        };
+        match made {
+            Ok(Ok(made)) => made.map(Some),
+            _ => Err(ShareError::new(ErrorCode::TlsFailed, "getting the certificate failed or takes too long")),
+        }
+    }
+
+    /// Unless the server listens there in this way already. A cancelled start does not wait for
+    /// the port.
     async fn open_private(
         &self,
         server: &mut ShareServer,
         address: Ipv4Addr,
+        tls: PrivateTls,
         start: &Start,
     ) -> Result<(), ShareError> {
+        // There is one listener per address, and the guests of another tab would lose their link.
+        // Shares go live only while `run` is held, so none does from here on.
+        let otherwise = |s: &ShareView| {
+            !s.paused && s.reach.private_address() == Some(address) && s.reach.private_tls() != Some(tls)
+        };
+        if self.registry.states().iter().any(otherwise) {
+            let why = "another tab is shared at this address, with HTTPS or without; pause it or share this one alike";
+            return Err(ShareError::new(ErrorCode::ReachMismatch, why));
+        }
         let open = {
             let mut shown = locked(&self.shown);
             // From here until `stop_if_idle`, `close_unused` leaves it open.
             shown.opening = Some(address);
-            shown.private.get(&address).map(|listening| !*listening.closing.borrow())
+            shown.private.get(&address).map(|listening| listening.tls == tls && !*listening.closing.borrow())
         };
         match open {
             Some(true) => return Ok(()),
@@ -930,6 +984,7 @@ impl ShareHost {
             Some(false) => server.close_private(address).await,
             None => {}
         }
+        let identity = self.identity(address, tls, start).await?;
         let bound = tokio::select! {
             biased;
             () = start.cancelled() => return Err(ShareError::cancelled()),
@@ -937,16 +992,17 @@ impl ShareHost {
         };
         let Some(tcp) = bound else {
             // The address may have gone since it was checked.
-            self.check_address(Reach::Private(address)).await?;
+            self.check_address(Reach::Private(address, tls)).await?;
             return Err(ShareError::new(ErrorCode::PortBusy, "the port for sharing is taken at this address"));
         };
         let mut shown = locked(&self.shown);
         if shown.closed {
             return Err(TunnelError::Closed.into());
         }
-        let opened = server.open_private(address, tcp);
-        let (at, closing) = opened.map_err(|e| ShareError::new(ErrorCode::Internal, e.to_string()))?;
-        shown.private.insert(address, Listening { base: format!("http://{at}"), closing });
+        let opened = server.open_private(address, tcp, identity.as_ref());
+        let (base, closing) = opened.map_err(|e| ShareError::new(ErrorCode::Internal, e.to_string()))?;
+        let fingerprint = identity.and_then(|identity| identity.fingerprint);
+        shown.private.insert(address, Listening { base, tls, fingerprint, closing });
         Ok(())
     }
 
@@ -1030,8 +1086,8 @@ impl ShareHost {
             Some(running) => running,
             None => run.insert(self.start_server().await?),
         };
-        if let Reach::Private(address) = reach {
-            return self.open_private(&mut running.server, address, start).await;
+        if let Reach::Private(address, tls) = reach {
+            return self.open_private(&mut running.server, address, tls, start).await;
         }
         if reach != Reach::Tunnel || running.tunnel.is_some() {
             return Ok(());
@@ -1106,7 +1162,7 @@ impl ShareHost {
         let shown = locked(&self.shown);
         let states = self.registry.states();
         for (address, listening) in &shown.private {
-            let used = states.iter().any(|s| !s.paused && s.reach == Reach::Private(*address));
+            let used = states.iter().any(|s| !s.paused && s.reach.private_address() == Some(*address));
             if !used && shown.opening != Some(*address) {
                 listening.closing.send_replace(true);
             }
@@ -1132,7 +1188,7 @@ impl ShareHost {
                 shown.server_name = None;
             }
             let mut unused: Vec<_> = shown.private.keys().copied().collect();
-            unused.retain(|address| !live.iter().any(|s| s.reach == Reach::Private(*address)));
+            unused.retain(|address| !live.iter().any(|s| s.reach.private_address() == Some(*address)));
             for listening in unused.iter().filter_map(|address| shown.private.remove(address)) {
                 // Now, and not only once the tunnel has been left.
                 listening.closing.send_replace(true);

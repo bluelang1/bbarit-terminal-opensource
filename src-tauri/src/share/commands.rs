@@ -15,6 +15,7 @@ use super::network::{private_addresses, PrivateAddress};
 use super::registry::{Reach, Registry, MAX_NAME_CHARS};
 use super::source::PtyScreens;
 use super::store::KvStore;
+use super::tls::{Certificates, PrivateTls};
 use super::tunnel::{Launcher, TunnelCheck};
 use super::{HistoryItem, Status};
 use crate::pty_backend::PtySelection;
@@ -56,6 +57,7 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
             }),
             store: Arc::new(KvStore),
             save_retry: Duration::from_secs(30),
+            certificates: Certificates::new(&dir),
             launcher: Launcher::new(dir),
             bind: Arc::new(|| Box::pin(super::server::bind())),
             bind_private: Arc::new(|address| Box::pin(super::server::bind_private(address))),
@@ -93,6 +95,7 @@ pub async fn share_invite_create(
     guest_name: String,
     reach: String,
     private_address: Option<String>,
+    private_tls: Option<String>,
     share_id: Option<String>,
 ) -> Result<Invitation, ShareError> {
     let new = NewGuest {
@@ -100,7 +103,7 @@ pub async fn share_invite_create(
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
         guest_name: some_name(&guest_name)?,
-        reach: wanted_reach(&reach, private_address.as_deref())?,
+        reach: wanted_reach(&reach, private_address.as_deref(), private_tls.as_deref())?,
         only_into: share_id.map(|share_id| id(share_id, "shareId")).transpose()?,
     };
     host.invite(new).await
@@ -124,12 +127,13 @@ pub async fn share_resume(
     cli_type: String,
     reach: String,
     private_address: Option<String>,
+    private_tls: Option<String>,
 ) -> Result<Resumed, ShareError> {
     let again = Resume {
         share_id: id(share_id, "shareId")?,
         tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
         cli_type: cli(cli_type)?,
-        reach: wanted_reach(&reach, private_address.as_deref())?,
+        reach: wanted_reach(&reach, private_address.as_deref(), private_tls.as_deref())?,
     };
     host.resume(again).await
 }
@@ -200,14 +204,16 @@ pub async fn share_private_addresses() -> Vec<PrivateAddress> {
 const ADDRESS_LIST_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Nothing is guessed: a missing or misspelt way must never open a share wider than asked. The
-/// host checks whether this computer has the address.
-fn wanted_reach(reach: &str, address: Option<&str>) -> Result<Reach, ShareError> {
+/// host checks whether this computer has the address. The other two arguments are for `private`.
+fn wanted_reach(reach: &str, address: Option<&str>, tls: Option<&str>) -> Result<Reach, ShareError> {
     match reach {
         "tunnel" => Ok(Reach::Tunnel),
         "local" => Ok(Reach::Local),
         "private" => {
             let address = address.and_then(|text| text.parse().ok());
-            address.map(Reach::Private).ok_or_else(|| invalid("privateAddress is not an IPv4 address"))
+            let address = address.ok_or_else(|| invalid("privateAddress is not an IPv4 address"))?;
+            let tls = tls.and_then(PrivateTls::named).ok_or_else(|| invalid("privateTls is not off or self"))?;
+            Ok(Reach::Private(address, tls))
         }
         _ => Err(invalid("reach is not tunnel, private or local")),
     }
@@ -322,26 +328,31 @@ mod tests {
 
     #[test]
     fn the_way_is_named_and_nothing_is_guessed() {
-        let private = Reach::Private("100.64.0.7".parse().unwrap());
-        for (reach, address, expected) in [
-            ("tunnel", None, Reach::Tunnel),
-            ("local", Some("100.64.0.7"), Reach::Local),
-            ("private", Some("100.64.0.7"), private),
+        let private = |tls| Reach::Private("100.64.0.7".parse().unwrap(), tls);
+        for (reach, address, tls, expected) in [
+            ("tunnel", None, None, Reach::Tunnel),
+            ("local", Some("100.64.0.7"), Some("self"), Reach::Local),
+            ("private", Some("100.64.0.7"), Some("off"), private(PrivateTls::Off)),
+            ("private", Some("100.64.0.7"), Some("self"), private(PrivateTls::SelfMade)),
         ] {
-            assert_eq!(wanted_reach(reach, address).unwrap(), expected, "{reach:?}");
+            assert_eq!(wanted_reach(reach, address, tls).unwrap(), expected, "{reach:?} {tls:?}");
         }
-        for (reach, address) in [
-            ("", None),
-            ("", Some("100.64.0.7")),
-            ("Private", Some("100.64.0.7")),
-            ("private", None),
-            ("private", Some("")),
-            ("private", Some("100.64.0.7:80")),
-            ("private", Some("::1")),
-            ("private", Some("my-computer.local")),
+        for (reach, address, tls) in [
+            ("", None, None),
+            ("", Some("100.64.0.7"), Some("off")),
+            ("Private", Some("100.64.0.7"), Some("off")),
+            ("private", None, Some("off")),
+            ("private", Some(""), Some("off")),
+            ("private", Some("100.64.0.7:80"), Some("off")),
+            ("private", Some("::1"), Some("off")),
+            ("private", Some("my-computer.local"), Some("off")),
+            ("private", Some("100.64.0.7"), None),
+            ("private", Some("100.64.0.7"), Some("")),
+            ("private", Some("100.64.0.7"), Some("Self")),
+            ("private", Some("100.64.0.7"), Some("true")),
         ] {
-            let error = wanted_reach(reach, address).unwrap_err();
-            assert_eq!(error.code, ErrorCode::Invalid, "{reach:?} {address:?}");
+            let error = wanted_reach(reach, address, tls).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Invalid, "{reach:?} {address:?} {tls:?}");
         }
     }
 

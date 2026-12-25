@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::Message as Frame;
@@ -208,6 +209,7 @@ fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
             bind: Arc::new(|| Box::pin(async { TcpListener::bind("127.0.0.1:0").await.ok() })),
             bind_private: Arc::new(move |_| Box::pin(binding.clone().bind())),
             private_addresses: Arc::new(move || listing.list()),
+            certificates: Certificates::with(dir.join("tls"), Arc::new(time::OffsetDateTime::now_utc)),
             tell: Box::new(move |news| {
                 let news = match news {
                     News::State(state) => serde_json::to_value(state),
@@ -271,11 +273,35 @@ impl Rig {
     }
 
     async fn invite_private(&self, terminal_id: &str, address: Ipv4Addr) -> Result<Invitation, ShareError> {
-        self.host.invite(NewGuest { reach: Reach::Private(address), ..guest(terminal_id, false) }).await
+        let reach = Reach::Private(address, PrivateTls::Off);
+        self.host.invite(NewGuest { reach, ..guest(terminal_id, false) }).await
     }
 
     async fn resume_private(&self, share_id: &str, address: Ipv4Addr) -> Result<Resumed, ShareError> {
-        self.host.resume(Resume { reach: Reach::Private(address), ..again(share_id, false) }).await
+        let reach = Reach::Private(address, PrivateTls::Off);
+        self.host.resume(Resume { reach, ..again(share_id, false) }).await
+    }
+
+    async fn invite_https(&self, terminal_id: &str, address: Ipv4Addr) -> Result<Invitation, ShareError> {
+        let reach = Reach::Private(address, PrivateTls::SelfMade);
+        self.host.invite(NewGuest { reach, ..guest(terminal_id, false) }).await
+    }
+
+    async fn resume_https(&self, share_id: &str, address: Ipv4Addr) -> Result<Resumed, ShareError> {
+        let reach = Reach::Private(address, PrivateTls::SelfMade);
+        self.host.resume(Resume { reach, ..again(share_id, false) }).await
+    }
+
+    /// As a guest who trusts the app's certificate for this address, and no other.
+    async fn encrypted(&self, address: Ipv4Addr, port: u16) -> std::io::Result<Encrypted> {
+        let mut trusted = rustls::RootCertStore::empty();
+        trusted.add(std::fs::read(self.dir.join(format!("tls/{address}.der"))).unwrap().into()).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap();
+        let config = Arc::new(config.with_root_certificates(trusted).with_no_client_auth());
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
+        let name = rustls::pki_types::ServerName::IpAddress(std::net::IpAddr::V4(address).into());
+        tokio_rustls::TlsConnector::from(config).connect(name, tcp).await
     }
 
     fn share(&self) -> SharedTab {
@@ -303,6 +329,139 @@ impl Rig {
 }
 
 type Client = WebSocketStream<TcpStream>;
+type Encrypted = tokio_rustls::client::TlsStream<TcpStream>;
+
+/// Asks for the page; the whole answer.
+async fn page_over(mut stream: impl AsyncRead + AsyncWrite + Unpin, headers: &str) -> String {
+    let request = format!("GET /share/s1 HTTP/1.1\r\n{headers}\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    timeout(PATIENCE, stream.read_to_string(&mut answer)).await.unwrap().unwrap();
+    answer
+}
+
+/// Asks for the WebSocket; the status when that is refused.
+async fn socket_over(
+    stream: Encrypted,
+    share_id: &str,
+    headers: &[(&'static str, &str)],
+) -> Result<WebSocketStream<Encrypted>, u16> {
+    let mut request = format!("ws://x/share/{share_id}/ws").into_client_request().unwrap();
+    for (name, value) in headers {
+        request.headers_mut().insert(*name, value.parse().unwrap());
+    }
+    match tokio_tungstenite::client_async(request, stream).await {
+        Ok((client, _)) => Ok(client),
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+        Err(other) => panic!("{other}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn https_at_a_private_address_has_the_same_rules() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let invite = rig.invite_https("t1", VPN).await.unwrap();
+    let port = door(&invite.link);
+    let (own, base) = (format!("{VPN}:{port}"), format!("https://{VPN}:{port}"));
+    assert_eq!(invite.link, format!("{base}/share/{}", invite.share_id));
+
+    // The certificate is the one the host reads out.
+    let stream = rig.encrypted(VPN, port).await.unwrap();
+    let shown = stream.get_ref().1.peer_certificates().unwrap()[0].clone();
+    let hash = <sha2::Sha256 as sha2::Digest>::digest(&shown);
+    let print = hash.iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(":");
+    let state = serde_json::to_value(rig.host.state()).unwrap();
+    assert_eq!(state["shares"][0]["privateTls"], "self");
+    assert_eq!(state["shares"][0]["certFingerprint"], json!(print));
+
+    let page = page_over(stream, &format!("Host: {own}\r\n")).await;
+    assert!(page.starts_with("HTTP/1.1 200") && page.ends_with("share.html"), "{page}");
+    assert!(page.contains(&format!("connect-src 'self' wss://{own};")), "{page}");
+    for headers in ["Host: evil.example\r\n".into(), format!("Host: 127.0.0.1:{port}\r\n"), format!("Host: {own}\r\nVia: x\r\n")] {
+        let page = page_over(rig.encrypted(VPN, port).await.unwrap(), &headers).await;
+        assert!(page.starts_with("HTTP/1.1 403") && !page.contains("share.html"), "{headers}: {page}");
+    }
+
+    let plain_origin = format!("http://{own}");
+    for headers in [
+        &[("host", own.as_str()), ("origin", plain_origin.as_str())][..],
+        &[("host", &own), ("origin", "https://evil.example")],
+        &[("host", &own)],
+        &[("host", "evil.example"), ("origin", &base)],
+        &[("host", &own), ("origin", &base), ("x-forwarded-for", "1")],
+    ] {
+        let stream = rig.encrypted(VPN, port).await.unwrap();
+        assert_eq!(socket_over(stream, &invite.share_id, headers).await.err(), Some(403), "{headers:?}");
+    }
+
+    // Somebody who connects and says nothing does not hold up the next one.
+    let _silent = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let stream = rig.encrypted(VPN, port).await.unwrap();
+    let mut there = socket_over(stream, &invite.share_id, &[("host", &own), ("origin", &base)]).await.unwrap();
+    let auth = json!({ "t": "auth", "v": 1, "token": invite.token });
+    there.send(Frame::text(auth.to_string())).await.unwrap();
+    let hello = timeout(PATIENCE, there.next()).await.unwrap().unwrap().unwrap();
+    assert!(hello.to_text().unwrap().contains(r#""t":"hello""#), "{hello:?}");
+
+    // Without HTTPS there is no answer there, and with it none for another address.
+    let mut plain = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    plain.write_all(format!("GET /share/s1 HTTP/1.1\r\nHost: {own}\r\n\r\n").as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = timeout(PATIENCE, plain.read_to_end(&mut answer)).await.unwrap();
+    assert!(!answer.starts_with(b"HTTP"), "{answer:?}");
+
+    // This computer goes on without.
+    let local = format!("{}/share/{}", state["linkBase"].as_str().unwrap(), invite.share_id);
+    let mut here = join(&local, &invite.token).await;
+    read_until(&mut here, |m| m["t"] == "hello").await;
+    rig.host.end(&invite.share_id).await.unwrap();
+    assert_closed(&door_origin(&invite.link)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_address_is_shared_with_https_or_without() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.terminal("t2", PRINTS);
+    let print = |rig: &Rig| rig.share_of("t1").cert_fingerprint;
+    let one = rig.invite_https("t1", VPN).await.unwrap();
+    let first = print(&rig);
+    assert!(first.is_some());
+    // Neither the same tab nor another one, and nothing changes for those who are there.
+    for id in ["t1", "t2"] {
+        assert_eq!(rig.invite_private(id, VPN).await.err().unwrap().code, ErrorCode::ReachMismatch, "{id}");
+    }
+    assert_eq!(rig.resume_private(&one.share_id, VPN).await.unwrap_err().code, ErrorCode::ReachMismatch);
+    assert_eq!(rig.share().link, Some(one.link.clone()));
+    let other = rig.invite_private("t2", LAN).await.unwrap();
+    assert!(other.link.starts_with("http://10.0.0.8:"));
+    assert_eq!(rig.share_of("t2").private_tls, Some("off"));
+    assert_eq!(rig.share_of("t2").cert_fingerprint, None);
+
+    // A paused one may come back in any way, unless another tab is there by then.
+    rig.host.pause(&one.share_id).await.unwrap();
+    assert_eq!((print(&rig), rig.share_of("t1").private_tls), (None, Some("self")));
+    assert_eq!(rig.resume_https(&one.share_id, LAN).await.unwrap_err().code, ErrorCode::ReachMismatch);
+    assert_eq!(rig.share_of("t1").state, ShareState::Paused);
+    let plain = rig.resume_private(&one.share_id, VPN).await.unwrap();
+    assert!(plain.link.starts_with("http://100.64.0.7:"));
+    let mut there = join_at(door(&plain.link), &plain.link, &one.token).await;
+    read_until(&mut there, |m| m["t"] == "history").await;
+    rig.host.pause(&one.share_id).await.unwrap();
+    let again = rig.resume_https(&one.share_id, VPN).await.unwrap();
+    assert!(again.link.starts_with("https://100.64.0.7:"));
+    assert_eq!(print(&rig), first, "the certificate stays the same");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_certificate_nothing_opens() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    std::fs::write(rig.dir.join("tls"), "in the way").unwrap();
+    assert_eq!(rig.invite_https("t1", VPN).await.err().unwrap().code, ErrorCode::TlsFailed);
+    assert!(rig.host.run.lock().await.is_none() && rig.host.state().shares.is_empty());
+}
 
 /// `http://127.0.0.1:<port>` of a link.
 fn origin(link: &str) -> &str {
@@ -493,7 +652,7 @@ async fn a_private_address_is_open_while_a_live_share_uses_it() {
     assert_eq!(origin(&resumed.link), origin(&other.link));
     let mut there = join_at(door(&resumed.link), &resumed.link, &one.token).await;
     read_until(&mut there, |m| m["t"] == "history").await;
-    for reach in [Reach::Private(VPN), Reach::Tunnel, Reach::Local] {
+    for reach in [Reach::Private(VPN, PrivateTls::Off), Reach::Tunnel, Reach::Local] {
         let error = rig.host.resume(Resume { reach, ..again(&one.share_id, false) }).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::ReachMismatch, "{reach:?}");
     }
@@ -642,7 +801,7 @@ async fn a_closed_tab_or_app_does_not_wait_for_a_private_address() {
     let rig = rig();
     rig.terminal("t1", PRINTS);
     *locked(&rig.network.port) = Port::Hangs;
-    let (host, new) = (rig.host.clone(), NewGuest { reach: Reach::Private(VPN), ..guest("t1", false) });
+    let (host, new) = (rig.host.clone(), NewGuest { reach: Reach::Private(VPN, PrivateTls::Off), ..guest("t1", false) });
     let inviting = tokio::spawn(async move { host.invite(new).await });
     rig.until("the server", |r| r.host.state().link_base.is_some()).await;
     assert!(!rig.host.end_for_terminal("t1").await.unwrap());
@@ -1341,7 +1500,7 @@ mod with_tunnel {
         let inviting = rig.inviting("t2").await;
         // Wants the same address, and gets its turn before the pause below can clean up.
         rig.terminal("t4", PRINTS);
-        let (host, new) = (rig.host.clone(), NewGuest { reach: Reach::Private(VPN), ..guest("t4", false) });
+        let (host, new) = (rig.host.clone(), NewGuest { reach: Reach::Private(VPN, PrivateTls::Off), ..guest("t4", false) });
         let next = tokio::spawn(async move { host.invite(new).await });
         sleep(Duration::from_millis(200)).await;
 

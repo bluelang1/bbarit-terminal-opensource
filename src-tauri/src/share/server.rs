@@ -6,10 +6,11 @@
 //! also watches for "cut this guest" and for input from the guest, so a socket whose client
 //! stopped reading can still be ended at once.
 
-use super::connection::{Conn, GuardedListener};
+use super::connection::{Conn, Entrance, GuardedListener};
 use super::lobby::{Lobby, Seat};
 use super::network::is_private;
 use super::registry::{Guest, Refused, Registry, Way};
+use super::tls::Identity;
 use super::{ClientMsg, EndReason, ServerMsg, PROTOCOL_VERSION};
 use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
@@ -283,7 +284,7 @@ pub async fn bind_private(address: Ipv4Addr) -> Option<TcpListener> {
 fn answer(
     shared: &Arc<Shared>,
     tcp: TcpListener,
-    private: Option<SocketAddrV4>,
+    private: Option<Arc<Entrance>>,
     mut closing: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let app = router(shared.clone()).into_make_service_with_connect_info::<Conn>();
@@ -357,28 +358,32 @@ impl ShareServer {
     /// came that way have been told why they are cut. Cutting them is up to the registry.
     pub async fn leave_tunnel(&self) {
         let _ = self.set_tunnel_host(None);
-        self.nobody_left(Way::Public).await;
+        self.nobody_left(|way| way == Way::Public).await;
     }
 
-    async fn nobody_left(&self, way: Way) {
+    async fn nobody_left(&self, came: impl Fn(Way) -> bool) {
         let mut open = self.shared.remote_sockets.subscribe();
         let limit = self.shared.limits.close_grace * 2;
-        let _ = timeout(limit, open.wait_for(|open| !open.contains_key(&way))).await;
+        let _ = timeout(limit, open.wait_for(|open| !open.keys().any(|way| came(*way)))).await;
     }
 
-    /// Listens at this private address too. Whoever comes in there is told apart by that alone,
-    /// and has to name the address returned here, which has the port of `tcp`. Sending true stops
-    /// the listening at once, without a hold of the server.
+    /// Listens at this private address too, with HTTPS if there is an identity to show. Whoever
+    /// comes in there is told apart by that alone, and has to name what is returned here: where
+    /// links start, with the port of `tcp`. Sending true stops the listening at once, without a
+    /// hold of the server.
     pub fn open_private(
         &mut self,
         address: Ipv4Addr,
         tcp: TcpListener,
-    ) -> std::io::Result<(SocketAddrV4, watch::Sender<bool>)> {
+        identity: Option<&Identity>,
+    ) -> std::io::Result<(String, watch::Sender<bool>)> {
         let at = SocketAddrV4::new(address, tcp.local_addr()?.port());
+        let entrance = Arc::new(Entrance::new(at, identity));
+        let base = entrance.base();
         let (closing, closed) = watch::channel(false);
-        let task = answer(&self.shared, tcp, Some(at), closed);
+        let task = answer(&self.shared, tcp, Some(entrance), closed);
         self.doors.insert(address, Door { closing: closing.clone(), task });
-        Ok((at, closing))
+        Ok((base, closing))
     }
 
     /// Frees the port there at once, and waits like [`ShareServer::leave_tunnel`].
@@ -387,7 +392,7 @@ impl ShareServer {
             return;
         };
         door.closing.send_replace(true);
-        self.nobody_left(Way::Private(address)).await;
+        self.nobody_left(|way| matches!(way, Way::Private(at, _) if at == address)).await;
         finished(&mut door.task, self.shared.limits.close_grace * 2).await;
     }
 
@@ -463,8 +468,8 @@ async fn add_headers(
         let front = shared.front.read().unwrap_or_else(|e| e.into_inner());
         front.csp(request.headers().get(header::HOST))
     };
-    let private = conn.private_address();
-    let csp = private.and_then(|at| policy(&format!("ws://{at}")).ok()).unwrap_or(csp);
+    let private = conn.entrance();
+    let csp = private.and_then(|at| policy(&at.socket_base()).ok()).unwrap_or(csp);
     // At a private address not even the page is for those who name another host: a web page of
     // somebody else's could have its own name lead there.
     let mut response = match private {
@@ -518,7 +523,7 @@ async fn socket(
     let Ok(Path(share_id)) = share_id else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let way = if let Some(at) = conn.private_address() {
+    let way = if let Some(at) = conn.entrance() {
         private_way_in(&headers, at)
     } else {
         let front = shared.front.read().unwrap_or_else(|e| e.into_inner());
@@ -564,13 +569,13 @@ fn way_in(headers: &HeaderMap, tunnel_host: Option<&str>, port: u16) -> Option<W
 
 /// For what was accepted at this private address of ours: Host must be exactly that, and Origin
 /// its page.
-fn private_way_in(headers: &HeaderMap, at: SocketAddrV4) -> Option<Way> {
-    let own_page = only(headers, header::ORIGIN)? == format!("http://{at}");
-    (own_page && is_straight_to(headers, at)).then_some(Way::Private(*at.ip()))
+fn private_way_in(headers: &HeaderMap, at: &Entrance) -> Option<Way> {
+    let own_page = only(headers, header::ORIGIN)? == at.base();
+    (own_page && is_straight_to(headers, at)).then(|| at.way())
 }
 
-fn is_straight_to(headers: &HeaderMap, at: SocketAddrV4) -> bool {
-    only(headers, header::HOST) == Some(at.to_string().as_str()) && !was_passed_on(headers)
+fn is_straight_to(headers: &HeaderMap, at: &Entrance) -> bool {
+    only(headers, header::HOST).is_some_and(|host| at.is_called(host)) && !was_passed_on(headers)
 }
 
 /// The header's value, `None` also when it is there more than once.
@@ -1189,6 +1194,7 @@ async fn show_terminal(
 #[cfg(test)]
 mod tests {
     use super::super::registry::{GuestRef, NewInvite, NewShare, Reach, ShareEvent};
+    use super::super::tls::PrivateTls;
     use super::super::{HistoryItem, Status, StatusKind};
     use super::*;
     use serde_json::{json, Value};
@@ -1289,7 +1295,8 @@ mod tests {
         /// A listener on a free loopback port that stands in for one at this private address.
         async fn open_private(&mut self, address: &str) -> SocketAddrV4 {
             let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            self.server.open_private(address.parse().unwrap(), tcp).unwrap().0
+            let base = self.server.open_private(address.parse().unwrap(), tcp, None).unwrap().0;
+            base.strip_prefix("http://").unwrap().parse().unwrap()
         }
 
         async fn open_with(
@@ -1894,8 +1901,8 @@ mod tests {
         let shares = [
             ("t1", Reach::Local),
             ("t2", Reach::Tunnel),
-            ("t3", Reach::Private(*vpn.ip())),
-            ("t4", Reach::Private(*lan.ip())),
+            ("t3", Reach::Private(*vpn.ip(), PrivateTls::Off)),
+            ("t4", Reach::Private(*lan.ip(), PrivateTls::Off)),
         ]
         .map(|(id, reach)| {
             rig.source.start(id, "", 256);
@@ -1999,8 +2006,8 @@ mod tests {
             client
         };
         let listens = |port: u16| async move { TcpStream::connect(("127.0.0.1", port)).await.is_ok() };
-        let one = rig.invite_to("t1", Reach::Private(*vpn.ip()));
-        let two = rig.invite_to("t2", Reach::Private(*lan.ip()));
+        let one = rig.invite_to("t1", Reach::Private(*vpn.ip(), PrivateTls::Off));
+        let two = rig.invite_to("t2", Reach::Private(*lan.ip(), PrivateTls::Off));
         let (mut there, mut elsewhere) = (join(vpn, one.clone()).await, join(lan, two).await);
 
         rig.registry.pause(&one.share_id);

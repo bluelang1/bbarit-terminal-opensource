@@ -127,11 +127,26 @@ What the app does:
 - A live share keeps its way. To change it, pause the share and start it again in the new way. The
   tokens stay the same, the link does not.
 
+HTTPS at a private address (the app can do it; the dialog does not offer it yet and always shares
+without):
+
+- The app makes the certificate itself, one per address, and keeps it for about a year. The key and
+  the certificates are in `share-tls` (development builds: `share-tls.dev`) beside the app's
+  settings file. Only your user account can read the key, and the app never shows or logs it.
+- The link starts with `https://`. Loopback and the tunnel are not affected.
+- Nobody vouches for such a certificate, so the guest's browser warns once and the guest has to go
+  on past the warning. The connection is encrypted then. That it really leads to you is certain
+  only if the guest compares the certificate's SHA-256 fingerprint with the one you read out.
+- One address is shared either with HTTPS or without. While a tab is live there, another tab can be
+  shared at that address only in the same way.
+- A certificate that ends within 30 days is made anew the next time sharing starts at that address.
+  Guests see the warning again then, and the fingerprint is a new one.
+
 What to know before you use it:
 
-- **The connection is plain http.** A VPN such as Tailscale or WireGuard encrypts it on its way.
-  In a local network nothing does: others there may be able to read the token and the screen. Do
-  not use a network you do not trust.
+- **Without HTTPS the connection is plain http.** A VPN such as Tailscale or WireGuard encrypts it
+  on its way. In a local network nothing does: others there may be able to read the token and the
+  screen. Do not use a network you do not trust.
 - Everybody in that network can reach the port. Without a token they get the empty guest page.
   The app listens at an address, not at a network interface. On some systems somebody in another
   network of this computer, for example the same Wi-Fi, may therefore reach a VPN address without

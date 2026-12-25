@@ -73,7 +73,10 @@ Build/test gotchas:
   Third way, `reach: "private"` + `privateAddress` (`reach` is required: tunnel, private or local): the
   server also listens on that address (network.rs: RFC 1918 and 100.64/10 only, never a wildcard),
   only while a live share uses it. How a guest came is decided by the accepting listener
-  (`Conn::private_address`), not by headers; a share opens to its own way and to loopback only.
+  (`Conn::entrance`), not by headers; a share opens to its own way and to loopback only.
+  `private` also needs `privateTls`: `off` or `self` (HTTPS with a certificate from share/tls.rs, kept
+  in ~/.config/octo/share-tls[.dev]/; `share_state` has `certFingerprint`, never the key). The mode is
+  part of `Reach`/`Way`: one address has one mode at a time, another one is `reachMismatch`.
   The 1 s watch pauses it with `addressGone` when this computer loses the address. An invite with
   another reach than the live share has is refused with `reachMismatch`. Tests never bind a real
   private address: they inject a loopback listener.

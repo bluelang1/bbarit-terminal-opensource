@@ -18,8 +18,14 @@ export type TunnelState = 'off' | 'starting' | 'on' | 'lost';
  */
 export type Reach = 'tunnel' | 'private' | 'local';
 
-/** What a start asks for. The Rust side refuses `private` without an address. */
-export type ShareWay = { reach: Reach; privateAddress?: string };
+/** How a private share is encrypted: plain http, or HTTPS with a certificate the app makes itself. */
+export type PrivateTls = 'off' | 'self';
+
+/**
+ * What a start asks for. The Rust side refuses `private` without an address, and without
+ * `privateTls`: left out here, it is sent as `off`.
+ */
+export type ShareWay = { reach: Reach; privateAddress?: string; privateTls?: PrivateTls };
 
 export interface ShareInviteView {
   id: string;
@@ -261,12 +267,14 @@ export function shareError(error: unknown): ShareError {
 
 const nothing = () => {};
 
+const withTls = <T extends ShareWay>(args: T): T => (args.reach === 'private' ? { privateTls: 'off', ...args } : args);
+
 export const tauriShareApi: ShareApi = {
   state: async () => (isTauri() ? toHostView(await invoke('share_state')) : { ...EMPTY_VIEW, ready: true }),
-  inviteCreate: (args) => invoke('share_invite_create', args),
+  inviteCreate: (args) => invoke('share_invite_create', withTls(args)),
   inviteSecret: (args) => invoke('share_invite_secret', args),
   inviteRevoke: (args) => invoke('share_invite_revoke', args),
-  resume: (args) => invoke('share_resume', args),
+  resume: (args) => invoke('share_resume', withTls(args)),
   pause: (args) => invoke('share_pause', args),
   end: (args) => invoke('share_end', args),
   endForTerminal: (args) => invoke('share_end_for_terminal', args),
