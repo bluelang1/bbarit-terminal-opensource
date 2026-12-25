@@ -1,20 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  agentPresence, agentPresenceHere, agentPresenceOf, noteAgentPresenceElsewhere, reportAgentGone, setAgentPresenceHost,
+  agentPresence, agentPresenceHere, agentPresenceOf, agentQuitToShell, noteAgentPresenceElsewhere, reportAgentGone, setAgentPresenceHost,
   subscribeAgentPresence, type AgentPresence,
 } from './agentPresence';
 import { handleProgramStatusOsc, handleShellIntegrationOsc, type ProgramStatusHost } from './programStatusHandler';
 
 /** `?` and `state=…` are OSC 7501, `A` and `C` are OSC 133. */
-function after(...sequences: string[]): AgentPresence {
+function hostAfter(...sequences: string[]): ProgramStatusHost {
   const host: ProgramStatusHost = { writeToPty: () => {} };
   const callbacks = { onChange: () => {} };
   for (const data of sequences) {
     if (/^[A-D]/.test(data)) handleShellIntegrationOsc(host, data, callbacks);
     else handleProgramStatusOsc(host, data, callbacks);
   }
-  return agentPresenceOf(host);
+  return host;
 }
+const after = (...sequences: string[]): AgentPresence => agentPresenceOf(hostAfter(...sequences));
 
 describe('agentPresenceOf', () => {
   it.each<[AgentPresence, string, string[]]>([
@@ -32,6 +33,26 @@ describe('agentPresenceOf', () => {
     ['shell', 'a late clear does not bring it back', ['state=done', 'A', 'state=clear']],
   ])('%s: %s', (expected, _why, sequences) => {
     expect(after(...sequences)).toBe(expected);
+  });
+});
+
+describe('agentQuitToShell', () => {
+  it.each<[boolean, string, string[]]>([
+    [false, 'nothing was ever said', []],
+    [false, 'it runs', ['?', 'state=idle']],
+    [true, 'it took its status back', ['?', 'state=done', 'state=clear']],
+    [true, 'it was killed and the prompt is back', ['state=working', 'A']],
+    [false, 'it was started again', ['state=done', 'state=clear', '?', 'state=idle']],
+    // An agent without reports. A shell that never marks a command start says nothing about it.
+    [false, 'it may run behind a prompt mark', ['A']],
+    [false, 'it was started at the prompt', ['A', 'C']],
+    [true, 'its command ended and the prompt is back', ['A', 'C', 'D;0', 'A']],
+  ])('%s: %s', (expected, _why, sequences) => {
+    expect(agentQuitToShell(hostAfter(...sequences))).toBe(expected);
+  });
+
+  it('is not known while saved output is written again', () => {
+    expect(agentQuitToShell({ ...hostAfter('state=done', 'state=clear'), replayingOutput: true })).toBe(false);
   });
 });
 

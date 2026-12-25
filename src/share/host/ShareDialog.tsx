@@ -205,6 +205,7 @@ function ShareSettings({
 }: ShareSettingsProps) {
   const { api } = store;
   const askedShell = useRef(false);
+  const tunnelRef = useRef<HTMLInputElement | null>(null);
   const view = useShareHostView(store);
   const share = useShareForTerminal(terminalId, store);
   // Said before anybody tries. The store refuses all the same, but only a start: a live share takes
@@ -375,6 +376,7 @@ function ShareSettings({
               onSaved={opening.clearProblem}
             />
           )}
+          tunnelRef={tunnelRef}
           // Before that, a share that is on the internet already looks like none.
           tunnelNeeds={installer && view.ready && (
             <CloudflaredInstall
@@ -387,7 +389,8 @@ function ShareSettings({
               onRun={onInstall}
               onFound={(hadFocus) => {
                 if (cloudflaredMissing) opening.clearProblem();
-                if (hadFocus) guestNameRef.current?.focus();
+                // A paused share takes no names: the field is disabled then.
+                if (hadFocus) (canInvite ? guestNameRef : tunnelRef).current?.focus();
               }}
             />
           )}

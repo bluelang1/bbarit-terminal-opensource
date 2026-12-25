@@ -120,6 +120,9 @@ const normalizeBrokerContinuous = (value: string | null | undefined): boolean =>
 import { emmetCSS, emmetHTML, emmetJSX } from 'emmet-monaco-es';
 import { initVimMode } from 'monaco-vim';
 import { KeybindingManager } from './keybindings/KeybindingManager';
+import { presetOverrides } from './keybindings/presets';
+import { normalizeShortcutHint, withShortcut } from './shortcutLabel';
+import { closePaneTitle as closePaneTitleFor, shortcutTitle as shortcutTitleFor } from './shortcutTitle';
 import {
   projectDisplaySections,
   projectIdAtDisplayIndex,
@@ -3577,6 +3580,10 @@ function App() {
   const quickOpenIndexRef = useRef<Map<string, QuickOpenFileResult[]>>(new Map());
   const quickOpenIndexInflightRef = useRef<Map<string, Promise<QuickOpenFileResult[]>>>(new Map());
   const [keybindingPreset, setKeybindingPreset] = useState<KeybindingPreset>('default');
+  /** Button tooltip plus the current shortcut of the command the button runs. */
+  const shortcutTitle = (label: string, commandId: string) => shortcutTitleFor(label, commandId, keybindingPreset);
+  const closePaneTitle = (terminalId: string) =>
+    closePaneTitleFor(t('common.close'), terminalId === activeProject?.activeTerminalId, keybindingPreset);
 
   const [telegramLinkTarget, setTelegramLinkTarget] = useState<{ projectId: string; terminalId: string } | null>(null);
   const [telegramLinkChatId, setTelegramLinkChatId] = useState('');
@@ -5821,7 +5828,7 @@ Office project scaffold created by BBARIT Terminal.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hideChromeForWorkspace, makekeFileTreeWorkspace, sidebarHidden, sidebarTab]);
   const activeFilePathRef = useRef<string | null>(activeFilePath);
-  const { closeFileNow, requestCloseFile } = useEditorFileClose({ openFilesRef, activeFilePathRef, setOpenFiles, setActiveFilePath });
+  const { closeFileNow, requestCloseFile, requestCloseFiles } = useEditorFileClose({ openFilesRef, activeFilePathRef, setOpenFiles, setActiveFilePath });
 
   const editorTerminalAreaRef = useRef<HTMLDivElement>(null);
   const editorAreaRef = useRef<HTMLDivElement>(null);
@@ -12943,7 +12950,7 @@ Office project scaffold created by BBARIT Terminal.
 
     const show = (target: Element, text: string, _e: MouseEvent) => {
       const el = getTooltip();
-      el.textContent = text;
+      el.textContent = normalizeShortcutHint(text);
       // Multi-line titles (e.g. Team status rows) keep their lines instead of one cut-off line.
       el.classList.toggle('multiline', text.includes('\n'));
       el.classList.remove('visible');
@@ -13552,10 +13559,8 @@ Office project scaffold created by BBARIT Terminal.
 
   const closeAllEditorFiles = useCallback(() => {
     const root = activeProject?.workDir;
-    openFilesRef.current
-      .filter((file) => !root || isSameOrChildFsPath(file.path, root))
-      .forEach((file) => requestCloseFile(file.path));
-  }, [activeProject?.workDir, isSameOrChildFsPath, requestCloseFile]);
+    requestCloseFiles((path) => !root || isSameOrChildFsPath(path, root));
+  }, [activeProject?.workDir, isSameOrChildFsPath, requestCloseFiles]);
 
   // Save by shortcut or from the command palette. A save that writes nothing says why.
   const requestSave = useCallback((saveActive: typeof runFileSaveShortcut | typeof saveActiveFile) => saveActive(
@@ -13580,30 +13585,8 @@ Office project scaffold created by BBARIT Terminal.
     const isMac = (() => {
       try { return navigator.platform.toUpperCase().includes('MAC'); } catch { return false; }
     })();
-    const mod = isMac ? 'cmd' : 'ctrl';
-
-    const overrides: Array<{ id: string; keys: string }> = [];
-    if (keybindingPreset === 'vscode') {
-      overrides.push(
-        { id: 'terminal.new', keys: `${mod}+shift+\`` },
-        { id: 'view.toggle-terminal-mode', keys: `${mod}+\`` },
-        { id: 'split.horizontal', keys: `${mod}+\\` },
-        { id: 'split.vertical', keys: `${mod}+shift+\\` },
-      );
-    } else if (keybindingPreset === 'intellij') {
-      overrides.push(
-        { id: 'view.toggle-terminal-mode', keys: 'alt+f12' },
-        { id: 'command-palette.toggle', keys: `${mod}+shift+a` },
-        { id: 'split.horizontal', keys: `${mod}+\\` },
-        { id: 'split.vertical', keys: `${mod}+shift+\\` },
-      );
-      if (!isMac) {
-        overrides.push({ id: 'settings.open', keys: 'ctrl+alt+s' });
-      }
-    }
-
     const km = new KeybindingManager();
-    km.init(overrides);
+    km.init(presetOverrides(keybindingPreset, isMac));
 
     const focusTreeNeighbor = (dir: 'left' | 'right' | 'up' | 'down') => {
       if (terminalSplitMode !== 'tree') return;
@@ -19104,7 +19087,7 @@ Office project scaffold created by BBARIT Terminal.
         >
           <LucideIcons.FolderPlus size={16} />
         </button>
-        <button className="project-tab-add" data-guide="project-open" onClick={() => setShowNewProjectModal(true)} title={t('app.openProject')}>
+        <button className="project-tab-add" data-guide="project-open" onClick={() => setShowNewProjectModal(true)} title={shortcutTitle(t('app.openProject'), 'project.new')}>
           <OctoPlus size={18} />
         </button>
         {/* 빠릿 하네스(에이전트 패널) 전용 실행 버튼 — 프로젝트 + 버튼 옆, 같은 규격. */}
@@ -19503,7 +19486,7 @@ Office project scaffold created by BBARIT Terminal.
                 closeFloatingMenus();
                 void openDocumentQuick();
               }}
-              title={`Search (${quickOpenShortcutLabel})`}
+              title={withShortcut('Search', 'mod+p')}
             >
               <FileSearch size={18} />
             </button>
@@ -19669,7 +19652,7 @@ Office project scaffold created by BBARIT Terminal.
                 closeFloatingMenus('settings');
                 setShowGlobalSettings(true);
               }}
-              title={t('app.settings')}
+              title={shortcutTitle(t('app.settings'), 'settings.open')}
             ><LucideIcons.Settings size={14} /></button>
 
             {/* Hidden by App.css (display: none): kept for their toolbar-visibility settings. */}
@@ -19977,7 +19960,7 @@ Office project scaffold created by BBARIT Terminal.
 	                  </div>
 	                )}
 	                <button className="project-selector-action-btn" onClick={createProjectGroup} title={t('app.group.create' as any, 'Create new group')}><LucideIcons.FolderPlus size={15} /></button>
-                  <button className="project-tab-add project-selector-action-btn" onClick={() => setShowNewProjectModal(true)} title={t('app.openProject')}>
+                  <button className="project-tab-add project-selector-action-btn" onClick={() => setShowNewProjectModal(true)} title={shortcutTitle(t('app.openProject'), 'project.new')}>
 	                  <OctoPlus size={16} />
 	                </button>
                   <button
@@ -20124,7 +20107,7 @@ Office project scaffold created by BBARIT Terminal.
 			                </div>
 		                <div className="file-tree-header-actions">
                   {/* 탐색 */}
-                  <button className="btn-filetree" onClick={() => { void openDocumentQuick(); }} title={locale === 'ko' ? `프로젝트 파일 빠른 검색/열기 (${quickOpenShortcutLabel})` : `Quick search/open project file (${quickOpenShortcutLabel})`}>
+                  <button className="btn-filetree" onClick={() => { void openDocumentQuick(); }} title={withShortcut(locale === 'ko' ? '프로젝트 파일 빠른 검색/열기' : 'Quick search/open project file', 'mod+p')}>
                     <FileSearch size={14} />
                   </button>
                   <button className="btn-filetree" onClick={() => { setShowFileSearch(v => !v); if (!showFileSearch) setTimeout(() => { const el = document.querySelector('.file-search-input') as HTMLInputElement; el?.focus(); }, 50); }} title={t('fileExplorer.search' as any) || 'Search'} style={showFileSearch ? { color: 'var(--accent-color)' } : undefined}>
@@ -22447,7 +22430,7 @@ Office project scaffold created by BBARIT Terminal.
                 <span>{t('app.project.title' as any, 'Projects')}</span>
                 <div className="project-selector-panel-actions">
                   <span className="project-selector-panel-count">{visibleProjects.length}</span>
-                  <button className="project-tab-add project-selector-action-btn" onClick={() => setShowNewProjectModal(true)} title={t('app.openProject')}>
+                  <button className="project-tab-add project-selector-action-btn" onClick={() => setShowNewProjectModal(true)} title={shortcutTitle(t('app.openProject'), 'project.new')}>
                     <OctoPlus size={16} />
                   </button>
                   <button
@@ -22869,7 +22852,7 @@ Office project scaffold created by BBARIT Terminal.
                   </button>
 				                {activeProject && (
 				                  <div className="terminals-tabs-actions leftmost">
-				                    <button className="btn-tab-action terminal-primary-action" onClick={() => addTerminal('shell', false)} title={t('terminal.newTab')}><OctoPlus size={14} /></button>
+				                    <button className="btn-tab-action terminal-primary-action" onClick={() => addTerminal('shell', false)} title={terminalSplitMode === 'tree' ? t('terminal.newTab') /* the shortcut splits the pane there */ : shortcutTitle(t('terminal.newTab'), 'terminal.new')}><OctoPlus size={14} /></button>
 			                  </div>
 			                )}
 		              <span style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, overflow: 'hidden', flex: 1 }}>
@@ -22957,7 +22940,7 @@ Office project scaffold created by BBARIT Terminal.
 				                    <button
 				                      className="btn-tab-action"
 				                      onClick={() => splitCreateTerminalRef.current('col')}
-				                      title={t('app.layout.splitRight' as any)}
+				                      title={shortcutTitle(t('app.layout.splitRight' as any), 'split.horizontal')}
 				                    >
 				                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
 				                        <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18"/><path d="M16 8l4 4-4 4"/>
@@ -22966,7 +22949,7 @@ Office project scaffold created by BBARIT Terminal.
 				                    <button
 				                      className="btn-tab-action"
 				                      onClick={() => splitCreateTerminalRef.current('row')}
-				                      title={t('app.layout.splitDown' as any)}
+				                      title={shortcutTitle(t('app.layout.splitDown' as any), 'split.vertical')}
 				                    >
 				                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
 				                        <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18"/><path d="M8 16l4 4 4-4"/>
@@ -23111,7 +23094,7 @@ Office project scaffold created by BBARIT Terminal.
                         </div>
                       )}
                     </div>
-			                    <button className="btn-tab-action danger" onClick={closeAllTerminals} title={t('cp.closeAll')}><OctoX size={12} /></button>
+			                    <button className="btn-tab-action danger" onClick={closeAllTerminals} title={shortcutTitle(t('cp.closeAll'), 'terminal.close-all')}><OctoX size={12} /></button>
 				                  </div>
 				                )}
 			              </div>
@@ -23391,7 +23374,7 @@ Office project scaffold created by BBARIT Terminal.
 			                              >
 			                                <LucideIcons.PictureInPicture2 size={14} />
 			                              </button>
-			                              <button className="terminal-panel-action terminal-panel-action-close" onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }} title={t('common.close')}><X size={14} /></button>
+			                              <button className="terminal-panel-action terminal-panel-action-close" onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }} title={closePaneTitle(terminal.id)}><X size={14} /></button>
 			                            </div>
 			                          </div>
 			                        );
@@ -23784,7 +23767,7 @@ Office project scaffold created by BBARIT Terminal.
 	                            >
 	                              <LucideIcons.PictureInPicture2 size={14} />
 	                            </button>
-	                            <button className="terminal-panel-action terminal-panel-action-close" onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }} title={t('common.close')}><X size={14} /></button>
+	                            <button className="terminal-panel-action terminal-panel-action-close" onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }} title={closePaneTitle(terminal.id)}><X size={14} /></button>
 	                          </div>
 	                        </div>
                         <div className={`terminal-inner-wrapper ${terminalClickFlashId === terminal.id ? 'click-flash' : ''}`} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
@@ -24373,7 +24356,7 @@ Office project scaffold created by BBARIT Terminal.
 			                              <button
 			                                className="terminal-panel-action terminal-panel-action-close"
 			                                onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }}
-			                                title={t('common.close')}
+			                                title={closePaneTitle(terminal.id)}
 			                              ><X size={14} /></button>
 			                            </div>
 			                          </div>
@@ -24712,7 +24695,7 @@ Office project scaffold created by BBARIT Terminal.
 		                                  <button
 		                                    className="terminal-panel-action terminal-panel-action-close"
 		                                    onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }}
-		                                    title={t('common.close')}
+		                                    title={closePaneTitle(terminal.id)}
 		                                  ><X size={14} /></button>
 		                                </div>
 		                              </div>
@@ -25024,7 +25007,7 @@ Office project scaffold created by BBARIT Terminal.
 	                            <button
 	                              className="terminal-panel-action terminal-panel-action-close"
 	                              onClick={(e) => { e.stopPropagation(); closeTerminal(terminal.id); }}
-	                              title={t('common.close')}
+	                              title={closePaneTitle(terminal.id)}
 	                            ><X size={14} /></button>
 	                          </div>
 	                        </div>

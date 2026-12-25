@@ -2,6 +2,8 @@
 // remembered across panel opens and app restarts. Pure helpers so the parse rules are
 // unit-tested; PromptLibraryPanel owns the state.
 
+import { formatShortcut } from './shortcutLabel';
+
 export type PromptPanelTab = 'project' | 'all' | 'history' | 'approvals';
 
 export const PROMPT_PANEL_DEFAULT_TAB: PromptPanelTab = 'project';
@@ -26,7 +28,7 @@ export function setSessionPromptPanelTab(tab: PromptPanelTab | null): void { ses
  * mod+shift+k in every preset), in the Settings > Shortcuts style.
  */
 export function approvalsShortcutLabel(isMac: boolean): string {
-  return `${isMac ? '⌘' : 'Ctrl'}+Shift+K`;
+  return formatShortcut('mod+shift+k', isMac);
 }
 
 /**

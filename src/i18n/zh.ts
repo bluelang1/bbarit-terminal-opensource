@@ -3017,6 +3017,7 @@ export const zh: Record<TranslationKey, string> = {
   'skills.emojiTitle': "表情符号",
   'skills.priorityTitle': "优先级高的技能优先显示",
   // i18n batch: misc2
+  'terminal.editInEditor': "在编辑器中编辑输入",
   'terminal.clearInput': "清除输入",
   'terminal.clearInputAll': '清除全部输入(所有行)',
   'terminal.searchPlaceholder': "搜索...",
@@ -3513,7 +3514,7 @@ export const zh: Record<TranslationKey, string> = {
   'guide.step.keep-running.caption': 'Settings → Terminal',
   'guide.step.keep-running.missing': 'Find it in Settings → Terminal.',
   'guide.step.git-keys.title': 'Git, search and shortcuts',
-  'guide.step.git-keys.body': 'The Git button shows your changes and opens the repository page in one click. Search finds any file (Cmd/Ctrl+P). In terminals Enter sends, Shift+Enter adds a line, and Cmd+Enter can be Claude Code\'s send key. Cmd/Ctrl+click a link in a terminal to open it, or right-click a link or file path for more choices.',
+  'guide.step.git-keys.body': 'The Git button shows your changes and opens the repository page in one click. Search finds any file (Cmd/Ctrl+P). In terminals Enter sends, Shift+Enter adds a line, and Cmd+Enter can be Claude Code\'s send key. Cmd/Ctrl+click a link in a terminal to open it, or right-click a link or file path for more choices. Hover a button to see its shortcut; in Claude, Codex, Gemini and pi tabs, the pencil button on the right edge (Ctrl+G) opens what you are typing in your editor.',
   'guide.step.git-keys.caption': 'Your Git changes live here',
   'guide.step.git-keys.missing': 'The toolbar is folded. Click the « button at the top right to unfold it and the Git button appears.',
   'guide.step.hints.title': "Jump with keyboard hints",

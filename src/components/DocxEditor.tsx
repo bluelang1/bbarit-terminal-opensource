@@ -24,6 +24,7 @@ import {
 } from './docxWordChrome';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from '../i18n';
+import { withShortcut } from '../shortcutLabel';
 import {
   DOCX_DESIGN_THEMES,
   DOCX_DESIGN_PRESET_PACKS,
@@ -1449,10 +1450,10 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
         <div className="de-toolbar">
           {activeRibbonTab === 'File' && (
             <div className="de-toolbar-group" data-group={L('저장', 'Save')}>
-              <button className="de-btn de-btn-primary" onClick={() => exportToDocx()} title={L('저장', 'Save (Cmd+S)')}>
+              <button className="de-btn de-btn-primary" onClick={() => exportToDocx()} title={withShortcut(L('저장', 'Save'), 'mod+s')}>
                 <Save size={13} /> {L('저장', 'Save')}
               </button>
-              <button className="de-btn" onClick={() => exportToDocx(true)} title={L('다른 이름으로 저장', 'Save As (Cmd+Shift+S)')}>
+              <button className="de-btn" onClick={() => exportToDocx(true)} title={withShortcut(L('다른 이름으로 저장', 'Save As'), 'mod+shift+s')}>
                 <SaveAll size={13} /> {L('다른 이름으로 저장', 'Save As')}
               </button>
             </div>

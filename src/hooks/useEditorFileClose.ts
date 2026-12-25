@@ -15,8 +15,8 @@ interface EditorFileCloseDeps<T extends ClosableFile> {
 
 /**
  * The one way an editor tab closes on a user's request. The X, "Close others / to the
- * right / all" and the close-all shortcut all end in `requestCloseFile`, which asks before
- * dropping unsaved changes. `closeFileNow` never asks.
+ * right / all" and the close-all shortcut and command all end in `requestCloseFile`, which
+ * asks before dropping unsaved changes. `closeFileNow` never asks.
  */
 export function useEditorFileClose<T extends ClosableFile>({
   openFilesRef, activeFilePathRef, setOpenFiles, setActiveFilePath,
@@ -65,5 +65,12 @@ export function useEditorFileClose<T extends ClosableFile>({
     })();
   }, [openFilesRef, closeFileNow]);
 
-  return { closeFileNow, requestCloseFile };
+  /** Close-all by shortcut or command: one request per open file that `inScope` accepts. */
+  const requestCloseFiles = useCallback((inScope: (path: string) => boolean) => {
+    openFilesRef.current
+      .filter((f) => inScope(f.path))
+      .forEach((f) => requestCloseFile(f.path));
+  }, [openFilesRef, requestCloseFile]);
+
+  return { closeFileNow, requestCloseFile, requestCloseFiles };
 }
