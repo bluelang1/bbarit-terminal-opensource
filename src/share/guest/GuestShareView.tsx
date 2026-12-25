@@ -301,7 +301,8 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
         if (event.repeat) break;
         // On a phone on its side the bar with the button is in the sheet.
         if (layout === 'short') setSheet(true);
-        setMenu(menu === 'settings' ? null : 'settings');
+        if (menu === 'settings') closeMenu(true);
+        else setMenu('settings');
         break;
     }
   };
@@ -471,7 +472,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
           <div className="share-rail">
             <button
               type="button" className="share-edge" aria-expanded={historyOpen} aria-controls={historyId}
-              aria-label={historyOpen ? strings.closeHistory : strings.openHistory}
+              aria-label={strings.history} // aria-expanded says the rest
               title={`${historyOpen ? strings.closeHistory : strings.openHistory} (H)`}
               onClick={() => showHistory(!historyOpen)}
             >

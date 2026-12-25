@@ -58,13 +58,15 @@ export interface ReachChoiceProps {
   fingerprint: string | null;
   /** What the internet link still needs on this computer. */
   tunnelNeeds?: React.ReactNode;
+  /** The internet link option, which takes the focus when `tunnelNeeds` goes. */
+  tunnelRef?: React.Ref<HTMLInputElement>;
   /** The settings of the host's own certificate. */
   ownCertificate?: React.ReactNode;
   onChange(way: ShareWay): void;
 }
 
 export function ReachChoice({
-  s, way, fixed, disabled, addresses, chosen, picked, fingerprint, tunnelNeeds, ownCertificate, onChange,
+  s, way, fixed, disabled, addresses, chosen, picked, fingerprint, tunnelNeeds, tunnelRef, ownCertificate, onChange,
 }: ReachChoiceProps) {
   const id = useId();
   const isPrivate = way.reach === 'private';
@@ -75,6 +77,7 @@ export function ReachChoice({
   const option = (reach: Reach, label: string, hint: string) => (
     <label className="share-host-check">
       <input
+        ref={reach === 'tunnel' ? tunnelRef : undefined}
         type="radio"
         name={id}
         checked={way.reach === reach}
