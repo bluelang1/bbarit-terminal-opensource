@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Terminal } from 'xterm';
 import type { HistoryItem, ServerMsg } from '../protocol';
 import fixture from '../protocolFixture.json';
 import { GuestShareView } from './GuestShareView';
@@ -68,6 +69,9 @@ function setup({ width = 1440, height = 900, items = ITEMS, onColorTheme = undef
 }
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const press = (key: string, init: KeyboardEventInit = {}, target: Element = document.body) => fireEvent.keyDown(target, { key, ...init });
+/** jsdom has no PointerEvent with a position. */
+const pointerOn = (target: Element, type: string, clientX = 0, buttons = 1) =>
+  fireEvent(target, new MouseEvent(type, { clientX, buttons, bubbles: true }));
 
 describe('stored choices', () => {
   it('keeps what it knows and drops the rest', () => {
@@ -104,14 +108,18 @@ describe('the list of requests', () => {
   it('filters, says when nothing matches, and starts over', () => {
     const { texts, container } = setup();
     const field = screen.getByRole('searchbox', { name: ko.search });
+    // Announced only as the changed text of an element that was there before.
+    const found = container.querySelector('.share-found[aria-live="polite"]')!;
+    expect(found.textContent).toBe('');
     fireEvent.change(field, { target: { value: 'tests' } });
     expect(texts()).toEqual(['Run the tests']);
     expect(container.querySelector('mark')?.textContent).toBe('tests');
-    expect(container.querySelector('.share-found')?.textContent).toBe('3개 중 1개');
+    expect(found.textContent).toBe('3개 중 1개');
     fireEvent.change(field, { target: { value: 'zzz' } });
-    expect(screen.getByText(ko.noMatch)).toBeTruthy();
+    expect(screen.getByText(ko.noMatch)).toBe(found);
     fireEvent.click(button(ko.clearSearch));
     expect(texts()).toHaveLength(3);
+    expect([found.textContent, found.isConnected]).toEqual(['', true]);
   });
 
   it('turns the order round and remembers it', async () => {
@@ -161,6 +169,23 @@ describe('the list of requests', () => {
     expect(marked()).toEqual(['new one']);
   });
 
+  it('takes the mark away again, also when the same list comes once more meanwhile', () => {
+    vi.useFakeTimers();
+    try {
+      const { container, message } = setup();
+      const marked = () => container.querySelectorAll('[data-new]').length;
+      const items = [...ITEMS, item('d', 4_000, 'new one')];
+      message({ t: 'history', items });
+      act(() => { vi.advanceTimersByTime(1_000); });
+      message({ t: 'history', items: [...items] });
+      expect(marked()).toBe(1);
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(marked()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('says what will be here while there is nothing', () => {
     setup({ items: [] });
     expect([screen.getByText(ko.historyEmpty), screen.getByText(ko.historyEmptyHint)]).toHaveLength(2);
@@ -189,8 +214,7 @@ describe('the panel', () => {
     const { root } = setup();
     const edge = screen.getByRole('separator', { name: ko.resizeHistory });
     const width = () => root.style.getPropertyValue('--share-side');
-    // jsdom has no PointerEvent with a position.
-    const pointer = (type: string, clientX = 0) => fireEvent(edge, new MouseEvent(type, { clientX, bubbles: true }));
+    const pointer = (type: string, clientX = 0) => pointerOn(edge, type, clientX);
     expect(width()).toBe('320px');
     pointer('pointerdown', 1_100);
     pointer('pointermove', 1_000);
@@ -209,6 +233,63 @@ describe('the panel', () => {
     expect(width()).toBe('320px');
   });
 
+  it('stops a drag that ends without a word', () => {
+    const { root } = setup();
+    const edge = () => screen.getByRole('separator', { name: ko.resizeHistory });
+    const width = () => root.style.getPropertyValue('--share-side');
+    pointerOn(edge(), 'pointerdown', 1_100);
+    press('h'); // closed under the pointer
+    expect(width()).toBe('0px');
+    press('h');
+    pointerOn(edge(), 'pointermove', 1_000);
+    expect(width()).toBe('320px');
+
+    pointerOn(edge(), 'pointerdown', 1_100);
+    pointerOn(edge(), 'pointercancel');
+    pointerOn(edge(), 'pointermove', 1_000);
+    expect(width()).toBe('320px');
+
+    pointerOn(edge(), 'pointerdown', 1_100);
+    pointerOn(edge(), 'pointermove', 1_000, 0); // no button is down
+    pointerOn(edge(), 'pointermove', 1_000);
+    expect(width()).toBe('320px');
+  });
+
+  it('gives the focus to its button when it is closed with h from its edge', () => {
+    const { panel } = setup();
+    const edge = screen.getByRole('separator', { name: ko.resizeHistory });
+    edge.focus();
+    press('h', {}, edge);
+    expect(panel.hidden).toBe(true);
+    expect(document.activeElement).toBe(button(/^요청 이력 3$/));
+  });
+
+  it('takes the menu along when the bar goes, on a phone on its side', () => {
+    const { panel, container } = setup({ width: 844, height: 390 });
+    const menu = () => container.querySelector('.share-menu');
+    press('?');
+    expect([panel.hidden, !!menu()]).toEqual([false, true]);
+    press('?', { repeat: true }, document.activeElement!); // held down
+    expect(menu()).toBeTruthy();
+    press('h', {}, document.activeElement!);
+    expect([panel.hidden, menu()]).toEqual([true, null]);
+    expect(document.activeElement).toBe(button(ko.more));
+    press('h');
+    expect([panel.hidden, menu()]).toEqual([false, null]);
+  });
+
+  it('leaves Escape to the input method while a word is composed', () => {
+    const { panel } = setup({ width: 390, height: 844 });
+    fireEvent.click(button(/^요청 이력 3$/));
+    const field = screen.getByRole<HTMLInputElement>('searchbox');
+    fireEvent.change(field, { target: { value: '테스' } });
+    press('Escape', { isComposing: true }, field);
+    press('Escape', { keyCode: 229 }, field); // Safari
+    expect([field.value, panel.hidden]).toEqual(['테스', false]);
+    press('Escape', {}, field);
+    expect(field.value).toBe('');
+  });
+
   it('covers half or all of a phone', () => {
     const { panel } = setup({ width: 390, height: 844 });
     fireEvent.click(button(/^요청 이력 3$/));
@@ -223,6 +304,40 @@ describe('the panel', () => {
     expect([(field as HTMLInputElement).value, panel.hidden]).toEqual(['', false]);
     press('Escape', {}, field);
     expect(panel.hidden).toBe(true);
+  });
+});
+
+describe('text selected in the terminal', () => {
+  async function select() {
+    const open = vi.spyOn(Terminal.prototype, 'open');
+    const view = setup();
+    const term = open.mock.contexts[0] as Terminal;
+    view.message({ ...fixture.server.snapshot, decset: [], data: 'hello world' });
+    await waitFor(() => expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe('hello world'));
+    act(() => term.select(0, 0, 5));
+    return view;
+  }
+
+  it('is copied with its button', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    property(navigator, 'clipboard', { writeText });
+    await select();
+    fireEvent.click(button(ko.copySelection));
+    await waitFor(() => expect(button(ko.copied)).toBeTruthy());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('hello');
+  });
+
+  it('can be copied with the keys when the browser refuses the button', async () => {
+    property(navigator, 'clipboard', { writeText: () => Promise.reject(new Error('not allowed')) });
+    const { container } = await select();
+    button(ko.copySelection).focus();
+    fireEvent.click(button(ko.copySelection));
+    await waitFor(() => expect(button(ko.copySelectionFailed)).toBeTruthy());
+    expect(document.activeElement).toBe(container.querySelector('.xterm-helper-textarea'));
+    // What the browser does for Ctrl + C.
+    const setData = vi.fn();
+    fireEvent(document.activeElement!, Object.assign(new Event('copy', { bubbles: true, cancelable: true }), { clipboardData: { setData } }));
+    expect(setData).toHaveBeenCalledExactlyOnceWith('text/plain', 'hello');
   });
 });
 
@@ -289,6 +404,14 @@ describe('guestKey', () => {
     document.body.innerHTML = '';
   });
 
+  it('leaves the letters alone with Alt, and while a word is composed', () => {
+    const { panel, container } = setup();
+    for (const init of [{ altKey: true }, { isComposing: true }]) {
+      for (const key of ['h', 'ㅗ', '?']) expect(press(key, init)).toBe(true); // not prevented
+    }
+    expect([panel.hidden, container.querySelector('.share-menu')]).toEqual([false, null]);
+  });
+
   it('does nothing while a token is asked for', () => {
     const { state, panel } = setup();
     state({ phase: 'token' });
@@ -301,6 +424,22 @@ describe('full screen', () => {
   it('has no button where the browser cannot do it', () => {
     setup();
     expect(screen.queryByRole('button', { name: ko.fullscreen })).toBeNull();
+  });
+
+  it('stays as it is when the browser refuses', async () => {
+    const refused = Promise.reject(new TypeError('not allowed'));
+    const handled = vi.spyOn(refused, 'catch');
+    property(HTMLElement.prototype, 'requestFullscreen', () => refused);
+    property(document, 'fullscreenEnabled', true);
+    try {
+      setup();
+      await act(async () => { fireEvent.click(button(ko.fullscreen)); });
+      expect(handled).toHaveBeenCalledOnce(); // not an error of the page
+      expect(button(ko.fullscreen)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: ko.fullscreenOff })).toBeNull();
+    } finally {
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).requestFullscreen;
+    }
   });
 
   it('puts the view on the whole screen and back', () => {
@@ -366,6 +505,26 @@ describe('settings', () => {
     expect(request).toHaveBeenCalledOnce();
     fireEvent.click(button(new RegExp(ko.awake)));
     expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('asks for the screen again when the page is back in view', async () => {
+    const request = vi.fn(() => Promise.resolve({ release: () => Promise.resolve() }));
+    property(navigator, 'wakeLock', { request });
+    savePrefs({ zoom: 'auto', awake: true });
+    const { unmount } = setup();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    const turn = async (to: DocumentVisibilityState) => {
+      visibility.mockReturnValue(to);
+      await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    };
+    expect(request).toHaveBeenCalledTimes(1);
+    await turn('hidden');
+    expect(request).toHaveBeenCalledTimes(1);
+    await turn('visible');
+    expect(request).toHaveBeenCalledTimes(2);
+    unmount();
+    await turn('visible');
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it('stores choices only, never the token', async () => {

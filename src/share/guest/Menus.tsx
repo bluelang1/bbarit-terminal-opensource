@@ -78,7 +78,8 @@ export function SettingsMenu({ strings, layout, theme, onTheme, awake, onAwake, 
       )}
       {canStayAwake() && (
         <button type="button" aria-pressed={awake} onClick={() => onAwake(!awake)}>
-          <span>{strings.awake}</span> <span className="share-detail">{awake ? strings.on : strings.off}</span>
+          {/* aria-pressed says it already. */}
+          <span>{strings.awake}</span> <span className="share-detail" aria-hidden="true">{awake ? strings.on : strings.off}</span>
         </button>
       )}
       {layout === 'wide' && (

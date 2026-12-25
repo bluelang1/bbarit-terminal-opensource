@@ -104,6 +104,8 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const areaRef = useRef<HTMLDivElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
+  const resizeRef = useRef<HTMLDivElement>(null);
+  const toolsRef = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const fontButtonRef = useRef<HTMLButtonElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
@@ -160,6 +162,9 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   useEffect(() => { terminalRef.current?.setFrame({ minFont, roomAbove }); }, [minFont, roomAbove]);
   // A phone that was turned shows the terminal first again.
   useEffect(() => { setSheet(false); setMenu(null); }, [layout]);
+  const toolsHidden = layout === 'short' && !historyOpen;
+  // A menu in a hidden bar would still take Escape, and be there when the bar comes back.
+  useEffect(() => { if (toolsHidden) setMenu(null); }, [toolsHidden]);
   // Over the terminal the names and the status are shown in full only when they are news.
   const statusName = status?.state;
   useEffect(() => {
@@ -238,8 +243,9 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
     terminalRef.current?.setZoom(next);
   };
   const showHistory = (open: boolean) => {
-    // What had the focus in there is gone then.
-    const refocus = !open && panelRef.current?.contains(document.activeElement);
+    // What had the focus in there is gone then: the panel, its edge, on a phone on its side the bar.
+    const going = [panelRef.current, resizeRef.current, layout === 'short' ? toolsRef.current : null];
+    const refocus = !open && going.some(el => el?.contains(document.activeElement));
     if (layout === 'wide') choose({ history: open });
     else setSheet(open);
     if (refocus) toggleRef.current?.focus();
@@ -254,7 +260,11 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   };
   const copySelection = async () => {
     const text = terminalRef.current?.term.getSelection();
-    if (text) setSelection(await copyText(text) ? 'copied' : 'failed');
+    if (!text) return;
+    const done = await copyText(text);
+    setSelection(done ? 'copied' : 'failed');
+    // The keys the hint names copy only what is selected where the focus is.
+    if (!done) terminalRef.current?.term.focus();
   };
   useEffect(() => {
     if (selection !== 'copied' && selection !== 'failed') return;
@@ -288,6 +298,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
       case 'history': if (!event.repeat) showHistory(!historyOpen); break;
       case 'fullscreen': if (!event.repeat) fullscreen.toggle(); break;
       case 'settings':
+        if (event.repeat) break;
         // On a phone on its side the bar with the button is in the sheet.
         if (layout === 'short') setSheet(true);
         setMenu(menu === 'settings' ? null : 'settings');
@@ -302,6 +313,10 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
 
   const resizeTo = (width: number) => choose({ historyWidth: historyWidth(width, size.width) });
   const dragRef = useRef<{ x: number; width: number } | null>(null);
+  const resizable = layout === 'wide' && historyOpen;
+  // Closed in the middle of a drag, the edge is gone before it hears that the button was let go.
+  useEffect(() => { if (!resizable) dragRef.current = null; }, [resizable]);
+  const endDrag = () => { dragRef.current = null; };
   const edge = {
     onPointerDown(event: ReactPointerEvent<HTMLElement>) {
       if (event.button !== 0) return;
@@ -309,11 +324,13 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
       dragRef.current = { x: event.clientX, width: panelWidth };
     },
     onPointerMove(event: ReactPointerEvent) {
+      if (event.buttons === 0) endDrag(); // let go where nobody told us
       const from = dragRef.current;
       if (from) resizeTo(from.width + from.x - event.clientX);
     },
-    onLostPointerCapture() { dragRef.current = null; },
-    onPointerUp() { dragRef.current = null; },
+    onLostPointerCapture: endDrag,
+    onPointerUp: endDrag,
+    onPointerCancel: endDrag,
     onDoubleClick() { resizeTo(DEFAULT_HISTORY); },
     onKeyDown(event: ReactKeyboardEvent) {
       const widths: Record<string, number> = {
@@ -393,7 +410,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
             )}
           </div>
         </main>
-        <div className="share-tools" hidden={layout === 'short' && !historyOpen}>
+        <div className="share-tools" ref={toolsRef} hidden={toolsHidden}>
           {layout !== 'short' && (
             <button {...toggle} className="share-history-toggle">
               {strings.history} <span className="share-count">{history.length}</span>
@@ -425,7 +442,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
             >+</button>
           </div>
           {layout === 'wide' && fullscreen.available && (
-            <button type="button" aria-pressed={fullscreen.on} onClick={fullscreen.toggle}>
+            <button type="button" onClick={fullscreen.toggle}>
               {fullscreen.on ? strings.fullscreenOff : strings.fullscreen}
             </button>
           )}
@@ -463,9 +480,9 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
               </svg>
               {!historyOpen && <span className="share-edge-name" aria-hidden="true">{strings.history}</span>}
             </button>
-            {historyOpen && (
+            {resizable && (
               <div
-                className="share-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-controls={historyId}
+                ref={resizeRef} className="share-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-controls={historyId}
                 aria-label={strings.resizeHistory} title={strings.resizeHistory} aria-valuenow={panelWidth} aria-valuemin={MIN_HISTORY}
                 aria-valuemax={Math.min(maxHistory(size.width), 10_000)} {...edge}
               />

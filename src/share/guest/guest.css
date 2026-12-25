@@ -114,6 +114,9 @@
   outline: 3px solid var(--share-focus);
   outline-offset: 2px;
 }
+/* These are yellow in both themes, and the ring is drawn on them. */
+.share-history-head,
+.share-request[data-new] { --share-focus: #111; }
 .share-guest input {
   box-sizing: border-box;
   width: 100%;
@@ -213,7 +216,6 @@
   color: #111;
 }
 .share-guest .share-edge[aria-expanded="true"] {
-  width: 38px;
   min-height: 60px;
   margin-right: -3px;
   border-right-width: 3px;
@@ -228,7 +230,7 @@
   align-items: center;
   justify-content: flex-end;
   min-height: 44px;
-  margin-left: 8px;
+  margin-left: 6px; /* the shadow of the terminal; leaves 44 px of the rail */
   padding-right: 8px;
   cursor: col-resize;
   touch-action: none;
@@ -282,6 +284,11 @@
   [data-layout="tall"] .share-font { gap: 5px; }
   [data-layout="tall"] .share-history-toggle { padding: 0 5px; }
   .share-guest .share-font-now { min-width: 56px; padding: 0 3px; }
+}
+/* The count under the word, like the two lines of the text size: beside it three digits do not fit. */
+@container (max-width: 380px) {
+  .share-guest .share-history-toggle { line-height: 1.15; }
+  .share-history-toggle .share-count { display: block; width: fit-content; margin: 1px auto 0; line-height: 14px; }
 }
 [data-layout="tall"] .share-history {
   z-index: 2;
@@ -728,8 +735,9 @@
   gap: 10px;
   padding: 12px 14px 10px 12px;
 }
-.share-found { display: none; margin: 0; }
-.share-found[data-shown]:not(:empty) { display: block; padding: 0 14px 8px; font-size: 13px; font-weight: 700; }
+/* Never display: none, or the first text in it is not announced. Empty it takes no room. */
+.share-found { margin: 0; font-size: 13px; font-weight: 700; }
+.share-found:not(:empty) { padding: 0 14px 8px; }
 .share-history ol {
   flex: 1;
   margin: 0;

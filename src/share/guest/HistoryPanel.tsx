@@ -89,9 +89,13 @@ function useNewItems(items: HistoryItem[]): ReadonlySet<string> {
     const added = items.filter(item => !before.has(item.id));
     if (added.length === 0) return;
     setFresh(new Set(added.map(item => item.id)));
+  }, [items]);
+  // Not with `items`: a list without anything new must not keep the marks.
+  useEffect(() => {
+    if (fresh.size === 0) return;
     const timer = setTimeout(() => setFresh(new Set()), NEW_FOR);
     return () => clearTimeout(timer);
-  }, [items]);
+  }, [fresh]);
   return fresh;
 }
 
@@ -129,7 +133,7 @@ export function HistoryPanel({
       <div className="share-history-head">
         <h2>{strings.history}</h2>
         {layout === 'tall' && (
-          <button type="button" aria-pressed={full} onClick={() => setFull(!full)}>{full ? strings.sheetHalf : strings.sheetFull}</button>
+          <button type="button" onClick={() => setFull(!full)}>{full ? strings.sheetHalf : strings.sheetFull}</button>
         )}
         <button type="button" className="share-close" aria-label={strings.close} title={strings.close} onClick={onClose}>×</button>
       </div>
@@ -141,8 +145,14 @@ export function HistoryPanel({
             autoComplete="off" autoCapitalize="off" spellCheck={false} enterKeyHint="search"
             onChange={event => setQuery(event.target.value)}
             onKeyDown={event => {
+              if (event.key !== 'Escape') return;
+              // Meant for the input method (229 in Safari): not for the field, nor for the sheet.
+              if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                event.stopPropagation();
+                return;
+              }
               // The first Escape empties the field, the next one closes the sheet.
-              if (event.key !== 'Escape' || !query) return;
+              if (!query) return;
               event.stopPropagation();
               event.preventDefault();
               setQuery('');
@@ -153,8 +163,9 @@ export function HistoryPanel({
           </button>
         </div>
       )}
-      <p className="share-found" aria-live="polite" data-shown={searching || undefined}>
-        {searching && shown.length > 0 && strings.found(shown.length, items.length)}
+      {/* Always there, also empty: screen readers announce changed text only. */}
+      <p className="share-found" aria-live="polite">
+        {searching && items.length > 0 && (shown.length > 0 ? strings.found(shown.length, items.length) : strings.noMatch)}
       </p>
       {shown.length > 0 ? (
         <ol>
@@ -165,7 +176,7 @@ export function HistoryPanel({
       ) : (
         <div className="share-history-empty">
           <EmptyBubble />
-          <p>{items.length === 0 ? strings.historyEmpty : strings.noMatch}</p>
+          {items.length === 0 && <p>{strings.historyEmpty}</p>}
           <p>{items.length === 0 ? strings.historyEmptyHint : strings.noMatchHint}</p>
           {items.length > 0 && <button type="button" onClick={() => setQuery('')}>{strings.clearSearch}</button>}
         </div>
