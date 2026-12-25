@@ -2336,6 +2336,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       ownsFocus,
       isDisposed: () => isDisposedRef.current,
       refocus: (isRetry) => {
+        // A dialog that holds the keyboard keeps it when the window comes forward.
+        if (!shouldTerminalTakeFocus()) return;
         if (!isRetry && ownsFocus()) (document.activeElement as HTMLElement | null)?.blur();
         focusActiveInput();
       },

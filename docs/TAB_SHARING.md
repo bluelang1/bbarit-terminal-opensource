@@ -6,7 +6,8 @@ is in [SECURITY.md](../SECURITY.md), section "Tab sharing".
 
 ## How to use it
 
-1. For guests on another computer, install `cloudflared` (macOS: `brew install cloudflared`).
+1. For guests on another computer, install `cloudflared` (macOS: `brew install cloudflared`), or
+   press **Install** in the dialog of step 2 ([below](#installing-cloudflared-from-the-dialog)).
    It makes the internet address. Guests install nothing. Without it a tab can still be shared
    with "This computer only".
 2. Right-click the tab of a running agent and choose **Share this tab…**.
@@ -87,6 +88,36 @@ What the app does **not** notice:
 If you close the tab or stop sharing while the internet address is still being made, `cloudflared`
 is stopped at once. Only while the app is still looking for the `cloudflared` program (it may have
 to ask your login shell) does that wait until the search is over. Nobody can watch in the meantime.
+
+## Installing cloudflared from the dialog
+
+While `cloudflared` is missing, the dialog shows, right under **Internet link**, the command that
+installs it and an **Install** button. The button opens a new terminal tab in the open project and
+runs the command there, so you see what happens. The keyboard stays in the dialog until you close
+it; then it goes to the new tab. If the tab's shell has not started after 15 seconds, the command is
+dropped and the dialog says so. The dialog looks again every 3 seconds, and the note goes away once
+`cloudflared` is there. Only its first look also asks your login shell (for at most 5 seconds); the
+others go through the usual folders and `PATH`.
+
+| This computer has | What runs |
+| --- | --- |
+| Homebrew (macOS, Linux) | `brew install cloudflared` |
+| no Homebrew (macOS, Linux; arm64 or x86-64) | `scripts/install-cloudflared.sh`, which comes with the app |
+| winget (Windows) | `winget install --id Cloudflare.cloudflared` |
+| none of these | nothing: the button opens Cloudflare's download page |
+
+In a project on another computer (SSH) the button only says so, because its terminal tabs run
+there.
+
+The script downloads one fixed release from Cloudflare's GitHub page, now **2026.12.2**. It compares
+the file with the SHA-256 written in the script and installs nothing if they differ. The program
+lands in `~/.config/octo/bin/cloudflared`. The script needs no `sudo` and changes neither `PATH` nor
+your shell's settings; to remove `cloudflared`, delete that file. It does take away the right of
+other users to write to `~/.config/octo` and its `bin` folder, if they have it: the app uses the file
+only if it, `bin` and `~/.config/octo` all belong to you, are no links, and are writable by nobody
+else. If one of the two folders is a link, the script installs nothing. `cloudflared` does not update
+itself. For a newer release, change the version and the four sums at the top of the script, as
+described there.
 
 ## Private network
 

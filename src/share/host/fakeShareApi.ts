@@ -2,7 +2,7 @@
 // Not imported by anything that ships. It follows src-tauri/src/share/host.rs in who can reach a
 // share, and when a share ends.
 import type {
-  PrivateAddress, ShareApi, SharedTab, ShareErrorCode, ShareHostView, ShareInviteView, ShareNotice, ShareWay, TunnelState,
+  InstallPlan, PrivateAddress, ShareApi, SharedTab, ShareErrorCode, ShareHostView, ShareInviteView, ShareNotice, ShareWay, TunnelState,
 } from './shareApi';
 
 export const PUBLIC_BASE = 'https://quiet-river.example';
@@ -48,6 +48,8 @@ export interface FakeOptions {
   delayMs?: number;
   /** Those of this computer. Can be changed later, like a VPN that is turned off. */
   addresses?: PrivateAddress[];
+  /** Left out: our own script, as on a computer without Homebrew. */
+  installPlan?: InstallPlan;
 }
 
 const isLive = (s: SharedTab) => s.state === 'live';
@@ -162,6 +164,7 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       await wait();
       return { installed: fails !== 'tunnelMissing', path: null, version: null };
     },
+    tunnelInstallPlan: async () => options.installPlan ?? { kind: 'command', command: 'sh /app/scripts/install-cloudflared.sh' },
     async privateAddresses() {
       await wait();
       return addresses();
