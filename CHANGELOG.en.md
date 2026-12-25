@@ -31,6 +31,9 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 - Ctrl+C in a terminal could fail to stop the running program. After a program such as an agent had copied text to the clipboard, Ctrl+C only copied that text again. It now copies only when text is selected in the terminal, and then clears the selection; otherwise it always sends the interrupt. One press of Ctrl+C could also send the interrupt twice; it is now sent once.
 - While a Korean syllable was being composed, Ctrl keys such as Ctrl+U, Ctrl+D and Ctrl+Z did not reach the terminal. Now the half-typed syllable is entered first and then the key is sent. Only Ctrl+C drops the syllable and sends the interrupt.
 - In programs that read input line by line (`read`, `cat`, commands that ask a simple question), erasing Korean text with Backspace passed broken characters to the program. Tabs that are already open are not changed. When terminals are kept running on quit (the default), the fix applies to tabs opened after you have quit once with "Quit and End All Terminals", or restarted the computer.
+- Closing all editors with Cmd+Option+W (Ctrl+Alt+W on Windows and Linux) or from the command palette also closed unsaved files without asking, and the changes were lost. It now asks about each unsaved file before closing it without saving, like the "Close all" button.
+- The tooltip of the button that closes all terminals wrongly said "Close Tab". It now says "Close All Terminals".
+- In the Word document editor, Cmd+S (Ctrl+S on Windows and Linux) did not save after you had used a button or list in the toolbar. It now saves.
 
 ### Security
 
