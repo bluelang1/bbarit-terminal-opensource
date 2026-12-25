@@ -120,8 +120,23 @@ describe('a paused share', () => {
     pick(VPN2.address);
     await click(s.resume);
     expect(question()!.textContent).not.toContain(s.goUnprotectedText);
+    // The link has the address in it, or the name of the host's own certificate.
+    const [said, not] = privateTls === 'custom' ? [s.movePrivateOwnNameText, s.movePrivateText] : [s.movePrivateText, s.movePrivateOwnNameText];
+    const at = { old: VPN.address, address: VPN2.address };
+    expect(question()!.textContent).toContain(fill(said, at));
+    expect(question()!.textContent).not.toContain(fill(not, at));
     await answer(s.movePrivateOk);
     expect(calls.resume.mock.calls[0][0]).toMatchObject({ privateAddress: VPN2.address, privateTls });
+  });
+
+  it('says that the link is a new one when its own certificate gives way to the one of the app', async () => {
+    const { calls } = await setup([privately('custom', { state: 'paused' })], { addresses: [VPN, VPN2], customTls: OWN });
+    pick(VPN2.address);
+    await choose(s.protectSelf);
+    await click(s.resume);
+    expect(question()!.textContent).toContain(fill(s.movePrivateText, { old: VPN.address, address: VPN2.address }));
+    await answer(s.movePrivateOk);
+    expect(calls.resume.mock.calls[0][0]).toMatchObject({ privateAddress: VPN2.address, privateTls: 'self' });
   });
 
   it('asks before it goes on without HTTPS', async () => {

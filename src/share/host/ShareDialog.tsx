@@ -259,7 +259,8 @@ function ShareSettings({
       onAsk({ title: s.goPrivate, message, confirmLabel: s.goPrivateOk, onConfirm: go });
     } else if (share?.reach === 'private' && way.reach === 'private' && way.privateAddress !== share.privateAddress) {
       // Other people may be in the network of the other address.
-      const moves = fill(s.movePrivateText, { old: share.privateAddress ?? '', address: address ?? '' });
+      const ownName = share.privateTls === 'custom' && way.privateTls === 'custom';
+      const moves = fill(ownName ? s.movePrivateOwnNameText : s.movePrivateText, { old: share.privateAddress ?? '', address: address ?? '' });
       const message = unprotects ? `${moves} ${s.goUnprotectedText}` : moves;
       onAsk({ title: s.movePrivate, message, confirmLabel: s.movePrivateOk, onConfirm: go });
     } else if (unprotects) {

@@ -55,6 +55,8 @@ export const shareEn = {
   'share.host.goPrivateOk': 'Open to the private network',
   'share.host.movePrivate': 'This share will open at another address',
   'share.host.movePrivateText': 'Its address was {old} until now. If you continue it opens at {address}, and the invites you made before will work at the new address too. The link is a new one: send it to your guests.',
+  // With a certificate of the host's own before and after, whose name is in the link.
+  'share.host.movePrivateOwnNameText': 'Its address was {old} until now. If you continue it opens at {address}, and the invites you made before will work there too. The link stays the same unless the host name of your certificate was changed, but that name must now lead to {address}.',
   'share.host.movePrivateOk': 'Start at the new address',
   'share.host.addressPrivate': 'Private network address: {address}',
   'share.host.statePausedAddress': 'Sharing paused: this computer no longer has the address {address}',
@@ -260,6 +262,7 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.goPrivateOk': '사설망에 열기',
   'share.host.movePrivate': '이 탭의 공유가 다른 주소에 열립니다',
   'share.host.movePrivateText': '지금까지 이 공유의 주소는 {old} 였습니다. 계속하면 {address} 주소로 열리고, 전에 만든 초대도 새 주소에서 쓸 수 있게 됩니다. 링크가 새로 나오니 손님에게 새 링크를 보내세요.',
+  'share.host.movePrivateOwnNameText': '지금까지 이 공유의 주소는 {old} 였습니다. 계속하면 {address} 주소로 열리고, 전에 만든 초대도 그 주소에서 쓸 수 있게 됩니다. 내 인증서의 호스트 이름을 바꾸지 않았다면 링크는 그대로지만, 그 이름이 이제 {address} 주소로 연결되어야 합니다.',
   'share.host.movePrivateOk': '새 주소로 시작',
   'share.host.addressPrivate': '사설망 주소: {address}',
   'share.host.statePausedAddress': '공유 일시 중지: 이 컴퓨터에 {address} 주소가 더는 없음',
