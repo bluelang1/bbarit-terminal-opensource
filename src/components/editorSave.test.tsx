@@ -283,6 +283,53 @@ describe.each(editors)('content handed back to the $kind editor', (which) => {
     expect(await editsOnDisk()).toEqual([1, 2]);
   });
 
+  it('writes the waiting save with everything after the tab was left', async () => {
+    await open(which, true);
+    await edit(1);
+    const release = await saveAndHold();
+    await edit(2);
+    act(() => key());
+    act(() => showTab(false));
+    release();
+    await settle(2);
+    expect(await editsOnDisk()).toEqual([1, 2]);
+    expect(mostAtOnce).toBe(1);
+    expect(activeSaveQueues()).toBe(0);
+    act(() => showTab(true));
+    await ready();
+    await act(async () => { await pause(500); });
+    expect(modified).toBe(false);
+    act(() => key());
+    await settle(3);
+    expect(await editsOnDisk()).toEqual([1, 2, 2]);
+  });
+
+  it('shows its own saved content again after other content was loaded', async () => {
+    await open(which);
+    act(() => key());
+    await settle(1);
+    await edit(1);
+    act(() => key());
+    await settle(2);
+    cleanup();
+    const props: Props = { filePath: `/w/a.${which.kind}`, style: style as never, onSaved: () => {}, onModifiedChange: () => {} };
+    const show = (n: number) => which.view(`data:application/x;base64,${written[n].data}`, props);
+    const view = render(show(0));
+    await ready();
+    await act(async () => { await pause(300); });
+    await edit(1);
+    await edit(2);
+    act(() => key());
+    await settle(3);
+    for (const n of [2, 1, 2]) { // its own save, other content, its own save
+      view.rerender(show(n));
+      await act(async () => { await pause(500); });
+    }
+    act(() => key());
+    await settle(4);
+    expect(await editsOnDisk()).toEqual([0, 1, 2, 2]);
+  });
+
   it('goes on from the saved content, also after another tab was shown', async () => {
     await open(which, true);
     await edit(1);
@@ -299,6 +346,42 @@ describe.each(editors)('content handed back to the $kind editor', (which) => {
     await settle(3);
     expect(await editsOnDisk()).toEqual([1, 2, 2]);
   });
+});
+
+it('Word writes the waiting save with the images and without the find marks after the tab was left', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  let made = 0;
+  const revoked: string[] = [];
+  Object.assign(URL, { createObjectURL: () => `blob:${made += 1}`, revokeObjectURL: (url: string) => { revoked.push(url); } });
+  await open(editors[3], true);
+  await act(async () => { bridge('docx', 'setHtml', { html: `<p>EDIT <img src="${png}" width="10" height="10"></p>` }); await pause(20); });
+  act(() => key());
+  await settle(1);
+  act(() => showTab(false));
+  act(() => showTab(true));
+  await ready();
+  await act(async () => { await pause(500); });
+  const text = document.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  expect(text.querySelector('img')!.getAttribute('src')).toBe('blob:1');
+
+  const release = await saveAndHold();
+  await act(async () => {
+    text.insertAdjacentHTML('beforeend', '<p><mark class="dx-find-hit">EDIT</mark></p>');
+    fireEvent.input(text);
+    await pause(20);
+  });
+  act(() => key());
+  act(() => showTab(false));
+  await act(async () => { await pause(50); });
+  expect(revoked).toEqual([]);
+  release();
+  await settle(3);
+  expect(await editsOnDisk()).toEqual([1, 1, 2]);
+  expect(await Promise.all(written.map((w) => entries(w.data, /^word\/media\/.+/)))).toEqual([1, 1, 1]);
+  const xml = await (await JSZip.loadAsync(written[2].data, { base64: true })).file('word/document.xml')!.async('string');
+  expect(xml).not.toMatch(/w:highlight|w:shd/);
+  expect(revoked).toEqual(['blob:1']);
 });
 
 it('a PDF saved elsewhere leaves the open file as it is on disk', async () => {

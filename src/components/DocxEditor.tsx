@@ -5,7 +5,7 @@
  * and docx library for exporting back to DOCX format.
  */
 
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import {
   Bold, Italic, Underline, Strikethrough,
   List, ListOrdered, AlignLeft, AlignCenter, AlignRight, AlignJustify,
@@ -61,7 +61,7 @@ import {
   type DocxQualityReport,
 } from './docxDesign';
 import { focusOutsideEditor } from './editorKeyScope';
-import { useEditorSave, useEditorSource, useEditorView, writeEditorFile } from './editorSave';
+import { afterSaves, useEditorSave, useEditorSource, useEditorView, writeEditorFile } from './editorSave';
 import './DocxEditor.css';
 
 interface DocxEditorProps {
@@ -137,6 +137,13 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
   const [tableHover, setTableHover] = useState({ rows: 0, cols: 0 });
   const [inTable, setInTable] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
+  // The document as it was when the editor was left, for a save still waiting then. Null while
+  // the editor is shown, and when it was left before the document was loaded.
+  const leftContentRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    leftContentRef.current = null;
+    return () => { leftContentRef.current = contentRef.current; };
+  }, []);
   const editorRootRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
@@ -253,11 +260,16 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
     loadDoc();
     return () => {
       cancelled = true;
-      for (const url of blobUrlsRef.current) {
-        URL.revokeObjectURL(url);
-        docxImageStore.delete(url);
-      }
+      const urls = blobUrlsRef.current;
       blobUrlsRef.current = [];
+      if (!urls.length) return;
+      // A save still running or waiting reads the images of the document.
+      afterSaves(filePath, () => {
+        for (const url of urls) {
+          URL.revokeObjectURL(url);
+          docxImageStore.delete(url);
+        }
+      });
     };
   }, [docData]);
 
@@ -568,7 +580,7 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
   // Unwrap every temporary highlight, restoring the original text nodes so the
   // document HTML is never left polluted.
   const clearFindHighlights = useCallback(() => {
-    const el = contentRef.current;
+    const el = contentRef.current ?? leftContentRef.current;
     if (!el) return;
     el.querySelectorAll('mark.dx-find-hit').forEach((mark) => {
       const parent = mark.parentNode;
@@ -979,7 +991,7 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
     saveAs?: boolean,
     opts?: { fromBridge?: boolean },
   ): Promise<{ ok: boolean; path?: string; cancelled?: boolean; warning?: string; error?: string }> => {
-    const el = contentRef.current;
+    const el = contentRef.current ?? leftContentRef.current;
     if (!el || isStale()) {
       showToast({ type: 'error', message: t('editor.saveFailedNotLoaded') });
       return { ok: false, error: 'document not mounted' };

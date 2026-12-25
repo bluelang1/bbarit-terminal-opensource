@@ -336,6 +336,7 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
       deckParsedRef.current = true; // a new, empty file was never parsed
       return;
     }
+    savedDataRef.current = null; // other content: what was saved is no longer on screen
     parsePptxFromBase64(pptxData).then((result) => {
       if (parsedDataRef.current !== pptxData) return; // newer content arrived meanwhile
       const { slides: parsed, slideSize: sz } = result;

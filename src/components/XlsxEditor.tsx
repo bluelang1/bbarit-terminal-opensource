@@ -5545,6 +5545,7 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
 
   useEffect(() => {
     if (isOwnSavedData(xlsxData, savedDataRef.current)) return;
+    savedDataRef.current = null; // other content: what was saved is no longer on screen
     let cancelled = false;
     const load = async () => {
       setLoading(true);

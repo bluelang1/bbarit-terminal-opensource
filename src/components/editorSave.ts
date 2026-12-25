@@ -63,6 +63,14 @@ export function saveQueueFor(path: string): ReturnType<typeof createSaveQueue> {
   return queue;
 }
 
+let cleanups = 0;
+/** Runs `cleanup` once the saves of the file that are running or waiting now are done. */
+export function afterSaves(path: string, cleanup: () => void): void {
+  const queue = saveQueues.get(path);
+  if (!queue) cleanup();
+  else void queue(`cleanup ${cleanups += 1}`, async () => cleanup());
+}
+
 /** How many files have a save running or waiting. */
 export const activeSaveQueues = () => saveQueues.size;
 
@@ -188,7 +196,8 @@ export function useEditorSource(content: string): [
 ] {
   const [state, setState] = useState({ content, source: content, saved: null as string | null });
   if (state.content !== content) {
-    setState({ ...state, content, source: isOwnSavedData(content, state.saved) ? state.source : content });
+    // Once other content replaced the document, the saved content is no longer on screen.
+    setState(isOwnSavedData(content, state.saved) ? { ...state, content } : { content, source: content, saved: null });
   }
   const keep = useCallback((saved: string) => setState((prev) => ({ ...prev, saved })), []);
   const restart = useCallback((saved: string) => setState((prev) => (
