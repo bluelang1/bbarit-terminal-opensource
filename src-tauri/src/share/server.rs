@@ -6,9 +6,11 @@
 //! also watches for "cut this guest" and for input from the guest, so a socket whose client
 //! stopped reading can still be ended at once.
 
-use super::connection::{Conn, GuardedListener};
+use super::connection::{Conn, Entrance, GuardedListener};
 use super::lobby::{Lobby, Seat};
+use super::network::is_private;
 use super::registry::{Guest, Refused, Registry, Way};
+use super::tls::Identity;
 use super::{ClientMsg, EndReason, ServerMsg, PROTOCOL_VERSION};
 use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
@@ -25,6 +27,7 @@ use futures::{FutureExt as _, SinkExt as _, StreamExt as _};
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::future::{pending, poll_fn};
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Arc, Mutex, RwLock};
 use std::task::Poll;
 use std::time::Duration;
@@ -208,8 +211,8 @@ struct Shared {
     port: u16,
     front: RwLock<Front>,
     host_name: Arc<RwLock<String>>,
-    /// Open WebSockets that came through the tunnel.
-    public_sockets: watch::Sender<usize>,
+    /// How many WebSockets are open that did not come straight to the loopback address.
+    remote_sockets: watch::Sender<HashMap<Way, usize>>,
     guests: Arc<Semaphore>,
     /// For the ids of live shares. Their 96 random bits are known only to people with a link.
     known_lobby: Arc<Lobby>,
@@ -253,11 +256,52 @@ impl Shared {
 pub struct ShareServer {
     shared: Arc<Shared>,
     task: tokio::task::JoinHandle<()>,
+    /// Where it listens besides loopback.
+    doors: HashMap<Ipv4Addr, Door>,
+}
+
+/// A listening socket at a private address.
+struct Door {
+    closing: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 /// Binds the share port on loopback, `None` when it stays taken.
 pub async fn bind() -> Option<TcpListener> {
     crate::browser_bridge::bind_with_retry(&format!("127.0.0.1:{SHARE_PORT}"), "share").await
+}
+
+/// The same at one of our private addresses, never at any other.
+pub async fn bind_private(address: Ipv4Addr) -> Option<TcpListener> {
+    if !is_private(address) {
+        return None;
+    }
+    crate::browser_bridge::bind_with_retry(&format!("{address}:{SHARE_PORT}"), "share, private network").await
+}
+
+/// Answers on one listening socket until `closing`. Each has its own number of connections, so
+/// nobody in a private network can keep the others out.
+fn answer(
+    shared: &Arc<Shared>,
+    tcp: TcpListener,
+    private: Option<Arc<Entrance>>,
+    mut closing: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    let app = router(shared.clone()).into_make_service_with_connect_info::<Conn>();
+    let Limits { connections, http_time, .. } = shared.limits;
+    let listener = GuardedListener::new(tcp, private, connections, http_time, closing.clone());
+    tokio::spawn(async move {
+        let stop = async move { stopping(&mut closing).await };
+        if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(stop).await {
+            crate::safe_eprintln!("[share] server stopped: {e}");
+        }
+    })
+}
+
+async fn finished(task: &mut tokio::task::JoinHandle<()>, limit: Duration) {
+    if timeout(limit, &mut *task).await.is_err() {
+        task.abort();
+    }
 }
 
 /// Starts serving. Must be called inside a tokio runtime. Reads the assets before it returns.
@@ -287,7 +331,7 @@ fn serve_with(
         port,
         front: RwLock::new(Front::new(None, port).map_err(std::io::Error::other)?),
         host_name: Arc::default(),
-        public_sockets: watch::channel(0).0,
+        remote_sockets: watch::Sender::default(),
         guests: Arc::new(Semaphore::new(limits.guests)),
         known_lobby: Lobby::new(limits.lobby),
         other_lobby: Lobby::new(limits.lobby),
@@ -296,17 +340,8 @@ fn serve_with(
         closing: watch::channel(false).0,
         sockets: watch::channel(0).0,
     });
-    let app = router(shared.clone()).into_make_service_with_connect_info::<Conn>();
-    let mut closing = shared.closing.subscribe();
-    let listener =
-        GuardedListener::new(listener, limits.connections, limits.http_time, closing.clone());
-    let task = tokio::spawn(async move {
-        let stop = async move { stopping(&mut closing).await };
-        if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(stop).await {
-            crate::safe_eprintln!("[share] server stopped: {e}");
-        }
-    });
-    Ok(ShareServer { shared, task })
+    let task = answer(&shared, listener, None, shared.closing.subscribe());
+    Ok(ShareServer { shared, task, doors: HashMap::new() })
 }
 
 impl ShareServer {
@@ -323,9 +358,42 @@ impl ShareServer {
     /// came that way have been told why they are cut. Cutting them is up to the registry.
     pub async fn leave_tunnel(&self) {
         let _ = self.set_tunnel_host(None);
-        let mut public = self.shared.public_sockets.subscribe();
+        self.nobody_left(|way| way == Way::Public).await;
+    }
+
+    async fn nobody_left(&self, came: impl Fn(Way) -> bool) {
+        let mut open = self.shared.remote_sockets.subscribe();
         let limit = self.shared.limits.close_grace * 2;
-        let _ = timeout(limit, public.wait_for(|open| *open == 0)).await;
+        let _ = timeout(limit, open.wait_for(|open| !open.keys().any(|way| came(*way)))).await;
+    }
+
+    /// Listens at this private address too, with HTTPS if there is an identity to show. Whoever
+    /// comes in there is told apart by that alone, and has to name what is returned here: where
+    /// links start, with the port of `tcp`. Sending true stops the listening at once, without a
+    /// hold of the server.
+    pub fn open_private(
+        &mut self,
+        address: Ipv4Addr,
+        tcp: TcpListener,
+        identity: Option<&Identity>,
+    ) -> std::io::Result<(String, watch::Sender<bool>)> {
+        let at = SocketAddrV4::new(address, tcp.local_addr()?.port());
+        let entrance = Arc::new(Entrance::new(at, identity));
+        let base = entrance.base();
+        let (closing, closed) = watch::channel(false);
+        let task = answer(&self.shared, tcp, Some(entrance), closed);
+        self.doors.insert(address, Door { closing: closing.clone(), task });
+        Ok((base, closing))
+    }
+
+    /// Frees the port there at once, and waits like [`ShareServer::leave_tunnel`].
+    pub async fn close_private(&mut self, address: Ipv4Addr) {
+        let Some(mut door) = self.doors.remove(&address) else {
+            return;
+        };
+        door.closing.send_replace(true);
+        self.nobody_left(|way| matches!(way, Way::Private(at, _) if at == address)).await;
+        finished(&mut door.task, self.shared.limits.close_grace * 2).await;
     }
 
     /// The public host name of the tunnel, without scheme or path. WebSockets are accepted for
@@ -352,11 +420,16 @@ impl ShareServer {
     /// The invites stay valid in the registry.
     pub async fn shutdown(mut self) {
         self.shared.closing.send_replace(true);
+        let mut doors = std::mem::take(&mut self.doors);
+        for door in doors.values() {
+            door.closing.send_replace(true);
+        }
         let mut sockets = self.shared.sockets.subscribe();
         let limit = self.shared.limits.close_grace * 2;
         let _ = timeout(limit, sockets.wait_for(|open| *open == 0)).await;
-        if timeout(limit, &mut self.task).await.is_err() {
-            self.task.abort();
+        finished(&mut self.task, limit).await;
+        for door in doors.values_mut() {
+            finished(&mut door.task, limit).await;
         }
     }
 }
@@ -385,12 +458,24 @@ fn router(shared: Arc<Shared>) -> Router {
         .layer(axum::middleware::from_fn_with_state(shared, add_headers))
 }
 
-async fn add_headers(State(shared): State<Arc<Shared>>, request: Request, next: Next) -> Response {
+async fn add_headers(
+    State(shared): State<Arc<Shared>>,
+    ConnectInfo(conn): ConnectInfo<Conn>,
+    request: Request,
+    next: Next,
+) -> Response {
     let csp = {
         let front = shared.front.read().unwrap_or_else(|e| e.into_inner());
         front.csp(request.headers().get(header::HOST))
     };
-    let mut response = next.run(request).await;
+    let private = conn.entrance();
+    let csp = private.and_then(|at| policy(&at.socket_base()).ok()).unwrap_or(csp);
+    // At a private address not even the page is for those who name another host: a web page of
+    // somebody else's could have its own name lead there.
+    let mut response = match private {
+        Some(at) if !is_straight_to(request.headers(), at) => StatusCode::FORBIDDEN.into_response(),
+        _ => next.run(request).await,
+    };
     let upgraded = response.status() == StatusCode::SWITCHING_PROTOCOLS;
     let headers = response.headers_mut();
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
@@ -438,7 +523,9 @@ async fn socket(
     let Ok(Path(share_id)) = share_id else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let way = {
+    let way = if let Some(at) = conn.entrance() {
+        private_way_in(&headers, at)
+    } else {
         let front = shared.front.read().unwrap_or_else(|e| e.into_inner());
         way_in(&headers, front.tunnel_host.as_deref(), shared.port)
     };
@@ -467,13 +554,9 @@ async fn socket(
 /// page. A guest's browser always sends both; anything else (`None`) has no business here.
 ///
 /// The address a request comes from says nothing: cloudflared connects from this computer too.
+/// Only for the loopback address; what came in at a private one goes to [`private_way_in`].
 fn way_in(headers: &HeaderMap, tunnel_host: Option<&str>, port: u16) -> Option<Way> {
-    let only = |name: HeaderName| {
-        let mut values = headers.get_all(name).iter();
-        let first = values.next().and_then(|v| v.to_str().ok());
-        first.filter(|_| values.next().is_none())
-    };
-    let (host, origin) = (only(header::HOST)?, only(header::ORIGIN)?);
+    let (host, origin) = (only(headers, header::HOST)?, only(headers, header::ORIGIN)?);
     if tunnel_host == Some(host) {
         return (origin == format!("https://{host}")).then_some(Way::Public);
     }
@@ -481,14 +564,35 @@ fn way_in(headers: &HeaderMap, tunnel_host: Option<&str>, port: u16) -> Option<W
     if !loopback || origin != format!("http://{host}") {
         return None;
     }
-    // Whatever Host it was given, a request with one of these was passed on by somebody.
-    let passed_on = |name: &HeaderName| {
+    Some(if was_passed_on(headers) { Way::Public } else { Way::Local })
+}
+
+/// For what was accepted at this private address of ours: Host must be exactly that, and Origin
+/// its page.
+fn private_way_in(headers: &HeaderMap, at: &Entrance) -> Option<Way> {
+    let own_page = only(headers, header::ORIGIN)? == at.base();
+    (own_page && is_straight_to(headers, at)).then(|| at.way())
+}
+
+fn is_straight_to(headers: &HeaderMap, at: &Entrance) -> bool {
+    only(headers, header::HOST).is_some_and(|host| at.is_called(host)) && !was_passed_on(headers)
+}
+
+/// The header's value, `None` also when it is there more than once.
+fn only(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next().and_then(|v| v.to_str().ok());
+    first.filter(|_| values.next().is_none())
+}
+
+/// Whatever Host it was given, a request with one of these was passed on by somebody.
+fn was_passed_on(headers: &HeaderMap) -> bool {
+    headers.keys().any(|name| {
         let name = name.as_str();
         name.starts_with("cf-")
             || name.starts_with("x-forwarded-")
             || matches!(name, "forwarded" | "via" | "x-real-ip" | "cdn-loop" | "true-client-ip")
-    };
-    Some(if headers.keys().any(passed_on) { Way::Public } else { Way::Local })
+    })
 }
 
 /// Counts a guest socket for as long as its task runs, however that ends.
@@ -497,8 +601,8 @@ struct OpenSocket(Arc<Shared>, Way);
 impl OpenSocket {
     fn new(shared: &Arc<Shared>, way: Way) -> Self {
         shared.sockets.send_modify(|open| *open += 1);
-        if way == Way::Public {
-            shared.public_sockets.send_modify(|open| *open += 1);
+        if way != Way::Local {
+            shared.remote_sockets.send_modify(|open| *open.entry(way).or_default() += 1);
         }
         Self(shared.clone(), way)
     }
@@ -507,8 +611,13 @@ impl OpenSocket {
 impl Drop for OpenSocket {
     fn drop(&mut self) {
         self.0.sockets.send_modify(|open| *open -= 1);
-        if self.1 == Way::Public {
-            self.0.public_sockets.send_modify(|open| *open -= 1);
+        if self.1 != Way::Local {
+            self.0.remote_sockets.send_modify(|open| {
+                if let Some(count) = open.get_mut(&self.1) {
+                    *count -= 1;
+                }
+                open.retain(|_, count| *count > 0);
+            });
         }
     }
 }
@@ -1084,7 +1193,9 @@ async fn show_terminal(
 
 #[cfg(test)]
 mod tests {
-    use super::super::registry::{GuestRef, NewInvite, NewShare, ShareEvent};
+    use super::super::registry::{GuestRef, NewInvite, NewShare, Reach, ShareEvent};
+    use super::super::tls::tests::{encrypted_to, Desk};
+    use super::super::tls::PrivateTls;
     use super::super::{HistoryItem, Status, StatusKind};
     use super::*;
     use serde_json::{json, Value};
@@ -1174,8 +1285,29 @@ mod tests {
 
     impl Rig {
         fn invite(&self, terminal_id: &str) -> NewInvite {
-            let new = NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name: "Mina", local_only: false };
+            self.invite_to(terminal_id, Reach::Tunnel)
+        }
+
+        fn invite_to(&self, terminal_id: &str, reach: Reach) -> NewInvite {
+            let new = NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name: "Mina", reach };
             self.registry.create(new).unwrap()
+        }
+
+        /// The same with HTTPS, for 100.64.0.7. Gives the port and the certificate.
+        async fn open_https(&mut self, desk: &Desk) -> (u16, Vec<u8>) {
+            let address = Ipv4Addr::new(100, 64, 0, 7);
+            let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = tcp.local_addr().unwrap().port();
+            let identity = desk.certificates.self_made(address).unwrap();
+            self.server.open_private(address, tcp, Some(&identity)).unwrap();
+            (port, std::fs::read(desk.dir.join("own/100.64.0.7.der")).unwrap())
+        }
+
+        /// A listener on a free loopback port that stands in for one at this private address.
+        async fn open_private(&mut self, address: &str) -> SocketAddrV4 {
+            let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = self.server.open_private(address.parse().unwrap(), tcp, None).unwrap().0;
+            base.strip_prefix("http://").unwrap().parse().unwrap()
         }
 
         async fn open_with(
@@ -1382,7 +1514,7 @@ mod tests {
         let ended = rig.invite("t3");
         rig.registry.end(&ended.share_id);
         let earlier_run = Registry::new();
-        let new = NewShare { terminal_id: "t4", tab_name: "api", cli_type: "claude", guest_name: "Mina", local_only: false };
+        let new = NewShare { terminal_id: "t4", tab_name: "api", cli_type: "claude", guest_name: "Mina", reach: Reach::Tunnel };
         let paused = earlier_run.create(new).unwrap();
         rig.registry.load(earlier_run.stored());
 
@@ -1754,6 +1886,161 @@ mod tests {
         assert!(!allowed(tunnel.to_string(), Some(format!("https://{tunnel}"))).await);
     }
 
+    const VPN: &str = "100.64.0.7";
+    const LAN: &str = "10.0.0.8";
+    const TUNNEL: &str = "quiet-river.trycloudflare.com";
+
+    /// Asks for the WebSocket on this port with these headers; the status when that is refused.
+    async fn knock(port: u16, share_id: &str, headers: &[(&'static str, &str)]) -> Result<Client, u16> {
+        let mut request = format!("ws://x/share/{share_id}/ws").into_client_request().unwrap();
+        for (name, value) in headers {
+            request.headers_mut().insert(*name, value.parse().unwrap());
+        }
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        match tokio_tungstenite::client_async(request, tcp).await {
+            Ok((client, _)) => Ok(client),
+            Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+            Err(other) => panic!("{other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn every_share_is_open_only_to_its_own_way_and_to_loopback() {
+        let mut rig = rig().await;
+        let (vpn, lan) = (rig.open_private(VPN).await, rig.open_private(LAN).await);
+        rig.server.set_tunnel_host(Some(TUNNEL)).unwrap();
+        let shares = [
+            ("t1", Reach::Local),
+            ("t2", Reach::Tunnel),
+            ("t3", Reach::Private(*vpn.ip(), PrivateTls::Off)),
+            ("t4", Reach::Private(*lan.ip(), PrivateTls::Off)),
+        ]
+        .map(|(id, reach)| {
+            rig.source.start(id, "", 256);
+            rig.invite_to(id, reach)
+        });
+        let port = rig.server.port();
+        let loopback = format!("127.0.0.1:{port}");
+        for (at, host, scheme, open) in [
+            (port, loopback, "http", [true, true, true, true]),
+            (port, TUNNEL.to_string(), "https", [false, true, false, false]),
+            (vpn.port(), vpn.to_string(), "http", [false, false, true, false]),
+            (lan.port(), lan.to_string(), "http", [false, false, false, true]),
+        ] {
+            let origin = format!("{scheme}://{host}");
+            let knock = |share_id| {
+                let headers = [("host", host.clone()), ("origin", origin.clone())];
+                async move { knock(at, share_id, &headers.each_ref().map(|(n, v)| (*n, v.as_str()))).await.unwrap() }
+            };
+            // What somebody gets who has a good token for a share that is not there.
+            let mut nobody = knock("no-such-share").await;
+            nobody.send(auth("tok-of-t1")).await.unwrap();
+            let nothing = rest(&mut nobody).await;
+            assert_eq!(nothing, (vec![json!({ "t": "end", "reason": "refused" })], Some(CLOSE_POLICY)));
+            for (invite, open) in shares.iter().zip(open) {
+                let mut client = knock(&invite.share_id).await;
+                client.send(auth(invite.token.expose())).await.unwrap();
+                if open {
+                    assert_eq!(message(&mut client).await["t"], "hello", "{host}");
+                } else {
+                    assert_eq!(rest(&mut client).await, nothing, "{host}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_private_address_wants_its_own_host_and_origin_and_nobody_in_between() {
+        let mut rig = rig().await;
+        let (vpn, lan) = (rig.open_private(VPN).await, rig.open_private(LAN).await);
+        rig.server.set_tunnel_host(Some(TUNNEL)).unwrap();
+        let (own, page) = (vpn.to_string(), format!("http://{vpn}"));
+        let good = [("host", own.as_str()), ("origin", page.as_str())];
+        assert!(knock(vpn.port(), "s1", &good).await.is_ok());
+
+        let loopback = format!("127.0.0.1:{}", rig.server.port());
+        let at_door = format!("127.0.0.1:{}", vpn.port());
+        for host in [
+            &loopback, &at_door, &lan.to_string(), TUNNEL, VPN, &format!("{VPN}:1"), &format!("localhost:{}", vpn.port()),
+            &format!("{own}.evil.example"), "evil.example",
+        ] {
+            for scheme in ["http", "https"] {
+                let origin = format!("{scheme}://{host}");
+                assert_eq!(knock(vpn.port(), "s1", &[("host", host), ("origin", &origin)]).await.err(), Some(403), "{host}");
+            }
+            assert_eq!(knock(vpn.port(), "s1", &[("host", host), ("origin", &page)]).await.err(), Some(403), "{host}");
+        }
+        for origin in ["null", VPN, &format!("https://{vpn}"), &format!("http://{VPN}"), &format!("http://{lan}"), "https://evil.example"] {
+            assert_eq!(knock(vpn.port(), "s1", &[("host", &own), ("origin", origin)]).await.err(), Some(403), "{origin}");
+        }
+        assert_eq!(knock(vpn.port(), "s1", &[("host", &own)]).await.err(), Some(403));
+        // Naming a private address does not help anywhere else.
+        assert_eq!(knock(rig.server.port(), "s1", &good).await.err(), Some(403));
+        assert_eq!(knock(lan.port(), "s1", &good).await.err(), Some(403));
+
+        for name in [
+            "cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "via",
+            "x-real-ip", "cdn-loop", "true-client-ip",
+        ] {
+            assert_eq!(knock(vpn.port(), "s1", &[good[0], good[1], (name, "1")]).await.err(), Some(403), "{name}");
+        }
+
+        // The page has the same rules, and may connect only to where it came from.
+        for (host, more, status) in
+            [(own.as_str(), "", 200), (&loopback, "", 403), ("evil.example", "", 403), (&own, "Via: x\r\n", 403)]
+        {
+            let mut tcp = TcpStream::connect(("127.0.0.1", vpn.port())).await.unwrap();
+            let request = format!("GET /share/s1 HTTP/1.1\r\nHost: {host}\r\n{more}\r\n");
+            tcp.write_all(request.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            timeout(PATIENCE, tcp.read_to_string(&mut response)).await.unwrap().unwrap();
+            assert!(response.starts_with(&format!("HTTP/1.1 {status}")), "{host}: {response}");
+            assert_eq!(response.ends_with("guest page"), status == 200);
+            assert!(response.contains(&csp(&format!("ws://{vpn}"))), "{response}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_private_address_closes_alone_and_with_the_server() {
+        let mut rig = rig().await;
+        rig.source.start("t1", "", 256);
+        rig.source.start("t2", "", 256);
+        let (vpn, lan) = (rig.open_private(VPN).await, rig.open_private(LAN).await);
+        let join = |at: SocketAddrV4, invite: NewInvite| async move {
+            let (host, origin) = (at.to_string(), format!("http://{at}"));
+            let mut client = knock(at.port(), &invite.share_id, &[("host", &host), ("origin", &origin)]).await.unwrap();
+            client.send(auth(invite.token.expose())).await.unwrap();
+            assert_eq!(message(&mut client).await["t"], "hello");
+            for _ in 0..3 {
+                message(&mut client).await;
+            }
+            client
+        };
+        let listens = |port: u16| async move { TcpStream::connect(("127.0.0.1", port)).await.is_ok() };
+        let one = rig.invite_to("t1", Reach::Private(*vpn.ip(), PrivateTls::Off));
+        let two = rig.invite_to("t2", Reach::Private(*lan.ip(), PrivateTls::Off));
+        let (mut there, mut elsewhere) = (join(vpn, one.clone()).await, join(lan, two).await);
+
+        rig.registry.pause(&one.share_id);
+        let started = Instant::now();
+        tokio::join!(rig.server.close_private(*vpn.ip()), assert_ends(&mut there, "closing", CLOSE_GOING_AWAY));
+        assert!(started.elapsed() < LIMITS.close_grace, "it waits only for its own guests");
+        assert!(!listens(vpn.port()).await);
+        assert!(listens(lan.port()).await && listens(rig.server.port()).await);
+
+        let shared = Arc::downgrade(&rig.server.shared);
+        tokio::join!(rig.server.shutdown(), assert_ends(&mut elsewhere, "closing", CLOSE_GOING_AWAY));
+        assert!(!listens(lan.port()).await);
+        assert_all_gone(shared).await;
+    }
+
+    #[tokio::test]
+    async fn the_share_port_is_never_bound_at_other_addresses() {
+        for address in ["0.0.0.0", "127.0.0.1", "169.254.0.1", "8.8.8.8", "255.255.255.255"] {
+            assert!(bind_private(address.parse().unwrap()).await.is_none(), "{address}");
+        }
+    }
+
     #[test]
     fn repeated_host_or_origin_headers_are_refused() {
         let mut headers = HeaderMap::new();
@@ -2002,6 +2289,56 @@ mod tests {
         rig.source.start("t1", "", 256);
         let mut client = rig.watching(&rig.invite("t1")).await;
         assert!(timeout(Duration::from_millis(600), client.next()).await.is_err());
+    }
+
+    /// What still comes from the other side until it is gone.
+    async fn until_gone(mut stream: impl tokio::io::AsyncRead + Unpin) -> String {
+        let mut left = Vec::new();
+        // An error is an end too.
+        let _ = timeout(PATIENCE, stream.read_to_end(&mut left)).await.expect("still open");
+        String::from_utf8_lossy(&left).into_owned()
+    }
+
+    async fn https_page((port, cert): &(u16, Vec<u8>)) -> String {
+        let guest = encrypted_to("100.64.0.7".try_into().unwrap(), cert.clone().into(), *port);
+        let mut stream = timeout(PATIENCE, guest).await.expect("no handshake").unwrap();
+        let head = format!("GET /share/s1 HTTP/1.1\r\nHost: 100.64.0.7:{port}\r\n\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        until_gone(stream).await
+    }
+
+    #[tokio::test]
+    async fn a_handshake_that_stalls_is_cut_and_gives_its_place_back() {
+        // Enough for the guest who does nothing wrong, on a busy computer too.
+        let http_time = Duration::from_secs(1);
+        let limits = Limits { http_time, connections: 1, ..LIMITS };
+        let (mut rig, desk) = (rig_with(limits).await, Desk::new());
+        let door = rig.open_https(&desk).await;
+        // Nothing at all, and the start of a hello.
+        for sent in [&[][..], &[0x16, 3, 1, 2, 0, 1]] {
+            let started = Instant::now();
+            let mut stalled = TcpStream::connect(("127.0.0.1", door.0)).await.unwrap();
+            stalled.write_all(sent).await.unwrap();
+            assert!(https_page(&door).await.starts_with("HTTP/1.1 200"));
+            assert!(started.elapsed() >= http_time, "{:?}", started.elapsed());
+            assert_eq!(until_gone(stalled).await, "");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_wrong_protocol_ends_by_itself_and_holds_no_place() {
+        // The time limit would come too late for this test.
+        let limits = Limits { http_time: PATIENCE * 10, connections: 1, ..LIMITS };
+        let (mut rig, desk) = (rig_with(limits).await, Desk::new());
+        let door = rig.open_https(&desk).await;
+        let mut plain = TcpStream::connect(("127.0.0.1", door.0)).await.unwrap();
+        plain.write_all(b"GET /share/s1 HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        assert!(!until_gone(plain).await.contains("HTTP/"));
+        assert!(https_page(&door).await.starts_with("HTTP/1.1 200"));
+
+        let hello = encrypted_to("100.64.0.7".try_into().unwrap(), door.1.into(), rig.server.port());
+        assert!(timeout(PATIENCE, hello).await.expect("still open").is_err());
+        assert!(rig.request("GET", "/share/s1").await.starts_with("HTTP/1.1 200"));
     }
 
     #[tokio::test]

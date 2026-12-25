@@ -33,6 +33,8 @@ Honor each font's reserved names and modification conditions. Fontsource package
 
 Use `package-lock.json`, `src-tauri/Cargo.lock`, and `bbarit-agent/Cargo.lock` to identify exact dependencies. Their licenses do not become MIT because this project's own code is MIT. In particular, the resolved SurrealDB 2.6.2 dependency uses Business Source License terms (`licenses/SurrealDB-2.6.2-BSL.txt`); it is not an OSI open-source license. Consult the license for the exact resolved version before offering a service or redistributing a compiled product using it.
 
+HTTPS for tab sharing (`src-tauri/src/share/tls.rs`) uses the crates [rcgen](https://github.com/rustls/rcgen) 0.14 and [yasna](https://github.com/qnighy/yasna.rs) 0.6, both MIT or Apache-2.0. `Cargo.lock` also lists optional parts of them that are not built: bit-vec 0.9 (Apache-2.0 or MIT), and x509-parser with its dependencies.
+
 This clean source distribution excludes prebuilt executables, private release/signing material, user projects and captures. Before distributing a compiled installer, collect the license/notice files for the actual dependency tree and bundled binaries, and verify the terms of optional services and downloaded tools. Brand artwork provenance is maintained separately from third-party software licensing; project trademarks and external service rights are not granted by a dependency license.
 
 ## tauri-plugin-mcp-bridge 0.10.0 (vendored, MIT)

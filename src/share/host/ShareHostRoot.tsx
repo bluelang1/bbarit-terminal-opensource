@@ -6,6 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { noteAgentPresenceElsewhere } from '../../terminal/agentPresence';
 import type { EndReason } from '../protocol';
+import type { InstallHost } from './CloudflaredInstall';
 import { shareError, type ShareNotice } from './shareApi';
 import { ShareConfirm } from './ShareConfirm';
 import { ShareDialog } from './ShareDialog';
@@ -15,7 +16,7 @@ import {
   askToEndShare, closeShareDialog, openShareDialog, setShareTabs, SHARE_ASK_EVENT, SHARE_PRESENCE_EVENT, useShareUi,
   type ShareAsk, type SharePresence,
 } from './shareUi';
-import { errorText, fill, noticeText, useShareStrings } from './strings';
+import { errorText, fill, noticeText, pauseNewsText, useShareStrings } from './strings';
 import { startAgentQuitPause } from './tabLifecycle';
 
 export interface ShareToast {
@@ -27,6 +28,7 @@ export interface ShareToast {
 }
 
 export interface ShareHostRootProps {
+  installer: InstallHost;
   projects: readonly { terminals: readonly { id: string; name: string; cliType?: string }[] }[];
   /** The app's language setting. */
   language: string;
@@ -89,7 +91,7 @@ export function ShareHostRoot(props: ShareHostRootProps) {
           id: `share-quit:${terminalId}`,
           terminalId,
           title: fill(texts.quitTitle, { tab: tabName }),
-          text: notice.reason === 'agentUnknown' ? texts.unknownText : texts.quitText,
+          text: pauseNewsText(notice.reason, texts),
         });
         return;
       }
@@ -158,6 +160,7 @@ export function ShareHostRoot(props: ShareHostRootProps) {
           hostName={hostName}
           onHostNameChange={onHostNameChange}
           onClose={closeShareDialog}
+          installer={props.installer}
           store={store}
         />
       )}

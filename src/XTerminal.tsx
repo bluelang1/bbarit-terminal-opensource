@@ -100,7 +100,7 @@ import { kvGet, kvSet } from './hooks/useKV';
 import { savePromptToLibrary } from './components/PromptLibraryPanel';
 import { ClampedMenu } from './components/ClampedMenu';
 import { isHintModeActive } from './hints/hintModeFlag';
-import { registerActiveTerminal, shouldTerminalTakeFocus } from './a11y/regions';
+import { isKeyboardKeptInDialog, registerActiveTerminal, shouldTerminalTakeFocus } from './a11y/regions';
 
 // Enter variants a terminal must keep apart: Shift+Enter and Cmd+Enter go out as kitty CSI-u
 // (Cmd = super bit, 1 + 8) so TUIs such as Claude Code can bind them; plain Enter is CR.
@@ -2336,6 +2336,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       ownsFocus,
       isDisposed: () => isDisposedRef.current,
       refocus: (isRetry) => {
+        // A dialog that holds the keyboard keeps it when the window comes forward.
+        if (!shouldTerminalTakeFocus()) return;
         if (!isRetry && ownsFocus()) (document.activeElement as HTMLElement | null)?.blur();
         focusActiveInput();
       },
@@ -2686,7 +2688,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       // already runs only for the single active terminal (isActive gate above), so route the
       // paste here — but skip when the terminal panel is hidden (editor-only/kanban view),
       // matching the user's intent rather than silently dropping the paste.
-      if (!inTerm && !isTerminalVisible()) {
+      // Also not while a dialog with a terminal tab behind it keeps the keyboard.
+      if (!inTerm && (!isTerminalVisible() || isKeyboardKeptInDialog())) {
         return;
       }
 

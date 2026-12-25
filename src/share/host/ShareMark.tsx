@@ -2,13 +2,14 @@
 import { useSyncExternalStore } from 'react';
 import type { SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
-import { fill, useShareStrings, type ShareStrings } from './strings';
+import { fill, privateAddressText, useShareStrings, type ShareStrings } from './strings';
 import './share-host.css';
 
 function shareMarkText(share: SharedTab | undefined, s: ShareStrings): string {
   if (!share) return '';
   if (share.state !== 'live') return share.state === 'lost' ? s.stateLost : s.statePaused;
-  return `${s.stateLive} · ${fill(s.barCount, { connected: share.guests, invited: activeInvites(share).length })}`;
+  const count = fill(s.barCount, { connected: share.guests, invited: activeInvites(share).length });
+  return [s.stateLive, count, privateAddressText(share, s)].filter(Boolean).join(' · ');
 }
 
 /**

@@ -2,7 +2,7 @@
 // as one object per language: `s.title`. Placeholders are `{name}`.
 import { getTranslation, type Locale } from '../../i18n';
 import { shareEn, type ShareTextKey } from '../../i18n/share';
-import type { ShareErrorCode, ShareNotice } from './shareApi';
+import type { PauseNews, Reach, SharedTab, ShareErrorCode, ShareNotice } from './shareApi';
 
 const PREFIX = 'share.host.';
 type NameOf<K> = K extends `share.host.${infer Name}` ? Name : never;
@@ -31,15 +31,32 @@ export const useShareStrings = shareStrings;
 
 export const SHARE_STRINGS: Readonly<Record<'ko' | 'en', ShareStrings>> = { ko: shareStrings('ko'), en: shareStrings('en') };
 
-/** `errorX` for every code; a code without a text does not compile. */
-export function errorText(code: ShareErrorCode, s: ShareStrings): string {
+/**
+ * `errorX` for every code; a code without a text does not compile. `starting`: the reach that a
+ * share was to start in, if it was not live.
+ */
+export function errorText(code: ShareErrorCode, s: ShareStrings, starting?: Reach): string {
   // The Rust side found out what the window also looks for.
   if (code === 'noAgent') return s.errorAgentGone;
+  // Not this share is in the way, but one at the same address.
+  if (code === 'reachMismatch' && starting === 'private') return s.errorAddressOtherWay;
   return s[`error${code[0].toUpperCase()}${code.slice(1)}` as `error${Capitalize<Exclude<ShareErrorCode, 'noAgent'>>}`];
 }
 
 export const fill = (template: string, values: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
+
+/** Beside the state of a share that is not open to the internet. */
+export const reachBadge = (reach: Reach, s: ShareStrings): string | null =>
+  ({ tunnel: null, private: s.reachPrivate, local: s.localBadge })[reach];
+
+/** Where a private share is open. Empty for the others. */
+export const privateAddressText = ({ reach, privateAddress }: Pick<SharedTab, 'reach' | 'privateAddress'>, s: ShareStrings): string =>
+  (reach === 'private' && privateAddress ? fill(s.addressPrivate, { address: privateAddress }) : '');
+
+/** What a notice about a pause says below its title. */
+export const pauseNewsText = (reason: PauseNews, s: ShareStrings): string =>
+  ({ agentQuit: s.quitText, agentUnknown: s.unknownText, addressGone: s.addressGoneText })[reason];
 
 /** The others are no news about a guest: they show as the state of the share. */
 export type GuestNotice = Extract<ShareNotice, { guest: unknown }>;

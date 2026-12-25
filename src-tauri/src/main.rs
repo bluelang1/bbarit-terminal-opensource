@@ -11418,6 +11418,12 @@ fn main() {
             share::commands::share_publish,
             share::commands::share_set_host_name,
             share::commands::share_tunnel_check,
+            share::commands::share_tunnel_install_plan,
+            share::commands::share_private_addresses,
+            share::commands::share_custom_tls_get,
+            share::commands::share_custom_tls_check,
+            share::commands::share_custom_tls_set,
+            share::commands::share_custom_tls_clear,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

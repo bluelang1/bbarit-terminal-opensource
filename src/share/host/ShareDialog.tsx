@@ -1,17 +1,22 @@
 // "Share this tab": invite people to watch one terminal, and end that again. View only.
 // Tokens are in this component's state while it is open, and nowhere else in the window.
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { useDialogFocus } from '../../a11y/dialogFocus';
+import { focusActiveTerminalSoon, keepKeyboardInDialog, noteTerminalNavigation } from '../../a11y/regions';
+import { CloudflaredInstall, type InstallHost } from './CloudflaredInstall';
 import { copyText } from './copyText';
+import { CustomCertificate } from './CustomCertificate';
 import { cleanName, guestNameProblem, NAME_MAX, nameLength } from './guestName';
+import { protectionToUse } from './ProtectionChoice';
+import { addressToUse, ReachChoice, usePrivateAddresses } from './ReachChoice';
 import {
-  linkWithToken, type ShareApi, type SharedTab, type ShareError, type ShareErrorCode, type ShareHostView,
-  type ShareInviteView,
+  linkWithToken, wayOf, type Reach, type ShareApi, type SharedTab, type ShareError, type ShareErrorCode, type ShareHostView,
+  type ShareInviteView, type ShareWay,
 } from './shareApi';
 import { isRevoked, shareStore, useAgentProblem, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
 import { ShareConfirm } from './ShareConfirm';
-import { errorText, fill, useShareStrings, type ShareStringKey, type ShareStrings } from './strings';
+import { errorText, fill, privateAddressText, reachBadge, useShareStrings, type ShareStringKey, type ShareStrings } from './strings';
 import { useBriefly, useShareAction } from './useShareAction';
 import './share-host.css';
 
@@ -40,6 +45,8 @@ export interface ShareDialogProps {
   /** To save it. The dialog itself tells the Rust side. */
   onHostNameChange(name: string): void;
   onClose(): void;
+  /** Without it the dialog does not offer to install cloudflared. */
+  installer?: InstallHost;
   store?: ShareStore;
 }
 
@@ -73,7 +80,22 @@ export function ShareDialog(props: ShareDialogProps) {
   useDialogFocus(rootRef, true, {
     initialFocus: () => (warned ? firstField() : cancelRef.current),
     onEscape: () => { if (confirm) setConfirm(null); else close(); },
+    restoreFocus: () => !installed.current,
   });
+  // The tab that installs cloudflared opens behind this dialog. What is typed here must not go
+  // there; after the dialog it may.
+  const installed = useRef(false);
+  useLayoutEffect(() => {
+    const release = keepKeyboardInDialog();
+    return () => {
+      release();
+      if (installed.current) {
+        // Also for someone who came here with F6 or Tab: the install tab is what they want next.
+        noteTerminalNavigation();
+        focusActiveTerminalSoon(0);
+      }
+    };
+  }, []);
   useEffect(() => {
     if (confirm || !beforeConfirm.current) return;
     const back = beforeConfirm.current;
@@ -128,7 +150,7 @@ export function ShareDialog(props: ShareDialogProps) {
           </button>
         </div>
         {warned
-          ? <ShareSettings {...props} s={s} guestNameRef={guestNameRef} onAsk={ask} />
+          ? <ShareSettings {...props} s={s} guestNameRef={guestNameRef} onAsk={ask} onInstall={() => { installed.current = true; }} />
           : (
             <div className="share-host-body">
               <h3>{s.warningTitle}</h3>
@@ -168,6 +190,8 @@ interface ShareSettingsProps extends ShareDialogProps {
   s: ShareStrings;
   guestNameRef: React.RefObject<HTMLInputElement | null>;
   onAsk(confirm: Confirm): void;
+  /** A terminal tab is about to be opened for cloudflared. */
+  onInstall(): void;
 }
 
 /** The invite made last, with its token. The store hears about the invite on its own. */
@@ -177,9 +201,10 @@ interface MadeInvite extends ShareInviteView {
 }
 
 function ShareSettings({
-  terminalId, tabName, cliType, hostName, onHostNameChange, onClose, store = shareStore, s, guestNameRef, onAsk,
+  terminalId, tabName, cliType, language, hostName, onHostNameChange, onClose, installer, store = shareStore, s, guestNameRef, onAsk, onInstall,
 }: ShareSettingsProps) {
   const { api } = store;
+  const askedShell = useRef(false);
   const view = useShareHostView(store);
   const share = useShareForTerminal(terminalId, store);
   // Said before anybody tries. The store refuses all the same, but only a start: a live share takes
@@ -189,7 +214,8 @@ function ShareSettings({
   const [made, setMade] = useState<MadeInvite | null>(null);
   const [guestName, setGuestName] = useState('');
   const [nameProblem, setNameProblem] = useState<ShareStringKey | null>(null);
-  const [localChoice, setLocalChoice] = useState<boolean | null>(null);
+  /** null: as the share is, or over the internet for a tab that is not shared. */
+  const [choice, setChoice] = useState<ShareWay | null>(null);
   // Getting a tunnel takes seconds; cutting somebody off must not wait for it.
   const opening = useShareAction();
   const cutting = useShareAction();
@@ -203,36 +229,62 @@ function ShareSettings({
     before.current = share;
     if (!ended || ended.shareId === share?.shareId) return;
     setMade(null);
-    setLocalChoice(share ? null : ended.localOnly);
+    setChoice(share ? null : wayOf(ended));
   }, [share]);
 
   const live = share?.state === 'live';
-  // Another invite cannot take back that the tab is on the internet.
-  const alreadyPublic = live && !share.localOnly;
-  const localOnly = !alreadyPublic && (localChoice ?? share?.localOnly ?? false);
+  // Guests have the link of a live share, so another invite cannot change where it is open. Only
+  // one that nobody else can reach may be opened.
+  const fixed = live && share.reach !== 'local';
+  const now: ShareWay = share ? wayOf(share) : { reach: 'tunnel' };
+  const wanted = fixed ? now : choice ?? now;
+  const choosesAddress = wanted.reach === 'private' && !fixed;
+  const addresses = usePrivateAddresses(api, choosesAddress);
+  const chosen = wanted.privateAddress ?? share?.privateAddress ?? null;
+  const address = choosesAddress ? addressToUse(chosen, addresses) : null;
+  const at = addresses.found?.find((a) => a.address === address);
+  const way: ShareWay = address && at
+    ? { reach: 'private', privateAddress: address, privateTls: protectionToUse(choice?.privateTls, share, at) }
+    : wanted;
+  const canStart = !agentProblem && (!choosesAddress || !!address);
   const canInvite = !share || live;
-  /** Asks first when `go` opens a local share to the internet. */
+  /** Asks first when `go` opens the share to more people than now, with its earlier invites. */
   const orAsk = (go: () => void) => {
-    if (!share?.localOnly || localOnly) { go(); return; }
-    onAsk({ title: s.goPublic, message: s.goPublicText, confirmLabel: s.goPublicOk, onConfirm: go });
+    const unprotects = share?.reach === 'private' && share.privateTls !== 'off' && way.privateTls === 'off';
+    if (share && share.reach !== 'tunnel' && way.reach === 'tunnel') {
+      const message = share.reach === 'private' ? s.goPublicPrivateText : s.goPublicText;
+      onAsk({ title: s.goPublic, message, confirmLabel: s.goPublicOk, onConfirm: go });
+    } else if (share?.reach === 'local' && way.reach === 'private') {
+      const message = fill(s.goPrivateText, { address: address ?? '' });
+      onAsk({ title: s.goPrivate, message, confirmLabel: s.goPrivateOk, onConfirm: go });
+    } else if (share?.reach === 'private' && way.reach === 'private' && way.privateAddress !== share.privateAddress) {
+      // Other people may be in the network of the other address.
+      const ownName = share.privateTls === 'custom' && way.privateTls === 'custom';
+      const moves = fill(ownName ? s.movePrivateOwnNameText : s.movePrivateText, { old: share.privateAddress ?? '', address: address ?? '' });
+      const message = unprotects ? `${moves} ${s.goUnprotectedText}` : moves;
+      onAsk({ title: s.movePrivate, message, confirmLabel: s.movePrivateOk, onConfirm: go });
+    } else if (unprotects) {
+      onAsk({ title: s.goUnprotected, message: s.goUnprotectedText, confirmLabel: s.goUnprotectedOk, onConfirm: go });
+    } else go();
   };
 
   const listed = share?.invites ?? [];
   const invites = [...listed, ...(made && !listed.some((i) => i.id === made.id) ? [made] : [])]
     .sort((a, b) => Number(isRevoked(a)) - Number(isRevoked(b)) || b.createdAt - a.createdAt);
-  const openProblem = opening.problem?.code === 'tunnelMissing'
-    ? <CloudflaredHelp s={s} api={api} />
-    : <Problem problem={opening.problem} s={s} />;
+  const cloudflaredMissing = opening.problem?.code === 'tunnelMissing';
+  const openProblem = cloudflaredMissing
+    ? <CloudflaredHelp s={s} api={api} installable={!!installer} />
+    : <Problem problem={opening.problem} s={s} starting={fixed ? undefined : way.reach} />;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const name = cleanName(guestName);
     const problem = guestNameProblem(name, invites);
     setNameProblem(problem);
-    if (!problem && canInvite && view.ready) orAsk(() => { void create(name); });
+    if (!problem && canInvite && canStart && view.ready) orAsk(() => { void create(name); });
   };
   const create = async (name: string) => {
-    const done = await opening.run(() => api.inviteCreate({ terminalId, tabName, cliType, guestName: name, tunnel: !localOnly }));
+    const done = await opening.run(() => api.inviteCreate({ terminalId, tabName, cliType, guestName: name, ...way }));
     if (!done) return;
     const { inviteId, link, token } = done.value;
     setMade({ id: inviteId, name, link, token, createdAt: Date.now(), revokedAt: null, connected: false });
@@ -241,7 +293,7 @@ function ShareSettings({
 
   const resume = () => {
     if (!share) return;
-    orAsk(() => { void opening.run(() => api.resume({ shareId: share.shareId, tabName, cliType, tunnel: !localOnly })); });
+    orAsk(() => { void opening.run(() => api.resume({ shareId: share.shareId, tabName, cliType, ...way })); });
   };
 
   const revoke = ({ id: inviteId, name }: ShareInviteView) => onAsk({
@@ -266,7 +318,7 @@ function ShareSettings({
     <div className="share-host-body">
       {!view.ready && <p className="share-host-note" role="status">{s.loading}</p>}
       {agentProblem && <p className="share-host-note share-host-warn" role="status">{errorText(agentProblem, s)}</p>}
-      {share && <StateLine share={share} view={view} s={s} busy={opening.busy} canResume={!agentProblem} onResume={resume} />}
+      {share && <StateLine share={share} view={view} s={s} busy={opening.busy} canResume={canStart} onResume={resume} />}
       {!canInvite && openProblem}
       {view.unsaved && <p className="share-host-note share-host-warn" role="status">{s.unsaved}</p>}
       <Problem problem={cutting.problem} s={s} />
@@ -276,38 +328,73 @@ function ShareSettings({
         void api.setHostName({ name: name || s.hostFallback }).catch(() => { console.error('[Share] share_set_host_name failed'); });
       }} />
 
-      <form className="share-host-section" onSubmit={submit}>
-        <label className="share-host-label" htmlFor={`${id}-guest`}>{s.invite}</label>
-        <div className="share-host-row">
-          <input
-            ref={guestNameRef}
-            id={`${id}-guest`}
-            type="text"
-            className="share-host-input"
-            value={guestName}
-            placeholder={s.guestName}
-            autoComplete="off"
-            spellCheck={false}
-            disabled={!canInvite}
-            aria-invalid={!!nameProblem}
-            aria-describedby={`${id}-guest-hint`}
-            onChange={(e) => { setGuestName(e.target.value); setNameProblem(null); }}
-          />
-          <button type="submit" className="ui-button ui-button-primary" disabled={!canInvite || !!agentProblem || !view.ready || opening.busy}>{s.inviteCreate}</button>
-        </div>
-        <p id={`${id}-guest-hint`} className={`share-host-note ${nameProblem ? 'share-host-bad' : ''}`} role={nameProblem ? 'alert' : undefined}>
-          {nameProblem ? fill(s[nameProblem], { max: NAME_MAX })
-            : !canInvite ? s.inviteNeedsLive
-              : opening.busy ? s.inviteCreating : s.guestNameHint}
-        </p>
-        {alreadyPublic ? <p className="share-host-note">{s.alreadyPublic}</p> : (
-          <label className="share-host-check">
-            <input type="checkbox" checked={localOnly} disabled={opening.busy} onChange={(e) => { setLocalChoice(e.target.checked); opening.clearProblem(); }} />
-            <span>{s.localOnly}<small>{s.localOnlyHint}</small></span>
-          </label>
-        )}
+      <div className="share-host-section">
+        {/* Without the choices below: Enter in a field of theirs must not make an invite. */}
+        <form className="share-host-section" onSubmit={submit}>
+          <label className="share-host-label" htmlFor={`${id}-guest`}>{s.invite}</label>
+          <div className="share-host-row">
+            <input
+              ref={guestNameRef}
+              id={`${id}-guest`}
+              type="text"
+              className="share-host-input"
+              value={guestName}
+              placeholder={s.guestName}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={!canInvite}
+              aria-invalid={!!nameProblem}
+              aria-describedby={`${id}-guest-hint`}
+              onChange={(e) => { setGuestName(e.target.value); setNameProblem(null); }}
+            />
+            <button type="submit" className="ui-button ui-button-primary" disabled={!canInvite || !canStart || !view.ready || opening.busy}>{s.inviteCreate}</button>
+          </div>
+          <p id={`${id}-guest-hint`} className={`share-host-note ${nameProblem ? 'share-host-bad' : ''}`} role={nameProblem ? 'alert' : undefined}>
+            {nameProblem ? fill(s[nameProblem], { max: NAME_MAX })
+              : !canInvite ? s.inviteNeedsLive
+                : !opening.busy ? s.guestNameHint
+                  : way.reach === 'tunnel' ? s.inviteCreating : s.working}
+          </p>
+        </form>
+        <ReachChoice
+          s={s}
+          way={way}
+          fixed={fixed}
+          disabled={opening.busy}
+          addresses={addresses}
+          chosen={chosen}
+          picked={choice?.privateTls}
+          fingerprint={share?.certFingerprint ?? null}
+          ownCertificate={(
+            <CustomCertificate
+              s={s}
+              api={api}
+              language={language}
+              address={address ?? ''}
+              disabled={opening.busy}
+              onSaved={opening.clearProblem}
+            />
+          )}
+          // Before that, a share that is on the internet already looks like none.
+          tunnelNeeds={installer && view.ready && (
+            <CloudflaredInstall
+              s={s}
+              api={api}
+              host={installer}
+              page={CLOUDFLARED_DOWNLOADS}
+              failed={cloudflaredMissing}
+              askedShell={askedShell}
+              onRun={onInstall}
+              onFound={(hadFocus) => {
+                if (cloudflaredMissing) opening.clearProblem();
+                if (hadFocus) guestNameRef.current?.focus();
+              }}
+            />
+          )}
+          onChange={(next) => { setChoice(next); opening.clearProblem(); }}
+        />
         {canInvite && openProblem}
-      </form>
+      </div>
 
       <section className="share-host-section" aria-labelledby={`${id}-invites`}>
         <h3 id={`${id}-invites`} className="share-host-label">{s.invites}</h3>
@@ -346,16 +433,16 @@ function ShareSettings({
 }
 
 /** Errors whose English message says more than the sentence does. */
-const WITH_DETAIL: readonly ShareErrorCode[] = ['internal', 'invalid', 'tunnelFailed'];
+const WITH_DETAIL: readonly ShareErrorCode[] = ['internal', 'invalid', 'tunnelFailed', 'tlsFailed'];
 
-function Problem({ problem, s }: { problem: ShareError | null; s: ShareStrings }) {
+function Problem({ problem, s, starting }: { problem: ShareError | null; s: ShareStrings; starting?: Reach }) {
   if (!problem) return null;
   const { code, message } = problem;
   // Somebody stopped it on purpose: nothing went wrong.
   if (code === 'cancelled') return <p className="share-host-note" role="status">{s.errorCancelled}</p>;
   return (
     <p className="share-host-note share-host-bad" role="alert">
-      {errorText(code, s)}{message && WITH_DETAIL.includes(code) && <small>{message}</small>}
+      {errorText(code, s, starting)}{message && WITH_DETAIL.includes(code) && <small>{message}</small>}
     </p>
   );
 }
@@ -369,19 +456,29 @@ interface StateLineProps {
   onResume(): void;
 }
 
-function StateLine({ share: { state, pausedBy, localOnly }, view: { linkBase }, s, busy, canResume, onResume }: StateLineProps) {
+function StateLine({ share, view: { linkBase }, s, busy, canResume, onResume }: StateLineProps) {
+  const { state, pausedBy, reach, privateAddress, privateTls } = share;
   const lost = state === 'lost';
+  const badge = reachBadge(reach, s);
+  const address = reach === 'tunnel' ? fill(s.addressOn, { address: linkBase ?? '' })
+    : reach === 'local' ? s.addressLocal : privateAddressText(share, s);
   const label = lost ? s.stateLost : state === 'paused' ? s.statePaused : s.stateLive;
-  const pausedText = pausedBy === 'agentQuit' ? s.pausedQuitText
+  const why = pausedBy === 'agentQuit' ? s.pausedQuitText
     : pausedBy === 'agentUnknown' ? s.pausedUnknownText
-      : pausedBy === 'restart' ? s.pausedRestartText : s.pausedText;
+      : pausedBy === 'restart' ? s.pausedRestartText
+        : pausedBy === 'addressGone' ? fill(s.pausedAddressText, { address: privateAddress ?? '' })
+          : pausedBy === 'host' ? s.pausedHostText : s.pausedText;
+  // A tunnel has a new address each time. The name of the host's own certificate is in the link, and
+  // may be changed until sharing starts again, also in the dialog of another tab.
+  const link = reach === 'tunnel' ? s.pausedNewLink : privateTls === 'custom' ? s.pausedOwnNameLink : s.pausedSameLink;
+  const pausedText = `${why} ${link}`;
   const detail = lost ? s.lostText
     : state === 'paused' ? pausedText
-      : localOnly ? s.addressLocal : fill(s.addressOn, { address: linkBase ?? '' });
+      : address;
   return (
     <div className="share-host-state" data-state={state}>
       <div role="status">
-        <strong>{label}{localOnly && <span className="share-host-badge">{s.localBadge}</span>}</strong>
+        <strong>{label}{badge && <span className="share-host-badge">{badge}</span>}</strong>
         <span>{detail}</span>
       </div>
       {state !== 'live' && (
@@ -514,7 +611,8 @@ function InviteRow({ s, api, invite, link, token, busy, onRevoke }: InviteRowPro
 
 const isMac = () => /mac/i.test(navigator.platform);
 
-function CloudflaredHelp({ s, api }: { s: ShareStrings; api: ShareApi }) {
+/** `installable`: CloudflaredInstall, under the internet link, says how. Two ways would contradict. */
+function CloudflaredHelp({ s, api, installable }: { s: ShareStrings; api: ShareApi; installable: boolean }) {
   const [found, setFound] = useState<boolean | null>(null);
   const checking = useShareAction();
   const check = async () => {
@@ -526,8 +624,8 @@ function CloudflaredHelp({ s, api }: { s: ShareStrings; api: ShareApi }) {
     <div className="share-host-missing" role="alert">
       <strong>{s.missingTitle}</strong>
       <p>{s.missingText}</p>
-      <p>{isMac() ? s.missingMac : s.missingOther}</p>
-      <code>{isMac() ? 'brew install cloudflared' : CLOUDFLARED_DOWNLOADS}</code>
+      <p>{installable ? s.missingInstall : isMac() ? s.missingMac : s.missingOther}</p>
+      {!installable && <code>{isMac() ? 'brew install cloudflared' : CLOUDFLARED_DOWNLOADS}</code>}
       <div className="share-host-row">
         <button type="button" className="ui-button" disabled={checking.busy} onClick={() => { void check(); }}>
           {checking.busy ? s.working : s.missingCheck}
