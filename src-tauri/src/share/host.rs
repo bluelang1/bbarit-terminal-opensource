@@ -10,7 +10,7 @@ use super::network::{is_private, PrivateAddress};
 use super::registry::{is_shell, CreateError, GuestRef, InviteView, NewShare, Reach, Registry, ShareEvent, ShareView};
 use super::server::{self, ScreenSource, ShareServer};
 use super::store::{self, Store};
-use super::tls::{Certificates, Identity, PrivateTls};
+use super::tls::{Certificates, CustomTls, Identity, PrivateTls};
 use super::tunnel::{Launcher, Tunnel, TunnelCheck, TunnelError};
 use super::{EndReason, HistoryItem, Status};
 use futures::future::{join_all, BoxFuture};
@@ -73,8 +73,24 @@ pub enum ErrorCode {
     /// and resume it in the new way. Also when another tab is shared at the same private address
     /// with HTTPS and this one is to be without, or the other way round.
     ReachMismatch,
-    /// The certificate for HTTPS could not be made or saved.
+    /// The certificate for HTTPS could not be made or saved, or took too long to read.
     TlsFailed,
+    /// The rest is about the host's own certificate. None is set.
+    TlsNotSet,
+    /// Not the full path of a file.
+    TlsPathInvalid,
+    /// Not a plain DNS name.
+    TlsHostNameInvalid,
+    TlsCertUnreadable,
+    TlsKeyUnreadable,
+    TlsNotACertificate,
+    /// Also for an encrypted key, or one of a kind that is not supported.
+    TlsNotAKey,
+    TlsKeyMismatch,
+    TlsExpired,
+    TlsNotYetValid,
+    /// The certificate is not for the host name.
+    TlsNameMismatch,
     /// cloudflared is not installed.
     TunnelMissing,
     TunnelTimeout,
@@ -200,7 +216,7 @@ pub struct SharedTab {
     pub reach: &'static str,
     /// For `private`.
     pub private_address: Option<Ipv4Addr>,
-    /// For `private`: `off` or `self`.
+    /// For `private`: `off`, `self` or `custom`.
     pub private_tls: Option<&'static str>,
     /// Of the certificate guests are shown, for the host to read out. Only while live, and only
     /// for `self`.
@@ -281,6 +297,14 @@ pub struct Secret {
 pub struct Resumed {
     pub share_id: String,
     pub link: String,
+}
+
+/// The host's own certificate is fine now.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomTlsCheck {
+    /// Milliseconds since the epoch.
+    pub expires_at: i64,
 }
 
 pub struct NewGuest {
@@ -405,8 +429,12 @@ pub struct ShareHost {
     /// So that ending or pausing also stops what is not in the registry yet.
     starts: Mutex<Vec<Weak<Start>>>,
     shown: Mutex<Shown>,
+    /// Where the host's own certificate is. Saved with the shares.
+    custom_tls: Mutex<Option<CustomTls>>,
     /// The text that is known to be in the store.
     saved: tokio::sync::Mutex<Option<String>>,
+    /// Something that the registry does not know of could not be saved.
+    unsaved: tokio::sync::Notify,
     ready: watch::Sender<bool>,
     /// So that the newest state is also the last one told.
     telling: Mutex<()>,
@@ -436,7 +464,9 @@ impl ShareHost {
                 server_name: None,
                 tunnels: 0,
             }),
+            custom_tls: Mutex::default(),
             saved: tokio::sync::Mutex::new(None),
+            unsaved: tokio::sync::Notify::new(),
             ready: watch::channel(false).0,
             telling: Mutex::new(()),
         })
@@ -519,6 +549,7 @@ impl ShareHost {
         loop {
             match self.parts.store.load().await {
                 Ok(text) => {
+                    *locked(&self.custom_tls) = text.as_deref().and_then(store::decode_custom_tls);
                     self.registry.load(text.as_deref().map(store::decode).unwrap_or_default());
                     *self.saved.lock().await = text;
                     break;
@@ -544,6 +575,7 @@ impl ShareHost {
                     Ok(_) => continue,
                     Err(RecvError::Closed) => return,
                 },
+                () = self.unsaved.notified() => {}
                 _ = retry => {}
             }
             retry_at = (!self.save().await).then(|| Instant::now() + self.parts.save_retry);
@@ -558,7 +590,8 @@ impl ShareHost {
             return true;
         }
         let mut saved = self.saved.lock().await;
-        let text = store::encode(self.registry.stored());
+        let custom_tls = locked(&self.custom_tls).clone();
+        let text = store::encode(self.registry.stored(), custom_tls);
         let result = match &*saved {
             Some(old) if *old == text => Ok(()),
             _ => self.parts.store.save(text.clone()).await,
@@ -930,6 +963,42 @@ impl ShareHost {
         Err(ShareError::new(ErrorCode::PrivateAddressMissing, "this computer has no such private address"))
     }
 
+    pub async fn custom_tls(&self) -> Result<Option<CustomTls>, ShareError> {
+        self.loaded().await?;
+        Ok(locked(&self.custom_tls).clone())
+    }
+
+    /// Whether a share could start with these files now.
+    pub async fn check_custom_tls(&self, files: CustomTls) -> Result<CustomTlsCheck, ShareError> {
+        let certificates = self.parts.certificates.clone();
+        let look = tokio::task::spawn_blocking(move || certificates.custom(&files));
+        match timeout(DISK_PATIENCE, look).await {
+            Ok(Ok(found)) => found.map(|(_, until)| CustomTlsCheck { expires_at: until.unix_timestamp() * 1000 }),
+            _ => Err(ShareError::new(ErrorCode::TlsFailed, "reading the certificate failed or takes too long")),
+        }
+    }
+
+    /// Only files that are fine are kept. A listener that is open keeps what it started with.
+    pub async fn set_custom_tls(&self, files: CustomTls) -> Result<CustomTlsCheck, ShareError> {
+        self.loaded().await?;
+        let check = self.check_custom_tls(files.clone()).await?;
+        self.keep_custom_tls(Some(files)).await;
+        Ok(check)
+    }
+
+    pub async fn clear_custom_tls(&self) -> Result<(), ShareError> {
+        self.loaded().await?;
+        self.keep_custom_tls(None).await;
+        Ok(())
+    }
+
+    async fn keep_custom_tls(&self, files: Option<CustomTls>) {
+        *locked(&self.custom_tls) = files;
+        if !self.save().await {
+            self.unsaved.notify_one();
+        }
+    }
+
     /// What guests are shown at this address, nothing without HTTPS. A cancelled start does not
     /// wait for the disk.
     async fn identity(
@@ -942,6 +1011,12 @@ impl ShareHost {
         let made = match tls {
             PrivateTls::Off => return Ok(None),
             PrivateTls::SelfMade => tokio::task::spawn_blocking(move || certificates.self_made(address)),
+            PrivateTls::Custom => {
+                let files = locked(&self.custom_tls).clone();
+                let not_set = || ShareError::new(ErrorCode::TlsNotSet, "no certificate of your own is set");
+                let files = files.ok_or_else(not_set)?;
+                tokio::task::spawn_blocking(move || certificates.custom(&files).map(|(identity, _)| identity))
+            }
         };
         let made = tokio::select! {
             biased;

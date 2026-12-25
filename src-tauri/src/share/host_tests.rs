@@ -5,6 +5,7 @@ use super::super::foreground::TabShells;
 use super::super::network::NetworkKind;
 use super::super::server::SHARE_PORT;
 use super::super::source::PtyScreens;
+use super::super::tls::tests::{own_files, write_pair};
 use super::*;
 use crate::pty_backend::{InProcessBackend, PtyBackend as _, SpawnRequest};
 use futures::{SinkExt as _, StreamExt as _};
@@ -294,16 +295,115 @@ impl Rig {
 
     /// As a guest who trusts the app's certificate for this address, and no other.
     async fn encrypted(&self, address: Ipv4Addr, port: u16) -> std::io::Result<Encrypted> {
-        let mut trusted = rustls::RootCertStore::empty();
-        trusted.add(std::fs::read(self.dir.join(format!("tls/{address}.der"))).unwrap().into()).unwrap();
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap();
-        let config = Arc::new(config.with_root_certificates(trusted).with_no_client_auth());
-        let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
-        let name = rustls::pki_types::ServerName::IpAddress(std::net::IpAddr::V4(address).into());
-        tokio_rustls::TlsConnector::from(config).connect(name, tcp).await
+        let cert = std::fs::read(self.dir.join(format!("tls/{address}.der"))).unwrap().into();
+        encrypted_to(rustls::pki_types::ServerName::IpAddress(std::net::IpAddr::V4(address).into()), cert, port).await
     }
 
+    async fn resume_custom(&self, share_id: &str) -> Result<Resumed, ShareError> {
+        let reach = Reach::Private(VPN, PrivateTls::Custom);
+        self.host.resume(Resume { reach, ..again(share_id, false) }).await
+    }
+}
+
+/// A guest who trusts only this certificate.
+async fn encrypted_to(
+    name: rustls::pki_types::ServerName<'static>,
+    cert: rustls::pki_types::CertificateDer<'static>,
+    port: u16,
+) -> std::io::Result<Encrypted> {
+    let mut trusted = rustls::RootCertStore::empty();
+    trusted.add(cert).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap();
+    let config = Arc::new(config.with_root_certificates(trusted).with_no_client_auth());
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
+    tokio_rustls::TlsConnector::from(config).connect(name, tcp).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_of_ones_own_is_shown_under_its_name() {
+    const NAME: &str = "share.example.test";
+    let store = Arc::<Memory>::default();
+    let rig = rig_with(store.clone(), None);
+    rig.terminal("t1", PRINTS);
+    rig.terminal("t2", PRINTS);
+    let name = rustls::pki_types::ServerName::try_from(NAME).unwrap();
+    let files = own_files(&rig.dir, NAME);
+    let first = write_pair(&files, &[NAME], 90);
+    let invite = |id, tls| rig.host.invite(NewGuest { reach: Reach::Private(VPN, tls), ..guest(id, false) });
+
+    assert_eq!(invite("t1", PrivateTls::Custom).await.err().unwrap().code, ErrorCode::TlsNotSet);
+    assert!(rig.host.run.lock().await.is_none() && rig.host.state().shares.is_empty());
+    let wrong = CustomTls { host_name: "other.example.test".into(), ..files.clone() };
+    assert_eq!(rig.host.set_custom_tls(wrong).await.unwrap_err().code, ErrorCode::TlsNameMismatch);
+    assert_eq!(rig.host.custom_tls().await.unwrap(), None, "what is not fine is not kept");
+    let check = rig.host.set_custom_tls(files.clone()).await.unwrap();
+    assert_eq!(rig.host.check_custom_tls(files.clone()).await.unwrap(), check);
+    assert_eq!(rig.host.custom_tls().await.unwrap(), Some(files.clone()));
+
+    let one = invite("t1", PrivateTls::Custom).await.unwrap();
+    let port = door(&one.link);
+    let (own, base, address) = (format!("{NAME}:{port}"), format!("https://{NAME}:{port}"), format!("{VPN}:{port}"));
+    assert_eq!(one.link, format!("{base}/share/{}", one.share_id));
+    let share = rig.share();
+    assert_eq!((share.private_tls, share.private_address, share.cert_fingerprint), (Some("custom"), Some(VPN), None));
+
+    for (host, status) in [
+        (own.as_str(), 200), (&own.to_uppercase(), 200), (&address, 403), (NAME, 403), (&format!("evil.example:{port}"), 403),
+    ] {
+        let stream = encrypted_to(name.clone(), first.clone(), port).await.unwrap();
+        let page = page_over(stream, &format!("Host: {host}\r\n")).await;
+        assert!(page.starts_with(&format!("HTTP/1.1 {status}")), "{host}: {page}");
+        assert!(page.contains(&format!("connect-src 'self' wss://{own};")), "{page}");
+    }
+    let by_address = format!("https://{address}");
+    for (host, origin, open) in
+        [(&own, &base, true), (&own, &by_address, false), (&address, &by_address, false), (&address, &base, false)]
+    {
+        let stream = encrypted_to(name.clone(), first.clone(), port).await.unwrap();
+        let socket = socket_over(stream, &one.share_id, &[("host", host), ("origin", origin)]).await;
+        assert_eq!(socket.err(), (!open).then_some(403), "{host} {origin}");
+    }
+
+    for other in [PrivateTls::Off, PrivateTls::SelfMade] {
+        assert_eq!(invite("t2", other).await.err().unwrap().code, ErrorCode::ReachMismatch);
+    }
+    let two = invite("t2", PrivateTls::Custom).await.unwrap();
+    assert_eq!(origin(&two.link), base);
+    rig.host.end(&two.share_id).await.unwrap();
+
+    // Renewed: used from the next start on.
+    let second = write_pair(&files, &[NAME], 60);
+    assert!(encrypted_to(name.clone(), second.clone(), port).await.is_err());
+    rig.host.pause(&one.share_id).await.unwrap();
+    let port = door(&rig.resume_custom(&one.share_id).await.unwrap().link);
+    assert!(encrypted_to(name.clone(), second, port).await.is_ok());
+    assert!(encrypted_to(name.clone(), first, port).await.is_err());
+
+    // Not fine any more: the share stays paused.
+    rig.host.pause(&one.share_id).await.unwrap();
+    write_pair(&files, &[NAME], -1);
+    assert_eq!(rig.resume_custom(&one.share_id).await.unwrap_err().code, ErrorCode::TlsExpired);
+    assert_eq!(rig.share().state, ShareState::Paused);
+    assert!(rig.host.run.lock().await.is_none());
+
+    let saved = || locked(&store.text).clone().unwrap();
+    assert!(saved().contains(&files.key_path) && !saved().contains("PRIVATE KEY"));
+    let later = rig_with(store.clone(), None);
+    assert_eq!(later.host.custom_tls().await.unwrap(), Some(files.clone()), "it is there after a restart");
+    drop(later);
+
+    // The registry knows nothing of this, and it is still tried again.
+    store.broken.store(true, SeqCst);
+    rig.host.clear_custom_tls().await.unwrap();
+    assert_eq!(rig.resume_custom(&one.share_id).await.unwrap_err().code, ErrorCode::TlsNotSet);
+    assert!(rig.host.state().unsaved && saved().contains(NAME));
+    store.broken.store(false, SeqCst);
+    rig.until("saved", |r| !r.host.state().unsaved).await;
+    assert!(!saved().contains(NAME) && saved().contains(&one.share_id));
+}
+
+impl Rig {
     fn share(&self) -> SharedTab {
         let mut shares = self.host.state().shares;
         assert_eq!(shares.len(), 1, "{shares:?}");

@@ -13,14 +13,14 @@ vi.mock('@tauri-apps/api/event', () => ({
   },
 }));
 
-import { shareError, tauriShareApi, toHostView } from './shareApi';
+import { shareError, tauriShareApi, tlsErrorCode, toHostView, wayOf } from './shareApi';
 import { createShareStore, STATE_RETRY_MS } from './shareStore';
 
 /** As src-tauri/src/share/host.rs (HostView, SharedTab) and registry.rs (InviteView) write it. */
 const invite = { id: 'i1', name: '민수', createdAt: 1, revokedAt: null, connected: true };
 const tab = {
   terminalId: 't1', shareId: 's1', tabName: 'Claude', cliType: 'claude', state: 'live', reach: 'private', privateAddress: '100.64.0.7',
-  link: 'https://a.example/share/s1', guests: 1, invites: [invite],
+  privateTls: 'self', certFingerprint: 'AB:CD', link: 'https://a.example/share/s1', guests: 1, invites: [invite],
 };
 const wire = (more: object = {}, tabMore: object = {}) => ({
   ready: true, tunnel: 'on', linkBase: 'https://a.example', unsaved: false, shares: [{ ...tab, ...tabMore }], ...more,
@@ -124,6 +124,40 @@ describe('share api', () => {
     expect(toHostView(wire({ shares, tunnel: 'odd' }))).toEqual(wire({ tunnel: 'off' }));
     // A way it does not know never counts as the internet.
     expect(toHostView(wire({}, { reach: 'odd', privateAddress: null })).shares[0]).toMatchObject({ reach: 'local', privateAddress: null });
+  });
+
+  it('starts a private share again as it was encrypted, and never without HTTPS by accident', async () => {
+    tauri.invoke.mockResolvedValue({ shareId: 's1', link: 'x' });
+    const again = { shareId: 's1', tabName: 'Claude', cliType: 'claude' };
+    const wayFrom = (more: object) => wayOf(toHostView(wire({}, more)).shares[0]);
+    for (const privateTls of ['off', 'self', 'custom']) {
+      expect(wayFrom({ state: 'paused', privateTls })).toEqual({ reach: 'private', privateAddress: '100.64.0.7', privateTls });
+      await tauriShareApi.resume({ ...again, ...wayFrom({ state: 'paused', privateTls }) });
+      expect(tauri.invoke).toHaveBeenLastCalledWith('share_resume', { ...again, reach: 'private', privateAddress: '100.64.0.7', privateTls });
+    }
+    for (const privateTls of [undefined, null, 'better']) expect(wayFrom({ privateTls })).toEqual({ reach: 'local' });
+    expect(wayFrom({ reach: 'tunnel', privateTls: 'self' })).toEqual({ reach: 'tunnel' });
+    // The dialog does not ask yet, and other ways have no such thing.
+    await tauriShareApi.resume({ ...again, reach: 'private', privateAddress: '10.0.0.8' });
+    expect(tauri.invoke).toHaveBeenLastCalledWith('share_resume', { ...again, reach: 'private', privateAddress: '10.0.0.8', privateTls: 'off' });
+    await tauriShareApi.resume({ ...again, reach: 'local' });
+    expect(tauri.invoke).toHaveBeenLastCalledWith('share_resume', { ...again, reach: 'local' });
+  });
+
+  it('sends only the paths and the name of an own certificate, and knows the codes about it', async () => {
+    tauri.invoke.mockResolvedValue({ expiresAt: 1 });
+    const files = { certPath: '/a/cert.pem', keyPath: '/a/key.pem', hostName: 'a.test' };
+    expect(await tauriShareApi.checkCustomTls(files)).toEqual({ expiresAt: 1 });
+    await tauriShareApi.setCustomTls(files);
+    await tauriShareApi.clearCustomTls();
+    await tauriShareApi.customTls();
+    expect(tauri.invoke.mock.calls).toEqual([
+      ['share_custom_tls_check', files], ['share_custom_tls_set', files], ['share_custom_tls_clear'], ['share_custom_tls_get'],
+    ]);
+    const expired = { code: 'tlsExpired', message: 'the certificate has expired' };
+    expect(tlsErrorCode(expired)).toBe('tlsExpired');
+    expect(shareError(expired)).toEqual({ code: 'internal', message: expired.message });
+    expect([tlsErrorCode({ code: 'paused' }), tlsErrorCode('tlsExpired'), tlsErrorCode(null)]).toEqual([null, null, null]);
   });
 
   it('reads the private addresses, and takes a kind it does not know for a network without encryption', async () => {

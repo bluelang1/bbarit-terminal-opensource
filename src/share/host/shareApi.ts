@@ -18,8 +18,25 @@ export type TunnelState = 'off' | 'starting' | 'on' | 'lost';
  */
 export type Reach = 'tunnel' | 'private' | 'local';
 
-/** How a private share is encrypted: plain http, or HTTPS with a certificate the app makes itself. */
-export type PrivateTls = 'off' | 'self';
+/**
+ * How a private share is encrypted: plain http, HTTPS with a certificate the app makes itself, or
+ * with one of the host's own (`CustomTls`).
+ */
+export type PrivateTls = 'off' | 'self' | 'custom';
+
+/** Where the host's own certificate is. Never what is in the files. */
+export interface CustomTls {
+  /** Full paths of PEM files. The certificate itself comes first in its file. */
+  certPath: string;
+  keyPath: string;
+  /** The name in the links, in lower case. It has to lead to the private address; nobody checks that. */
+  hostName: string;
+}
+
+export interface CustomTlsCheck {
+  /** When the certificate ends, in milliseconds since the epoch. */
+  expiresAt: number;
+}
 
 /**
  * What a start asks for. The Rust side refuses `private` without an address, and without
@@ -46,6 +63,10 @@ export interface SharedTab {
   reach: Reach;
   /** Of a private share, also while this computer does not have it. */
   privateAddress: string | null;
+  /** null unless the share is private. */
+  privateTls: PrivateTls | null;
+  /** SHA-256 of the certificate guests are shown, `AB:CD:…`. Only for `self`, and only while live. */
+  certFingerprint: string | null;
   /** The same for all guests of the tab. Only while live. */
   link: string | null;
   /** How many are watching now. */
@@ -54,8 +75,8 @@ export interface SharedTab {
 }
 
 /** The way a share has, to go on in the same one. Never a wider one, whatever is missing. */
-export const wayOf = ({ reach, privateAddress }: Pick<SharedTab, 'reach' | 'privateAddress'>): ShareWay =>
-  (reach === 'private' && privateAddress ? { reach, privateAddress } : { reach });
+export const wayOf = ({ reach, privateAddress, privateTls }: Pick<SharedTab, 'reach' | 'privateAddress' | 'privateTls'>): ShareWay =>
+  (reach === 'private' && privateAddress ? { reach, privateAddress, ...(privateTls ? { privateTls } : {}) } : { reach });
 
 export interface PrivateAddress {
   address: string;
@@ -151,6 +172,13 @@ export interface ShareApi {
   tunnelCheck(): Promise<TunnelCheck>;
   /** Those this computer has now, VPNs first. */
   privateAddresses(): Promise<PrivateAddress[]>;
+  /** The host's own certificate for `privateTls: 'custom'`. null: none is set. */
+  customTls(): Promise<CustomTls | null>;
+  /** Changes nothing. What is wrong is told by the code it rejects with, see `tlsErrorCode`. */
+  checkCustomTls(args: CustomTls): Promise<CustomTlsCheck>;
+  /** Checks too, and keeps only what is fine. Live shares go on with what they have until a pause. */
+  setCustomTls(args: CustomTls): Promise<CustomTlsCheck>;
+  clearCustomTls(): Promise<void>;
   /** Both resolve to the function that stops listening. */
   onState(fn: (view: ShareHostView) => void): Promise<() => void>;
   onNotice(fn: (notice: ShareNotice) => void): Promise<() => void>;
@@ -167,6 +195,7 @@ const PAUSE_NEWS: readonly unknown[] = ['agentQuit', 'agentUnknown', 'addressGon
 const LIFE_STATES: readonly unknown[] = ['live', 'paused', 'lost'] satisfies ShareLifeState[];
 const TUNNEL_STATES: readonly unknown[] = ['off', 'starting', 'on', 'lost'] satisfies TunnelState[];
 const REACHES: readonly unknown[] = ['tunnel', 'private', 'local'] satisfies Reach[];
+const PRIVATE_TLS: readonly unknown[] = ['off', 'self', 'custom'] satisfies PrivateTls[];
 
 type Fields = Record<string, unknown>;
 const isObject = (v: unknown): v is Fields => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -188,6 +217,8 @@ function toInvite(v: unknown): ShareInviteView | null {
 
 function toSharedTab(v: unknown): SharedTab | null {
   if (!isObject(v) || !text(v.shareId) || !text(v.terminalId) || !LIFE_STATES.includes(v.state)) return null;
+  const isPrivate = v.reach === 'private';
+  const privateTls = isPrivate && PRIVATE_TLS.includes(v.privateTls) ? v.privateTls as PrivateTls : null;
   return {
     terminalId: text(v.terminalId),
     shareId: text(v.shareId),
@@ -195,9 +226,12 @@ function toSharedTab(v: unknown): SharedTab | null {
     cliType: text(v.cliType),
     state: v.state as ShareLifeState,
     ...(PAUSED_BY.includes(v.pausedBy) ? { pausedBy: v.pausedBy as PausedBy } : {}),
-    // The narrowest one, because starting again uses it.
-    reach: REACHES.includes(v.reach) ? v.reach as Reach : 'local',
+    // The narrowest one, because starting again uses it. Also when it is not known how a private
+    // share is encrypted: it must not come back without HTTPS.
+    reach: REACHES.includes(v.reach) && (!isPrivate || privateTls) ? v.reach as Reach : 'local',
     privateAddress: text(v.privateAddress) || null,
+    privateTls,
+    certFingerprint: text(v.certFingerprint) || null,
     link: text(v.link) || null,
     guests: number(v.guests),
     invites: list(v.invites, toInvite),
@@ -265,6 +299,20 @@ export function shareError(error: unknown): ShareError {
   };
 }
 
+/**
+ * The Rust side's codes about HTTPS. They belong into ERROR_CODES once strings.ts has a text for
+ * each, since a code without one does not compile. Until then `shareError` makes them `internal`.
+ */
+const TLS_ERROR_CODES = [
+  'tlsFailed', 'tlsNotSet', 'tlsPathInvalid', 'tlsHostNameInvalid', 'tlsCertUnreadable', 'tlsKeyUnreadable', 'tlsNotACertificate',
+  'tlsNotAKey', 'tlsKeyMismatch', 'tlsExpired', 'tlsNotYetValid', 'tlsNameMismatch',
+] as const;
+export type TlsErrorCode = (typeof TLS_ERROR_CODES)[number];
+
+/** null when a command rejected with something that is not about HTTPS. */
+export const tlsErrorCode = (error: unknown): TlsErrorCode | null =>
+  TLS_ERROR_CODES.find((code) => isObject(error) && code === error.code) ?? null;
+
 const nothing = () => {};
 
 const withTls = <T extends ShareWay>(args: T): T => (args.reach === 'private' ? { privateTls: 'off', ...args } : args);
@@ -286,6 +334,10 @@ export const tauriShareApi: ShareApi = {
   setHostName: (args) => invoke('share_set_host_name', args),
   tunnelCheck: () => invoke('share_tunnel_check'),
   privateAddresses: async () => list(await invoke('share_private_addresses'), toPrivateAddress),
+  customTls: () => invoke('share_custom_tls_get'),
+  checkCustomTls: ({ certPath, keyPath, hostName }) => invoke('share_custom_tls_check', { certPath, keyPath, hostName }),
+  setCustomTls: ({ certPath, keyPath, hostName }) => invoke('share_custom_tls_set', { certPath, keyPath, hostName }),
+  clearCustomTls: () => invoke('share_custom_tls_clear'),
   onState: async (fn) => (isTauri() ? listen('share-state', (e) => fn(toHostView(e.payload))) : nothing),
   onNotice: async (fn) => (isTauri()
     ? listen('share-notice', (e) => {

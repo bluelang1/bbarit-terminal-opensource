@@ -7,7 +7,7 @@
 
 use super::assets::GuestPage;
 use super::host::{
-    ErrorCode, HostView, Invitation, NewGuest, News, Parts, PausedBy, Resume, Resumed, Secret, ShareError,
+    CustomTlsCheck, ErrorCode,HostView, Invitation, NewGuest, News, Parts, PausedBy, Resume, Resumed, Secret, ShareError,
     ShareHost,
 };
 use super::foreground::TabShells;
@@ -15,7 +15,7 @@ use super::network::{private_addresses, PrivateAddress};
 use super::registry::{Reach, Registry, MAX_NAME_CHARS};
 use super::source::PtyScreens;
 use super::store::KvStore;
-use super::tls::{Certificates, PrivateTls};
+use super::tls::{Certificates, CustomTls, PrivateTls};
 use super::tunnel::{Launcher, TunnelCheck};
 use super::{HistoryItem, Status};
 use crate::pty_backend::PtySelection;
@@ -203,6 +203,40 @@ pub async fn share_private_addresses() -> Vec<PrivateAddress> {
 
 const ADDRESS_LIST_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The files and the name for `privateTls: "custom"`. Never what is in the files.
+#[tauri::command]
+pub async fn share_custom_tls_get(host: Host<'_>) -> Result<Option<CustomTls>, ShareError> {
+    host.custom_tls().await
+}
+
+/// Changes nothing. Every fault has a code of its own, see [`ErrorCode`].
+#[tauri::command]
+pub async fn share_custom_tls_check(
+    host: Host<'_>,
+    cert_path: String,
+    key_path: String,
+    host_name: String,
+) -> Result<CustomTlsCheck, ShareError> {
+    host.check_custom_tls(CustomTls::new(&cert_path, &key_path, &host_name)?).await
+}
+
+/// Checks them too, and keeps them only when they are fine. Shares that are live at a private
+/// address keep the certificate and the link they have until they are paused.
+#[tauri::command]
+pub async fn share_custom_tls_set(
+    host: Host<'_>,
+    cert_path: String,
+    key_path: String,
+    host_name: String,
+) -> Result<CustomTlsCheck, ShareError> {
+    host.set_custom_tls(CustomTls::new(&cert_path, &key_path, &host_name)?).await
+}
+
+#[tauri::command]
+pub async fn share_custom_tls_clear(host: Host<'_>) -> Result<(), ShareError> {
+    host.clear_custom_tls().await
+}
+
 /// Nothing is guessed: a missing or misspelt way must never open a share wider than asked. The
 /// host checks whether this computer has the address. The other two arguments are for `private`.
 fn wanted_reach(reach: &str, address: Option<&str>, tls: Option<&str>) -> Result<Reach, ShareError> {
@@ -212,7 +246,7 @@ fn wanted_reach(reach: &str, address: Option<&str>, tls: Option<&str>) -> Result
         "private" => {
             let address = address.and_then(|text| text.parse().ok());
             let address = address.ok_or_else(|| invalid("privateAddress is not an IPv4 address"))?;
-            let tls = tls.and_then(PrivateTls::named).ok_or_else(|| invalid("privateTls is not off or self"))?;
+            let tls = tls.and_then(PrivateTls::named).ok_or_else(|| invalid("privateTls is not off, self or custom"))?;
             Ok(Reach::Private(address, tls))
         }
         _ => Err(invalid("reach is not tunnel, private or local")),
@@ -334,6 +368,7 @@ mod tests {
             ("local", Some("100.64.0.7"), Some("self"), Reach::Local),
             ("private", Some("100.64.0.7"), Some("off"), private(PrivateTls::Off)),
             ("private", Some("100.64.0.7"), Some("self"), private(PrivateTls::SelfMade)),
+            ("private", Some("100.64.0.7"), Some("custom"), private(PrivateTls::Custom)),
         ] {
             assert_eq!(wanted_reach(reach, address, tls).unwrap(), expected, "{reach:?} {tls:?}");
         }

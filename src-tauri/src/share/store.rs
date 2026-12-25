@@ -2,6 +2,7 @@
 //! and never a token.
 
 use super::registry::Share;
+use super::tls::CustomTls;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use surrealdb::{Connection, Surreal};
@@ -16,14 +17,23 @@ const VERSION: u32 = 1;
 struct Saved {
     v: u32,
     shares: Vec<Share>,
+    /// Read by [`decode_custom_tls`], so that no fault in it costs the invites.
+    #[serde(rename = "customTls", skip_deserializing, skip_serializing_if = "Option::is_none")]
+    custom_tls: Option<CustomTls>,
 }
 
 /// Same shares, same text, whatever their order. Revoked invites are left out, and so are shares
 /// nobody could use any more: what is not saved cannot come back.
-pub fn encode(shares: Vec<Share>) -> String {
+pub fn encode(shares: Vec<Share>, custom_tls: Option<CustomTls>) -> String {
     let mut shares = usable(shares);
     shares.sort_by(|a, b| a.share_id.cmp(&b.share_id));
-    serde_json::to_string(&Saved { v: VERSION, shares }).unwrap_or_default()
+    serde_json::to_string(&Saved { v: VERSION, shares, custom_tls }).unwrap_or_default()
+}
+
+/// Where the host's own certificate is, `None` also when that cannot be read.
+pub fn decode_custom_tls(text: &str) -> Option<CustomTls> {
+    let mut saved = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    (saved["v"] == VERSION).then(|| serde_json::from_value(saved["customTls"].take()).ok())?
 }
 
 /// An entry that cannot be read counts as empty: the guests need new invites then.
@@ -116,7 +126,8 @@ mod tests {
             (private(PrivateTls::SelfMade), "private", Some("100.64.0.7"), Some("self"), true),
             (Reach::Local, "local", None, None, true),
         ] {
-            let text = encode(vec![Share { reach, ..share.clone() }]);
+            let text = encode(vec![Share { reach, ..share.clone() }], None);
+            assert!(decode_custom_tls(&text).is_none() && !text.contains("customTls"));
             let saved = &serde_json::from_str::<serde_json::Value>(&text).unwrap()["shares"][0];
             assert_eq!(saved["reach"], word);
             assert_eq!((saved["privateAddress"].as_str(), saved["privateTls"].as_str()), (address, tls));
@@ -155,6 +166,18 @@ mod tests {
     }
 
     #[test]
+    fn a_fault_in_the_own_certificate_does_not_cost_the_invites() {
+        let registry = Registry::new();
+        invite(&registry, "t1");
+        let own = CustomTls { cert_path: "/a/cert.pem".into(), key_path: "/a/key.pem".into(), host_name: "a.test".into() };
+        let text = encode(registry.stored(), Some(own.clone()));
+        assert_eq!((decode_custom_tls(&text), decode(&text).len()), (Some(own), 1));
+        let broken = text.replace("\"certPath\"", "\"path\"");
+        assert_eq!((decode_custom_tls(&broken), decode(&broken).len()), (None, 1));
+        assert_eq!(decode_custom_tls("no json"), None);
+    }
+
+    #[test]
     fn a_saved_share_comes_back_paused_with_working_tokens() {
         let before = Registry::new();
         let (kept, revoked) = (invite(&before, "t1"), invite(&before, "t1"));
@@ -163,11 +186,11 @@ mod tests {
         assert!(before.revoke(&revoked.share_id, &revoked.invite_id));
         assert!(before.revoke(&empty.share_id, &empty.invite_id));
         assert!(before.end(&ended.share_id));
-        let text = encode(before.stored());
+        let text = encode(before.stored(), None);
         for invite in [&kept, &revoked, &ended, &empty] {
             assert!(!text.contains(invite.token.expose()));
         }
-        assert_eq!(text, encode(before.stored()));
+        assert_eq!(text, encode(before.stored(), None));
 
         let after = Registry::new();
         after.load(decode(&text));

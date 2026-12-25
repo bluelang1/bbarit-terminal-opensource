@@ -32,10 +32,11 @@ pub struct Entrance {
 impl Entrance {
     /// Without an identity it is plain http.
     pub fn new(at: SocketAddrV4, identity: Option<&Identity>) -> Self {
+        let name = identity.and_then(|identity| identity.host_name.as_ref());
         Self {
             address: *at.ip(),
-            tls: identity.map_or(PrivateTls::Off, |_| PrivateTls::SelfMade),
-            authority: at.to_string(),
+            tls: identity.map_or(PrivateTls::Off, |identity| identity.tls),
+            authority: name.map_or_else(|| at.to_string(), |name| format!("{name}:{}", at.port())),
             acceptor: identity.map(|identity| identity.config.clone().into()),
         }
     }
@@ -51,7 +52,7 @@ impl Entrance {
     }
 
     pub fn is_called(&self, host: &str) -> bool {
-        host == self.authority
+        host.eq_ignore_ascii_case(&self.authority)
     }
 
     pub fn way(&self) -> Way {

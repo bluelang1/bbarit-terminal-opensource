@@ -137,10 +137,23 @@ without):
 - Nobody vouches for such a certificate, so the guest's browser warns once and the guest has to go
   on past the warning. The connection is encrypted then. That it really leads to you is certain
   only if the guest compares the certificate's SHA-256 fingerprint with the one you read out.
-- One address is shared either with HTTPS or without. While a tab is live there, another tab can be
-  shared at that address only in the same way.
 - A certificate that ends within 30 days is made anew the next time sharing starts at that address.
   Guests see the warning again then, and the fingerprint is a new one.
+- One address is shared without HTTPS, with the app's certificate or with your own. While a tab is
+  live there, another tab can be shared at that address only in the same way.
+
+With a certificate of your own, for example from Let's Encrypt or Tailscale, guests see no warning:
+
+- The app needs the full paths of two PEM files, the certificate (with those that vouch for it
+  after it) and its key without a password, and the host name the certificate is for. It saves the
+  paths and the name, never what is in the files.
+- Links then start with `https://<host name>:19995`. The name has to lead guests to the private
+  address you share at. The app does not check that, and it still listens only at that address.
+- The files are read each time sharing starts there. After a renewal, pause and start again; until
+  then guests get the earlier certificate.
+- The app refuses files it cannot read, a key that belongs to another certificate, a certificate
+  that has expired or is not valid yet, and one that is not for the host name. If that happens when
+  you start again, the share stays paused.
 
 What to know before you use it:
 
