@@ -76,11 +76,12 @@ export function ReachChoice({ s, way, fixed, disabled, addresses, chosen, onChan
         <span id={`${id}-label`} className="share-host-label">{s.reach}</span>
         {option('tunnel', s.reachTunnel, s.reachTunnelHint)}
         {option('private', s.reachPrivate, s.reachPrivateHint)}
+        {/* Right under its own option, so it reads as that option's setting. */}
+        {way.reach === 'private' && !fixed && (
+          <AddressChoice s={s} addresses={addresses} chosen={chosen} disabled={disabled} onPick={(privateAddress) => onChange({ reach: 'private', privateAddress })} />
+        )}
         {option('local', s.reachLocal, s.reachLocalHint)}
       </div>
-      {way.reach === 'private' && !fixed && (
-        <AddressChoice s={s} addresses={addresses} chosen={chosen} disabled={disabled} onPick={(privateAddress) => onChange({ reach: 'private', privateAddress })} />
-      )}
       {fixed && (
         <p className="share-host-note">
           {way.reach === 'tunnel' ? s.alreadyPublic : fill(s.alreadyPrivate, { address: way.privateAddress ?? '' })}
