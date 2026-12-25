@@ -11,7 +11,7 @@ import fixture from '../protocolFixture.json';
 import { parseServerMsg } from '../protocol';
 import { GuestShareView } from './GuestShareView';
 import { GUEST_STRINGS, guestLanguage } from './strings';
-import { WEB_GUEST_THEME } from './theme';
+import { applyPageTheme, WEB_GUEST_THEME } from './theme';
 import type { ShareListener, ShareState, ShareTransport } from './transport';
 
 const params = new URLSearchParams(window.location.search);
@@ -154,5 +154,6 @@ createRoot(root).render(
     transport={fakeTransport()}
     strings={GUEST_STRINGS[guestLanguage(params.get('lang') ?? navigator.language)]}
     theme={WEB_GUEST_THEME}
+    onColorTheme={applyPageTheme}
   />,
 );

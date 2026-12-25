@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Terminal } from 'xterm';
 import type { ServerMsg } from '../protocol';
 import fixture from '../protocolFixture.json';
-import { GuestShareView, historyTime } from './GuestShareView';
+import { GuestShareView } from './GuestShareView';
 import { createGuestTerminal, type GuestTerminalOptions } from './guestTerminal';
+import { historyTime } from './historyList';
 import { layoutFor, loadPrefs } from './layout';
 import { GUEST_STRINGS, guestLanguage } from './strings';
 import { WEB_GUEST_THEME } from './theme';
@@ -301,13 +302,15 @@ describe('GuestShareView', () => {
 
   it('goes back to the automatic font, and remembers that too', async () => {
     setup();
-    const auto = screen.getByRole('button', { name: `100% ${ko.auto}` });
-    expect(auto.getAttribute('aria-pressed')).toBe('true');
+    const now = screen.getByRole('button', { name: '글자 14 자동' });
     fireEvent.click(screen.getByRole('button', { name: ko.larger }));
-    expect([auto.textContent, auto.getAttribute('aria-pressed')]).toEqual([`114% ${ko.auto}`, 'false']);
-    await waitFor(() => expect(loadPrefs().zoom).toBe(16));
-    fireEvent.click(auto);
-    expect([auto.textContent, auto.getAttribute('aria-pressed')]).toEqual([`100% ${ko.auto}`, 'true']);
+    expect(now.textContent).toBe('글자 15 직접');
+    await waitFor(() => expect(loadPrefs().zoom).toBe(15));
+    fireEvent.click(now);
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${ko.fontAuto}`) }));
+    expect(now.textContent).toBe('글자 14 자동');
+    // The menu is done; the focus is back where it was opened.
+    expect([screen.queryByText(ko.fontWhole), document.activeElement]).toEqual([null, now]);
     await waitFor(() => expect(loadPrefs().zoom).toBe('auto'));
   });
 
@@ -333,22 +336,17 @@ describe('GuestShareView', () => {
 
   it('changes the font with the buttons, and remembers it', async () => {
     const { container, unmount } = setup();
-    const shown = () => container.querySelector('.share-percent')?.textContent;
-    expect(shown()).toBe('100%');
+    const shown = () => container.querySelector('.share-font-now')?.textContent;
+    expect(shown()).toBe('글자 14 자동');
     fireEvent.click(screen.getByRole('button', { name: ko.larger }));
-    expect(shown()).toBe('114%');
+    expect(shown()).toBe('글자 15 직접');
     fireEvent.click(screen.getByRole('button', { name: ko.smaller }));
     fireEvent.click(screen.getByRole('button', { name: ko.smaller }));
-    expect(shown()).toBe('93%');
+    expect(shown()).toBe('글자 13 직접');
     await waitFor(() => expect(loadPrefs().zoom).toBe(13));
     unmount();
     setup();
-    expect(document.querySelector('.share-percent')?.textContent).toBe('93%');
-    const all = screen.getByRole('button', { name: ko.fit });
-    fireEvent.click(all);
-    expect(all.getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(all);
-    expect(all.getAttribute('aria-pressed')).toBe('false');
+    expect(document.querySelector('.share-font-now')?.textContent).toBe('글자 13 직접');
   });
 
   it('says how old the picture is once it is not live, but not when there is none', () => {

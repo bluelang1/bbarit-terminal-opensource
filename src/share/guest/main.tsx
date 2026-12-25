@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import './page.css';
 import { GuestShareView } from './GuestShareView';
 import { GUEST_STRINGS, guestLanguage } from './strings';
-import { WEB_GUEST_THEME } from './theme';
+import { applyPageTheme, WEB_GUEST_THEME } from './theme';
 import { sessionTokenStore, shareIdFromPath, takeTokenFromAddress } from './token';
 import { createWsTransport, shareSocketUrl } from './wsTransport';
 
@@ -30,5 +30,5 @@ if (!shareId) {
     const token = takeTokenFromAddress(window.location, window.history);
     if (token) transport.submitToken(token);
   });
-  root.render(<GuestShareView transport={transport} strings={strings} theme={WEB_GUEST_THEME} />);
+  root.render(<GuestShareView transport={transport} strings={strings} theme={WEB_GUEST_THEME} onColorTheme={applyPageTheme} />);
 }

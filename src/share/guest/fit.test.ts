@@ -101,9 +101,9 @@ describe('minFontFor', () => {
 });
 
 describe('stepFont', () => {
-  it('goes to the next step from any font', () => {
-    expect([4, 8, 10.98, 11.7, 20, 28].map(font => stepFont(font, 1))).toEqual([8, 9, 12, 12, 24, 28]);
-    expect([4, 8, 11.02, 11.7, 20, 28].map(font => stepFont(font, -1))).toEqual([8, 8, 10, 11, 18, 24]);
+  it('goes one px up or down from the number that is shown, within the limits', () => {
+    expect([4, 8, 10.98, 11.7, 20, 28].map(font => stepFont(font, 1))).toEqual([8, 9, 12, 13, 21, 28]);
+    expect([4, 8, 11.02, 11.7, 20, 28].map(font => stepFont(font, -1))).toEqual([8, 8, 10, 11, 19, 27]);
   });
 });
 

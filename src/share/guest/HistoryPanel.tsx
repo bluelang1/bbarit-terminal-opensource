@@ -1,0 +1,173 @@
+// The requests: beside the terminal, or in a sheet over it on a phone.
+
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type Ref } from 'react';
+import type { HistoryItem } from '../protocol';
+import { copyText } from './browser';
+import { arrangeHistory, historyTime, markWords, senderName } from './historyList';
+import type { GuestLayout } from './layout';
+import type { GuestStrings } from './strings';
+
+/** Lines of a request that is not opened: `-webkit-line-clamp` in guest.css. */
+const SHORT_LINES = 3;
+/** How long "copied" and the mark of a new request stay (ms). */
+const COPIED_FOR = 1_800;
+const NEW_FOR = 1_500;
+
+interface HistoryRowProps {
+  item: HistoryItem;
+  strings: GuestStrings;
+  query: string;
+  isNew: boolean;
+  /** Changes when the text may take more or fewer lines. */
+  size: string;
+}
+
+const HistoryRow = memo(function HistoryRow({ item, strings, query, isNew, size }: HistoryRowProps) {
+  const textRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  const [copy, setCopy] = useState<'copied' | 'failed' | null>(null);
+
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (el && !open) setLong(el.scrollHeight > el.clientHeight + 1 || item.text.split('\n').length > SHORT_LINES);
+  }, [item.text, open, size]);
+  useEffect(() => {
+    if (!copy) return;
+    const timer = setTimeout(() => setCopy(null), copy === 'failed' ? COPIED_FOR * 3 : COPIED_FOR);
+    return () => clearTimeout(timer);
+  }, [copy]);
+
+  const onCopy = async () => {
+    const done = await copyText(item.text);
+    setCopy(done ? 'copied' : 'failed');
+    if (done || !textRef.current) return;
+    setOpen(true);
+    window.getSelection()?.selectAllChildren(textRef.current);
+  };
+  /** Anywhere on it, but not at the end of selecting some of the text. */
+  const onClick = (event: MouseEvent) => {
+    if (!long || (event.target as Element).closest('button') || window.getSelection()?.toString()) return;
+    setOpen(!open);
+  };
+
+  return (
+    <li className="share-request" data-long={long || undefined} data-open={open || undefined} data-new={isNew || undefined} onClick={onClick}>
+      <div className="share-request-head">
+        <span className="share-request-sender">{senderName(item, strings)}</span>
+        <time title={new Date(item.at).toLocaleString()}>{historyTime(item.at)}</time>
+        {item.truncated && <span className="share-request-cut" title={strings.truncatedHint}>{strings.truncated}</span>}
+      </div>
+      <div className="share-request-text" ref={textRef}>
+        {markWords(item.text, query).map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part))}
+      </div>
+      {open && item.truncated && <p className="share-request-note">{strings.truncatedHint}</p>}
+      <div className="share-request-tools">
+        {long && (
+          <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? strings.showLess : strings.showMore}</button>
+        )}
+        <button type="button" className="share-copy" data-copy={copy ?? undefined} onClick={onCopy}>
+          <span aria-live="polite">{copy === 'copied' ? strings.copied : strings.copy}</span>
+        </button>
+      </div>
+      {copy === 'failed' && <p className="share-request-note" role="alert">{strings.copyFailed}</p>}
+    </li>
+  );
+});
+
+/** Requests that came while the page was open, for a moment. */
+function useNewItems(items: HistoryItem[]): ReadonlySet<string> {
+  const seen = useRef<Set<string> | null>(null);
+  const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
+  useLayoutEffect(() => {
+    const before = seen.current;
+    // The first list is what was there already; an empty one comes before it, and after a refusal.
+    if (items.length === 0) return;
+    seen.current = new Set(items.map(item => item.id));
+    if (!before) return;
+    const added = items.filter(item => !before.has(item.id));
+    if (added.length === 0) return;
+    setFresh(new Set(added.map(item => item.id)));
+    const timer = setTimeout(() => setFresh(new Set()), NEW_FOR);
+    return () => clearTimeout(timer);
+  }, [items]);
+  return fresh;
+}
+
+export interface HistoryPanelProps {
+  id: string;
+  panelRef: Ref<HTMLElement>;
+  hidden: boolean;
+  items: HistoryItem[];
+  strings: GuestStrings;
+  layout: GuestLayout;
+  width: number;
+  oldestFirst: boolean;
+  onOldestFirst(next: boolean): void;
+  onClose(): void;
+  /** Shown above the list. */
+  about?: ReactNode;
+}
+
+export function HistoryPanel({
+  id, panelRef, hidden, items, strings, layout, width, oldestFirst, onOldestFirst, onClose, about,
+}: HistoryPanelProps) {
+  const [query, setQuery] = useState('');
+  /** The sheet of a phone over the whole terminal instead of a part of it. */
+  const [full, setFull] = useState(false);
+  const shown = useMemo(() => arrangeHistory(items, query, oldestFirst, strings), [items, query, oldestFirst, strings]);
+  const fresh = useNewItems(items);
+  const size = `${layout} ${width} ${hidden}`;
+  const searching = query.trim() !== '';
+
+  return (
+    <aside
+      className="share-history" id={id} ref={panelRef} aria-label={strings.history} hidden={hidden}
+      data-full={(layout === 'tall' && full) || undefined}
+    >
+      <div className="share-history-head">
+        <h2>{strings.history}</h2>
+        {layout === 'tall' && (
+          <button type="button" aria-pressed={full} onClick={() => setFull(!full)}>{full ? strings.sheetHalf : strings.sheetFull}</button>
+        )}
+        <button type="button" className="share-close" aria-label={strings.close} title={strings.close} onClick={onClose}>×</button>
+      </div>
+      {about}
+      {items.length > 0 && (
+        <div className="share-history-tools">
+          <input
+            type="search" value={query} placeholder={strings.search} aria-label={strings.search}
+            autoComplete="off" autoCapitalize="off" spellCheck={false} enterKeyHint="search"
+            onChange={event => setQuery(event.target.value)}
+            onKeyDown={event => {
+              // The first Escape empties the field, the next one closes the sheet.
+              if (event.key !== 'Escape' || !query) return;
+              event.stopPropagation();
+              event.preventDefault();
+              setQuery('');
+            }}
+          />
+          <button type="button" className="share-order" title={strings.orderHint} onClick={() => onOldestFirst(!oldestFirst)}>
+            <span aria-hidden="true">{oldestFirst ? '↑ ' : '↓ '}</span>{oldestFirst ? strings.oldestFirst : strings.newestFirst}
+          </button>
+        </div>
+      )}
+      <p className="share-found" aria-live="polite" data-shown={searching || undefined}>
+        {searching && shown.length > 0 && strings.found(shown.length, items.length)}
+      </p>
+      {shown.length > 0 ? (
+        <ol>
+          {shown.map(item => (
+            <HistoryRow key={item.id} item={item} strings={strings} query={query} isNew={fresh.has(item.id)} size={size} />
+          ))}
+        </ol>
+      ) : (
+        <div className="share-history-empty">
+          <p>{items.length === 0 ? strings.historyEmpty : strings.noMatch}</p>
+          <p>{items.length === 0 ? strings.historyEmptyHint : strings.noMatchHint}</p>
+          {items.length > 0 && <button type="button" onClick={() => setQuery('')}>{strings.clearSearch}</button>}
+        </div>
+      )}
+    </aside>
+  );
+}

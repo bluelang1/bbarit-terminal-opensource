@@ -39,6 +39,8 @@ export interface GuestTerminalOptions {
   onView?(view: GuestTerminalView): void;
   /** Two fingers changed the zoom to this font. */
   onPinch?(font: number): void;
+  /** Text was selected with the mouse, or no longer is. */
+  onSelection?(some: boolean): void;
 }
 
 export interface GuestTerminal {
@@ -273,6 +275,7 @@ export function createGuestTerminal(
   area.addEventListener('scroll', onScrolled, { signal });
   mount.querySelector('.xterm-viewport')?.addEventListener('scroll', onScrolled, { signal });
   term.onWriteParsed(() => { if (!disposed) follow(); });
+  term.onSelectionChange(() => { if (!disposed) options.onSelection?.(term.hasSelection()); });
 
   /** Resizes between two pieces of output, not before the output that is still queued. */
   const resizeInOrder = (cols: number, rows: number) => {

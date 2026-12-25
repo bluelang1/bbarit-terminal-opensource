@@ -1,14 +1,21 @@
 /* Only for the standalone web page, never for the app. */
+html {
+  color-scheme: light dark;
+  background: #fff6dc;
+  color: #111;
+}
+/* Until theme.ts knows what the guest chose. */
+@media (prefers-color-scheme: dark) {
+  html {
+    background: #15131a;
+    color: #fff6dc;
+  }
+}
 html,
 body,
 #root {
   height: 100%;
   margin: 0;
-  background: #1e1e2e;
-  color: #cdd6f4;
-}
-html {
-  color-scheme: dark;
 }
 /* The view scrolls inside itself: no bounce, no pull to reload, no going back by a sideways swipe. */
 html,

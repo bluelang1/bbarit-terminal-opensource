@@ -12,10 +12,11 @@ export const MIN_FONT = 11;
 export const MIN_FONT_SHORT = 10;
 /** Largest font of `auto` and `whole`. */
 export const MAX_FONT = 20;
-/** Steps of the − and + buttons; the first and last also limit pinching. */
-const FONT_STEPS = [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28];
-export const SMALLEST_FONT = FONT_STEPS[0];
-export const LARGEST_FONT = FONT_STEPS[FONT_STEPS.length - 1];
+/** Limits of what the guest can choose, with the buttons and by pinching. */
+export const SMALLEST_FONT = 8;
+export const LARGEST_FONT = 28;
+/** The sizes in the menu. */
+export const FONT_PRESETS = { small: 11, normal: 14, large: 18 } as const;
 /** Below this height (px) every row counts: a phone on its side. */
 export const SHORT_VIEW = 500;
 
@@ -31,12 +32,9 @@ export function fontFor(natural: Size, baseFont: number, area: Size, zoom: Zoom,
   return zoom === 'whole' ? whole : Math.max(minFont, whole);
 }
 
-/** The font after one press of − or +, from whatever it is now. */
+/** The font after one press of − or +: one px from the number shown, which is rounded. */
 export function stepFont(font: number, direction: 1 | -1): number {
-  // A shown 11 px can be 10.98 inside.
-  const now = Math.round(font * 10) / 10;
-  if (direction > 0) return FONT_STEPS.find(step => step > now) ?? LARGEST_FONT;
-  return [...FONT_STEPS].reverse().find(step => step < now) ?? SMALLEST_FONT;
+  return clamp(Math.round(font) + direction, SMALLEST_FONT, LARGEST_FONT);
 }
 
 export interface Placement {

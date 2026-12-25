@@ -25,19 +25,46 @@ export const HEADER_SHRINKS_AFTER = 4_000;
 /** Whether the requests are open beside the terminal before the guest chose. */
 export const historyOpenAtFirst = (width: number): boolean => !(width > 0) || width >= 1200;
 
+/** Width of the requests beside the terminal, in px. At most half of the view. */
+export const MIN_HISTORY = 240;
+export const DEFAULT_HISTORY = 320;
+export const maxHistory = (viewWidth: number): number =>
+  (viewWidth > 0 ? Math.max(MIN_HISTORY, Math.floor(viewWidth / 2)) : Infinity);
+export const historyWidth = (wanted: number | undefined, viewWidth: number): number =>
+  Math.min(maxHistory(viewWidth), Math.max(MIN_HISTORY, Math.round(wanted ?? DEFAULT_HISTORY)));
+
+export type ThemeChoice = 'system' | 'light' | 'dark';
+export const THEME_CHOICES: readonly ThemeChoice[] = ['system', 'light', 'dark'];
+
 export interface GuestPrefs {
   zoom: Zoom;
   /** Requests open in the `wide` layout; not set = by width. */
   history?: boolean;
+  /** As dragged; historyWidth() makes it fit the view. */
+  historyWidth?: number;
+  oldestFirst?: boolean;
+  /** Not set = like the system. */
+  theme?: ThemeChoice;
+  /** Keep the screen of the device on. */
+  awake?: boolean;
 }
 
 const PREFS_KEY = 'bbarit-share-view';
 
 export function loadPrefs(): GuestPrefs {
   try {
-    const { zoom, history } = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}');
+    const stored = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}');
+    const { zoom, theme } = stored;
     const known = zoom === 'whole' || (typeof zoom === 'number' && zoom >= SMALLEST_FONT && zoom <= LARGEST_FONT);
-    return { zoom: known ? zoom : 'auto', history: typeof history === 'boolean' ? history : undefined };
+    const flag = (value: unknown) => (typeof value === 'boolean' ? value : undefined);
+    return {
+      zoom: known ? zoom : 'auto',
+      history: flag(stored.history),
+      historyWidth: typeof stored.historyWidth === 'number' && stored.historyWidth >= MIN_HISTORY ? stored.historyWidth : undefined,
+      oldestFirst: flag(stored.oldestFirst),
+      theme: THEME_CHOICES.includes(theme) ? theme : undefined,
+      awake: flag(stored.awake),
+    };
   } catch {
     return { zoom: 'auto' }; // storage is off, or not ours
   }

@@ -13,3 +13,14 @@ export const WEB_GUEST_THEME: GuestTerminalLook = {
     brightBlue: '#89b4fa', brightMagenta: '#f5c2e7', brightCyan: '#94e2d5', brightWhite: '#ffffff',
   },
 };
+
+/** Background of the page around the view: `--share-paper` in guest.css. */
+const PAGE_COLORS = { light: '#fff6dc', dark: '#15131a' };
+
+/** Only for the web page: what the browser draws itself (bars, scroll bars, the edge of the page). */
+export function applyPageTheme(theme: 'light' | 'dark'): void {
+  document.documentElement.style.colorScheme = theme;
+  document.documentElement.style.background = PAGE_COLORS[theme];
+  document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', PAGE_COLORS[theme]);
+}

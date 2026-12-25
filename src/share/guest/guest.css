@@ -1,18 +1,34 @@
 /* Guest view of a shared terminal. Everything is under .share-guest: stage 4 mounts it in the app.
    The layout comes from data-layout (layout.ts), not from @media: in the app the view is only a
-   part of the window. */
+   part of the window. The page's CSP allows no images, also no data: URLs. */
+
+/* ---------- colours ---------- */
 .share-guest {
-  --share-line: rgba(128, 128, 128, 0.35);
-  --share-accent: #89b4fa;
-  --share-warn: #f59e0b;
+  --share-paper: #fff6dc;
+  --share-card: #fffdf5;
+  --share-ink: #111;
+  --share-line: rgba(17, 17, 17, 0.35);
+  --share-accent: #ffd23f;
+  --share-focus: #0b57d0;
   position: relative;
   height: 100%;
   overflow: hidden;
-  background: var(--share-bg, #1e1e2e);
-  color: var(--share-fg, #cdd6f4);
+  background: var(--share-paper);
+  color: var(--share-ink);
+  color-scheme: light;
   font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
   -webkit-text-size-adjust: 100%;
 }
+.share-guest[data-theme="dark"] {
+  --share-paper: #15131a;
+  --share-card: #211d29;
+  --share-ink: #fff6dc;
+  --share-line: rgba(255, 246, 220, 0.35);
+  --share-focus: #3ec6ff;
+  color-scheme: dark;
+}
+
+/* ---------- controls ---------- */
 .share-guest [hidden] {
   display: none !important;
 }
@@ -20,10 +36,11 @@
 .share-guest h2 {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
 }
 .share-guest button {
   flex-shrink: 0;
+  box-sizing: border-box;
   min-width: 44px;
   min-height: 44px;
   padding: 0 12px;
@@ -37,24 +54,34 @@
   touch-action: manipulation;
 }
 .share-guest button:hover { background: rgba(128, 128, 128, 0.18); }
-.share-guest button[aria-pressed="true"] { border-color: var(--share-accent); }
-.share-guest button:disabled { opacity: 0.4; cursor: default; }
-.share-guest button:focus-visible,
-.share-guest input:focus-visible {
-  outline: 2px solid var(--share-accent);
-  outline-offset: -2px;
-}
+.share-guest button[aria-pressed="true"],
 .share-guest .share-primary {
   background: var(--share-accent);
-  color: #1e1e2e;
+  color: #111;
   font-weight: 600;
 }
-.share-guest .share-primary:focus-visible {
-  outline-color: var(--share-fg, #cdd6f4);
-  outline-offset: 2px;
+.share-guest button:disabled { opacity: 0.45; cursor: default; }
+.share-guest :is(button, input, [role="separator"]):focus-visible {
+  outline: 3px solid var(--share-focus);
+  outline-offset: 1px;
+}
+.share-guest input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--share-line);
+  border-radius: 6px;
+  background: var(--share-card);
+  color: inherit;
+  font: inherit;
+  font-size: 16px; /* below this iOS zooms the page in on focus */
 }
 
-/* wide: one bar on top, the requests beside the terminal */
+/* ---------- places ---------- */
+/* wide: one bar on top, the requests beside the terminal, a rail to open and size them between.
+   The second column takes what the tools need beyond the rail and the requests. */
 .share-layout {
   position: relative;
   box-sizing: border-box;
@@ -62,9 +89,9 @@
   height: 100%;
   padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
   grid-template:
-    "head tools tools" auto
-    "main main side" minmax(0, 1fr)
-    / minmax(0, 1fr) auto auto;
+    "head tools tools tools" auto
+    "main main rail side" minmax(0, 1fr)
+    / minmax(0, 1fr) auto 44px var(--share-side);
 }
 .share-layout[data-hidden] {
   visibility: hidden;
@@ -77,31 +104,65 @@
   min-width: 0;
   min-height: 44px;
   padding: env(safe-area-inset-top) 12px 0;
-  border-bottom: 1px solid var(--share-line);
 }
 .share-tools {
+  z-index: 4;
+  position: relative;
   grid-area: tools;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 8px;
   padding: env(safe-area-inset-top) 8px 0;
-  border-bottom: 1px solid var(--share-line);
 }
 .share-main {
   grid-area: main;
   position: relative;
   min-width: 0;
   min-height: 0;
+  background: var(--share-screen-bg, #1e1e2e);
+}
+.share-rail {
+  grid-area: rail;
+  position: relative;
+  display: flex;
+  flex-direction: column;
 }
 .share-history {
   grid-area: side;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  width: 280px;
+  min-width: 0;
   min-height: 0;
-  border-left: 1px solid var(--share-line);
-  background: var(--share-bg, #1e1e2e);
+  background: var(--share-card);
+}
+.share-guest .share-edge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 44px;
+  min-height: 56px;
+  padding: 10px 0;
+}
+.share-edge-name { writing-mode: vertical-rl; }
+.share-resize {
+  flex: 1;
+  min-height: 44px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.share-resize::before {
+  content: "";
+  display: block;
+  width: 4px;
+  height: 48px;
+  margin: 0 auto;
+  position: relative;
+  top: calc(50% - 24px);
+  border-radius: 2px;
+  background: var(--share-line);
 }
 
 /* tall: bar at the bottom, the requests in a sheet over the terminal */
@@ -113,25 +174,21 @@
     / minmax(0, 1fr);
 }
 [data-layout="tall"] .share-tools {
-  padding: 0 4px env(safe-area-inset-bottom);
-  border-top: 1px solid var(--share-line);
-  border-bottom: 0;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0 6px env(safe-area-inset-bottom);
 }
 [data-layout="tall"] .share-history-toggle {
-  order: -1;
+  flex-shrink: 1;
   margin-right: auto;
 }
 [data-layout="tall"] .share-history {
   z-index: 2;
   grid-area: main;
   align-self: end;
-  width: auto;
-  height: 65%;
-  border-top: 1px solid var(--share-line);
-  border-left: 0;
-  border-radius: 12px 12px 0 0;
-  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.4);
+  height: 60%;
 }
+[data-layout="tall"] .share-history[data-full] { height: 100%; }
 
 /* short: the terminal has all of it; the rest floats, or opens from the right */
 [data-layout="short"] .share-layout {
@@ -143,13 +200,8 @@
 }
 [data-layout="short"] .share-main { grid-area: 1 / 1 / -1 / -1; }
 [data-layout="short"] .share-screen { bottom: env(safe-area-inset-bottom); }
-[data-layout="short"] .share-tools,
-[data-layout="short"] .share-history {
-  z-index: 2;
-  width: auto;
-  border-left: 1px solid var(--share-line);
-  background: var(--share-bg, #1e1e2e);
-}
+[data-layout="short"] .share-tools { background: var(--share-card); }
+[data-layout="short"] .share-history { z-index: 2; }
 [data-layout="short"] .share-header {
   z-index: 1;
   position: absolute;
@@ -159,7 +211,7 @@
   padding: 0 0 0 12px;
   border: 1px solid var(--share-line);
   border-radius: 23px;
-  background: var(--share-bg, #1e1e2e);
+  background: var(--share-card);
 }
 /* What is under it can be scrolled out from there: roomAboveFor() in layout.ts, keep in step. */
 [data-layout="short"] .share-header button { border-radius: 22px; }
@@ -182,12 +234,12 @@
 .share-header[data-compact]:not(:has(.share-status[data-status])) { padding-left: 0; }
 .share-about {
   margin: 0;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--share-line);
+  padding: 4px 12px;
   font-size: 13px;
   overflow-wrap: anywhere;
 }
 
+/* ---------- header ---------- */
 .share-header h1 {
   display: flex;
   min-width: 0;
@@ -214,11 +266,11 @@
   height: 8px;
   margin-right: 6px;
   border-radius: 50%;
-  background: #9399b2;
+  background: #8a8598;
 }
-.share-status[data-status="working"]::before { background: var(--share-accent); }
-.share-status[data-status="blocked"]::before { background: var(--share-warn); }
-.share-status[data-status="done"]::before { background: #22c55e; }
+.share-status[data-status="working"]::before { background: #3ec6ff; }
+.share-status[data-status="blocked"]::before { background: #ff5a4f; }
+.share-status[data-status="done"]::before { background: #5be39b; }
 .share-view-only {
   flex-shrink: 0;
   margin-left: auto;
@@ -227,23 +279,85 @@
   border-radius: 10px;
   font-size: 12px;
 }
-.share-guest .share-zoom {
-  min-width: 52px;
-  padding: 0 4px;
+
+/* ---------- bar ---------- */
+.share-font { display: flex; align-items: center; gap: 4px; }
+.share-guest .share-font-now {
+  min-width: 68px;
+  padding: 0 6px;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
-.share-percent,
-.share-auto { display: block; }
-.share-auto { font-size: 11px; opacity: 0.8; }
-.share-count { opacity: 0.75; }
+.share-font-size,
+.share-font-mode { display: block; }
+.share-font-mode { font-size: 12px; }
+.share-guest .share-settings {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.share-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 8px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(300px, calc(100% - 16px));
+  max-height: calc(var(--share-height) - 72px);
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--share-line);
+  border-radius: 8px;
+  background: var(--share-card);
+}
+[data-layout="wide"] .share-menu { width: 320px; }
+[data-layout="tall"] .share-menu {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+.share-menu > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.share-menu hr {
+  width: 100%;
+  margin: 2px 0;
+  border: 0;
+  border-top: 1px solid var(--share-line);
+}
+.share-menu-title { margin: 0; font-weight: 700; }
+.share-detail { font-size: 12px; }
+.share-choices { display: flex; gap: 6px; }
+.share-choices button { flex: 1; padding: 0 6px; }
+.share-keys { margin: 0; }
+.share-keys div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 0;
+}
+.share-keys dt { flex: 0 0 88px; }
+.share-keys dd { margin: 0; }
+.share-keys kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--share-line);
+  border-radius: 4px;
+  font: 600 12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
 
+/* ---------- terminal ---------- */
 /* Scrolls when the picture is larger. The sizes come from guestTerminal.ts. */
 .share-screen {
   position: absolute;
   inset: 0;
   overflow: auto;
   overscroll-behavior: none;
+  color-scheme: dark;
   touch-action: none; /* touchPan.ts moves and zooms it */
 }
 /* On top of the picture, which would cover an outline of the area itself. */
@@ -251,7 +365,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  border: 2px solid var(--share-accent);
+  border: 3px solid #3ec6ff;
   pointer-events: none;
 }
 .share-screen-box {
@@ -264,7 +378,7 @@
   left: 0;
   transform-origin: 0 0;
   /* Where the host's screen ends. */
-  outline: 1px solid var(--share-line);
+  outline: 1px solid rgba(128, 128, 128, 0.35);
 }
 .share-screen-scaled .xterm {
   height: 100%;
@@ -273,18 +387,26 @@
 .share-guest:not([data-phase="live"]) .share-screen {
   opacity: 0.4;
 }
-.share-guest .share-live {
+.share-floating {
   position: absolute;
   right: 16px;
-  bottom: calc(16px + env(safe-area-inset-bottom));
-  border-radius: 22px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+  bottom: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: calc(100% - 32px);
 }
-[data-layout="tall"] .share-live,
-[data-layout="wide"] .share-live { bottom: 16px; }
+[data-layout="short"] .share-floating { bottom: calc(16px + env(safe-area-inset-bottom)); }
+.share-guest .share-floating button {
+  border: 1px solid var(--share-line);
+  background: var(--share-card);
+}
+.share-guest .share-floating .share-live { background: var(--share-accent); }
 .share-guest:not([data-phase="live"]) .share-live { display: none; }
 
 /* Over the terminal, so that nothing moves when the connection drops for a moment. */
+.share-notice { display: none; }
 .share-notice[data-shown] {
   z-index: 3; /* also over the requests: it can hold the button to reconnect */
   position: absolute;
@@ -301,56 +423,86 @@
   padding: 16px;
   border: 1px solid var(--share-line);
   border-radius: 10px;
-  background: var(--share-bg, #1e1e2e);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  background: var(--share-card);
   text-align: center;
 }
-.share-last-update { font-size: 13px; opacity: 0.75; }
+.share-last-update { font-size: 13px; }
 
+/* ---------- requests ---------- */
 .share-history-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 4px;
+  min-height: 44px;
   padding: 0 4px 0 12px;
-  border-bottom: 1px solid var(--share-line);
 }
+.share-history-head h2 { flex: 1; min-width: 0; }
+.share-history-tools {
+  display: flex;
+  gap: 8px;
+  padding: 4px 12px 8px;
+}
+.share-found { display: none; margin: 0; }
+.share-found[data-shown]:not(:empty) { display: block; padding: 0 12px 6px; font-size: 13px; }
 .share-history ol {
   flex: 1;
   margin: 0;
-  padding: 0 0 env(safe-area-inset-bottom);
+  padding: 4px 12px calc(12px + env(safe-area-inset-bottom));
   overflow-y: auto;
   overscroll-behavior: contain;
   list-style: none;
 }
-[data-layout="tall"] .share-history ol { padding-bottom: 0; } /* the bar is under it */
+[data-layout="tall"] .share-history ol { padding-bottom: 12px; } /* the bar is under it */
 .share-history-empty {
-  margin: 0;
-  padding: 12px;
-  opacity: 0.7;
+  margin: auto;
+  padding: 16px;
+  text-align: center;
 }
+.share-history-empty p { margin: 0 0 8px; }
+.share-history-empty p:first-child { font-weight: 700; }
 .share-request {
-  padding: 8px 12px;
-  border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+  margin-bottom: 10px;
+  padding: 8px 10px 4px;
+  border: 1px solid var(--share-line);
+  border-radius: 8px;
 }
+.share-request[data-long] { cursor: pointer; }
 .share-request-head {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
   gap: 0 8px;
-  font-size: 12px;
+  font-size: 13px;
 }
-.share-request-head time { opacity: 0.7; }
 .share-request-sender {
-  font-weight: 600;
+  font-weight: 700;
   overflow-wrap: anywhere;
 }
-.share-request-cut { color: var(--share-warn); }
+.share-request-cut {
+  padding: 0 6px;
+  border: 1px solid var(--share-line);
+  border-radius: 4px;
+  font-size: 12px;
+}
 .share-request-text {
-  max-height: 12em;
-  overflow-y: auto;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3; /* SHORT_LINES in HistoryPanel.tsx */
+  overflow: hidden;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.share-request[data-open] .share-request-text { display: block; }
+.share-request-text mark { background: var(--share-accent); color: #111; }
+.share-request-note { margin: 6px 0; font-size: 13px; }
+.share-request-tools {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.share-guest .share-request-tools button { font-size: 13px; }
 
+/* ---------- token ---------- */
 /* Scrolls when a soft keyboard leaves less room than the form needs. */
 .share-token {
   position: absolute;
@@ -370,20 +522,9 @@
   padding: 20px;
   border: 1px solid var(--share-line);
   border-radius: 12px;
+  background: var(--share-card);
 }
 .share-token p { margin: 0; }
-.share-guest h2 + .share-token-problem { color: var(--share-warn); }
-.share-token-product { font-size: 13px; font-weight: 600; opacity: 0.75; }
+.share-token-problem { font-weight: 700; }
+.share-token-product { font-size: 13px; font-weight: 600; }
 .share-token h2 { margin-top: 6px; font-size: 16px; }
-.share-token input {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 44px;
-  padding: 8px 10px;
-  border: 1px solid rgba(128, 128, 128, 0.7);
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 16px; /* below this iOS zooms the page in on focus */
-}

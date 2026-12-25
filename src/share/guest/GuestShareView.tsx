@@ -1,13 +1,24 @@
 // What a guest sees of a shared terminal (stage 2: watching only). One module for the web page
 // (main.tsx) and, later, a tab in the app, so it must not import anything that needs Tauri.
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import {
+  useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
+  type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
+} from 'react';
 import 'xterm/css/xterm.css';
 import './guest.css';
 import type { HistoryItem, ServerMsg, Status } from '../protocol';
+import { copyText, useColorTheme, useFullscreen, useStayAwake } from './browser';
 import { LARGEST_FONT, minFontFor, SMALLEST_FONT, stepFont, type Zoom } from './fit';
 import { createGuestTerminal, type GuestTerminal, type GuestTerminalLook, type GuestTerminalView } from './guestTerminal';
-import { HEADER_SHRINKS_AFTER, historyOpenAtFirst, layoutFor, loadPrefs, roomAboveFor, savePrefs } from './layout';
+import { historyTime } from './historyList';
+import { HistoryPanel } from './HistoryPanel';
+import { guestKey } from './keys';
+import {
+  DEFAULT_HISTORY, HEADER_SHRINKS_AFTER, historyOpenAtFirst, historyWidth, layoutFor, loadPrefs, maxHistory, MIN_HISTORY,
+  roomAboveFor, savePrefs, type GuestPrefs,
+} from './layout';
+import { FontMenu, Menu, SettingsMenu } from './Menus';
 import type { GuestStrings } from './strings';
 import { parseTokenInput } from './token';
 import type { ShareState, ShareTransport } from './transport';
@@ -16,19 +27,14 @@ export interface GuestShareViewProps {
   /** Opened when the view mounts, closed when it goes away. */
   transport: ShareTransport;
   strings: GuestStrings;
+  /** Look of the terminal itself. It stays the same in the light theme: programs on the host
+   *  choose their colours for the background they have there. */
   theme: GuestTerminalLook;
+  /** The colours of everything around it, as chosen here or by the system. */
+  onColorTheme?(theme: 'light' | 'dark'): void;
 }
 
 type Hello = Extract<ServerMsg, { t: 'hello' }>;
-
-const pad = (n: number) => String(n).padStart(2, '0');
-
-/** `HH:mm`, with the date in front when it is not today. */
-export function historyTime(at: number, now: Date = new Date()): string {
-  const d = new Date(at);
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return d.toDateString() === now.toDateString() ? time : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
-}
 
 /** The card over the terminal: why the screen is not live. */
 function noticeText(state: ShareState, strings: GuestStrings): string {
@@ -39,23 +45,6 @@ function noticeText(state: ShareState, strings: GuestStrings): string {
     case 'ended': return strings.end[state.reason];
     default: return '';
   }
-}
-
-function HistoryRow({ item, strings }: { item: HistoryItem; strings: GuestStrings }) {
-  // Like the History tab in the app: what the app typed itself carries no person's name.
-  const sender = item.automatic
-    ? strings.automatic
-    : item.host ? [item.name, strings.hostMark].filter(Boolean).join(' ') : item.name;
-  return (
-    <li className="share-request">
-      <div className="share-request-head">
-        <time title={new Date(item.at).toLocaleString()}>{historyTime(item.at)}</time>
-        <span className="share-request-sender">{sender}</span>
-        {item.truncated && <span className="share-request-cut">{strings.truncated}</span>}
-      </div>
-      <div className="share-request-text">{item.text}</div>
-    </li>
-  );
 }
 
 function TokenForm({ strings, message, onToken }: { strings: GuestStrings; message?: string; onToken: (token: string) => void }) {
@@ -92,12 +81,17 @@ function TokenForm({ strings, message, onToken }: { strings: GuestStrings; messa
 }
 
 const LIVE_VIEW: GuestTerminalView = { font: 0, live: true };
+/** One press of an arrow key on the edge of the requests, in px. */
+const RESIZE_STEP = 24;
 
-export function GuestShareView({ transport, strings, theme }: GuestShareViewProps) {
+export function GuestShareView({ transport, strings, theme, onColorTheme }: GuestShareViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const fontButtonRef = useRef<HTMLButtonElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const terminalRef = useRef<GuestTerminal | null>(null);
   const themeRef = useRef(theme);
   themeRef.current = theme;
@@ -108,15 +102,18 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
   /** When the picture last changed, taken when it stops being live. 0 = there is none. */
   const [lastUpdate, setLastUpdate] = useState(0);
 
-  const [prefs] = useState(loadPrefs);
+  const [prefs, setPrefs] = useState(loadPrefs);
+  const choose = useCallback((next: Partial<GuestPrefs>) => setPrefs(old => ({ ...old, ...next })), []);
+  const { zoom } = prefs;
   const [view, setView] = useState<GuestTerminalView>(LIVE_VIEW);
-  const [zoom, setZoom] = useState<Zoom>(prefs.zoom);
   const zoomRef = useRef(zoom);
-  const [beside, setBeside] = useState(prefs.history);
   const [sheet, setSheet] = useState(false);
+  const [menu, setMenu] = useState<'font' | 'settings' | null>(null);
+  const [selection, setSelection] = useState<'none' | 'some' | 'copied' | 'failed'>('none');
   const [size, setSize] = useState({ width: 0, height: 0 });
   const layout = layoutFor(size);
-  const historyOpen = layout === 'wide' ? beside ?? historyOpenAtFirst(size.width) : sheet;
+  const historyOpen = layout === 'wide' ? prefs.history ?? historyOpenAtFirst(size.width) : sheet;
+  const panelWidth = historyWidth(prefs.historyWidth, size.width);
   // Not measured (yet): treated as a large view.
   const minFont = minFontFor(size.height || Infinity);
   const roomAbove = roomAboveFor(layout);
@@ -124,6 +121,12 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
   frameRef.current = { minFont, roomAbove };
   const [compact, setCompact] = useState(false);
   const historyId = useId();
+  const menuId = useId();
+  const fullscreen = useFullscreen(rootRef);
+  const colorTheme = useColorTheme(prefs.theme ?? 'system');
+  useStayAwake(prefs.awake === true);
+
+  useLayoutEffect(() => { onColorTheme?.(colorTheme); }, [colorTheme, onColorTheme]);
 
   // The view's own size, not the window's: in the app it is only a part of the window.
   useLayoutEffect(() => {
@@ -141,7 +144,7 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
 
   useEffect(() => { terminalRef.current?.setFrame({ minFont, roomAbove }); }, [minFont, roomAbove]);
   // A phone that was turned shows the terminal first again.
-  useEffect(() => { setSheet(false); }, [layout]);
+  useEffect(() => { setSheet(false); setMenu(null); }, [layout]);
   // Over the terminal the names and the status are shown in full only when they are news.
   const statusName = status?.state;
   useEffect(() => {
@@ -150,11 +153,11 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
     const timer = setTimeout(() => setCompact(true), HEADER_SHRINKS_AFTER);
     return () => clearTimeout(timer);
   }, [layout, sheet, statusName]);
-  // Not on every step of a pinch.
+  // Not on every step of a pinch or a drag.
   useEffect(() => {
-    const timer = setTimeout(() => savePrefs({ zoom, history: beside }), 300);
+    const timer = setTimeout(() => savePrefs(prefs), 300);
     return () => clearTimeout(timer);
-  }, [zoom, beside]);
+  }, [prefs]);
 
   useEffect(() => {
     if (!areaRef.current || !mountRef.current) return;
@@ -165,11 +168,13 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
     const freshTerminal = () => {
       terminalRef.current?.dispose();
       setView(LIVE_VIEW);
+      setSelection('none');
       terminalRef.current = createGuestTerminal(area, mount, themeRef.current, {
         zoom: zoomRef.current,
         frame: frameRef.current,
         onView: setView,
-        onPinch: font => { zoomRef.current = font; setZoom(font); },
+        onPinch: font => { zoomRef.current = font; choose({ zoom: font }); },
+        onSelection: some => setSelection(some ? 'some' : 'none'),
       });
     };
     freshTerminal();
@@ -181,6 +186,7 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
           // No longer allowed to watch: do not leave anything behind the form.
           setHello(null);
           setHistory([]);
+          setMenu(null);
           lastScreen = 0;
           freshTerminal();
         }
@@ -207,21 +213,39 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
       terminalRef.current?.dispose();
       terminalRef.current = null;
     };
-  }, [transport]);
+  }, [transport, choose]);
 
   useEffect(() => { terminalRef.current?.setLook(theme); }, [theme]);
 
   const changeZoom = (next: Zoom) => {
     zoomRef.current = next;
-    setZoom(next);
+    choose({ zoom: next });
     terminalRef.current?.setZoom(next);
   };
   const showHistory = (open: boolean) => {
-    if (layout === 'wide') setBeside(open);
+    // What had the focus in there is gone then.
+    const refocus = !open && panelRef.current?.contains(document.activeElement);
+    if (layout === 'wide') choose({ history: open });
     else setSheet(open);
-    // The button that closes it is gone then.
-    if (!open) toggleRef.current?.focus();
+    if (refocus) toggleRef.current?.focus();
   };
+  const closeHistory = () => {
+    showHistory(false);
+    toggleRef.current?.focus();
+  };
+  const closeMenu = (refocus: boolean) => {
+    if (refocus) (menu === 'font' ? fontButtonRef : settingsButtonRef).current?.focus();
+    setMenu(null);
+  };
+  const copySelection = async () => {
+    const text = terminalRef.current?.term.getSelection();
+    if (text) setSelection(await copyText(text) ? 'copied' : 'failed');
+  };
+  useEffect(() => {
+    if (selection !== 'copied' && selection !== 'failed') return;
+    const timer = setTimeout(() => setSelection(selection === 'copied' ? 'none' : 'some'), selection === 'copied' ? 1_800 : 5_000);
+    return () => clearTimeout(timer);
+  }, [selection]);
 
   const sheetOpen = layout !== 'wide' && sheet;
   useEffect(() => {
@@ -235,26 +259,79 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
     return () => document.removeEventListener('keydown', onKey);
   }, [sheetOpen]);
 
-  const requests = useMemo(
-    () => [...history].sort((a, b) => b.at - a.at).map(item => <HistoryRow key={item.id} item={item} strings={strings} />),
-    [history, strings],
-  );
-
   const asksToken = state.phase === 'token';
+  const font = view.font || theme.fontSize;
+  const pressRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  pressRef.current = event => {
+    const key = asksToken ? null : guestKey(event, rootRef.current);
+    if (!key) return;
+    event.preventDefault();
+    switch (key) {
+      case 'larger': changeZoom(stepFont(font, 1)); break;
+      case 'smaller': changeZoom(stepFont(font, -1)); break;
+      case 'auto': changeZoom('auto'); break;
+      case 'history': if (!event.repeat) showHistory(!historyOpen); break;
+      case 'fullscreen': if (!event.repeat) fullscreen.toggle(); break;
+      case 'settings':
+        // On a phone on its side the bar with the button is in the sheet.
+        if (layout === 'short') setSheet(true);
+        setMenu(menu === 'settings' ? null : 'settings');
+        break;
+    }
+  };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => pressRef.current(event);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  const resizeTo = (width: number) => choose({ historyWidth: historyWidth(width, size.width) });
+  const dragRef = useRef<{ x: number; width: number } | null>(null);
+  const edge = {
+    onPointerDown(event: ReactPointerEvent<HTMLElement>) {
+      if (event.button !== 0) return;
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      dragRef.current = { x: event.clientX, width: panelWidth };
+    },
+    onPointerMove(event: ReactPointerEvent) {
+      const from = dragRef.current;
+      if (from) resizeTo(from.width + from.x - event.clientX);
+    },
+    onLostPointerCapture() { dragRef.current = null; },
+    onPointerUp() { dragRef.current = null; },
+    onDoubleClick() { resizeTo(DEFAULT_HISTORY); },
+    onKeyDown(event: ReactKeyboardEvent) {
+      const widths: Record<string, number> = {
+        ArrowLeft: panelWidth + RESIZE_STEP, ArrowRight: panelWidth - RESIZE_STEP, Home: MIN_HISTORY, End: maxHistory(size.width),
+      };
+      const width = widths[event.key];
+      if (!Number.isFinite(width) || event.ctrlKey || event.metaKey || event.altKey) return;
+      event.preventDefault();
+      resizeTo(width);
+    },
+  };
+
   const notice = noticeText(state, strings);
   const canReconnect = state.phase === 'ended' && ['replaced', 'slow', 'busy'].includes(state.reason);
   const tab = hello?.tab || strings.tabFallback;
   const host = hello?.host || strings.hostFallback;
+  const fontMode = typeof zoom === 'number' ? 'own' : zoom;
   const toggle = { ref: toggleRef, type: 'button', 'aria-expanded': historyOpen, 'aria-controls': historyId, onClick: () => showHistory(!historyOpen) } as const;
 
   return (
     <div
       className="share-guest"
       ref={rootRef}
+      data-theme={colorTheme}
       data-phase={state.phase}
       data-layout={layout}
       data-open={historyOpen || undefined}
-      style={{ '--share-bg': theme.colors.background, '--share-fg': theme.colors.foreground } as CSSProperties}
+      style={{
+        '--share-screen-bg': theme.colors.background,
+        '--share-screen-fg': theme.colors.foreground,
+        '--share-side': historyOpen ? `${panelWidth}px` : '0px',
+        '--share-height': size.height ? `${size.height}px` : '100vh',
+      } as CSSProperties}
     >
       {/* Kept in the layout while the token is asked for, so the font can be measured. */}
       <div className="share-layout" data-hidden={asksToken || undefined}>
@@ -278,11 +355,20 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
               <div className="share-screen-scaled" ref={mountRef} />
             </div>
           </div>
-          {!view.live && (
-            <button type="button" className="share-primary share-live" onClick={() => terminalRef.current?.goLive()}>
-              <span aria-hidden="true">↓ </span>{strings.live}
-            </button>
-          )}
+          <div className="share-floating">
+            {selection !== 'none' && (
+              <button type="button" onClick={copySelection}>
+                <span aria-live="polite">
+                  {selection === 'copied' ? strings.copied : selection === 'failed' ? strings.copySelectionFailed : strings.copySelection}
+                </span>
+              </button>
+            )}
+            {!view.live && (
+              <button type="button" className="share-primary share-live" onClick={() => terminalRef.current?.goLive()}>
+                <span aria-hidden="true">↓ </span>{strings.live}
+              </button>
+            )}
+          </div>
           <div className="share-notice" data-shown={notice ? true : undefined}>
             <span role="status">{notice}</span>
             {notice && lastUpdate > 0 && <span className="share-last-update">{strings.lastUpdate(historyTime(lastUpdate))}</span>}
@@ -292,42 +378,92 @@ export function GuestShareView({ transport, strings, theme }: GuestShareViewProp
           </div>
         </main>
         <div className="share-tools" hidden={layout === 'short' && !historyOpen}>
-          <button
-            type="button" aria-label={strings.smaller} title={strings.smaller}
-            disabled={view.font > 0 && view.font <= SMALLEST_FONT} onClick={() => changeZoom(stepFont(view.font, -1))}
-          >−</button>
-          <button
-            type="button" className="share-zoom" title={strings.autoHint}
-            aria-pressed={zoom === 'auto'} onClick={() => changeZoom('auto')}
-          >
-            <span className="share-percent">{Math.round(((view.font || theme.fontSize) / theme.fontSize) * 100)}%</span>
-            {' '}
-            <span className="share-auto">{strings.auto}</span>
-          </button>
-          <button
-            type="button" aria-label={strings.larger} title={strings.larger}
-            disabled={view.font >= LARGEST_FONT} onClick={() => changeZoom(stepFont(view.font, 1))}
-          >+</button>
-          <button type="button" aria-pressed={zoom === 'whole'} onClick={() => changeZoom(zoom === 'whole' ? 'auto' : 'whole')}>
-            {strings.fit}
-          </button>
           {layout !== 'short' && (
             <button {...toggle} className="share-history-toggle">
               {strings.history} <span className="share-count">{history.length}</span>
             </button>
           )}
-        </div>
-        <aside className="share-history" id={historyId} aria-label={strings.history} hidden={!historyOpen}>
-          <div className="share-history-head">
-            <h2>{strings.history}</h2>
-            <button type="button" aria-label={strings.close} onClick={() => showHistory(false)}>×</button>
+          <div className="share-font" role="group" aria-label={strings.fontSize}>
+            <button
+              type="button" aria-label={strings.smaller} title={strings.smaller}
+              disabled={Math.round(font) <= SMALLEST_FONT} onClick={() => changeZoom(stepFont(font, -1))}
+            >−</button>
+            <div className="share-pop">
+              <button
+                ref={fontButtonRef} type="button" className="share-font-now" title={strings.fontSize}
+                aria-expanded={menu === 'font'} aria-controls={menuId} onClick={() => setMenu(menu === 'font' ? null : 'font')}
+              >
+                <span className="share-font-size">{strings.fontNow(Math.round(font))}</span>
+                {' '}
+                <span className="share-font-mode">{strings.fontMode[fontMode]}</span>
+              </button>
+              {menu === 'font' && (
+                <Menu id={menuId} label={strings.fontSize} onClose={closeMenu}>
+                  <FontMenu zoom={zoom} strings={strings} onZoom={next => { changeZoom(next); closeMenu(true); }} />
+                </Menu>
+              )}
+            </div>
+            <button
+              type="button" aria-label={strings.larger} title={strings.larger}
+              disabled={Math.round(font) >= LARGEST_FONT} onClick={() => changeZoom(stepFont(font, 1))}
+            >+</button>
           </div>
-          {/* What the small header over the terminal leaves out. */}
-          {layout === 'short' && (
+          {layout === 'wide' && fullscreen.available && (
+            <button type="button" aria-pressed={fullscreen.on} onClick={fullscreen.toggle}>
+              {fullscreen.on ? strings.fullscreenOff : strings.fullscreen}
+            </button>
+          )}
+          <div className="share-pop">
+            <button
+              ref={settingsButtonRef} type="button" className="share-settings" aria-label={strings.settings} title={strings.settings}
+              aria-expanded={menu === 'settings'} aria-controls={menuId} onClick={() => setMenu(menu === 'settings' ? null : 'settings')}
+            >
+              <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <path d="M2 5.5 9 5M15 5l3 .3M2 14.5l3.500-.2M11 14.600l7-.2" />
+                <circle cx="12" cy="5" r="2.500" /><circle cx="8" cy="14.500" r="2.500" />
+              </svg>
+            </button>
+            {menu === 'settings' && (
+              <Menu id={menuId} label={strings.settings} onClose={closeMenu}>
+                <SettingsMenu
+                  strings={strings} layout={layout} fullscreen={fullscreen}
+                  theme={prefs.theme ?? 'system'} onTheme={next => choose({ theme: next })}
+                  awake={prefs.awake === true} onAwake={awake => choose({ awake })}
+                />
+              </Menu>
+            )}
+          </div>
+        </div>
+        {layout === 'wide' && (
+          <div className="share-rail">
+            <button
+              type="button" className="share-edge" aria-expanded={historyOpen} aria-controls={historyId}
+              aria-label={historyOpen ? strings.closeHistory : strings.openHistory}
+              title={`${historyOpen ? strings.closeHistory : strings.openHistory} (H)`}
+              onClick={() => showHistory(!historyOpen)}
+            >
+              <svg viewBox="0 0 12 16" width="12" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                <path d={historyOpen ? 'M3 2.500 9 8 3.300 13.500' : 'M9 2.500 3 8l5.700 5.500'} />
+              </svg>
+              {!historyOpen && <span className="share-edge-name" aria-hidden="true">{strings.history}</span>}
+            </button>
+            {historyOpen && (
+              <div
+                className="share-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-controls={historyId}
+                aria-label={strings.resizeHistory} title={strings.resizeHistory} aria-valuenow={panelWidth} aria-valuemin={MIN_HISTORY}
+                aria-valuemax={Math.min(maxHistory(size.width), 10_000)} {...edge}
+              />
+            )}
+          </div>
+        )}
+        <HistoryPanel
+          id={historyId} panelRef={panelRef} hidden={!historyOpen} items={history} strings={strings} layout={layout} width={panelWidth}
+          oldestFirst={prefs.oldestFirst === true} onOldestFirst={oldestFirst => choose({ oldestFirst })} onClose={closeHistory}
+          // What the small header over the terminal leaves out.
+          about={layout === 'short' && (
             <p className="share-about">{hello ? `${tab} · ${host}` : strings.loadingTitle} · {strings.viewOnly}</p>
           )}
-          {requests.length === 0 ? <p className="share-history-empty">{strings.historyEmpty}</p> : <ol>{requests}</ol>}
-        </aside>
+        />
       </div>
       {state.phase === 'token' && (
         <TokenForm
