@@ -1,0 +1,111 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { attachTouchPan } from './touchPan';
+
+let area: HTMLElement;
+let inner: HTMLElement;
+let stop: AbortController;
+let now = 0;
+const inside = vi.fn();
+const target = { panBy: vi.fn((_dx: number, _dy: number) => true), font: () => 11, zoomTo: vi.fn(), hold: vi.fn() };
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
+  now = 1_000;
+  area = document.body.appendChild(document.createElement('div'));
+  inner = area.appendChild(document.createElement('div'));
+  for (const type of ['touchstart', 'touchmove', 'touchend']) inner.addEventListener(type, inside);
+  stop = new AbortController();
+  attachTouchPan(area, target, stop.signal);
+});
+afterEach(() => { stop.abort(); area.remove(); vi.useRealTimers(); vi.clearAllMocks(); });
+
+/** `points` are the fingers that are down after the event. */
+function touch(type: string, points: [number, number][], after = 16) {
+  now += after;
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  const touches = points.map(([clientX, clientY]) => ({ clientX, clientY }));
+  Object.defineProperties(event, { touches: { value: touches }, timeStamp: { value: now } });
+  inner.dispatchEvent(event);
+  return event;
+}
+const moved = () => target.panBy.mock.calls.reduce(([x, y], [dx, dy]) => [x + dx, y + dy], [0, 0]);
+
+describe('one finger', () => {
+  it.each([4, 12, 30])('moves the view as far as the finger, in steps of %i px', step => {
+    touch('touchstart', [[190, 60]]);
+    for (let y = 60 + step; y <= 180; y += step) touch('touchmove', [[190, y]]);
+    touch('touchend', [], 200);
+    expect(moved()).toEqual([0, -120]);
+  });
+
+  it('keeps straight when the finger does not quite, and goes both ways when it means to', () => {
+    touch('touchstart', [[100, 300]]);
+    touch('touchmove', [[103, 280]]);
+    touch('touchmove', [[110, 200]]);
+    expect(moved()).toEqual([0, 100]);
+    touch('touchend', [], 200);
+    target.panBy.mockClear();
+    touch('touchstart', [[100, 300]]);
+    touch('touchmove', [[80, 280]]);
+    expect(moved()).toEqual([20, 20]);
+  });
+
+  it('does not take a tap for a movement', () => {
+    touch('touchstart', [[100, 300]]);
+    touch('touchmove', [[102, 301]]);
+    touch('touchend', []);
+    vi.advanceTimersByTime(500);
+    expect(target.panBy).not.toHaveBeenCalled();
+  });
+
+  it('keeps xterm and the page out of it', () => {
+    touch('touchstart', [[100, 300]]);
+    expect(touch('touchmove', [[100, 250]]).defaultPrevented).toBe(true);
+    touch('touchend', []);
+    expect(inside).not.toHaveBeenCalled();
+    expect(target.hold.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('glides on after a flick, slower and slower, until it is touched', () => {
+    const flick = () => {
+      touch('touchstart', [[100, 300]]);
+      for (const y of [280, 260, 240]) touch('touchmove', [[100, y]]);
+      touch('touchend', [], 1);
+      target.panBy.mockClear();
+    };
+    flick();
+    vi.advanceTimersByTime(5_000);
+    const steps = target.panBy.mock.calls.map(([, dy]) => dy).filter(dy => dy > 0);
+    expect(steps.length).toBeGreaterThan(20);
+    expect(steps.at(-1)!).toBeLessThan(steps[1] / 5);
+    flick();
+    vi.advanceTimersByTime(50);
+    touch('touchstart', [[100, 300]]);
+    target.panBy.mockClear();
+    vi.advanceTimersByTime(1_000);
+    expect(target.panBy).not.toHaveBeenCalled();
+  });
+
+  it('stops where it is when the finger rested before it was lifted', () => {
+    touch('touchstart', [[100, 300]]);
+    for (const y of [280, 260, 240]) touch('touchmove', [[100, y]]);
+    touch('touchend', [], 200);
+    target.panBy.mockClear();
+    vi.advanceTimersByTime(1_000);
+    expect(target.panBy).not.toHaveBeenCalled();
+  });
+});
+
+describe('two fingers', () => {
+  it('change the font around the point between them, and one of them can go on moving', () => {
+    touch('touchstart', [[100, 200]]);
+    touch('touchstart', [[100, 200], [200, 200]]);
+    touch('touchmove', [[80, 210], [230, 210]]);
+    expect(target.zoomTo).toHaveBeenCalledExactlyOnceWith(16.5, 155, 210);
+    expect(moved()).toEqual([-5, -10]);
+    target.panBy.mockClear();
+    touch('touchend', [[80, 210]]);
+    touch('touchmove', [[80, 180]]);
+    expect(moved()).toEqual([0, 30]);
+  });
+});

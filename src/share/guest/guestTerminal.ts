@@ -5,7 +5,10 @@
 import { Terminal, type ITheme } from 'xterm';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import type { ServerMsg } from '../protocol';
-import { followTop, MIN_FONT, placeTerminal, splitPan, unscalePoint, type Placement, type Size, type Zoom } from './fit';
+import {
+  followTop, LARGEST_FONT, MIN_FONT, placeTerminal, SMALLEST_FONT, splitPan, unscalePoint, type Placement, type Size, type Zoom,
+} from './fit';
+import { attachTouchPan } from './touchPan';
 
 export interface GuestTerminalLook {
   fontFamily: string;
@@ -27,6 +30,8 @@ export interface GuestTerminalOptions {
   /** Smallest font of the `auto` zoom, see minFontFor. */
   minFont?: number;
   onView?(view: GuestTerminalView): void;
+  /** Two fingers changed the zoom to this font. */
+  onPinch?(font: number): void;
 }
 
 export interface GuestTerminal {
@@ -88,6 +93,8 @@ export function createGuestTerminal(
   let placed: Placement = { font: baseFont, scale: 1, left: 0, top: 0, box: { width: 0, height: 0 }, overflowX: false, overflowY: false };
   let view: Size = { width: 0, height: 0 };
   let following = true;
+  /** A finger is on the terminal. */
+  let held = false;
   /** Movement not shown yet: parts of a row, and what the browser rounded off. */
   const carry = { x: 0, y: 0 };
   let disposed = false;
@@ -128,7 +135,7 @@ export function createGuestTerminal(
     return viewportY >= baseY && Math.abs(liveTop() - area.scrollTop) <= 1;
   };
   const follow = () => {
-    if (following) area.scrollTop = liveTop();
+    if (following && !held) area.scrollTop = liveTop();
   };
 
   const fit = () => {
@@ -149,19 +156,21 @@ export function createGuestTerminal(
   };
 
   /** Moves the view by this many px on the screen, on into the scrollback. */
-  const panBy = (dx: number, dy: number) => {
+  const panBy = (dx: number, dy: number): boolean => {
+    const before = [area.scrollLeft, area.scrollTop, carry.x, carry.y];
     const wantedLeft = Math.min(Math.max(0, placed.box.width - view.width), Math.max(0, area.scrollLeft + carry.x + dx));
     area.scrollLeft = wantedLeft;
     carry.x = wantedLeft - area.scrollLeft;
     const { viewportY, baseY } = term.buffer.active;
     const row = rowHeight();
-    if (!(row > 0)) return;
+    if (!(row > 0)) return false;
     const next = splitPan({ top: area.scrollTop, maxTop: maxTop(), above: viewportY, below: baseY - viewportY, row }, carry.y + dy);
     if (next.lines) term.scrollLines(next.lines);
     area.scrollTop = next.top;
     carry.y = next.rest + (next.top - area.scrollTop);
     following = isLive();
     report();
+    return next.lines !== 0 || [area.scrollLeft, area.scrollTop, carry.x, carry.y].some((value, i) => value !== before[i]);
   };
 
   /** Changes the zoom and keeps the text at this point of the view where it is. */
@@ -188,6 +197,20 @@ export function createGuestTerminal(
     const sideways = event.shiftKey && !event.deltaX;
     panBy((sideways ? event.deltaY : event.deltaX) * unit, sideways ? 0 : event.deltaY * unit);
   }, { capture: true, passive: false, signal });
+
+  attachTouchPan(area, {
+    panBy,
+    font: () => placed.font,
+    zoomTo(font, clientX, clientY) {
+      const { left, top } = area.getBoundingClientRect();
+      zoomAt(Math.min(LARGEST_FONT, Math.max(SMALLEST_FONT, font)), clientX - left, clientY - top);
+      options.onPinch?.(placed.font);
+    },
+    hold(next) {
+      held = next;
+      if (!held) follow();
+    },
+  }, signal);
 
   // The scroll bars, dragged with a mouse. A new size also moves the view, but fit() follows then.
   const onScrolled = () => {

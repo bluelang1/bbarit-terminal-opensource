@@ -85,6 +85,7 @@
   inset: 0;
   overflow: auto;
   overscroll-behavior: none;
+  touch-action: none; /* touchPan.ts moves and zooms it */
 }
 .share-screen-box {
   position: relative;
