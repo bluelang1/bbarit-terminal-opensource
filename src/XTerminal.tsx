@@ -88,6 +88,9 @@ import { clearPendingCommand, dropLastCommand, noteAgentStatus, setLastCommandHo
 import { createLineCapture } from './terminal/libraryCapture';
 import { dropLineWatch } from './terminal/lineWatch';
 import { dropRequestHistory } from './terminal/requestHistory';
+import { parseOsc133 } from './terminal/shellIntegration';
+import { agentPresenceOf, PTY_REPLAYED_EVENT, reportAgentGone, setAgentPresenceHost } from './terminal/agentPresence';
+import { endShareOfClosedTab } from './share/host/tabLifecycle';
 import { applyLaunchDecision, claudeLaunchDecision, noteModelLimitStatus, registerModelLimitTab, setModelLimitHost } from './terminal/modelLimitRuntime';
 import type { LaunchDecision } from './terminal/modelLimitFallback';
 import { personChoseModel } from './terminal/modelLimitFallback';
@@ -449,6 +452,7 @@ interface TerminalState {
   lastPromptAt?: number;
   lastCommandStartAt?: number;
   lastCommandExitCode?: number | null;
+  agentLeft?: 'prompt' | 'command';      // 셸 프롬프트·프로세스 종료 뒤 에이전트 보고 없음 (terminal/agentPresence.ts)
 }
 const terminalStates = new Map<string, TerminalState>();
 
@@ -506,9 +510,11 @@ const handleProgramStatusOsc = (terminalId: string, data: string): boolean => {
 const handleShellIntegrationOsc = (terminalId: string, data: string): boolean => {
   const st = terminalStates.get(terminalId);
   if (!st) return true;
-  return handleShellIntegrationOscCore(st, data, {
+  const handled = handleShellIntegrationOscCore(st, data, {
     onChange: (change) => dispatchAgentStatus(terminalId, change.store),
   });
+  if (!st.replayingOutput && parseOsc133(data)?.mark === 'A') reportAgentGone(terminalId);
+  return handled;
 };
 
 /** 재생이 끝날 때까지(파싱 완료) 기다린다. 터미널이 사라져도 묶이지 않게 상한을 둔다. */
@@ -532,8 +538,10 @@ const notifyPtyExited = (terminalId: string) => {
   const state = terminalStates.get(terminalId);
   if (!state || state._ptyExitDispatched) return;
   state._ptyExitDispatched = true;
+  state.agentLeft = 'prompt';
   dropProgramStatusOnExit(terminalId);
   window.dispatchEvent(new CustomEvent(PTY_EXITED_EVENT, { detail: { terminalId } }));
+  reportAgentGone(terminalId);
 };
 
 /** PTY 가 끝나면 working/blocked 는 버린다(done/error 는 남는다). */
@@ -550,7 +558,7 @@ const dropProgramStatusOnExit = (terminalId: string) => {
  * OSC 7501 turn counter after the replay: App resyncs agent links to it, since the counter
  * restarts every app run and the replay re-counts old turns.
  */
-export const PTY_REPLAYED_EVENT = 'octo-pty-replayed';
+export { PTY_REPLAYED_EVENT };
 const getTerminalAgentTurn = (terminalId: string): { turn: number; state?: AgentTabState } => {
   const store = terminalStates.get(terminalId)?.programStatus;
   return { turn: store?.turn ?? 0, state: store?.reported ? rollupAgentState(store) : undefined };
@@ -565,6 +573,12 @@ export const getTerminalAgentState = (terminalId: string) => {
 /** Claude Code (or another 7501 agent) is running in this tab now — see agentProgramRunning. */
 export const isTerminalAgentRunning = (terminalId: string) => agentProgramRunning(terminalStates.get(terminalId)?.programStatus);
 
+// Sharing a tab asks whether an agent or a shell prompt is there. While saved output is written
+// again there is no answer yet.
+setAgentPresenceHost((terminalId) => {
+  const state = terminalStates.get(terminalId);
+  return state && !state.replayingOutput ? agentPresenceOf(state) : undefined;
+});
 /** 이 터미널의 PTY 가 만들어졌는가(마운트돼 셸이 떴다). */
 export const isTerminalPtyStarted = (terminalId: string) => !!terminalStates.get(terminalId)?.ptyCreated;
 
@@ -1270,6 +1284,7 @@ const disposeTerminalRuntime = (terminalId: string, closePty: boolean) => {
   dropLineWatch(terminalId); // its xterm goes away, so do the echo checks that read it
   if (closePty) dropLastCommand(terminalId);
   if (closePty) dropRequestHistory(terminalId);
+  if (closePty) endShareOfClosedTab(terminalId);
   if (closePty) clearAwaitingRestart(terminalId);
   // Process asynchronously to avoid conflicts with React rendering
   setTimeout(() => {
@@ -1747,7 +1762,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           const st = terminalStates.get(terminalId);
           if (!st || st.programStatus !== store || !isProgramStatusStale(store, Date.now(), idleMs)) return;
           st.programStatus = createProgramStatusStore();
-          dispatchAgentStatus(terminalId, st.programStatus);
+          dispatchAgentStatus(terminalId, st.programStatus, { stale: true });
         });
     }, 60000);
     return () => window.clearInterval(timer);

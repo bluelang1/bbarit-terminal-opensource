@@ -78,6 +78,8 @@ export interface AgentStatusEventDetail {
    * 프로그램이므로 그때까지 출력 유무로 "작업 중"을 추정하지 않는다.
    */
   reset?: boolean;
+  /** cleared 인데, 에이전트가 끝낸 것이 아니라 오래 조용해서 앱이 버린 경우(isProgramStatusStale). */
+  stale?: boolean;
   /** 저장된 출력을 재생하다 나온 보고(과거 것). 에이전트 노트를 만들지 않는다. */
   replaying?: boolean;
 }

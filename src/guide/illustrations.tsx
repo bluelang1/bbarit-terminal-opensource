@@ -197,6 +197,22 @@ function TeamStatusIllustration() {
   );
 }
 
+function ShareTabIllustration() {
+  return (
+    <WindowFrame>
+      <div className="gi-tabs">
+        <span className="gi-tab gi-tab-a">Claude</span>
+        <span className="gi-tab gi-tab-b">zsh</span>
+      </div>
+      <div className="gi-menu">
+        <span className="gi-menu-item">Share this tab…</span>
+        <span className="gi-menu-item">Link + token</span>
+      </div>
+      <TermLines count={3} className="gi-term-faint" />
+    </WindowFrame>
+  );
+}
+
 // 8x8 pixel octopus, two frames for the walk cycle.
 const OCTO_BODY = [
   '..oooo..',
@@ -249,6 +265,7 @@ export function StepIllustration({ id }: { id: GuideStepId }) {
     case 'hints': return <HintsIllustration />;
     case 'window-pin': return <WindowPinIllustration />;
     case 'team-status': return <TeamStatusIllustration />;
+    case 'share-tab': return <ShareTabIllustration />;
     case 'pet': return <PetIllustration />;
   }
 }

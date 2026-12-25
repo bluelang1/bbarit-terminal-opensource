@@ -7,15 +7,17 @@
 //! `host` runs both on the host's side: it starts and stops the server and the tunnel (`tunnel`)
 //! with the shares, and keeps the saved invites (`store`) up to date. `source` and `assets` give
 //! the server the app's terminals and the guest page; `commands` is what the app's windows call.
-//! No UI calls them yet, so nothing is shared and nothing listens.
 //!
-//! Two things are the frontend's part: `share_end_for_terminal` when a tab closes, and
-//! `share_pause` or `share_end` when the agent quits to the shell. Rust cannot tell those from
-//! a restart, which closes and starts a terminal under the same id.
+//! `foreground` tells whether a tab shows its shell. The host starts nothing then, and pauses a
+//! live share after two looks, a second apart. That does not work on Windows, and another program
+//! in front is not the shell, so the frontend calls `share_pause` as well when the agent's reports
+//! say that it quit. The frontend alone calls `share_end_for_terminal` when a tab closes: Rust
+//! cannot tell that from a restart, which closes and starts a terminal under the same id.
 
 mod assets;
 pub mod commands;
 mod connection;
+mod foreground;
 mod host;
 mod lobby;
 pub mod registry;

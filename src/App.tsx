@@ -235,6 +235,10 @@ import { approvalsShortcutLabel, sessionPromptPanelTab, type PromptPanelTab } fr
 import { isHiddenStackedPane, isStackedTerminalMode } from './terminal/stackedPanes';
 import { startClaudePromptHistory } from './terminal/claudePromptReport';
 import { dropRequestHistory } from './terminal/requestHistory';
+import { ShareHostRoot } from './share/host/ShareHostRoot';
+import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
+import { SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
+import { endShareOfClosedTab } from './share/host/tabLifecycle';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -1093,7 +1097,12 @@ function MainGridTerminal({ detached, onShowWindow, onReattach, ...termProps }: 
   const wasDetachedRef = useRef(false);
   if (detached) wasDetachedRef.current = true;
   if (!detached) {
-    return <XTerminal {...termProps} isRestored={wasDetachedRef.current || termProps.isRestored} />;
+    return (
+      <>
+        <XTerminal {...termProps} isRestored={wasDetachedRef.current || termProps.isRestored} />
+        <SharedTerminalBar terminalId={termProps.terminalId} />
+      </>
+    );
   }
   return (
     <div className="terminal-detached-notice">
@@ -2170,6 +2179,7 @@ const calculateTerminalPosition = (
 
 function App() {
   const { t, locale } = useTranslation();
+  const shareRowTitle = useShareRowTitle(locale);
   // For callbacks/effects that run once but must speak the current language.
   const tLatestRef = useRef(t);
   tLatestRef.current = t;
@@ -2426,6 +2436,7 @@ function App() {
     setStartupGate(null);
     // These tabs never open, so nothing else would delete their saved request history.
     unopenedTerminalIds(gate.entries, gate.selected).forEach((id) => dropRequestHistory(id));
+    unopenedTerminalIds(gate.entries, gate.selected).forEach((id) => endShareOfClosedTab(id));
     const chosen = gate.entries
       .filter((entry) => gate.selected.has(entry.project.id))
       .map((entry) => entry.project);
@@ -5822,8 +5833,8 @@ Office project scaffold created by BBARIT Terminal.
     title: string;
     prompt: string;
     duration: string;
-    /** blocked = OSC 7501 입력 대기 알림(완료 말풍선 재사용). 없으면 완료 토스트. */
-    kind?: 'done' | 'blocked';
+    /** blocked = OSC 7501 입력 대기 알림(완료 말풍선 재사용). info = 종류 표시 없음. 없으면 완료 토스트. */
+    kind?: 'done' | 'blocked' | 'info';
     leaving?: boolean;
   };
   type CompletedTaskTarget = Pick<TaskToast, 'id' | 'projectId' | 'terminalId' | 'title'>;
@@ -19401,6 +19412,7 @@ Office project scaffold created by BBARIT Terminal.
               <LucideIcons.PictureInPicture2 size={12} />
               <span>Pop out window</span>
             </div>
+            <ShareTabMenuItems terminalId={terminalContextMenu.terminalId} language={locale} onDone={() => setTerminalContextMenu(null)} />
             <div
               style={{
                 display: 'flex',
@@ -22853,6 +22865,7 @@ Office project scaffold created by BBARIT Terminal.
 	          }>
 		            <div
                   className="terminals-header"
+                  data-guide="terminal-header"
                   data-kbd-region="terminal-header"
                   style={isMonitorMode ? { display: 'none' } : { overflow: 'visible', position: 'relative', zIndex: 2000 }}
                 >
@@ -23119,14 +23132,14 @@ Office project scaffold created by BBARIT Terminal.
             {/* Terminal Tabs (only in tabs mode) */}
             {activeProject && terminalSplitMode === 'tabs' && (
               <div className="terminals-tabs" data-kbd-region="terminal-header">
-                <div className="terminals-tabs-list">
+                <div className="terminals-tabs-list" data-guide="terminal-tabs">
                   {activeProject.terminals.map((terminal, tabIdx) => (
                     <div
                       key={terminal.id}
                       data-terminal-tab-id={terminal.id}
                       data-hint="tab"
                       className={`terminal-tab ${terminal.id === activeProject.activeTerminalId ? 'active' : ''} ${terminal.cliType || 'shell'} ${terminal.cliType === 'claude' ? `has-model-switch${['switched', 'unconfirmed'].includes(modelSwitchIndicator(terminal.id, terminal.modelFallback, locale as Locale).state) ? ' model-switch-shown' : ''}` : ''} ${terminalStatusClass(terminal.id)}`}
-                      title={terminal.name}
+                      title={shareRowTitle(terminal.id, terminal.name)}
                       style={isTerminalFiltered(terminal.id) ? { opacity: 0.25, pointerEvents: 'none' } : undefined}
                       onMouseDown={(e) => {
                         if (e.button !== 0) return;
@@ -23201,6 +23214,7 @@ Office project scaffold created by BBARIT Terminal.
                         <CliIcon cliType={terminal.cliType || 'shell'} />
                         <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} compact />
                         <span className="terminal-tab-name">{terminal.name}</span>
+                        <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} />
                         {terminalSettings.showTelegramControls === true && (
                           <button
                             type="button"
@@ -23314,7 +23328,7 @@ Office project scaffold created by BBARIT Terminal.
 			                          <div
                                       data-terminal-tab-id={terminal.id}
 			                            className={`dashboard-drag-handle ${pinned ? 'pinned-handle' : ''} terminal-panel-header ${terminalStatusClass(terminal.id)}`}
-                                      title={terminal.name}
+                                      title={shareRowTitle(terminal.id, terminal.name)}
 			                            style={{
 			                              background: `color-mix(in srgb, ${projectStyle.bg} 80%, ${projectStyle.accent} 20%)`,
 			                              borderBottom: `1px solid ${projectStyle.accent}44`,
@@ -23331,7 +23345,7 @@ Office project scaffold created by BBARIT Terminal.
 			                            >
 			                              <span className={`pty-status-dot ${terminalStatusClass(terminal.id)}`} />
 			                              <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
-			                              <CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name}
+			                              <CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} />
 			                              <TerminalLastCmd terminalId={terminal.id} />
 			                            </span>
 			                            <div className="terminal-panel-actions">
@@ -23669,7 +23683,7 @@ Office project scaffold created by BBARIT Terminal.
 	                        <div
                             data-terminal-tab-id={terminal.id}
                             className={`terminal-panel-header ${terminalStatusClass(terminal.id)}`}
-                            title={terminal.name}
+                            title={shareRowTitle(terminal.id, terminal.name)}
                             style={{ background: `color-mix(in srgb, ${projectStyle.bg} 80%, ${projectStyle.accent} 20%)`, borderBottom: `1px solid ${projectStyle.accent}44` }}
                             onDoubleClick={() => setMixZoomTerminalId((prev) => prev === terminal.id ? null : terminal.id)}
                             draggable
@@ -23717,7 +23731,7 @@ Office project scaffold created by BBARIT Terminal.
 	                            <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 	                            <span style={{ marginRight: '6px' }}>{proj.icon}</span>
 	                            <span style={{ opacity: 0.7, fontSize: '11px' }}>{proj.displayName}</span>
-	                            <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name}</span>
+	                            <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 	                            	                          </span>
 	                          <div className="terminal-panel-actions">
 	                            {terminalSettings.showTelegramControls === true && (
@@ -24079,6 +24093,7 @@ Office project scaffold created by BBARIT Terminal.
                                     <span style={{ fontWeight: 600, color: projectStyle.accent }}>{proj.displayName}</span>
                                     <span style={{ opacity: 0.4 }}>·</span>
                                     <span>{terminal.name}</span>
+                                    <ShareMark terminalId={terminal.id} language={locale} />
                                     <span style={{ opacity: 0.3, fontSize: 9 }}>{terminal.cliType || 'shell'}</span>
                                   </span>
                                   <button style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '0 2px', lineHeight: 1 }}
@@ -24219,7 +24234,7 @@ Office project scaffold created by BBARIT Terminal.
 				                          <div
                                     data-terminal-tab-id={terminal.id}
 				                            className={`terminal-panel-header ${terminalStatusClass(terminal.id)}`}
-                                    title={terminal.name}
+                                    title={shareRowTitle(terminal.id, terminal.name)}
 				                            draggable
 				                            onClick={() => {
 				                              updateActiveProject({ activeTerminalId: terminal.id });
@@ -24283,7 +24298,7 @@ Office project scaffold created by BBARIT Terminal.
 				                              <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 				                              <span style={{ marginRight: '6px' }}>{activeProject.icon}</span>
 				                              <span style={{ opacity: 0.7, fontSize: '11px' }}>{activeProject.displayName}</span>
-				                              <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name}</span>
+				                              <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 				                              				                            </span>
 			                            <div className="terminal-panel-actions">
 			                              <button
@@ -24616,7 +24631,7 @@ Office project scaffold created by BBARIT Terminal.
 		                              <div
                                     data-terminal-tab-id={terminal.id}
                                     className={`terminal-panel-header ${terminalStatusClass(terminal.id)}`}
-                                    title={terminal.name}
+                                    title={shareRowTitle(terminal.id, terminal.name)}
                                     onContextMenu={(e) => {
                                       e.preventDefault();
                                       e.stopPropagation();
@@ -24630,7 +24645,7 @@ Office project scaffold created by BBARIT Terminal.
 		                                  <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 		                                  <span style={{ marginRight: '6px' }}>{activeProject.icon}</span>
 		                                  <span style={{ opacity: 0.7, fontSize: '11px' }}>{activeProject.displayName}</span>
-		                                  <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name}</span>
+		                                  <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 		                                  		                                </span>
 		                                <div className="terminal-panel-actions">
 		                                  <button
@@ -24947,7 +24962,7 @@ Office project scaffold created by BBARIT Terminal.
 	                        <div
                             data-terminal-tab-id={terminal.id}
                             className={`terminal-panel-header ${terminalStatusClass(terminal.id)}`}
-                            title={terminal.name}
+                            title={shareRowTitle(terminal.id, terminal.name)}
                             onContextMenu={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
@@ -24961,7 +24976,7 @@ Office project scaffold created by BBARIT Terminal.
 	                            <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 	                            <span style={{ marginRight: '6px' }}>{activeProject.icon}</span>
 	                            <span style={{ opacity: 0.7, fontSize: '11px' }}>{activeProject.displayName}</span>
-	                            <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name}</span>
+	                            <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 	                            	                          </span>
 	                          <div className="terminal-panel-actions">
 	                            {terminalSettings.showTelegramControls === true && (
@@ -25698,8 +25713,23 @@ Office project scaffold created by BBARIT Terminal.
         </div>}
         {/* The strip was the bar's only stretching child; keep the stats on the right without it. */}
         {!showTerminalStrip && <div style={{ flex: '1 1 auto' }} />}
+        <ShareStatusItem language={locale} />
         <StatusBarStats workDir={statusDiskWorkDir} />
       </div>
+      {isPetFeedWindow && (
+        <ShareHostRoot
+          projects={projects}
+          language={locale}
+          hostName={appConfig.collab.displayName}
+          onHostNameChange={(displayName) => updateConfig((prev) => ({ ...prev, collab: { ...prev.collab, displayName } }))}
+          toast={({ id, terminalId, title, text }) => {
+            setTaskToasts((prev) => [...prev.filter((x) => x.id !== id), { id, terminalId, title, prompt: text, duration: '', kind: 'info' as const }].slice(-4));
+            window.clearTimeout(taskToastTimersRef.current[id]);
+            taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 10_000);
+          }}
+          notify={(title, body) => sendAgentOsNotification(title, body, agentSettings)}
+        />
+      )}
 
       {tabLimitNotice && (
         <div className={`tab-limit-toast${showGlobalSettings ? ' over-settings' : ''}`} onClick={() => setTabLimitNotice(null)} title={t('app.clickToClose' as any)}>
@@ -25826,7 +25856,7 @@ Office project scaffold created by BBARIT Terminal.
                 <div className="task-bubble-title">{toast.title}</div>
                 {toast.prompt && <div className="task-bubble-prompt">{toast.prompt}</div>}
                 <div className="task-bubble-meta">
-                  <span className="task-bubble-done">{toast.kind === 'blocked' ? '입력 대기' : 'Task complete'}</span>
+                  {toast.kind !== 'info' && <span className="task-bubble-done">{toast.kind === 'blocked' ? '입력 대기' : 'Task complete'}</span>}
                   {toast.duration && <span className="task-bubble-duration">⏱ {toast.duration}</span>}
                 </div>
               </div>

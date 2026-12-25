@@ -18,6 +18,7 @@ const tauri = vi.hoisted(() => {
 });
 
 vi.mock('@tauri-apps/api/core', () => ({
+  isTauri: () => false, // tab sharing asks on unmount
   invoke: vi.fn(async (cmd: string, args?: { data?: string }) => {
     if (cmd === 'write_to_pty') tauri.typed.push(args?.data ?? '');
   }),

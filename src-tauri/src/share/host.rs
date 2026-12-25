@@ -4,15 +4,15 @@
 //! saved copy up to date.
 
 use super::assets::GuestPage;
+use super::foreground::Foreground;
 use super::registry::{is_shell, CreateError, GuestRef, InviteView, NewShare, Registry, ShareEvent, ShareView};
 use super::server::{self, ScreenSource, ShareServer};
 use super::store::{self, Store};
 use super::tunnel::{Launcher, Tunnel, TunnelCheck, TunnelError};
 use super::{EndReason, HistoryItem, Status};
-use futures::future::BoxFuture;
+use futures::future::{join_all, BoxFuture};
 use serde::Serialize;
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -25,6 +25,14 @@ const LOAD_RETRY: Duration = Duration::from_secs(5);
 const LOAD_PATIENCE: Duration = Duration::from_secs(10);
 /// How long ending or pausing waits for the server to be gone; that goes on by itself.
 const STOP_PATIENCE: Duration = Duration::from_secs(5);
+/// One look at a terminal's foreground takes microseconds.
+const LOOK_PATIENCE: Duration = Duration::from_millis(500);
+/// How many looks in a row have to find the shell. One alone could fall between two programs, or
+/// into a restart of the terminal.
+const SHELL_LOOKS: u32 = 2;
+/// So many looks in a row that did not find a program pause a share as well: they failed, took too
+/// long or had no answer. Not on a system that never has one (`Foreground::can_tell`).
+const UNSURE_LOOKS: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +45,8 @@ pub enum ErrorCode {
     TerminalGone,
     /// A plain shell is never shared.
     Shell,
+    /// The tab shows its shell's prompt.
+    NoAgent,
     /// The share is paused or lost its connection: resume it first.
     Paused,
     /// The tab's share was ended or paused while this was still starting.
@@ -72,6 +82,10 @@ impl ShareError {
     fn not_found() -> Self {
         Self::new(ErrorCode::NotFound, "there is no such share")
     }
+
+    fn cancelled() -> Self {
+        Self::new(ErrorCode::Cancelled, "sharing this tab was stopped meanwhile")
+    }
 }
 
 impl From<CreateError> for ShareError {
@@ -95,6 +109,7 @@ impl From<TunnelError> for ShareError {
             TunnelError::Failed(why) => {
                 Self::new(ErrorCode::TunnelFailed, format!("cloudflared did not start: {why}"))
             }
+            TunnelError::Cancelled => Self::cancelled(),
             TunnelError::Closed => Self::new(ErrorCode::Closing, "the app is quitting"),
         }
     }
@@ -121,6 +136,20 @@ pub enum ShareState {
     Lost,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PausedBy {
+    /// Loaded from an earlier run of the app.
+    Restart,
+    Host,
+    /// The agent quit, was killed or suspended: guests would see the shell.
+    AgentQuit,
+    /// Nobody could tell any more whether an agent runs there: it did not report, or the terminal
+    /// could not be looked at.
+    AgentUnknown,
+    TunnelLost,
+}
+
 /// Everything the UI shows. No tokens and no hashes.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,6 +173,8 @@ pub struct SharedTab {
     pub tab_name: String,
     pub cli_type: String,
     pub state: ShareState,
+    /// `None` while live.
+    pub paused_by: Option<PausedBy>,
     /// Out of reach for the tunnel; the link works on this computer only.
     pub local_only: bool,
     /// Only while live.
@@ -162,6 +193,16 @@ pub enum Notice {
     /// `reason` is empty when the guest left by itself.
     Disconnected { guest: GuestView, reason: Option<EndReason> },
     TunnelLost,
+    /// Not by the host: `reason` is `agentQuit` or `agentUnknown`.
+    Paused { tab: TabView, reason: PausedBy },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabView {
+    pub terminal_id: String,
+    pub share_id: String,
+    pub tab_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -220,6 +261,9 @@ pub struct NewGuest {
     /// False shares the tab on this computer only. It cannot take back that the tab is shared
     /// through the tunnel already; true does open a local share to it.
     pub tunnel: bool,
+    /// The share this is for, when the window has no fresh report of the agent. It must not start
+    /// a new one then.
+    pub only_into: Option<String>,
 }
 
 /// What the tab is now: another program may run in it than when it was paused.
@@ -236,6 +280,10 @@ pub struct Parts {
     pub source: Arc<dyn ScreenSource>,
     /// May block.
     pub terminal_exists: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub foreground: Arc<dyn Foreground>,
+    /// How often the live shares are looked at. The second look in a row that finds the shell
+    /// pauses the share.
+    pub look_every: Duration,
     /// May block. Asked once per server start.
     pub page: Arc<dyn Fn() -> Result<GuestPage, String> + Send + Sync>,
     pub store: Arc<dyn Store>,
@@ -260,18 +308,41 @@ struct Shown {
     /// The tunnel's, while it is open.
     public_base: Option<String>,
     unsaved: bool,
-    /// Shares that were live when the tunnel broke.
-    lost: HashSet<String>,
+    /// Why shares are paused, by share id. Those that are not in here were loaded that way.
+    paused: HashMap<String, PausedBy>,
     host_name: String,
     /// Where the running server reads that name.
     server_name: Option<Arc<RwLock<String>>>,
     tunnels: u64,
 }
 
+impl Shown {
+    fn tunnel_is_gone(&mut self) {
+        let lost = self.paused.values().any(|by| *by == PausedBy::TunnelLost);
+        self.tunnel = if lost { TunnelState::Lost } else { TunnelState::Off };
+    }
+}
+
 /// An invite or a resume that is under way.
 struct Start {
     terminal_id: String,
-    cancelled: AtomicBool,
+    cancelled: watch::Sender<bool>,
+}
+
+impl Start {
+    /// Done once somebody cancels it, right away when that happened before.
+    async fn cancelled(&self) {
+        // An error would mean the sender is gone, and `self` holds it.
+        let _ = self.cancelled.subscribe().wait_for(|cancelled| *cancelled).await;
+    }
+}
+
+fn cancel(starts: &[Weak<Start>], terminal_id: &str) {
+    for start in starts.iter().filter_map(Weak::upgrade) {
+        if start.terminal_id == terminal_id {
+            start.cancelled.send_replace(true);
+        }
+    }
 }
 
 pub struct ShareHost {
@@ -306,7 +377,7 @@ impl ShareHost {
                 local_base: None,
                 public_base: None,
                 unsaved: false,
-                lost: HashSet::new(),
+                paused: HashMap::new(),
                 host_name: String::new(),
                 server_name: None,
                 tunnels: 0,
@@ -322,7 +393,67 @@ impl ShareHost {
     pub async fn work(self: Arc<Self>) {
         let me = self.clone();
         let _ = tokio::task::spawn_blocking(move || me.parts.launcher.kill_leftover()).await;
-        tokio::join!(self.keep_saved(), self.pass_on_news());
+        tokio::join!(self.keep_saved(), self.pass_on_news(), self.watch_agents());
+    }
+
+    /// Whether the shell is in front, `None` also when the look itself failed or did not end in
+    /// time, and whether that is only assumed because the terminal is out of reach.
+    async fn look(&self, terminal_id: &str) -> (Option<bool>, bool) {
+        let (foreground, id) = (self.parts.foreground.clone(), terminal_id.to_string());
+        let look = tokio::task::spawn_blocking(move || {
+            let shell = foreground.shell_in_foreground(&id);
+            (shell, shell == Some(true) && foreground.out_of_reach(&id))
+        });
+        match timeout(LOOK_PATIENCE, look).await {
+            Ok(Ok(seen)) => return seen,
+            Ok(Err(e)) => crate::safe_eprintln!("[share] looking at terminal {terminal_id} failed: {e}"),
+            Err(_) => crate::safe_eprintln!("[share] looking at terminal {terminal_id} takes too long"),
+        }
+        (None, false)
+    }
+
+    /// Pauses a live share whose tab shows its shell, or cannot be looked at for a while, whether
+    /// a window has that terminal or not. Looks at nothing while nothing is live.
+    async fn watch_agents(self: &Arc<Self>) {
+        // By share: how many of the last looks in a row found the shell, and how many no program.
+        let mut before = HashMap::<String, (u32, u32)>::new();
+        loop {
+            // First, so that no share that goes live is missed.
+            let mut events = self.registry.subscribe();
+            if self.registry.states().iter().all(|s| s.paused) {
+                before.clear();
+                if let Err(RecvError::Closed) = events.recv().await {
+                    return;
+                }
+                continue;
+            }
+            sleep(self.parts.look_every).await;
+            let mut shares = self.registry.states();
+            shares.retain(|s| !s.paused);
+            // All at once, so that one that hangs does not hold up the others.
+            let looks = join_all(shares.iter().map(|s| self.look(&s.terminal_id))).await;
+            let can_tell = self.parts.foreground.can_tell();
+            let mut paused = false;
+            let mut now = HashMap::new();
+            for (share, (shell, assumed)) in shares.iter().zip(looks).filter(|(_, (shell, _))| *shell != Some(false)) {
+                let (shells, unsure) = before.get(&share.share_id).copied().unwrap_or_default();
+                let (shells, unsure) = (if shell.is_some() { shells + 1 } else { 0 }, unsure + 1);
+                if shells >= SHELL_LOOKS || (can_tell && unsure >= UNSURE_LOOKS) {
+                    let quit = shells >= SHELL_LOOKS && !assumed;
+                    paused |= self.pause_now(share, if quit { PausedBy::AgentQuit } else { PausedBy::AgentUnknown });
+                } else {
+                    now.insert(share.share_id.clone(), (shells, unsure));
+                }
+            }
+            if paused {
+                // Not waited for: the other shares are still to be looked at.
+                tokio::spawn({
+                    let me = self.clone();
+                    async move { me.settle().await }
+                });
+            }
+            before = now;
+        }
     }
 
     async fn keep_saved(&self) {
@@ -418,10 +549,12 @@ impl ShareHost {
         let shares = self.registry.states();
         let shown = locked(&self.shown);
         let view = |s: ShareView| {
-            let state = match s.paused {
-                false => ShareState::Live,
-                true if shown.lost.contains(&s.share_id) => ShareState::Lost,
-                true => ShareState::Paused,
+            let why = || shown.paused.get(&s.share_id).copied().unwrap_or(PausedBy::Restart);
+            let paused_by = s.paused.then(why);
+            let state = match paused_by {
+                None => ShareState::Live,
+                Some(PausedBy::TunnelLost) => ShareState::Lost,
+                Some(_) => ShareState::Paused,
             };
             let base = if s.local_only { &shown.local_base } else { &shown.public_base };
             let base = base.as_deref().filter(|_| state == ShareState::Live);
@@ -429,6 +562,7 @@ impl ShareHost {
                 link: base.map(|base| format!("{base}/share/{}", s.share_id)),
                 guests: s.invites.iter().filter(|i| i.connected).count(),
                 state,
+                paused_by,
                 local_only: s.local_only,
                 terminal_id: s.terminal_id,
                 share_id: s.share_id,
@@ -456,17 +590,19 @@ impl ShareHost {
             return Err(CreateError::Shell.into());
         }
         let start = self.starting(&new.terminal_id);
-        self.unless_cancelled(&start, || Ok(())).await?;
-        if self.registry.states().iter().any(|s| s.terminal_id == new.terminal_id && s.paused) {
-            return Err(CreateError::Paused.into());
-        }
-        let mut run = self.run.lock().await;
+        self.unless_cancelled(&start, || self.may_invite(&new)).await?;
+        let mut run = self.run_for(&start).await?;
         let created = async {
             self.unless_cancelled(&start, || Ok(())).await?;
-            self.start(&mut run, new.tunnel).await?;
-            let NewGuest { terminal_id, tab_name, cli_type, guest_name, tunnel } = &new;
+            self.start(&mut run, new.tunnel, &start).await?;
+            let NewGuest { terminal_id, tab_name, cli_type, guest_name, tunnel, .. } = &new;
             let share = NewShare { terminal_id, tab_name, cli_type, guest_name, local_only: !tunnel };
-            self.unless_cancelled(&start, || Ok(self.registry.create(share)?)).await
+            let go = || {
+                // Again: from here on a revoke waits, see `revoke_now`.
+                self.may_invite(&new)?;
+                Ok(self.registry.create(share)?)
+            };
+            self.unless_cancelled(&start, go).await
         }
         .await;
         self.stop_if_idle(&mut run).await;
@@ -477,6 +613,17 @@ impl ShareHost {
             invite_id: created.invite_id,
             token: created.token.expose().to_string(),
         })
+    }
+
+    fn may_invite(&self, new: &NewGuest) -> Result<(), ShareError> {
+        let share = self.registry.states().into_iter().find(|s| s.terminal_id == new.terminal_id);
+        if new.only_into.is_some() && new.only_into.as_ref() != share.as_ref().map(|s| &s.share_id) {
+            return Err(ShareError::not_found());
+        }
+        if share.is_some_and(|s| s.paused) {
+            return Err(CreateError::Paused.into());
+        }
+        Ok(())
     }
 
     /// The link and token of an invite once more, `None` when it is from an earlier run.
@@ -493,7 +640,7 @@ impl ShareHost {
         let states = self.registry.states();
         let share = states.iter().find(|s| s.invites.iter().any(|i| i.id == invite_id));
         // First the access, then the saved copy: a crash in between is the only way back.
-        let Some(share) = share.filter(|s| self.registry.revoke(&s.share_id, invite_id)) else {
+        let Some(share) = share.filter(|s| self.revoke_now(s, invite_id)) else {
             return Err(ShareError::new(ErrorCode::NotFound, "there is no such invite"));
         };
         self.save().await;
@@ -501,6 +648,18 @@ impl ShareHost {
             self.settle().await;
         }
         Ok(())
+    }
+
+    /// When the share ends with this invite, so does what is still starting for its tab. A window
+    /// let that pass without a fresh report of the agent, because the share was live.
+    fn revoke_now(&self, share: &ShareView, invite_id: &str) -> bool {
+        // Held over both, or a start could make a new share in between.
+        let starts = locked(&self.starts);
+        let revoked = self.registry.revoke(&share.share_id, invite_id);
+        if revoked && self.share(&share.share_id).is_err() {
+            cancel(&starts, &share.terminal_id);
+        }
+        revoked
     }
 
     /// Makes a paused or lost share live again, at a new address. The invites stay as they are.
@@ -515,10 +674,10 @@ impl ShareHost {
         }
         let start = self.starting(&share.terminal_id);
         self.unless_cancelled(&start, || Ok(())).await?;
-        let mut run = self.run.lock().await;
+        let mut run = self.run_for(&start).await?;
         let resumed = async {
             self.unless_cancelled(&start, || Ok(())).await?;
-            self.start(&mut run, tunnel).await?;
+            self.start(&mut run, tunnel, &start).await?;
             let go = || {
                 // While it is still paused, so nobody gets in on the old terms.
                 if !self.registry.update(&share_id, &tab_name, &cli_type, !tunnel) {
@@ -539,12 +698,35 @@ impl ShareHost {
 
     /// Cuts every guest; the invites stay valid.
     pub async fn pause(self: &Arc<Self>, share_id: &str) -> Result<(), ShareError> {
+        self.pause_by(share_id, PausedBy::Host).await
+    }
+
+    pub async fn pause_by(self: &Arc<Self>, share_id: &str, by: PausedBy) -> Result<(), ShareError> {
         self.loaded().await?;
-        self.cancel_starts(&self.share(share_id)?.terminal_id);
-        if self.registry.pause(share_id) {
+        if self.pause_now(&self.share(share_id)?, by) {
             self.settle().await;
         }
         Ok(())
+    }
+
+    /// False when it was not live. The windows hear of an agent that quit once, whoever saw it
+    /// first: one of them, or `watch_agents`.
+    fn pause_now(&self, share: &ShareView, by: PausedBy) -> bool {
+        self.cancel_starts(&share.terminal_id);
+        {
+            let mut shown = locked(&self.shown);
+            if !self.registry.pause(&share.share_id) {
+                return false;
+            }
+            shown.paused.insert(share.share_id.clone(), by);
+        }
+        if matches!(by, PausedBy::AgentQuit | PausedBy::AgentUnknown) {
+            self.tell_state();
+            let ShareView { terminal_id, share_id, tab_name, .. } = share.clone();
+            let tab = TabView { terminal_id, share_id, tab_name };
+            (self.parts.tell)(News::Notice(Notice::Paused { tab, reason: by }));
+        }
+        true
     }
 
     /// Ends a share for good: its tokens never work again.
@@ -625,7 +807,7 @@ impl ShareHost {
 
     /// From here until the result is dropped, ending or pausing the tab's share stops this too.
     fn starting(&self, terminal_id: &str) -> Arc<Start> {
-        let start = Arc::new(Start { terminal_id: terminal_id.to_string(), cancelled: AtomicBool::new(false) });
+        let start = Arc::new(Start { terminal_id: terminal_id.to_string(), cancelled: watch::channel(false).0 });
         let mut starts = locked(&self.starts);
         starts.retain(|other| other.strong_count() > 0);
         starts.push(Arc::downgrade(&start));
@@ -635,32 +817,52 @@ impl ShareHost {
     /// Always before the change in the registry. So either `unless_cancelled` sees this, or the
     /// change finds what that made.
     fn cancel_starts(&self, terminal_id: &str) {
-        for start in locked(&self.starts).iter().filter_map(Weak::upgrade) {
-            if start.terminal_id == terminal_id {
-                start.cancelled.store(true, Ordering::SeqCst);
-            }
-        }
+        cancel(&locked(&self.starts), terminal_id);
     }
 
-    /// Runs `go` if the terminal is there and nobody ended or paused its share meanwhile.
+    /// Runs `go` if the terminal is there, does not show its shell, and nobody ended or paused
+    /// its share meanwhile. Not either when the system should know about the shell and does not
+    /// answer in time.
     async fn unless_cancelled<T>(
         &self,
         start: &Start,
         go: impl FnOnce() -> Result<T, ShareError>,
     ) -> Result<T, ShareError> {
+        let no_answer = || ShareError::new(ErrorCode::Internal, "the app cannot tell what runs in this tab now");
         let (exists, id) = (self.parts.terminal_exists.clone(), start.terminal_id.clone());
-        if !tokio::task::spawn_blocking(move || exists(&id)).await.unwrap_or(false) {
+        let exists = timeout(LOOK_PATIENCE, tokio::task::spawn_blocking(move || exists(&id))).await;
+        if !exists.map_err(|_| no_answer())?.unwrap_or(false) {
             return Err(ShareError::new(ErrorCode::TerminalGone, "this terminal does not run"));
         }
+        let (shell, _) = self.look(&start.terminal_id).await;
         let _nobody_cancels = locked(&self.starts);
-        if start.cancelled.load(Ordering::SeqCst) {
-            return Err(ShareError::new(ErrorCode::Cancelled, "sharing this tab was stopped meanwhile"));
+        if *start.cancelled.borrow() {
+            return Err(ShareError::cancelled());
         }
-        go()
+        match shell {
+            Some(true) => Err(ShareError::new(ErrorCode::NoAgent, "no agent runs in this tab")),
+            None if self.parts.foreground.can_tell() => Err(no_answer()),
+            _ => go(),
+        }
     }
 
-    /// Server up, and the tunnel too when asked for. What is up already stays.
-    async fn start(self: &Arc<Self>, run: &mut Option<Running>, tunnel: bool) -> Result<(), ShareError> {
+    /// `run`, unless the start is cancelled while somebody else holds it.
+    async fn run_for(&self, start: &Start) -> Result<tokio::sync::MutexGuard<'_, Option<Running>>, ShareError> {
+        tokio::select! {
+            biased;
+            () = start.cancelled() => Err(ShareError::cancelled()),
+            run = self.run.lock() => Ok(run),
+        }
+    }
+
+    /// Server up, and the tunnel too when asked for. What is up already stays. A cancelled start
+    /// does not wait for the tunnel's address, so `run` is free again at once.
+    async fn start(
+        self: &Arc<Self>,
+        run: &mut Option<Running>,
+        tunnel: bool,
+        start: &Start,
+    ) -> Result<(), ShareError> {
         let running = match run {
             Some(running) => running,
             None => run.insert(self.start_server().await?),
@@ -670,7 +872,7 @@ impl ShareHost {
         }
         locked(&self.shown).tunnel = TunnelState::Starting;
         self.tell_state();
-        let opened = self.parts.launcher.start(running.server.port()).await;
+        let opened = self.parts.launcher.start(running.server.port(), start.cancelled()).await;
         let opened = opened.map_err(ShareError::from).and_then(|tunnel| {
             let set = running.server.set_tunnel_host(Some(&tunnel.host));
             set.map(|()| tunnel).map_err(|e| ShareError::new(ErrorCode::TunnelFailed, e))
@@ -679,7 +881,7 @@ impl ShareHost {
         let Tunnel { host, gone } = match opened {
             Ok(tunnel) => tunnel,
             Err(e) => {
-                shown.tunnel = if shown.lost.is_empty() { TunnelState::Off } else { TunnelState::Lost };
+                shown.tunnel_is_gone();
                 drop(shown);
                 self.parts.launcher.stop();
                 self.tell_state();
@@ -733,20 +935,22 @@ impl ShareHost {
 
     /// Closes the tunnel when no live share needs it, and the server when nothing is live.
     async fn stop_if_idle(&self, run: &mut Option<Running>) {
-        let (paused, live): (Vec<_>, Vec<_>) = self.registry.states().into_iter().partition(|s| s.paused);
-        let public = live.iter().any(|s| !s.local_only);
-        {
+        let (live, public) = {
+            // Before the registry is read, or a pause in between would lose its reason.
             let mut shown = locked(&self.shown);
-            shown.lost.retain(|id| paused.iter().any(|s| s.share_id == *id));
+            let (paused, live): (Vec<_>, Vec<_>) = self.registry.states().into_iter().partition(|s| s.paused);
+            let public = live.iter().any(|s| !s.local_only);
+            shown.paused.retain(|id, _| paused.iter().any(|s| s.share_id == *id));
             if !public {
                 shown.public_base = None;
-                shown.tunnel = if shown.lost.is_empty() { TunnelState::Off } else { TunnelState::Lost };
+                shown.tunnel_is_gone();
             }
             if live.is_empty() {
                 shown.local_base = None;
                 shown.server_name = None;
             }
-        }
+            (live, public)
+        };
         // The server first, both times, so that guests still hear why.
         if live.is_empty() {
             if let Some(Running { server, .. }) = run.take() {
@@ -770,16 +974,15 @@ impl ShareHost {
         };
         running.tunnel = None;
         let _ = running.server.set_tunnel_host(None);
-        let mut cut = self.registry.states();
-        cut.retain(|s| !s.paused && !s.local_only);
         {
             let mut shown = locked(&self.shown);
             shown.tunnel = TunnelState::Lost;
             shown.public_base = None;
-            shown.lost.extend(cut.iter().map(|s| s.share_id.clone()));
-        }
-        for share in &cut {
-            self.registry.pause(&share.share_id);
+            for share in self.registry.states().into_iter().filter(|s| !s.paused && !s.local_only) {
+                if self.registry.pause(&share.share_id) {
+                    shown.paused.insert(share.share_id, PausedBy::TunnelLost);
+                }
+            }
         }
         self.stop_if_idle(&mut run).await;
         (self.parts.tell)(News::Notice(Notice::TunnelLost));

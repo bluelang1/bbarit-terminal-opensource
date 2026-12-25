@@ -1,6 +1,7 @@
 // The page for guests of a shared terminal (vite.share.config.ts) is served to other people
 // under a strict CSP, so what ends up in it is checked on the built files.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test, { before } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +30,16 @@ before(async () => {
   });
   output = result.output;
   text = Object.fromEntries(output.map(file => [file.fileName, String(file.type === 'chunk' ? file.code : file.source)]));
+});
+
+test('the build that packages the app builds this page too, after the main one that empties dist', async () => {
+  const json = async file => JSON.parse(await readFile(path.join(repoRoot, file), 'utf8'));
+  const { build: packaging } = await json('src-tauri/tauri.conf.json');
+  const { scripts } = await json('package.json');
+  assert.equal(packaging.beforeBuildCommand, 'npm run build');
+  assert.equal(packaging.frontendDist, '../dist');
+  assert.match(scripts.build, /vite build && npm run build:share$/);
+  assert.equal(scripts['build:share'], 'vite build --config vite.share.config.ts');
 });
 
 test('there is one page, one script and one stylesheet, with fixed names', () => {

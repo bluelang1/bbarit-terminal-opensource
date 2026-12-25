@@ -1,7 +1,7 @@
 // Getting-started steps. Adding a step = one entry here + guide.step.<id>.* keys
 // in src/i18n/en.ts and ko.ts (+ an illustration in illustrations.tsx).
 
-export type GuideStepId = 'project' | 'ai-terminal' | 'status' | 'approvals' | 'keep-running' | 'git-keys' | 'hints' | 'window-pin' | 'team-status' | 'pet';
+export type GuideStepId = 'project' | 'ai-terminal' | 'status' | 'approvals' | 'keep-running' | 'git-keys' | 'hints' | 'window-pin' | 'team-status' | 'share-tab' | 'pet';
 
 export interface GuideTarget {
   /** `[data-guide="…"]` on the real control — never a shared class. */
@@ -47,6 +47,9 @@ export const GUIDE_STEPS: GuideStep[] = [
   { id: 'window-pin', ...keys('window-pin'), target: target('window-pin', 'window-pin') },
   // The toolbar gauge button opens Team status (src/teamStatus); ticked when that tab is seen.
   { id: 'team-status', ...keys('team-status'), target: target('team-status', 'team-status') },
+  // Starts from a tab's right-click menu: the row of tabs, or the terminal header above the panes
+  // in the layouts that have no such row.
+  { id: 'share-tab', ...keys('share-tab'), target: target('share-tab', 'terminal-header', 'terminal-tabs') },
   { id: 'pet', ...keys('pet'), action: 'pet-tour', macOnly: true },
 ];
 

@@ -1,0 +1,54 @@
+// The texts of the host side, read from the app's i18n tables (src/i18n/share.ts, `share.host.*`),
+// as one object per language: `s.title`. Placeholders are `{name}`.
+import { getTranslation, type Locale } from '../../i18n';
+import { shareEn, type ShareTextKey } from '../../i18n/share';
+import type { ShareErrorCode, ShareNotice } from './shareApi';
+
+const PREFIX = 'share.host.';
+type NameOf<K> = K extends `share.host.${infer Name}` ? Name : never;
+export type ShareStringKey = NameOf<ShareTextKey>;
+export type ShareStrings = Readonly<Record<ShareStringKey, string>>;
+
+const names = Object.keys(shareEn)
+  .filter((key) => key.startsWith(PREFIX))
+  .map((key) => key.slice(PREFIX.length) as ShareStringKey);
+
+const tables = new Map<string, ShareStrings>();
+
+/** `language`: the app's setting. A text without a translation is English, like in the app itself. */
+export function shareStrings(language: string): ShareStrings {
+  let table = tables.get(language);
+  if (!table) {
+    table = Object.fromEntries(
+      names.map((name) => [name, getTranslation(language as Locale, `${PREFIX}${name}`)]),
+    ) as Record<ShareStringKey, string>;
+    tables.set(language, table);
+  }
+  return table;
+}
+
+export const useShareStrings = shareStrings;
+
+export const SHARE_STRINGS: Readonly<Record<'ko' | 'en', ShareStrings>> = { ko: shareStrings('ko'), en: shareStrings('en') };
+
+/** `errorX` for every code; a code without a text does not compile. */
+export function errorText(code: ShareErrorCode, s: ShareStrings): string {
+  // The Rust side found out what the window also looks for.
+  if (code === 'noAgent') return s.errorAgentGone;
+  return s[`error${code[0].toUpperCase()}${code.slice(1)}` as `error${Capitalize<Exclude<ShareErrorCode, 'noAgent'>>}`];
+}
+
+export const fill = (template: string, values: Record<string, string | number>): string =>
+  template.replace(/\{(\w+)\}/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
+
+/** The others are no news about a guest: they show as the state of the share. */
+export type GuestNotice = Extract<ShareNotice, { guest: unknown }>;
+
+export function noticeText({ kind, guest }: GuestNotice, s: ShareStrings): string {
+  const name = guest.name || s.guestFallback;
+  switch (kind) {
+    case 'connected': return fill(s.noticeConnected, { name });
+    case 'disconnected': return fill(s.noticeDisconnected, { name });
+    case 'replaced': return fill(s.noticeReplaced, { name });
+  }
+}
