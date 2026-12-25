@@ -19,12 +19,15 @@ beforeEach(() => {
 });
 afterEach(() => { stop.abort(); area.remove(); vi.useRealTimers(); vi.clearAllMocks(); });
 
-/** `points` are the fingers that are down after the event. */
-function touch(type: string, points: [number, number][], after = 16) {
+/** `points` are the fingers that are down after the event, on the whole page: x, y and, when it is
+ *  not the place in the list, the identifier. The last one is the one that came down. */
+function touch(type: string, points: [number, number, number?][], after = 16) {
   now += after;
   const event = new Event(type, { bubbles: true, cancelable: true });
-  const touches = points.map(([clientX, clientY]) => ({ clientX, clientY }));
-  Object.defineProperties(event, { touches: { value: touches }, timeStamp: { value: now } });
+  const touches = points.map(([clientX, clientY, identifier], i) => ({ clientX, clientY, identifier: identifier ?? i }));
+  Object.defineProperties(event, {
+    touches: { value: touches }, changedTouches: { value: type === 'touchstart' ? touches.slice(-1) : [] }, timeStamp: { value: now },
+  });
   inner.dispatchEvent(event);
   return event;
 }
@@ -146,5 +149,55 @@ describe('two fingers', () => {
     touch('touchend', [[80, 210]]);
     touch('touchmove', [[80, 180]]);
     expect(moved()).toEqual([0, 30]);
+    touch('touchend', [], 200);
+    expect(target.hold.mock.lastCall).toEqual([false]);
+  });
+});
+
+describe('a finger elsewhere on the page', () => {
+  // Its own events do not come here, but it is in the list of every event that does.
+  const thumb: [number, number, number] = [60, 800, 7];
+
+  it.each([
+    ['before', () => touch('touchstart', [thumb, [100, 300, 1]])],
+    ['after', () => touch('touchstart', [[100, 300, 1]])],
+  ])('that came down %s: still one finger here, and the last to lift', (_when, start) => {
+    start();
+    touch('touchmove', [thumb, [100, 280, 1]]);
+    touch('touchmove', [thumb, [100, 200, 1]]);
+    expect(moved()).toEqual([0, 100]);
+    expect(target.zoomTo).not.toHaveBeenCalled();
+    touch('touchend', [thumb], 200);
+    expect(target.hold.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('does not keep the terminal held when the touch is cancelled, nor let it glide', () => {
+    touch('touchstart', [thumb, [100, 300, 1]]);
+    for (const y of [280, 260, 240]) touch('touchmove', [thumb, [100, y, 1]]);
+    touch('touchcancel', [thumb], 1);
+    expect(target.hold.mock.calls).toEqual([[true], [false]]);
+    target.panBy.mockClear();
+    vi.advanceTimersByTime(1_000);
+    expect(target.panBy).not.toHaveBeenCalled();
+  });
+
+  it('leaves two fingers here a pinch', () => {
+    touch('touchstart', [thumb, [100, 200, 1]]);
+    touch('touchstart', [thumb, [100, 200, 1], [200, 200, 2]]);
+    touch('touchmove', [thumb, [80, 210, 1], [230, 210, 2]]);
+    expect(target.zoomTo).toHaveBeenCalledExactlyOnceWith(16.5, 155, 210);
+    touch('touchend', [thumb, [80, 210, 1]]);
+    expect(target.hold).not.toHaveBeenCalledWith(false);
+    touch('touchend', [thumb]);
+    expect(target.hold.mock.lastCall).toEqual([false]);
+  });
+
+  it('forgets a finger here whose lift never came', () => {
+    touch('touchstart', [[100, 300, 1]]);
+    touch('touchstart', [thumb, [100, 300, 2]]);
+    touch('touchmove', [thumb, [100, 200, 2]]);
+    expect(moved()).toEqual([0, 100]);
+    touch('touchend', [thumb], 200);
+    expect(target.hold.mock.lastCall).toEqual([false]);
   });
 });

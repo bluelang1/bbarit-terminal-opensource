@@ -36,11 +36,21 @@ export function attachTouchPan(area: HTMLElement, target: TouchPanTarget, signal
   const stopGlide = () => { cancelAnimationFrame(frame); frame = 0; };
   signal.addEventListener('abort', stopGlide);
 
-  const middleOf = ([a, b]: TouchList | Touch[]): Point => ({ x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
-  const distanceOf = ([a, b]: TouchList | Touch[]) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  /** Fingers that came down on the terminal. */
+  let ours = new Set<number>();
+  /** Those of them that are still down. `event.touches` also has the ones elsewhere on the page,
+   *  like a thumb that rests on a button. */
+  const down = (event: TouchEvent): Touch[] => {
+    const touches = [...event.touches].filter(touch => ours.has(touch.identifier));
+    ours = new Set(touches.map(touch => touch.identifier));
+    return touches;
+  };
+
+  const middleOf = ([a, b]: Touch[]): Point => ({ x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
+  const distanceOf = ([a, b]: Touch[]) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
 
   /** From the fingers that are down now: also when one of two is lifted. */
-  const begin = (touches: TouchList) => {
+  const begin = (touches: Touch[]) => {
     recent = [];
     axis = null;
     last = touches.length === 1 ? { x: touches[0].clientX, y: touches[0].clientY } : null;
@@ -62,24 +72,27 @@ export function attachTouchPan(area: HTMLElement, target: TouchPanTarget, signal
 
   const onStart = (event: TouchEvent) => {
     stopGlide();
-    if (event.touches.length === 1) letGo(); // of a finger whose lift never came
+    for (const touch of event.changedTouches) ours.add(touch.identifier);
+    const touches = down(event);
+    if (touches.length === 1) letGo(); // of a finger whose lift never came
     if (event.target && event.target !== area) followFinger(event.target);
     target.hold(true);
-    begin(event.touches);
+    begin(touches);
   };
 
   const onMove = (event: TouchEvent) => {
     // For browsers that do not know `touch-action`.
     if (event.cancelable) event.preventDefault();
-    if (pinch && event.touches.length === 2) {
-      const middle = middleOf(event.touches);
+    const touches = down(event);
+    if (pinch && touches.length === 2) {
+      const middle = middleOf(touches);
       target.panBy(pinch.middle.x - middle.x, pinch.middle.y - middle.y);
-      target.zoomTo(pinch.font * (distanceOf(event.touches) / pinch.distance), middle.x, middle.y);
+      target.zoomTo(pinch.font * (distanceOf(touches) / pinch.distance), middle.x, middle.y);
       pinch.middle = middle;
       return;
     }
-    if (!last || event.touches.length !== 1) return;
-    const { clientX, clientY } = event.touches[0];
+    if (!last || touches.length !== 1) return;
+    const { clientX, clientY } = touches[0];
     let dx = last.x - clientX;
     let dy = last.y - clientY;
     if (!axis) {
@@ -96,11 +109,12 @@ export function attachTouchPan(area: HTMLElement, target: TouchPanTarget, signal
   };
 
   const onLift = (event: TouchEvent) => {
-    if (event.touches.length) return begin(event.touches);
+    const touches = down(event);
+    if (touches.length) return begin(touches);
     letGo();
     target.hold(false);
     const moves = recent.filter(move => event.timeStamp - move.at <= FLICK_MS);
-    begin(event.touches);
+    begin([]);
     if (event.type === 'touchcancel' || moves.length < 2) return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     // The first move belongs to the time before it.

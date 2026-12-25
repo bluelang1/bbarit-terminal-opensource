@@ -21,6 +21,13 @@ import { createWsTransport } from './wsTransport';
 const ko = GUEST_STRINGS.ko;
 const { hello, snapshot, history } = fixture.server;
 type Msg = Exclude<ServerMsg, { t: 'end' }>;
+/** `points` are the fingers that are down after it, on the whole page; the last one is the one that came down. */
+function touchEvent(type: string, points: [number, number][]): Event {
+  const touches = points.map(([clientX, clientY], identifier) => ({ clientX, clientY, identifier }));
+  return Object.defineProperties(new Event(type, { bubbles: true, cancelable: true }), {
+    touches: { value: touches }, changedTouches: { value: type === 'touchstart' ? touches.slice(-1) : [] },
+  });
+}
 /** The keys that move the guest's view. */
 const VIEW_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Escape'];
 
@@ -304,6 +311,26 @@ describe('GuestShareView', () => {
     await waitFor(() => expect(loadPrefs().zoom).toBe('auto'));
   });
 
+  it('remembers the font of a pinch, but takes no thumb on the bar for one', async () => {
+    const { container } = setup();
+    const area = container.querySelector('.share-screen')!;
+    const touch = (type: string, ...points: [number, number][]) => act(() => { area.dispatchEvent(touchEvent(type, points)); });
+    // Longer than it takes to save.
+    const saved = async () => {
+      await act(() => new Promise<void>(resolve => { setTimeout(resolve, 350); }));
+      return loadPrefs().zoom;
+    };
+    touch('touchstart', [60, 800], [100, 300]); // the thumb was there first: only the last one came down here
+    touch('touchmove', [60, 800], [100, 100]);
+    touch('touchend', [60, 800]);
+    expect(await saved()).toBe('auto');
+    touch('touchstart', [100, 200]);
+    touch('touchstart', [100, 200], [200, 200]);
+    touch('touchmove', [100, 200], [250, 200]);
+    touch('touchend');
+    expect(await saved()).toBe(21);
+  });
+
   it('changes the font with the buttons, and remembers it', async () => {
     const { container, unmount } = setup();
     const shown = () => container.querySelector('.share-percent')?.textContent;
@@ -520,9 +547,7 @@ describe('createGuestTerminal', () => {
     const terminal = await openMeasured(45, lines(100));
     const { area, mount, term } = terminal;
     const text = mount.querySelector('.xterm-rows > div')!.appendChild(document.createElement('span'));
-    const touch = (type: string, ...points: [number, number][]) => text.dispatchEvent(Object.defineProperty(
-      new Event(type, { bubbles: true, cancelable: true }), 'touches', { value: points.map(([clientX, clientY]) => ({ clientX, clientY })) },
-    ));
+    const touch = (type: string, ...points: [number, number][]) => text.dispatchEvent(touchEvent(type, points));
     const end = area.scrollTop;
     touch('touchstart', [300, 100]);
     text.remove();
