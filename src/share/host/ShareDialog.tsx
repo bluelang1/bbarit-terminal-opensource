@@ -462,10 +462,12 @@ function StateLine({ share, view: { linkBase }, s, busy, canResume, onResume }: 
   const address = reach === 'tunnel' ? fill(s.addressOn, { address: linkBase ?? '' })
     : reach === 'local' ? s.addressLocal : privateAddressText(share, s);
   const label = lost ? s.stateLost : state === 'paused' ? s.statePaused : s.stateLive;
-  const pausedText = pausedBy === 'agentQuit' ? s.pausedQuitText
+  const why = pausedBy === 'agentQuit' ? s.pausedQuitText
     : pausedBy === 'agentUnknown' ? s.pausedUnknownText
-      : pausedBy === 'addressGone' ? fill(s.pausedAddressText, { address: privateAddress ?? '' })
-        : pausedBy === 'restart' ? s.pausedRestartText : s.pausedText;
+      : pausedBy === 'restart' ? s.pausedRestartText
+        : pausedBy === 'host' ? s.pausedHostText : s.pausedText;
+  const pausedText = pausedBy === 'addressGone' ? fill(s.pausedAddressText, { address: privateAddress ?? '' })
+    : `${why} ${reach === 'tunnel' ? s.pausedNewLink : s.pausedSameLink}`;
   const detail = lost ? s.lostText
     : state === 'paused' ? pausedText
       : address;

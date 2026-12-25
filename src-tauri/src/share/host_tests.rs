@@ -874,6 +874,47 @@ async fn a_share_is_paused_when_its_private_address_is_gone() {
     assert!(listens(&door_origin(&resumed.link)).await);
 }
 
+/// Neither its address, nor its agent, nor another reason to pause changes anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_the_host_paused_stays_so_until_the_host_resumes_it() {
+    let rig = rig();
+    for id in ["t1", "t2"] {
+        rig.terminal(id, PRINTS);
+    }
+    let invite = rig.invite_private("t1", VPN).await.unwrap();
+    // Keeps the watch over agents and addresses going.
+    let other = rig.invite_private("t2", LAN).await.unwrap();
+    let mut there = join_at(door(&invite.link), &invite.link, &invite.token).await;
+    read_until(&mut there, |m| m["t"] == "history").await;
+
+    rig.host.pause(&invite.share_id).await.unwrap();
+    assert_eq!(end_reason(&mut there).await, "closing");
+    assert_closed(&door_origin(&invite.link)).await;
+    let by_host = |when: &str| {
+        let share = serde_json::to_value(rig.share_of("t1")).unwrap();
+        assert_eq!((&share["state"], &share["pausedBy"]), (&json!("paused"), &json!("host")), "{when}");
+    };
+    by_host("at once");
+    for (addresses, shell) in [(vec![LAN], true), (vec![VPN, LAN], false)] {
+        *locked(&rig.network.addresses) = addresses;
+        rig.front.say(&[Some(shell)]);
+        let lookups = rig.network.lookups.load(SeqCst);
+        rig.until("more lookups", |r| r.network.lookups.load(SeqCst) > lookups + 3).await;
+        by_host("after the watch");
+    }
+    // A window that sees the agent quit now.
+    rig.host.pause_by(&invite.share_id, PausedBy::AgentQuit).await.unwrap();
+    by_host("after a window");
+    assert!(!rig.told_kind("paused"), "the host knows that already");
+    assert_eq!(rig.share_of("t2").state, ShareState::Live);
+    assert!(listens(&door_origin(&other.link)).await);
+
+    let resumed = rig.resume_private(&invite.share_id, VPN).await.unwrap();
+    assert_eq!(rig.share_of("t1").paused_by, None);
+    let mut back = join_at(door(&resumed.link), &resumed.link, &invite.token).await;
+    read_until(&mut back, |m| m["t"] == "history").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lookup_of_the_addresses_that_hangs_holds_nothing_up() {
     let rig = rig();

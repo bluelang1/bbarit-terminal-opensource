@@ -40,7 +40,8 @@ function barText(share: SharedTab, s: ShareStrings): { label: string; detail: st
   }
   const paused = share.pausedBy === 'agentQuit' ? s.statePausedQuit
     : share.pausedBy === 'agentUnknown' ? s.statePausedUnknown
-      : share.pausedBy === 'addressGone' ? fill(s.statePausedAddress, { address: share.privateAddress ?? '' }) : s.statePaused;
+      : share.pausedBy === 'addressGone' ? fill(s.statePausedAddress, { address: share.privateAddress ?? '' })
+        : share.pausedBy === 'host' ? s.statePausedHost : s.statePaused;
   return { label: share.state === 'lost' ? s.stateLost : paused, detail: invites.map((i) => i.name).join(', ') };
 }
 
@@ -108,6 +109,9 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
         </button>
       )}
       <button type="button" onClick={() => onManage(terminalId)}>{s.manage}</button>
+      {state === 'live' && (
+        <button type="button" disabled={action.busy} onClick={() => { void action.run(() => api.pause({ shareId })); }}>{s.pause}</button>
+      )}
       <button type="button" className="share-bar-stop" disabled={action.busy} onClick={() => (onEnd ? onEnd(terminalId) : setConfirming(true))}>{s.end}</button>
       {/* Out of the terminal pane, which may clip it, but inside the element with the theme. */}
       {confirming && createPortal(

@@ -94,7 +94,8 @@ Build/test gotchas:
   `noAgent`). While live either signal pauses: tabLifecycle.ts, or `watch_agents` in host.rs, which
   looks every second, also at terminals no window has mounted, and pauses on the second look in a
   row, so 1–2 s of shell can be seen. Both send the one `paused` notice (`share_pause` with
-  `agentQuit`). Rust cannot tell which program is in front (vim, ssh, tmux, a second shell pass),
+  `agentQuit`). The bar's Pause button is `share_pause` without a reason (`pausedBy: "host"`, no
+  notice). Nothing resumes a paused share but the host. Rust cannot tell which program is in front (vim, ssh, tmux, a second shell pass),
   answers nothing on Windows (reports only), and refuses a shell with job control off.
 - tauri-plugin-mcp-bridge is vendored (src-tauri/vendor); upgrade by re-copying
   the crate and re-applying `upgrade_allowed` in websocket.rs.

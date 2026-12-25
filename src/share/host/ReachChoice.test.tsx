@@ -183,6 +183,45 @@ describe('a paused share', () => {
   });
 });
 
+describe('a share that the host pauses', () => {
+  const pause = (api: { pause(args: { shareId: string }): Promise<void> }) => act(async () => { await api.pause({ shareId: 'share-t1' }); });
+
+  it.each([
+    ['tunnel', shared({}), { reach: 'tunnel' }, s.pausedNewLink],
+    ['private', privately({ privateTls: 'self' }), { reach: 'private', privateAddress: VPN.address, privateTls: 'self' }, s.pausedSameLink],
+    ['local', shared({ reach: 'local' }), { reach: 'local' }, s.pausedSameLink],
+  ] as const)('says whether the link stays, and starts again as it was without a question: %s', async (_, share, way, link) => {
+    const { api, calls } = await setup([share]);
+    await pause(api);
+    expect(screen.getByText(`${s.pausedHostText} ${link}`)).toBeTruthy();
+    await click(s.resume);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls.resume.mock.calls).toEqual([[{ shareId: 'share-t1', tabName: 'Claude', cliType: 'claude', ...way }]]);
+  });
+
+  it('can change its way and its protection from then on, with the usual questions', async () => {
+    const { api, calls } = await setup([privately({ privateTls: 'self' })]);
+    const disabled = () => [s.reachTunnel, s.reachPrivate, s.reachLocal].map((name) => radio(name).disabled);
+    expect(disabled()).toEqual([true, true, true]);
+    expect(screen.queryByRole('radio', { name: s.protectOff })).toBeNull();
+    await pause(api);
+    expect(disabled()).toEqual([false, false, false]);
+    expect(screen.queryByText(fill(s.alreadyPrivate, { address: VPN.address }))).toBeNull();
+    await choose(s.protectOff);
+    await click(s.resume);
+    expect(calls.resume).not.toHaveBeenCalled();
+    await answer(s.goUnprotectedOk);
+    expect(calls.resume.mock.calls[0][0]).toMatchObject({ reach: 'private', privateAddress: VPN.address, privateTls: 'off' });
+    await pause(api);
+    await choose(s.reachTunnel);
+    await click(s.resume);
+    expect(calls.resume).toHaveBeenCalledTimes(1);
+    await answer(s.goPublicOk);
+    expect(calls.resume.mock.calls[1][0].reach).toBe('tunnel');
+    expect(disabled()).toEqual([true, true, true]);
+  });
+});
+
 it('a live private share shows its address, and its link can be copied like any other', async () => {
   await setup([privately()]);
   expect(screen.getByText(s.reachPrivate, { selector: '.share-host-badge' })).toBeTruthy();

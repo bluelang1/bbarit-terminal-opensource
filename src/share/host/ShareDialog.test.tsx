@@ -217,7 +217,7 @@ describe('ShareDialog: ending', () => {
 
 describe('ShareDialog: states', () => {
   it.each([
-    ['paused' as const, s.statePaused, s.pausedText, s.resume],
+    ['paused' as const, s.statePaused, `${s.pausedText} ${s.pausedNewLink}`, s.resume],
     ['lost' as const, s.stateLost, s.lostText, s.reconnect],
   ])('%s: explains, starts again, and makes no invites until then', async (state, label, text, action) => {
     const { calls } = await setup([fakeShare({ state, invites: [fakeInvite('민수')] })]);

@@ -61,6 +61,13 @@ const STATES: Record<string, FakeOptions & { view?: Partial<ShareHostView> }> = 
       fakeShare({ terminalId: 't2', shareId: 'share-t2', reach: 'private', privateAddress: VPN.address }),
     ] },
   },
+  // Or press "Pause" in the bar of a live one.
+  'paused by the host': { view: { shares: [fakeShare({ invites: away, state: 'paused', pausedBy: 'host' })] } },
+  'paused by the host, private network': {
+    view: { shares: [
+      fakeShare({ invites: away, state: 'paused', pausedBy: 'host', reach: 'private', privateAddress: VPN.address, privateTls: 'self' }),
+    ] },
+  },
   'paused, private address gone': {
     view: { shares: [fakeShare({ invites: away, state: 'paused', pausedBy: 'addressGone', reach: 'private', privateAddress: '10.9.8.7' })] },
   },

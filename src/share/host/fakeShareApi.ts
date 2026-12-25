@@ -179,15 +179,18 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       const way = { reach, privateAddress, privateTls };
       await start(way);
       change(shareId, (s) => ({
-        ...s, tabName, cliType, reach, privateAddress: privateAddress ?? null, privateTls: tlsOf(way), state: 'live',
+        ...s, tabName, cliType, reach, privateAddress: privateAddress ?? null, privateTls: tlsOf(way), state: 'live', pausedBy: undefined,
       }));
       return { shareId, link: view.shares.find((s) => s.shareId === shareId)!.link! };
     },
     async pause({ shareId, agentQuit, agentUnknown }) {
       const share = view.shares.find((s) => s.shareId === shareId);
-      change(shareId, (s) => ({ ...s, state: 'paused' }));
+      // The first reason stays.
+      if (!share || !isLive(share)) return;
       const reason = agentQuit ? 'agentQuit' : agentUnknown ? 'agentUnknown' : null;
-      if (!reason || !share || !isLive(share)) return;
+      const invites = share.invites.map((i) => ({ ...i, connected: false }));
+      change(shareId, (s) => ({ ...s, state: 'paused', pausedBy: reason ?? 'host', invites }));
+      if (!reason) return;
       const { terminalId, tabName } = share;
       noticeListeners.forEach((fn) => fn({ kind: 'paused', tab: { terminalId, shareId, tabName }, reason }));
     },

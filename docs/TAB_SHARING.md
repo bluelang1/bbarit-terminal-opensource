@@ -24,7 +24,8 @@ the tab's right-click menu, opens the list of invites again.
 | --- | --- |
 | remove one guest | **Disconnect** next to the invite. The connection is cut right away and the token stops working. With the last invite the share ends too. |
 | end sharing | **Stop sharing** in the bar or the dialog, or close the tab. All its links and tokens stop working. |
-| start again after a pause | **Start again** (or **Reconnect**) in the bar, then send the new link. The tokens stay the same. |
+| hide the tab for a moment | **Pause** in the bar. Guests are cut off and told that you stopped sharing for now. The invites and their tokens stay. |
+| start again after a pause | **Start again** (or **Reconnect**) in the bar. The tokens stay the same. An internet link is a new one: send it. In the private network and on this computer the link stays the same. |
 
 ## What guests see
 
@@ -53,7 +54,8 @@ So a plain shell and an agent without such reports cannot be shared. Neither can
 - a tab whose shell was replaced with `exec`, for example `exec claude` or `exec tmux`. The program
   then is the tab's own process, and looks like its shell to the app.
 
-A share **pauses** by itself, and guests are cut off, when
+A share **pauses** when you press **Pause** in the bar. It also pauses by itself, and guests are cut
+off, when
 
 - the agent quits, crashes, is killed or is suspended with Ctrl-Z, and the tab shows the shell,
 - the app cannot tell whether an agent is still running: no report is there 3 seconds after the
@@ -155,9 +157,9 @@ What the app does:
 - When this computer loses the address (VPN off, another network), the share pauses, usually
   within 1 to 2 seconds. The same happens when the system fails to list its addresses even once,
   or does not answer for a few seconds. The share does not start again by itself.
-- A live share keeps its way. To change it, stop sharing and start anew in the new way, with new
-  invites. A share that paused by itself can be started again in another way: the tokens stay the
-  same then, the link does not.
+- A live share keeps its way. To change it, press **Pause** in the bar, choose the new way in **Manage
+  invites** and press **Start again** there: the tokens stay the same then, the link does not. The
+  dialog asks first when that opens the share to more people or at another address.
 
 ### Protection (HTTPS)
 
@@ -167,9 +169,9 @@ What the app does:
 | **Certificate made by this app** | HTTPS. The guest's browser shows a warning the first time. | every other address |
 | **My own certificate** | HTTPS. Guests see no warning only if their browser trusts your certificate; the app does not check that. | never |
 
-A live share keeps its protection, and the dialog shows which one it is. To change it, stop sharing
-and start anew. While a share is paused, you can also choose another protection in **Manage
-invites** and press **Start again**: the link is a new one then, the tokens stay the same. The dialog
+A live share keeps its protection, and the dialog shows which one it is. To change it, press
+**Pause** in the bar, choose another protection in **Manage invites** and press **Start again** there:
+the link is a new one then, the tokens stay the same. The dialog
 asks first when a share that had HTTPS is to go on without. What you chose also stays when you pick
 another address.
 
@@ -211,11 +213,12 @@ What to know about a certificate of your own:
   paths and the name, never what is in the files.
 - Links then start with `https://<host name>:19995`. The name has to lead guests to the private
   address you share at. The app does not check that, and it still listens only at that address.
-- The files are read each time sharing starts there. After a renewal, stop sharing and start anew; until
-  then guests get the earlier certificate. Another tab cannot be shared at that address meanwhile.
+- The files are read when the first tab goes live at that address. After a renewal, pause every tab
+  that is shared there, then start them again; until then guests get the earlier certificate. Another
+  tab cannot be shared at that address meanwhile.
 - **If somebody else may have the key**, new files alone do not help: a live share keeps the
-  certificate and the key it started with. Stop sharing every tab that is shared at that address,
-  then start anew. Have the old certificate revoked by whoever issued it.
+  certificate and the key it started with. Pause every tab that is shared at that address, then start
+  them again with the new files. Have the old certificate revoked by whoever issued it.
 - The app refuses files it cannot read, a key that belongs to another certificate, a certificate
   that has expired or is not valid yet, and one that is not for the host name. If that happens when
   you start again, the share stays paused.

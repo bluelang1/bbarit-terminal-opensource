@@ -63,6 +63,33 @@ describe('CollabBar', () => {
     expect(said() === s.barOn).toBe(way.reach === 'tunnel');
   });
 
+  it.each<ShareWay>([
+    { reach: 'tunnel' }, { reach: 'private', privateAddress: '100.64.0.7', privateTls: 'self' }, { reach: 'local' },
+  ])('pauses without a question, keeps the invites, and starts again as it was: %j', async (way) => {
+    const { bar, api } = await setup({ shares: [fakeShare({ ...way, invites: guests })] });
+    const calls = { pause: vi.spyOn(api, 'pause'), resume: vi.spyOn(api, 'resume') };
+    const buttons = () => screen.getAllByRole('button').map((b) => b.textContent);
+    expect(buttons()).toEqual([s.manage, s.pause, s.end]);
+    await act(async () => { fireEvent.click(screen.getByText(s.pause)); });
+    // Without a reason: it is the host's own doing.
+    expect(calls.pause.mock.calls).toEqual([[{ shareId: 'share-t1' }]]);
+    expect(bar()!.dataset.state).toBe('paused');
+    expect(bar()!.textContent).toContain('공유 일시 중지: 직접 멈춤 · 민수, 지영');
+    expect(buttons()).toEqual([s.resume, s.manage, s.end]);
+    await act(async () => { fireEvent.click(screen.getByText(s.resume)); });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls.resume.mock.calls).toEqual([[{ shareId: 'share-t1', tabName: 'My tab', cliType: 'claude', ...way }]]);
+    expect(bar()!.textContent).toContain('공유 중 · 접속 0명 / 초대 2명');
+  });
+
+  it('says why pausing failed, and stays live', async () => {
+    const { bar, api } = await setup({ shares: [fakeShare()] });
+    vi.spyOn(api, 'pause').mockRejectedValueOnce({ code: 'internal', message: '' });
+    await act(async () => { fireEvent.click(screen.getByText(s.pause)); });
+    expect(said()).toBe(s.errorInternal);
+    expect(bar()!.dataset.state).toBe('live');
+  });
+
   it('says that a share is open to the private network, and where', async () => {
     const { bar, api } = await setup({ shares: [fakeShare({ invites: guests, reach: 'private', privateAddress: '100.64.0.7' })] });
     expect(bar()!.querySelector('.share-host-badge')!.textContent).toBe('사설망');
