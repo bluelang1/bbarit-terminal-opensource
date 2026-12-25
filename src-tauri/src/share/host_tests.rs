@@ -332,18 +332,26 @@ async fn another_tab_never_gets_a_certificate_that_is_not_the_saved_one() {
     assert_eq!(origin(&two.link), origin(&one.link));
     rig.host.end(&two.share_id).await.unwrap();
 
-    // It has ended while the listener was open; the files are renewed, and then they are not.
-    let ended = time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
-    locked(&rig.host.shown).private.get_mut(&VPN).unwrap().custom.as_mut().unwrap().1 = ended;
+    // Another key and certificate in the same files, saved again or not.
+    let new = write_pair(&files, &names, 90);
     assert_eq!(refused().await, Some(ErrorCode::TlsEarlierInUse));
+    rig.host.set_custom_tls(files.clone()).await.unwrap();
+    assert_eq!(refused().await, Some(ErrorCode::TlsEarlierInUse));
+    assert_eq!(invite("t1").await.unwrap().link, one.link);
+    let good = [&files.cert_path, &files.key_path].map(|path| (path, std::fs::read(path).unwrap()));
     write_pair(&files, &names, -1);
     assert_eq!(refused().await, Some(ErrorCode::TlsExpired));
+    // The files are not even looked at for the share that is live.
+    assert_eq!(invite("t1").await.unwrap().link, one.link);
     assert_eq!(rig.share().state, ShareState::Live);
 
-    write_pair(&files, &names, 90);
-    rig.host.set_custom_tls(other.clone()).await.unwrap();
+    for (path, bytes) in good {
+        std::fs::write(path, bytes).unwrap();
+    }
     rig.host.end(&one.share_id).await.unwrap();
-    assert!(invite("t2").await.unwrap().link.starts_with("https://other.example.test:"));
+    let port = door(&invite("t2").await.unwrap().link);
+    let name = rustls::pki_types::ServerName::try_from("share.example.test").unwrap();
+    assert!(encrypted_to(name, new, port).await.is_ok(), "the new certificate, once nobody uses the old one");
 }
 
 #[tokio::test(flavor = "multi_thread")]

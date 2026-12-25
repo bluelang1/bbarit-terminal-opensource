@@ -432,7 +432,7 @@ function ShareSettings({
 }
 
 /** Errors whose English message says more than the sentence does. */
-const WITH_DETAIL: readonly ShareErrorCode[] = ['internal', 'invalid', 'tunnelFailed'];
+const WITH_DETAIL: readonly ShareErrorCode[] = ['internal', 'invalid', 'tunnelFailed', 'tlsFailed'];
 
 function Problem({ problem, s, starting }: { problem: ShareError | null; s: ShareStrings; starting?: Reach }) {
   if (!problem) return null;

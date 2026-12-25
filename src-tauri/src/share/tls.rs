@@ -133,8 +133,17 @@ pub struct Identity {
     /// What links name instead of the address.
     pub host_name: Option<String>,
     pub config: Arc<ServerConfig>,
-    /// SHA-256 of the certificate, for a certificate nobody vouches for.
+    /// SHA-256 of the certificate. Another key means another one.
+    leaf: String,
+    /// The same for guests to compare, for a certificate nobody vouches for.
     pub fingerprint: Option<String>,
+}
+
+impl Identity {
+    /// Guests could not tell the two apart.
+    pub fn looks_like(&self, other: &Self) -> bool {
+        self.leaf == other.leaf && self.host_name == other.host_name
+    }
 }
 
 /// Where the certificates come from. Everything here may block.
@@ -155,10 +164,6 @@ impl Certificates {
         Self { dir: Some(dir), now }
     }
 
-    pub fn is_over(&self, until: OffsetDateTime) -> bool {
-        (self.now)() >= until
-    }
-
     /// The certificate for this address, the same one as last time while it is good. The key is
     /// the same for all of them.
     pub fn self_made(&self, address: Ipv4Addr) -> Result<Identity, ShareError> {
@@ -177,6 +182,7 @@ impl Certificates {
         let chain = CertificateDer::pem_slice_iter(&pem).collect::<Result<Vec<_>, _>>().map_err(|_| no_cert())?;
         let leaf = chain.first().ok_or_else(no_cert)?;
         let (from, until) = validity(leaf).map_err(|_| no_cert())?;
+        let print = fingerprint(leaf);
         let named = {
             let name = ServerName::try_from(files.host_name.as_str())
                 .map_err(|_| ShareError::new(ErrorCode::TlsHostNameInvalid, "this is not a host name"))?;
@@ -208,13 +214,18 @@ impl Certificates {
         }
         let config = config(certified).map_err(|e| ShareError::new(ErrorCode::TlsFailed, e))?;
         let host_name = Some(files.host_name);
-        Ok((Identity { tls: PrivateTls::Custom, host_name, config, fingerprint: None }, until))
+        Ok((Identity { tls: PrivateTls::Custom, host_name, config, leaf: print, fingerprint: None }, until))
     }
 
     fn make(&self, address: Ipv4Addr) -> Result<Identity, String> {
         let text = |e: io::Error| e.to_string();
         let dir = self.dir.as_deref().ok_or("there is no folder for the app's settings")?;
-        make_private_dir(dir).and_then(|()| check_private(dir)).map_err(text)?;
+        make_private_dir(dir).map_err(text)?;
+        let found = fs::symlink_metadata(dir).map_err(text)?;
+        if !found.is_dir() {
+            return Err(format!("{} is a link", dir.display()));
+        }
+        check_private(dir, &found)?;
         let key = own_key(&dir.join(KEY_FILE))?;
         let (file, now) = (dir.join(format!("{address}.der")), (self.now)());
         let name = ServerName::IpAddress(IpAddr::V4(address).into());
@@ -234,18 +245,24 @@ impl Certificates {
                 ours(cert).ok_or("the new certificate is not usable")?
             }
         };
-        let fingerprint = Some(fingerprint(certified.end_entity_cert().map_err(|e| e.to_string())?));
-        Ok(Identity { tls: PrivateTls::SelfMade, host_name: None, config: config(certified)?, fingerprint })
+        let leaf = fingerprint(certified.end_entity_cert().map_err(|e| e.to_string())?);
+        let fingerprint = Some(leaf.clone());
+        Ok(Identity { tls: PrivateTls::SelfMade, host_name: None, config: config(certified)?, leaf, fingerprint })
     }
 }
 
 fn own_key(file: &Path) -> Result<KeyPair, String> {
     // Only a missing or damaged one is replaced. One that cannot be read may be fine.
-    match check_private(file) {
-        Ok(()) => match KeyPair::try_from(read_file(file)?) {
-            Ok(key) => return Ok(key),
-            Err(_) => crate::safe_eprintln!("[share] the key for HTTPS is damaged; making a new one"),
-        },
+    match fs::symlink_metadata(file) {
+        Ok(_) => {
+            let (opened, found) = crate::claude_usage::open_regular(file)
+                .map_err(|_| format!("{} is a link, or not a file that can be read", file.display()))?;
+            check_private(file, &found)?;
+            match KeyPair::try_from(read_open(opened)?) {
+                Ok(key) => return Ok(key),
+                Err(_) => crate::safe_eprintln!("[share] the key for HTTPS is damaged; making a new one"),
+            }
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),
     }
@@ -254,27 +271,24 @@ fn own_key(file: &Path) -> Result<KeyPair, String> {
     Ok(key)
 }
 
-/// It is there, and nobody else could have read or changed it.
-#[cfg(unix)]
-fn check_private(path: &Path) -> io::Result<()> {
-    private_to(path, unsafe { libc::geteuid() })
-}
-
-/// The folder has the permissions of the user's own folders there.
-#[cfg(not(unix))]
-fn check_private(path: &Path) -> io::Result<()> {
-    fs::symlink_metadata(path).map(drop)
-}
-
-#[cfg(unix)]
-fn private_to(path: &Path, user: u32) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt as _;
-    let found = fs::symlink_metadata(path)?;
-    if found.is_symlink() || found.uid() != user || found.mode() & 0o077 != 0 {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        return Err(io::Error::other(format!("{name} is a link, or not for this user alone")));
+/// Fails, with words the host sees, if somebody else could have read or changed it. On Windows it
+/// has the permissions of the user's own folders.
+fn check_private(path: &Path, found: &fs::Metadata) -> Result<(), String> {
+    #[cfg(unix)]
+    if let Some(why) = exposed(found, unsafe { libc::geteuid() }) {
+        return Err(format!("{} {why}", path.display()));
     }
+    let _ = (path, found);
     Ok(())
+}
+
+#[cfg(unix)]
+fn exposed(found: &fs::Metadata, user: u32) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt as _;
+    if found.uid() != user {
+        return Some("belongs to another user");
+    }
+    (found.mode() & 0o077 != 0).then_some("is open to other users")
 }
 
 fn sign(address: Ipv4Addr, key: &KeyPair, now: OffsetDateTime) -> Result<Vec<u8>, rcgen::Error> {
@@ -354,6 +368,10 @@ fn validity(cert: &CertificateDer<'_>) -> ASN1Result<(OffsetDateTime, OffsetDate
 fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     let (file, _) = crate::claude_usage::open_regular(&path).map_err(|_| "not a file that can be read")?;
+    read_open(file)
+}
+
+fn read_open(file: fs::File) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -623,24 +641,31 @@ pub(super) mod tests {
         let desk = Desk::new();
         let folder = desk.dir.join("own");
         let file = folder.join(KEY_FILE);
-        let code = || desk.certificates.self_made(ADDRESS).err().map(|e| e.code);
+        // The host sees these words, so that is all there is in them.
+        let refused = |path: &Path, why: &str| {
+            let error = desk.certificates.self_made(ADDRESS).err().unwrap();
+            assert_eq!(error.code, ErrorCode::TlsFailed);
+            assert_eq!(error.message, format!("no certificate for this address: {} {why}", path.display()));
+        };
         let set = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-        assert_eq!(code(), None);
+        assert!(desk.certificates.self_made(ADDRESS).is_ok());
         let key = fs::read(&file).unwrap();
-        for (path, mode) in [(&folder, 0o700), (&file, 0o600)] {
+        for (path, mode, link) in
+            [(&folder, 0o700, "is a link"), (&file, 0o600, "is a link, or not a file that can be read")]
+        {
             for others in [0o040, 0o020, 0o004, 0o001] {
                 set(path, mode | others);
-                assert_eq!(code(), Some(ErrorCode::TlsFailed), "{path:?} {others:o}");
+                refused(path, "is open to other users");
             }
             set(path, mode);
-            assert_eq!(code(), None);
-            let me = unsafe { libc::geteuid() };
-            assert!(private_to(path, me).is_ok() && private_to(path, me + 1).is_err());
+            assert!(desk.certificates.self_made(ADDRESS).is_ok());
+            let (found, me) = (fs::metadata(path).unwrap(), unsafe { libc::geteuid() });
+            assert_eq!((exposed(&found, me), exposed(&found, me + 1)), (None, Some("belongs to another user")));
 
             let moved = path.with_extension("moved");
             fs::rename(path, &moved).unwrap();
             symlink(&moved, path).unwrap();
-            assert_eq!(code(), Some(ErrorCode::TlsFailed), "{path:?} is a link");
+            refused(path, link);
             fs::remove_file(path).unwrap();
             fs::rename(&moved, path).unwrap();
         }

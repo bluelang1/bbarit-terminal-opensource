@@ -362,14 +362,11 @@ struct Listening {
     /// Where links start.
     base: String,
     tls: PrivateTls,
-    fingerprint: Option<String>,
-    custom: Option<InUse>,
+    /// What it shows its guests, whatever has become of the files since. `None` without HTTPS.
+    identity: Option<Identity>,
     /// True stops it.
     closing: watch::Sender<bool>,
 }
-
-/// The host's own certificate as a listener started with it: the settings, and when it ends.
-type InUse = (CustomTls, time::OffsetDateTime);
 
 struct Running {
     server: ShareServer,
@@ -664,7 +661,7 @@ impl ShareHost {
             let base = base.filter(|_| state == ShareState::Live);
             SharedTab {
                 private_tls: s.reach.private_tls().map(PrivateTls::name),
-                cert_fingerprint: listening.and_then(|l| l.fingerprint.clone()),
+                cert_fingerprint: listening.and_then(|l| l.identity.as_ref()?.fingerprint.clone()),
                 link: base.map(|base| format!("{base}/share/{}", s.share_id)),
                 guests: s.invites.iter().filter(|i| i.connected).count(),
                 state,
@@ -1013,20 +1010,16 @@ impl ShareHost {
         address: Ipv4Addr,
         tls: PrivateTls,
         start: &Start,
-    ) -> Result<Option<(Identity, Option<InUse>)>, ShareError> {
+    ) -> Result<Option<Identity>, ShareError> {
         let certificates = self.parts.certificates.clone();
         let made = match tls {
             PrivateTls::Off => return Ok(None),
-            PrivateTls::SelfMade => {
-                tokio::task::spawn_blocking(move || certificates.self_made(address).map(|identity| (identity, None)))
-            }
+            PrivateTls::SelfMade => tokio::task::spawn_blocking(move || certificates.self_made(address)),
             PrivateTls::Custom => {
                 let files = locked(&self.custom_tls).clone();
                 let not_set = || ShareError::new(ErrorCode::TlsNotSet, "no certificate of your own is set");
                 let files = files.ok_or_else(not_set)?;
-                tokio::task::spawn_blocking(move || {
-                    certificates.custom(&files).map(|(identity, until)| (identity, Some((files, until))))
-                })
+                tokio::task::spawn_blocking(move || certificates.custom(&files).map(|(identity, _)| identity))
             }
         };
         let made = tokio::select! {
@@ -1059,24 +1052,22 @@ impl ShareHost {
         }
         // More guests for a share that is live see what its other guests see.
         let mine = here.iter().any(|s| s.terminal_id == start.terminal_id);
-        let saved = locked(&self.custom_tls).clone();
         let open = {
             let mut shown = locked(&self.shown);
             // From here until `stop_if_idle`, `close_unused` leaves it open.
             shown.opening = Some(address);
-            shown.private.get(&address).map(|listening| {
-                let as_saved = |(files, until): &InUse| {
-                    saved.as_ref() == Some(files) && !self.parts.certificates.is_over(*until)
-                };
-                let alike = listening.tls == tls && !*listening.closing.borrow();
-                (alike, mine || listening.custom.as_ref().is_none_or(as_saved))
-            })
+            shown.private.get(&address).map(|listening| listening.tls == tls && !*listening.closing.borrow())
         };
         match open {
-            Some((true, true)) => return Ok(()),
-            Some((true, false)) if !here.is_empty() => {
-                // First what is wrong with the saved certificate, if anything is.
-                self.identity(address, tls, start).await?;
+            Some(true) if mine || tls != PrivateTls::Custom => return Ok(()),
+            // The host may have replaced the files, perhaps because somebody else has the key.
+            Some(true) if !here.is_empty() => {
+                let saved = self.identity(address, tls, start).await?;
+                let shown = locked(&self.shown);
+                let used = shown.private.get(&address).and_then(|listening| listening.identity.as_ref());
+                if used.zip(saved.as_ref()).is_some_and(|(used, saved)| used.looks_like(saved)) {
+                    return Ok(());
+                }
                 let why = "another tab is still shared at this address with the certificate from before";
                 return Err(ShareError::new(ErrorCode::TlsEarlierInUse, why));
             }
@@ -1084,7 +1075,7 @@ impl ShareHost {
             Some(_) => server.close_private(address).await,
             None => {}
         }
-        let (identity, custom) = self.identity(address, tls, start).await?.unzip();
+        let identity = self.identity(address, tls, start).await?;
         let bound = tokio::select! {
             biased;
             () = start.cancelled() => return Err(ShareError::cancelled()),
@@ -1101,8 +1092,7 @@ impl ShareHost {
         }
         let opened = server.open_private(address, tcp, identity.as_ref());
         let (base, closing) = opened.map_err(|e| ShareError::new(ErrorCode::Internal, e.to_string()))?;
-        let fingerprint = identity.and_then(|identity| identity.fingerprint);
-        shown.private.insert(address, Listening { base, tls, fingerprint, custom: custom.flatten(), closing });
+        shown.private.insert(address, Listening { base, tls, identity, closing });
         Ok(())
     }
 

@@ -212,7 +212,10 @@ What to know about a certificate of your own:
 - Links then start with `https://<host name>:19995`. The name has to lead guests to the private
   address you share at. The app does not check that, and it still listens only at that address.
 - The files are read each time sharing starts there. After a renewal, stop sharing and start anew; until
-  then guests get the earlier certificate.
+  then guests get the earlier certificate. Another tab cannot be shared at that address meanwhile.
+- **If somebody else may have the key**, new files alone do not help: a live share keeps the
+  certificate and the key it started with. Stop sharing every tab that is shared at that address,
+  then start anew. Have the old certificate revoked by whoever issued it.
 - The app refuses files it cannot read, a key that belongs to another certificate, a certificate
   that has expired or is not valid yet, and one that is not for the host name. If that happens when
   you start again, the share stays paused.
@@ -284,6 +287,8 @@ either.
 | "Sharing paused: cannot tell whether an agent is running" | The app did not see the agent quit, but has no sign of it either. If it is still running, press **Start again** and send the new link. If that is refused, send the agent a message first. |
 | "A tab can be shared only while an agent is running in it" | The tab shows its shell, the agent is suspended (type `fg`), job control is off in the shell, or the agent was started with `exec`. Start the agent in a normal shell, then try again. |
 | "Another tab is already shared at this address with a different protection" | One address is shared in one way at a time. Choose the same **Protection** as for the other tab, or stop sharing that one. |
+| "Another tab is still shared at this address with the certificate from before" | You changed or renewed **My own certificate** while a tab was shared with it. A live share keeps the one it started with. Stop sharing every tab at that address, then start anew. |
+| "The certificate for HTTPS could not be prepared" | The small text below says why. If it says that `share-tls` or `key.der` is a link, belongs to another user or is open to other users, the app does not trust the key in it. Stop sharing, delete the `share-tls` folder (development builds: `share-tls.dev`) and try again. The app makes a new key and certificate: the fingerprint is a new one, and guests have to accept the certificate again. |
 | A guest's browser says that the connection is not private | Expected with **Certificate made by this app**, see [Protection](#protection-https). |
 | A guest's browser does not find the host name | With **My own certificate**, the name has to lead to the address you share at, also for the guest. |
 | "Another program uses the port for sharing" | Port 19995 (19996 in development builds) is taken, for example by a second copy of the app. Quit that program. |

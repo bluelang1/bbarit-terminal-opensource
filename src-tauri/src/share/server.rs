@@ -2309,16 +2309,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_handshake_that_stalls_is_cut_and_gives_its_place_back() {
-        let limits = Limits { http_time: Duration::from_millis(300), connections: 1, ..LIMITS };
+        // Enough for the guest who does nothing wrong, on a busy computer too.
+        let http_time = Duration::from_secs(1);
+        let limits = Limits { http_time, connections: 1, ..LIMITS };
         let (mut rig, desk) = (rig_with(limits).await, Desk::new());
         let door = rig.open_https(&desk).await;
         // Nothing at all, and the start of a hello.
         for sent in [&[][..], &[0x16, 3, 1, 2, 0, 1]] {
+            let started = Instant::now();
             let mut stalled = TcpStream::connect(("127.0.0.1", door.0)).await.unwrap();
             stalled.write_all(sent).await.unwrap();
-            let started = Instant::now();
             assert!(https_page(&door).await.starts_with("HTTP/1.1 200"));
-            assert!(started.elapsed() >= Duration::from_millis(200), "{:?}", started.elapsed());
+            assert!(started.elapsed() >= http_time, "{:?}", started.elapsed());
             assert_eq!(until_gone(stalled).await, "");
         }
     }

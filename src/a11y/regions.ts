@@ -380,13 +380,17 @@ export function keepKeyboardInDialog(): () => void {
   };
 }
 
+export function isKeyboardKeptInDialog(): boolean {
+  return dialogsKeepingKeyboard > 0;
+}
+
 /**
  * May a terminal auto-focus path take focus now? False while a dialog keeps the keyboard
  * (keepKeyboardInDialog), and while the keyboard user is in another region: the flag is set
  * and focus sits in a non-terminal region outside a modal.
  */
 export function shouldTerminalTakeFocus(doc: Document | undefined = typeof document === 'undefined' ? undefined : document): boolean {
-  if (dialogsKeepingKeyboard > 0) return false;
+  if (isKeyboardKeptInDialog()) return false;
   if (!keyboardInChrome || !doc) return true;
   const active = doc.activeElement;
   if (!active || active === doc.body) return true;

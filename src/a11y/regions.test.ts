@@ -8,7 +8,9 @@ import {
   installKbdRegions,
   noteKeyboardStaysInChrome,
   isKeyboardInChrome,
+  isKeyboardKeptInDialog,
   KBD_ITEM_ATTR,
+  keepKeyboardInDialog,
   noteTerminalNavigation,
   PICK_FOCUS_FALLBACK_MS,
   regionLanding,
@@ -336,6 +338,24 @@ describe('cycleKeyboardRegion', () => {
     const { off } = withTerminal();
     off();
     expect(names()).not.toContain('terminal');
+  });
+});
+
+describe('a dialog that keeps the keyboard', () => {
+  it('is told apart from a keyboard user in another region', () => {
+    const [first, second] = [keepKeyboardInDialog(), keepKeyboardInDialog()];
+    first();
+    first();
+    expect([isKeyboardKeptInDialog(), shouldTerminalTakeFocus()]).toEqual([true, false]);
+    second();
+    expect([isKeyboardKeptInDialog(), shouldTerminalTakeFocus()]).toEqual([false, true]);
+
+    mount(LAYOUT);
+    const off = installKbdRegions(window);
+    byId('stat').focus();
+    noteKeyboardStaysInChrome();
+    expect([isKeyboardKeptInDialog(), shouldTerminalTakeFocus()]).toEqual([false, false]);
+    off();
   });
 });
 
