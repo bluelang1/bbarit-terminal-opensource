@@ -44,7 +44,10 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
     let exists = terminals.clone();
     // Beside config.json. Not in run/, whose permissions the PTY holder is strict about.
     let config = crate::config_file_path().ok();
-    let dir = config.and_then(|file| file.parent().map(Into::into)).unwrap_or_else(std::env::temp_dir);
+    let dir = config.as_deref().and_then(std::path::Path::parent);
+    // The key for HTTPS is kept in no other folder.
+    let certificates = Certificates::new(dir);
+    let launcher = Launcher::new(dir.map_or_else(std::env::temp_dir, Into::into));
     let host = ShareHost::new(
         registry,
         Parts {
@@ -59,8 +62,8 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
             }),
             store: Arc::new(KvStore),
             save_retry: Duration::from_secs(30),
-            certificates: Certificates::new(&dir),
-            launcher: Launcher::new(dir),
+            certificates,
+            launcher,
             bind: Arc::new(|| Box::pin(super::server::bind())),
             bind_private: Arc::new(|address| Box::pin(super::server::bind_private(address))),
             private_addresses: Arc::new(private_addresses),
@@ -242,8 +245,9 @@ pub async fn share_custom_tls_check(
     host.check_custom_tls(CustomTls::new(&cert_path, &key_path, &host_name)?).await
 }
 
-/// Checks them too, and keeps them only when they are fine. Shares that are live at a private
-/// address keep the certificate and the link they have until they are paused.
+/// Checks them too, and keeps them only when they are fine. A share that is live at a
+/// private address keeps the certificate and the link it has until it is paused or ended. Until
+/// then another tab cannot be shared there with a certificate of one's own (`tlsEarlierInUse`).
 #[tauri::command]
 pub async fn share_custom_tls_set(
     host: Host<'_>,

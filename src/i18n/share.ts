@@ -102,6 +102,7 @@ export const shareEn = {
   'share.host.errorTlsExpired': 'The certificate has expired. Get a new one, then try again.',
   'share.host.errorTlsNotYetValid': 'The certificate is not valid yet. Check the date of this computer, or use the certificate later.',
   'share.host.errorTlsNameMismatch': 'The certificate is not for this host name. Enter a name that the certificate was made for.',
+  'share.host.errorTlsEarlierInUse': 'Another tab is still shared at this address with the certificate from before. Stop sharing that tab first, then try again.',
 
   'share.host.invites': 'Invites',
   'share.host.invitesEmpty': 'No invites yet. Sharing starts with the first one.',
@@ -297,6 +298,7 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.errorTlsExpired': '인증서가 만료되었습니다. 새로 받은 뒤 다시 시도하세요.',
   'share.host.errorTlsNotYetValid': '인증서의 유효 기간이 아직 시작되지 않았습니다. 이 컴퓨터의 날짜를 확인하거나, 나중에 다시 시도하세요.',
   'share.host.errorTlsNameMismatch': '이 호스트 이름에 쓸 수 있는 인증서가 아닙니다. 인증서를 만들 때 쓴 이름을 적으세요.',
+  'share.host.errorTlsEarlierInUse': '다른 탭이 아직 이 주소에서 이전 인증서로 공유 중입니다. 그 탭의 공유를 먼저 끝낸 뒤 다시 시도하세요.',
 
   'share.host.invites': '초대 목록',
   'share.host.invitesEmpty': '아직 초대가 없습니다. 첫 초대를 만들면 공유가 시작됩니다.',

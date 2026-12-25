@@ -155,8 +155,9 @@ What the app does:
 - When this computer loses the address (VPN off, another network), the share pauses, usually
   within 1 to 2 seconds. The same happens when the system fails to list its addresses even once,
   or does not answer for a few seconds. The share does not start again by itself.
-- A live share keeps its way. To change it, pause the share and start it again in the new way. The
-  tokens stay the same, the link does not.
+- A live share keeps its way. To change it, stop sharing and start anew in the new way, with new
+  invites. A share that paused by itself can be started again in another way: the tokens stay the
+  same then, the link does not.
 
 ### Protection (HTTPS)
 
@@ -164,7 +165,7 @@ What the app does:
 | --- | --- | --- |
 | **Off** | Plain http. In a local network the dialog warns that others there may be able to read along. | the address of a VPN |
 | **Certificate made by this app** | HTTPS. The guest's browser shows a warning the first time. | every other address |
-| **My own certificate** | HTTPS without a warning, if the guest's browser trusts your certificate. | never |
+| **My own certificate** | HTTPS. Guests see no warning only if their browser trusts your certificate; the app does not check that. | never |
 
 A live share keeps its protection, and the dialog shows which one it is. To change it, stop sharing
 and start anew. While a share is paused, you can also choose another protection in **Manage

@@ -1194,6 +1194,7 @@ async fn show_terminal(
 #[cfg(test)]
 mod tests {
     use super::super::registry::{GuestRef, NewInvite, NewShare, Reach, ShareEvent};
+    use super::super::tls::tests::{encrypted_to, Desk};
     use super::super::tls::PrivateTls;
     use super::super::{HistoryItem, Status, StatusKind};
     use super::*;
@@ -1290,6 +1291,16 @@ mod tests {
         fn invite_to(&self, terminal_id: &str, reach: Reach) -> NewInvite {
             let new = NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name: "Mina", reach };
             self.registry.create(new).unwrap()
+        }
+
+        /// The same with HTTPS, for 100.64.0.7. Gives the port and the certificate.
+        async fn open_https(&mut self, desk: &Desk) -> (u16, Vec<u8>) {
+            let address = Ipv4Addr::new(100, 64, 0, 7);
+            let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = tcp.local_addr().unwrap().port();
+            let identity = desk.certificates.self_made(address).unwrap();
+            self.server.open_private(address, tcp, Some(&identity)).unwrap();
+            (port, std::fs::read(desk.dir.join("own/100.64.0.7.der")).unwrap())
         }
 
         /// A listener on a free loopback port that stands in for one at this private address.
@@ -2278,6 +2289,54 @@ mod tests {
         rig.source.start("t1", "", 256);
         let mut client = rig.watching(&rig.invite("t1")).await;
         assert!(timeout(Duration::from_millis(600), client.next()).await.is_err());
+    }
+
+    /// What still comes from the other side until it is gone.
+    async fn until_gone(mut stream: impl tokio::io::AsyncRead + Unpin) -> String {
+        let mut left = Vec::new();
+        // An error is an end too.
+        let _ = timeout(PATIENCE, stream.read_to_end(&mut left)).await.expect("still open");
+        String::from_utf8_lossy(&left).into_owned()
+    }
+
+    async fn https_page((port, cert): &(u16, Vec<u8>)) -> String {
+        let guest = encrypted_to("100.64.0.7".try_into().unwrap(), cert.clone().into(), *port);
+        let mut stream = timeout(PATIENCE, guest).await.expect("no handshake").unwrap();
+        let head = format!("GET /share/s1 HTTP/1.1\r\nHost: 100.64.0.7:{port}\r\n\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        until_gone(stream).await
+    }
+
+    #[tokio::test]
+    async fn a_handshake_that_stalls_is_cut_and_gives_its_place_back() {
+        let limits = Limits { http_time: Duration::from_millis(300), connections: 1, ..LIMITS };
+        let (mut rig, desk) = (rig_with(limits).await, Desk::new());
+        let door = rig.open_https(&desk).await;
+        // Nothing at all, and the start of a hello.
+        for sent in [&[][..], &[0x16, 3, 1, 2, 0, 1]] {
+            let mut stalled = TcpStream::connect(("127.0.0.1", door.0)).await.unwrap();
+            stalled.write_all(sent).await.unwrap();
+            let started = Instant::now();
+            assert!(https_page(&door).await.starts_with("HTTP/1.1 200"));
+            assert!(started.elapsed() >= Duration::from_millis(200), "{:?}", started.elapsed());
+            assert_eq!(until_gone(stalled).await, "");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_wrong_protocol_ends_by_itself_and_holds_no_place() {
+        // The time limit would come too late for this test.
+        let limits = Limits { http_time: PATIENCE * 10, connections: 1, ..LIMITS };
+        let (mut rig, desk) = (rig_with(limits).await, Desk::new());
+        let door = rig.open_https(&desk).await;
+        let mut plain = TcpStream::connect(("127.0.0.1", door.0)).await.unwrap();
+        plain.write_all(b"GET /share/s1 HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        assert!(!until_gone(plain).await.contains("HTTP/"));
+        assert!(https_page(&door).await.starts_with("HTTP/1.1 200"));
+
+        let hello = encrypted_to("100.64.0.7".try_into().unwrap(), door.1.into(), rig.server.port());
+        assert!(timeout(PATIENCE, hello).await.expect("still open").is_err());
+        assert!(rig.request("GET", "/share/s1").await.starts_with("HTTP/1.1 200"));
     }
 
     #[tokio::test]

@@ -5,7 +5,7 @@ use super::super::foreground::TabShells;
 use super::super::network::NetworkKind;
 use super::super::server::SHARE_PORT;
 use super::super::source::PtyScreens;
-use super::super::tls::tests::{own_files, write_pair};
+use super::super::tls::tests::{encrypted_to, own_files, write_pair};
 use super::*;
 use crate::pty_backend::{InProcessBackend, PtyBackend as _, SpawnRequest};
 use futures::{SinkExt as _, StreamExt as _};
@@ -305,19 +305,45 @@ impl Rig {
     }
 }
 
-/// A guest who trusts only this certificate.
-async fn encrypted_to(
-    name: rustls::pki_types::ServerName<'static>,
-    cert: rustls::pki_types::CertificateDer<'static>,
-    port: u16,
-) -> std::io::Result<Encrypted> {
-    let mut trusted = rustls::RootCertStore::empty();
-    trusted.add(cert).unwrap();
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap();
-    let config = Arc::new(config.with_root_certificates(trusted).with_no_client_auth());
-    let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
-    tokio_rustls::TlsConnector::from(config).connect(name, tcp).await
+#[tokio::test(flavor = "multi_thread")]
+async fn another_tab_never_gets_a_certificate_that_is_not_the_saved_one() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.terminal("t2", PRINTS);
+    let files = own_files(&rig.dir, "share.example.test");
+    let other = CustomTls { host_name: "other.example.test".into(), ..files.clone() };
+    let names = [files.host_name.as_str(), &other.host_name];
+    write_pair(&files, &names, 90);
+    rig.host.set_custom_tls(files.clone()).await.unwrap();
+    let reach = Reach::Private(VPN, PrivateTls::Custom);
+    let invite = |id| rig.host.invite(NewGuest { reach, ..guest(id, false) });
+    let refused = async || invite("t2").await.err().map(|e| e.code);
+    let one = invite("t1").await.unwrap();
+
+    rig.host.set_custom_tls(other.clone()).await.unwrap();
+    assert_eq!(refused().await, Some(ErrorCode::TlsEarlierInUse));
+    rig.host.clear_custom_tls().await.unwrap();
+    assert_eq!(refused().await, Some(ErrorCode::TlsNotSet));
+    // One more guest of the share that is live sees what the first one sees.
+    assert_eq!(invite("t1").await.unwrap().link, one.link);
+
+    rig.host.set_custom_tls(files.clone()).await.unwrap();
+    let two = invite("t2").await.unwrap();
+    assert_eq!(origin(&two.link), origin(&one.link));
+    rig.host.end(&two.share_id).await.unwrap();
+
+    // It has ended while the listener was open; the files are renewed, and then they are not.
+    let ended = time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
+    locked(&rig.host.shown).private.get_mut(&VPN).unwrap().custom.as_mut().unwrap().1 = ended;
+    assert_eq!(refused().await, Some(ErrorCode::TlsEarlierInUse));
+    write_pair(&files, &names, -1);
+    assert_eq!(refused().await, Some(ErrorCode::TlsExpired));
+    assert_eq!(rig.share().state, ShareState::Live);
+
+    write_pair(&files, &names, 90);
+    rig.host.set_custom_tls(other.clone()).await.unwrap();
+    rig.host.end(&one.share_id).await.unwrap();
+    assert!(invite("t2").await.unwrap().link.starts_with("https://other.example.test:"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

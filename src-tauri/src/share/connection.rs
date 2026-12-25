@@ -250,6 +250,7 @@ impl AsyncWrite for GuardedIo {
 
     /// Before the handshake nothing has been written.
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.check_time(cx)?;
         match &mut self.wire {
             Wire::Open(bytes) => Pin::new(bytes).poll_flush(cx),
             _ => Poll::Ready(Ok(())),
@@ -257,6 +258,7 @@ impl AsyncWrite for GuardedIo {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.check_time(cx)?;
         match &mut self.wire {
             Wire::Open(bytes) => Pin::new(bytes).poll_shutdown(cx),
             other => {

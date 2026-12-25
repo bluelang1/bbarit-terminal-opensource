@@ -140,17 +140,23 @@ pub struct Identity {
 /// Where the certificates come from. Everything here may block.
 #[derive(Clone)]
 pub struct Certificates {
-    dir: PathBuf,
+    /// For the app's own key. Without it there is none: a folder that others use too will not do.
+    dir: Option<PathBuf>,
     now: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>,
 }
 
 impl Certificates {
-    pub fn new(config_dir: &Path) -> Self {
-        Self::with(config_dir.join(FOLDER), Arc::new(OffsetDateTime::now_utc))
+    pub fn new(config_dir: Option<&Path>) -> Self {
+        Self { dir: config_dir.map(|dir| dir.join(FOLDER)), now: Arc::new(OffsetDateTime::now_utc) }
     }
 
+    #[cfg(test)]
     pub fn with(dir: PathBuf, now: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>) -> Self {
-        Self { dir, now }
+        Self { dir: Some(dir), now }
+    }
+
+    pub fn is_over(&self, until: OffsetDateTime) -> bool {
+        (self.now)() >= until
     }
 
     /// The certificate for this address, the same one as last time while it is good. The key is
@@ -207,9 +213,10 @@ impl Certificates {
 
     fn make(&self, address: Ipv4Addr) -> Result<Identity, String> {
         let text = |e: io::Error| e.to_string();
-        make_private_dir(&self.dir).map_err(text)?;
-        let key = self.key()?;
-        let (file, now) = (self.dir.join(format!("{address}.der")), (self.now)());
+        let dir = self.dir.as_deref().ok_or("there is no folder for the app's settings")?;
+        make_private_dir(dir).and_then(|()| check_private(dir)).map_err(text)?;
+        let key = own_key(&dir.join(KEY_FILE))?;
+        let (file, now) = (dir.join(format!("{address}.der")), (self.now)());
         let name = ServerName::IpAddress(IpAddr::V4(address).into());
         let ours = |cert: Vec<u8>| {
             let certified = certified(vec![cert.into()], PrivateKeyDer::Pkcs8(key.serialize_der().into())).ok()?;
@@ -230,20 +237,44 @@ impl Certificates {
         let fingerprint = Some(fingerprint(certified.end_entity_cert().map_err(|e| e.to_string())?));
         Ok(Identity { tls: PrivateTls::SelfMade, host_name: None, config: config(certified)?, fingerprint })
     }
+}
 
-    fn key(&self) -> Result<KeyPair, String> {
-        let file = self.dir.join(KEY_FILE);
-        // Only a missing or damaged one is replaced. One that cannot be read may be fine.
-        if file.try_exists().map_err(|e| e.to_string())? {
-            match KeyPair::try_from(read_file(&file)?) {
-                Ok(key) => return Ok(key),
-                Err(_) => crate::safe_eprintln!("[share] the key for HTTPS is damaged; making a new one"),
-            }
-        }
-        let key = KeyPair::generate().map_err(|e| e.to_string())?;
-        save_private(&file, key.serialized_der()).map_err(|e| e.to_string())?;
-        Ok(key)
+fn own_key(file: &Path) -> Result<KeyPair, String> {
+    // Only a missing or damaged one is replaced. One that cannot be read may be fine.
+    match check_private(file) {
+        Ok(()) => match KeyPair::try_from(read_file(file)?) {
+            Ok(key) => return Ok(key),
+            Err(_) => crate::safe_eprintln!("[share] the key for HTTPS is damaged; making a new one"),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
     }
+    let key = KeyPair::generate().map_err(|e| e.to_string())?;
+    save_private(file, key.serialized_der()).map_err(|e| e.to_string())?;
+    Ok(key)
+}
+
+/// It is there, and nobody else could have read or changed it.
+#[cfg(unix)]
+fn check_private(path: &Path) -> io::Result<()> {
+    private_to(path, unsafe { libc::geteuid() })
+}
+
+/// The folder has the permissions of the user's own folders there.
+#[cfg(not(unix))]
+fn check_private(path: &Path) -> io::Result<()> {
+    fs::symlink_metadata(path).map(drop)
+}
+
+#[cfg(unix)]
+fn private_to(path: &Path, user: u32) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let found = fs::symlink_metadata(path)?;
+    if found.is_symlink() || found.uid() != user || found.mode() & 0o077 != 0 {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return Err(io::Error::other(format!("{name} is a link, or not for this user alone")));
+    }
+    Ok(())
 }
 
 fn sign(address: Ipv4Addr, key: &KeyPair, now: OffsetDateTime) -> Result<Vec<u8>, rcgen::Error> {
@@ -574,8 +605,60 @@ pub(super) mod tests {
     fn a_key_that_cannot_be_read_is_not_replaced() {
         let desk = Desk::new();
         let file = desk.dir.join("own").join(KEY_FILE);
-        fs::create_dir_all(&file).unwrap();
+        make_private_dir(&file).unwrap();
         assert_eq!(desk.certificates.self_made(ADDRESS).err().unwrap().code, ErrorCode::TlsFailed);
         assert!(file.is_dir());
+    }
+
+    #[test]
+    fn without_a_folder_for_settings_there_is_no_key() {
+        let error = Certificates::new(None).self_made(ADDRESS).err().unwrap();
+        assert_eq!(error.code, ErrorCode::TlsFailed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_that_others_could_get_at_is_neither_used_nor_replaced() {
+        use std::os::unix::fs::{symlink, PermissionsExt as _};
+        let desk = Desk::new();
+        let folder = desk.dir.join("own");
+        let file = folder.join(KEY_FILE);
+        let code = || desk.certificates.self_made(ADDRESS).err().map(|e| e.code);
+        let set = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(code(), None);
+        let key = fs::read(&file).unwrap();
+        for (path, mode) in [(&folder, 0o700), (&file, 0o600)] {
+            for others in [0o040, 0o020, 0o004, 0o001] {
+                set(path, mode | others);
+                assert_eq!(code(), Some(ErrorCode::TlsFailed), "{path:?} {others:o}");
+            }
+            set(path, mode);
+            assert_eq!(code(), None);
+            let me = unsafe { libc::geteuid() };
+            assert!(private_to(path, me).is_ok() && private_to(path, me + 1).is_err());
+
+            let moved = path.with_extension("moved");
+            fs::rename(path, &moved).unwrap();
+            symlink(&moved, path).unwrap();
+            assert_eq!(code(), Some(ErrorCode::TlsFailed), "{path:?} is a link");
+            fs::remove_file(path).unwrap();
+            fs::rename(&moved, path).unwrap();
+        }
+        assert_eq!(fs::read(&file).unwrap(), key);
+    }
+
+    /// A guest who trusts only this certificate.
+    pub async fn encrypted_to(
+        name: ServerName<'static>,
+        cert: CertificateDer<'static>,
+        port: u16,
+    ) -> io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+        let mut trusted = rustls::RootCertStore::empty();
+        trusted.add(cert).unwrap();
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap();
+        let config = Arc::new(config.with_root_certificates(trusted).with_no_client_auth());
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        tokio_rustls::TlsConnector::from(config).connect(name, tcp).await
     }
 }
