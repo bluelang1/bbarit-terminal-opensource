@@ -15,7 +15,7 @@ use axum::{
     response::{Html, IntoResponse},
     Json,
 };
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use portable_pty::{CommandBuilder, PtySize};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -181,23 +181,6 @@ fn spawn_web_pty(
     cols: u16,
     cli_type: &str,
 ) -> Result<WebPtyInstance, String> {
-    let pty_system = native_pty_system();
-
-    let pty_pair = pty_system
-        .openpty(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| e.to_string())?;
-
-    let reader = pty_pair
-        .master
-        .try_clone_reader()
-        .map_err(|e| e.to_string())?;
-    let writer = pty_pair.master.take_writer().map_err(|e| e.to_string())?;
-
     #[cfg(target_os = "windows")]
     let mut cmd = CommandBuilder::new("powershell.exe");
 
@@ -325,6 +308,23 @@ fn spawn_web_pty(
         }
     }
 
+    start_web_pty(cmd, resolved_dir, rows, cols, cli_type)
+}
+
+fn start_web_pty(
+    cmd: CommandBuilder,
+    work_dir: String,
+    rows: u16,
+    cols: u16,
+    cli_type: &str,
+) -> Result<WebPtyInstance, String> {
+    let pty_pair = crate::pty_backend::open_pty(rows, cols)?;
+    let reader = pty_pair
+        .master
+        .try_clone_reader()
+        .map_err(|e| e.to_string())?;
+    let writer = pty_pair.master.take_writer().map_err(|e| e.to_string())?;
+
     let child = pty_pair
         .slave
         .spawn_command(cmd)
@@ -344,9 +344,27 @@ fn spawn_web_pty(
         _child: child,
         output_tx,
         alive,
-        work_dir: resolved_dir,
+        work_dir,
         cli_type: cli_type.to_string(),
     })
+}
+
+// The name puts it under CI's `pty_backend` filter.
+#[cfg(all(test, unix))]
+mod pty_backend_tests {
+    use super::*;
+    use crate::pty_backend::utf8_erase_test;
+
+    #[test]
+    fn utf8_erase_is_on_in_a_started_web_terminal() {
+        let mut cmd = CommandBuilder::new("/bin/sleep");
+        cmd.arg("30");
+        let mut started = start_web_pty(cmd, "/".into(), 24, 80, "shell").unwrap();
+        let on = utf8_erase_test::is_on(&*started._master);
+        started._child.kill().unwrap();
+        started._child.wait().unwrap();
+        assert!(on);
+    }
 }
 
 fn spawn_web_reader_thread(
