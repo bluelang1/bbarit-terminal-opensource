@@ -33,6 +33,7 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 - While a Korean syllable was being composed, Ctrl keys such as Ctrl+U, Ctrl+D and Ctrl+Z did not reach the terminal. Now the half-typed syllable is entered first and then the key is sent. Only Ctrl+C drops the syllable and sends the interrupt.
 - On macOS, right after switching the input source from English to Korean, the first syllable typed in a terminal could arrive split into its letters ("ㅎㅏ" instead of "하"). The first letter now waits at the cursor for a moment and is sent joined, as "하". A letter typed alone, such as "ㅋ", is sent after one second, or at once when you press another key.
 - In programs that read input line by line (`read`, `cat`, commands that ask a simple question), erasing Korean text with Backspace passed broken characters to the program. Tabs that are already open are not changed. When terminals are kept running on quit (the default), the fix applies to tabs opened after you have quit once with "Quit and End All Terminals", or restarted the computer.
+- Closing all editors with Cmd+Option+W (Ctrl+Alt+W on Windows and Linux) or from the command palette also closed unsaved files without asking, and the changes were lost. It now asks about each unsaved file before closing it without saving, like the "Close all" button. If the question cannot be shown, the file stays open.
 
 ### Security
 
