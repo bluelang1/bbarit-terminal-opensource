@@ -43,6 +43,8 @@ export interface DiscordGetMessagesOutput {
   }>;
   /** The newest message id, counting the messages left out of `messages`. */
   last_message_id: string;
+  /** Discord allows no other read of this channel before that (chatPollPacer.ts keeps to it). */
+  read_again_after_ms?: number;
 }
 
 /** `slack_get_messages` (src-tauri/src/main.rs `SlackGetMessagesOutput`). */

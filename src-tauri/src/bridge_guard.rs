@@ -313,7 +313,7 @@ pub async fn telegram_send(text: String, reply_markup_json: Option<String>) -> R
 
 // ── discord_send_message, slack_send_message ──
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChatService {
     Discord,
     Slack,
@@ -360,6 +360,7 @@ pub async fn chat_send(service: ChatService, bot_token: String, channel_id: Stri
         ChatService::Discord => crate::discord_send_message(bot_token, channel_id, text).await,
         ChatService::Slack => crate::slack_send_message(bot_token, channel_id, text).await,
     }
+    .map_err(|e| e.to_string())
 }
 
 /// A failed request's error text holds the request URL, and Telegram URLs hold the bot token.

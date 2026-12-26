@@ -1,8 +1,20 @@
 import { readFileSync } from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Terminal } from 'xterm';
-import { flushRemoteScreen, mirrorScreenText,setTerminalStatesGetter, type RemotePlatformConfig } from './remoteMirror';
+import { discordSendBestEffort } from './discordMirror';
+import { enqueueRemoteOutput, flushRemoteScreen, mirrorScreenText, setTerminalStatesGetter, type RemotePlatformConfig } from './remoteMirror';
+import { slackSendBestEffort } from './slackMirror';
 import type { TerminalState } from './terminalStates';
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke, isTauri: () => false }));
+vi.mock('../hooks/useKV', () => ({ kvGet: async () => 'tok-of-t1' }));
+vi.mock('../config/ConfigContext', () => ({
+  getConfigSnapshot: () => ({ agent: {
+    discordAllowedChannels: [{ channelId: '100000000000000001', commands: false, allowedUserIds: [] }],
+    slackAllowedChannels: [{ channelId: 'C0000001', commands: false, allowedUserIds: [] }],
+  } }),
+}));
 
 const screen = (rows: string[]) => ({
   rows: rows.length,
@@ -59,4 +71,94 @@ describe('flushRemoteScreen hides secrets in the mirrored screen', () => {
     const { sent } = flush('telegram', [...before.slice(0, 6), '$ echo TELEGRAM_TOKEN=tok-of-t1'], 3900, state);
     expect(sent.map((m) => m.text)).toEqual(['$ echo TELEGRAM_TOKEN=***']);
   });
+});
+
+describe('a screen that was not sent', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** One terminal whose sends end as `results` say (then true), each after 100 ms. */
+  function mirror(stateKey: 'discord' | 'slack', results: boolean[], maxChunkSize = 3900) {
+    const sent: string[] = [];
+    const rows = ['a', 'b', 'c', 'd', 'e', 'f', 'one'];
+    const link = { enabled: true, mirrorCommands: true, mirrorOutput: true, channelId: 'C0000001' };
+    const state = { term: screen(rows), [stateKey]: link } as unknown as TerminalState;
+    setTerminalStatesGetter(() => new Map([['t1', state]]));
+    const config: RemotePlatformConfig = {
+      stateKey,
+      maxChunkSize,
+      sendFn: (text) => {
+        sent.push(text);
+        const ok = results.shift() ?? true;
+        return new Promise((resolve) => { setTimeout(() => resolve(ok), 100); });
+      },
+    };
+    return { sent, rows, link, output: () => enqueueRemoteOutput('t1', '', config) };
+  }
+
+  it.each(['discord', 'slack'] as const)('%s: the next output sends the whole screen, not only what changed since', async (key) => {
+    const { sent, rows, output } = mirror(key, [true, false]);
+    output();
+    await vi.advanceTimersByTimeAsync(2000);
+    rows[6] = 'two';
+    output();
+    await vi.advanceTimersByTimeAsync(2000);
+    rows[6] = 'three';
+    output();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sent).toEqual(['a\nb\nc\nd\ne\nf\none', 'two', 'a\nb\nc\nd\ne\nf\nthree']);
+  });
+
+  it('a tab that prints nothing more is sent again by itself, once it worked no more', async () => {
+    const { sent, output } = mirror('slack', [false]);
+    output();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(sent).toEqual([sent[0], sent[0]]);
+  });
+
+  it('gives up after a few times, until there is new output', async () => {
+    const { sent, output } = mirror('slack', Array(50).fill(false));
+    output();
+    await vi.advanceTimersByTimeAsync(3600_000);
+    expect(sent).toHaveLength(6);
+    output();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sent).toHaveLength(7);
+  });
+
+  it('nothing is sent again once mirroring is off', async () => {
+    const { sent, link, output } = mirror('slack', [false]);
+    output();
+    await vi.advanceTimersByTimeAsync(2000);
+    link.enabled = false;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('one lost half of a long screen counts too', async () => {
+    const { sent, rows, output } = mirror('slack', [true, false], 60);
+    rows[6] = 'x'.repeat(80);
+    output();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(sent).toHaveLength(4);
+    expect(sent.slice(2)).toEqual(sent.slice(0, 2));
+  });
+});
+
+it.each([
+  ['Discord', discordSendBestEffort, '100000000000000001'],
+  ['Slack', slackSendBestEffort, 'C0000001'],
+] as const)('%s: a send says whether it failed', async (_, send, channel) => {
+  mocks.invoke.mockResolvedValueOnce(undefined);
+  expect(await send('hi', channel)).toBe(true);
+  for (const error of [{ kind: 'busy', message: 'x' }, { kind: 'failed', message: 'x' }, { kind: 'rate_limited', retry_after_ms: 1, global: false, message: 'x' }]) {
+    mocks.invoke.mockRejectedValueOnce(error);
+    expect(await send('hi', channel)).toBe(false);
+  }
+  // Nothing to send again: the channel is not listed.
+  expect(await send('hi', 'C0000009')).toBe(true);
+  expect(mocks.invoke).toHaveBeenCalledTimes(4);
+  mocks.invoke.mockReset();
 });

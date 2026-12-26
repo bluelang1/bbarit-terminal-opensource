@@ -23,6 +23,7 @@ mod agent_relay_log;
 mod bridge_guard;
 mod browser_bridge;
 mod bundled_skills;
+mod chat_rate_limit;
 mod chrome_import;
 mod claude_design;
 mod claude_usage;
@@ -1817,6 +1818,9 @@ async fn telegram_verify_bot_token_any(bot_token: String) -> Result<TelegramVeri
 
 // ── Discord ──
 
+use bridge_guard::ChatService;
+use chat_rate_limit::{answer_body, discord_used_up_ms, send_in_order, ChatError};
+
 const DISCORD_API_BASE_URL: &str = "https://discord.com/api/v10";
 
 #[derive(Debug, Serialize)]
@@ -1833,6 +1837,9 @@ struct DiscordIncoming {
 struct DiscordGetMessagesOutput {
     messages: Vec<DiscordIncoming>,
     last_message_id: String,
+    /// Discord allows no other read of this channel before that (`discord_used_up_ms`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read_again_after_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1852,14 +1859,14 @@ async fn discord_send_message(
     bot_token: String,
     channel_id: String,
     text: String,
-) -> Result<(), String> {
+) -> Result<(), ChatError> {
     let token = bot_token.trim().to_string();
     if token.is_empty() {
-        return Err("Discord bot token is empty.".to_string());
+        return Err("Discord bot token is empty.".to_string().into());
     }
     let channel = channel_id.trim().to_string();
     if channel.is_empty() {
-        return Err("Discord channel ID is empty.".to_string());
+        return Err("Discord channel ID is empty.".to_string().into());
     }
     let trimmed = text.trim_end_matches('\n').to_string();
     if trimmed.is_empty() {
@@ -1878,27 +1885,19 @@ async fn discord_send_message(
             .collect()
     };
 
-    for chunk in chunks {
-        let url = format!("{}/channels/{}/messages", DISCORD_API_BASE_URL, channel);
-        let res = client
-            .post(url)
+    let post = |chunk: String| {
+        let request = client
+            .post(format!("{}/channels/{}/messages", DISCORD_API_BASE_URL, channel))
             .header("Authorization", format!("Bot {}", token))
-            .json(&discord_message_body(&chunk))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-
-        if !res.status().is_success() {
-            let status = res.status();
-            let body = res.text().await.unwrap_or_default();
-            return Err(format!(
-                "Discord sendMessage failed: {}",
-                format_http_error(status, &body)
-            ));
+            .timeout(Duration::from_secs(15))
+            .json(&discord_message_body(&chunk));
+        async move {
+            let res = request.send().await.map_err(|e| e.to_string())?;
+            answer_body(ChatService::Discord, "Discord sendMessage failed: ", res).await?;
+            Ok(())
         }
-    }
-
-    Ok(())
+    };
+    send_in_order(ChatService::Discord, &channel, chunks, post).await
 }
 
 #[tauri::command]
@@ -1906,14 +1905,14 @@ async fn discord_get_messages(
     bot_token: String,
     channel_id: String,
     after_message_id: Option<String>,
-) -> Result<DiscordGetMessagesOutput, String> {
+) -> Result<DiscordGetMessagesOutput, ChatError> {
     let token = bot_token.trim().to_string();
     if token.is_empty() {
-        return Err("Discord bot token is empty.".to_string());
+        return Err("Discord bot token is empty.".to_string().into());
     }
     let channel = channel_id.trim().to_string();
     if channel.is_empty() {
-        return Err("Discord channel ID is empty.".to_string());
+        return Err("Discord channel ID is empty.".to_string().into());
     }
 
     let client = shared_http_client();
@@ -1941,21 +1940,22 @@ async fn discord_get_messages(
         .await
         .map_err(|e| e.to_string())?;
 
-    if !res.status().is_success() {
-        let status = res.status();
-        let body = res.text().await.unwrap_or_default();
-        return Err(format!(
-            "Discord getMessages failed: {}",
-            format_http_error(status, &body)
-        ));
-    }
+    let headers = res.headers().clone();
+    let body = answer_body(ChatService::Discord, "Discord getMessages failed: ", res).await?;
+    discord_messages_output(&headers, &body, after_message_id.unwrap_or_default())
+}
 
-    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+/// What `discord_get_messages` returns for a successful answer.
+fn discord_messages_output(headers: &reqwest::header::HeaderMap, body: &str, after: String) -> Result<DiscordGetMessagesOutput, ChatError> {
+    let body: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let arr = body
         .as_array()
         .ok_or_else(|| "Discord: expected array response".to_string())?;
 
-    Ok(parse_discord_messages(arr, after_message_id.unwrap_or_default()))
+    Ok(DiscordGetMessagesOutput {
+        read_again_after_ms: discord_used_up_ms(headers),
+        ..parse_discord_messages(arr, after)
+    })
 }
 
 /// People's messages, oldest first. `last_message_id` also counts the messages left out, so the
@@ -2023,6 +2023,7 @@ fn parse_discord_messages(arr: &[serde_json::Value], after: String) -> DiscordGe
     DiscordGetMessagesOutput {
         messages,
         last_message_id: last_id,
+        read_again_after_ms: None,
     }
 }
 
@@ -2135,14 +2136,14 @@ async fn slack_send_message(
     bot_token: String,
     channel: String,
     text: String,
-) -> Result<(), String> {
+) -> Result<(), ChatError> {
     let token = bot_token.trim().to_string();
     if token.is_empty() {
-        return Err("Slack bot token is empty.".to_string());
+        return Err("Slack bot token is empty.".to_string().into());
     }
     let ch = channel.trim().to_string();
     if ch.is_empty() {
-        return Err("Slack channel is empty.".to_string());
+        return Err("Slack channel is empty.".to_string().into());
     }
     let trimmed = text.trim_end_matches('\n').to_string();
     if trimmed.is_empty() {
@@ -2162,37 +2163,32 @@ async fn slack_send_message(
             .collect()
     };
 
-    for chunk in chunks {
-        let url = format!("{}/chat.postMessage", SLACK_API_BASE_URL);
-        let res = client
-            .post(url)
+    let post = |chunk: String| {
+        let request = client
+            .post(format!("{}/chat.postMessage", SLACK_API_BASE_URL))
             .header("Authorization", format!("Bearer {}", token))
             .header("Content-Type", "application/json; charset=utf-8")
-            .json(&slack_message_body(&ch, &chunk))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-
-        if !res.status().is_success() {
-            let status = res.status();
-            let body = res.text().await.unwrap_or_default();
-            return Err(format!(
-                "Slack chat.postMessage failed: {}",
-                format_http_error(status, &body)
-            ));
+            .timeout(Duration::from_secs(15))
+            .json(&slack_message_body(&ch, &chunk));
+        async move {
+            let res = request.send().await.map_err(|e| e.to_string())?;
+            slack_answer("Slack chat.postMessage failed: ", "Slack API error: ", res).await?;
+            Ok(())
         }
+    };
+    send_in_order(ChatService::Slack, &ch, chunks, post).await
+}
 
-        let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
-        if body.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-            let err = body
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            return Err(format!("Slack API error: {}", err));
-        }
+/// The JSON of a Slack answer that says `ok`. The prefixes start the error text of an HTTP error and
+/// of an answer that is not `ok`.
+async fn slack_answer(http_prefix: &str, api_prefix: &str, res: reqwest::Response) -> Result<serde_json::Value, ChatError> {
+    let body = answer_body(ChatService::Slack, http_prefix, res).await?;
+    let body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    if body.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let err = body.get("error").and_then(|v| v.as_str()).unwrap_or("unknown");
+        return Err(format!("{api_prefix}{err}").into());
     }
-
-    Ok(())
+    Ok(body)
 }
 
 #[tauri::command]
@@ -2200,14 +2196,14 @@ async fn slack_get_messages(
     bot_token: String,
     channel: String,
     oldest_ts: Option<String>,
-) -> Result<SlackGetMessagesOutput, String> {
+) -> Result<SlackGetMessagesOutput, ChatError> {
     let token = bot_token.trim().to_string();
     if token.is_empty() {
-        return Err("Slack bot token is empty.".to_string());
+        return Err("Slack bot token is empty.".to_string().into());
     }
     let ch = channel.trim().to_string();
     if ch.is_empty() {
-        return Err("Slack channel is empty.".to_string());
+        return Err("Slack channel is empty.".to_string().into());
     }
     let own_user_id = slack_own_user_id(&token).await?;
 
@@ -2234,38 +2230,21 @@ async fn slack_get_messages(
         .await
         .map_err(|e| e.to_string())?;
 
-    if !res.status().is_success() {
-        let status = res.status();
-        let body = res.text().await.unwrap_or_default();
-        return Err(format!(
-            "Slack conversations.history failed: {}",
-            format_http_error(status, &body)
-        ));
-    }
-
-    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
-    if body.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        let err = body
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        return Err(format!("Slack API error: {}", err));
-    }
-
+    let body = slack_answer("Slack conversations.history failed: ", "Slack API error: ", res).await?;
     Ok(parse_slack_history(&body, &ch, oldest_ts.unwrap_or_default(), &own_user_id))
 }
 
 /// The bot's own user id (`auth.test`), asked once per token.
-async fn slack_own_user_id(token: &str) -> Result<String, String> {
+async fn slack_own_user_id(token: &str) -> Result<String, ChatError> {
     static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
     if let Some((t, id)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         if t == token {
             return Ok(id.clone());
         }
     }
-    let id = slack_verify_token(token.to_string()).await?.user_id;
+    let id = slack_auth_test(token).await?.user_id;
     if id.is_empty() {
-        return Err("Slack auth.test returned no user id.".to_string());
+        return Err("Slack auth.test returned no user id.".to_string().into());
     }
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((token.to_string(), id.clone()));
     Ok(id)
@@ -2327,7 +2306,7 @@ fn parse_slack_history(
 
 #[cfg(test)]
 mod chat_messages_tests {
-    use super::{discord_message_body, parse_discord_messages, parse_slack_history, slack_incoming_text, slack_message_body};
+    use super::{discord_message_body, discord_messages_output, parse_discord_messages, parse_slack_history, slack_incoming_text, slack_message_body};
     use serde_json::{json, Value};
 
     #[test]
@@ -2398,6 +2377,22 @@ mod chat_messages_tests {
     }
 
     #[test]
+    fn discord_get_messages_passes_on_when_to_read_again() {
+        let read = |remaining: &str| {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert("x-ratelimit-remaining", remaining.parse().unwrap());
+            headers.insert("x-ratelimit-reset-after", "4.25".parse().unwrap());
+            let body = r#"[{ "id": "1000000000000000001", "type": 0, "content": "ls", "author": { "id": "200000000000000001" } }]"#;
+            serde_json::to_value(discord_messages_output(&headers, body, String::new()).unwrap()).unwrap()
+        };
+        assert_eq!(read("0")["read_again_after_ms"], 4250);
+        assert_eq!(read("0")["messages"][0]["content"], "ls");
+        assert_eq!(read("0")["last_message_id"], "1000000000000000001");
+        assert_eq!(read("3").get("read_again_after_ms"), None);
+        assert!(discord_messages_output(&Default::default(), "{}", String::new()).is_err());
+    }
+
+    #[test]
     fn discord_text_never_pings_anyone() {
         assert_eq!(
             discord_message_body("@everyone <@200000000000000001> <@&300000000000000001>"),
@@ -2428,7 +2423,10 @@ async fn slack_verify_token(bot_token: String) -> Result<SlackVerifyOutput, Stri
     if token.is_empty() {
         return Err("Slack bot token is empty.".to_string());
     }
+    slack_auth_test(&token).await.map_err(|e| e.to_string())
+}
 
+async fn slack_auth_test(token: &str) -> Result<SlackVerifyOutput, ChatError> {
     let client = shared_http_client();
     let url = format!("{}/auth.test", SLACK_API_BASE_URL);
     let res = client
@@ -2439,20 +2437,7 @@ async fn slack_verify_token(bot_token: String) -> Result<SlackVerifyOutput, Stri
         .await
         .map_err(|e| e.to_string())?;
 
-    if !res.status().is_success() {
-        let status = res.status();
-        let body = res.text().await.unwrap_or_default();
-        return Err(format_http_error(status, &body));
-    }
-
-    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
-    if body.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        let err = body
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        return Err(format!("Slack auth.test error: {}", err));
-    }
+    let body = slack_answer("", "Slack auth.test error: ", res).await?;
 
     let user_id = body
         .get("user_id")

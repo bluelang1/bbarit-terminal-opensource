@@ -220,6 +220,9 @@ import { isProtectedConfigPath, protectedConfigRefusal, readBoardModeSetting } f
 import { applyConfigPatch, readConfigForAgent } from './config/configSecrets';
 import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
 import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type SlackGetMessagesOutput } from './terminal/chatAccess';
+import { chatPacerByToken, startChatPolling } from './terminal/chatPollPacer';
+import { chatLimitToast, onChatLimitNotice, reportChatReadHeld } from './terminal/chatLimitNotice';
+import { reportChatSendFailure } from './terminal/chatSendFailure';
 import { chatLinksFromSaved, chatLinksToSave, linkChatToTab, oneTabPerChat, tabsByChat } from './terminal/chatLinks';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
@@ -2931,8 +2934,10 @@ function App() {
   const telegramOffsetRef = useRef<number>(0);
   const telegramPollInFlightRef = useRef<boolean>(false);
   const discordCursorsRef = useRef(createChatCursors('discord'));
+  const discordPacerRef = useRef(chatPacerByToken('discord', reportChatReadHeld));
   const discordPollInFlightRef = useRef<boolean>(false);
   const slackCursorsRef = useRef(createChatCursors('slack'));
+  const slackPacerRef = useRef(chatPacerByToken('slack', reportChatReadHeld));
   const slackPollInFlightRef = useRef<boolean>(false);
   const [terminalHeight, setTerminalHeight] = useState(450);
   const [isResizing, setIsResizing] = useState(false);
@@ -5872,6 +5877,13 @@ Office project scaffold created by BBARIT Terminal.
     const tm = taskToastTimersRef.current[id];
     if (tm) { window.clearTimeout(tm); delete taskToastTimersRef.current[id]; }
   }, []);
+  // Discord or Slack refused a message, or lets no commands be read for a while (rate limits).
+  useEffect(() => onChatLimitNotice((notice) => {
+    const { showMs, ...toast } = chatLimitToast(notice, tLatestRef.current);
+    setTaskToasts((prev) => [...prev.filter((t) => t.id !== toast.id), toast].slice(-4));
+    window.clearTimeout(taskToastTimersRef.current[toast.id]);
+    taskToastTimersRef.current[toast.id] = window.setTimeout(() => dismissTaskToast(toast.id), showMs);
+  }), [dismissTaskToast]);
   // 프로젝트 폴더가 외부에서 삭제/이동된 경우: 활성화 시 감지해 경고 토스트 (프로젝트당 1회).
   // PTY는 resolve_shell_work_dir이 홈으로 fallback하므로 유령 폴더를 재생성하지 않는다.
   const missingWorkDirWarnedRef = useRef<Set<string>>(new Set());
@@ -9725,7 +9737,7 @@ Office project scaffold created by BBARIT Terminal.
       botToken: discordBotToken,
       channelId: channel,
       text: t,
-    }).catch(() => {});
+    }).catch((e) => reportChatSendFailure('discord', e));
   }, [agentSettings.discordEnabled, discordBotToken]);
 
   const slackSend = useCallback((text: string, channelId?: string) => {
@@ -9738,7 +9750,7 @@ Office project scaffold created by BBARIT Terminal.
       botToken: slackBotToken,
       channel,
       text: t,
-    }).catch(() => {});
+    }).catch((e) => reportChatSendFailure('slack', e));
   }, [agentSettings.slackEnabled, slackBotToken]);
 
   const openTelegramLink = useCallback((projectId: string, terminalId: string) => {
@@ -11374,6 +11386,7 @@ Office project scaffold created by BBARIT Terminal.
     if (!remoteOn) return;
 
     let cancelled = false;
+    const pacer = discordPacerRef.current(discordBotToken);
 
     // Collect all Discord channel IDs to poll
     const getChannelIds = (): string[] => {
@@ -11396,13 +11409,13 @@ Office project scaffold created by BBARIT Terminal.
         const channelIds = discordCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds());
         if (channelIds.length === 0) return;
 
-        for (const channelId of channelIds) {
+        for (const channelId of pacer.turns(channelIds)) {
           if (cancelled) break;
           try {
             // Access check first (src/terminal/chatAccess.ts): only new messages from people who may
             // command here come back; the others get no reply either.
             const messages = await discordCursorsRef.current.read(channelId, () => getConfigSnapshot().agent, (cursor) => (
-              invoke<DiscordGetMessagesOutput>('discord_get_messages', { botToken: discordBotToken, channelId, afterMessageId: cursor })
+              pacer.call(channelId, () => invoke<DiscordGetMessagesOutput>('discord_get_messages', { botToken: discordBotToken, channelId, afterMessageId: cursor }))
             ));
             // From a ref, so that a project change does not restart the polling.
             const projects = projectsRef.current;
@@ -11581,13 +11594,14 @@ Office project scaffold created by BBARIT Terminal.
       }
     };
 
-    // Discord doesn't support long-polling; poll every 3 seconds
-    void pollOnce();
-    const id = window.setInterval(() => { void pollOnce(); }, 3000);
+    // Discord doesn't support long-polling. The pacer decides when (src/terminal/chatPollPacer.ts).
+    const stop = startChatPolling(pollOnce, () => (
+      pacer.waitMs(discordCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds()))
+    ));
 
     return () => {
       cancelled = true;
-      clearInterval(id);
+      stop();
     };
   }, [
     agentSettings.discordEnabled,
@@ -11605,6 +11619,7 @@ Office project scaffold created by BBARIT Terminal.
     if (!remoteOn) return;
 
     let cancelled = false;
+    const pacer = slackPacerRef.current(slackBotToken);
 
     type SlackCliType = NonNullable<TerminalInstance['cliType']>;
     const SLACK_AGENT_TYPES: SlackCliType[] = [
@@ -11668,13 +11683,13 @@ Office project scaffold created by BBARIT Terminal.
         const channelIds = slackCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds());
         if (channelIds.length === 0) return;
 
-        for (const channelId of channelIds) {
+        for (const channelId of pacer.turns(channelIds)) {
           if (cancelled) break;
           try {
             // Access check first (src/terminal/chatAccess.ts): only new messages from people who may
             // command here come back; the others get no reply either.
             const messages = await slackCursorsRef.current.read(channelId, () => getConfigSnapshot().agent, (cursor) => (
-              invoke<SlackGetMessagesOutput>('slack_get_messages', { botToken: slackBotToken, channel: channelId, oldestTs: cursor })
+              pacer.call(channelId, () => invoke<SlackGetMessagesOutput>('slack_get_messages', { botToken: slackBotToken, channel: channelId, oldestTs: cursor }))
             ));
             // From a ref, so that a project change does not restart the polling.
             const projects = projectsRef.current;
@@ -11915,12 +11930,13 @@ Office project scaffold created by BBARIT Terminal.
       }
     };
 
-    void pollOnce();
-    const id = window.setInterval(() => { void pollOnce(); }, 3000);
+    const stop = startChatPolling(pollOnce, () => (
+      pacer.waitMs(slackCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds()))
+    ));
 
     return () => {
       cancelled = true;
-      clearInterval(id);
+      stop();
     };
   }, [
     agentSettings.slackEnabled,
@@ -25817,7 +25833,7 @@ Office project scaffold created by BBARIT Terminal.
               key={toast.id}
               className={`task-bubble ${toast.leaving ? 'leaving' : ''}`}
               role="status"
-              title={toast.kind === 'blocked' ? 'Go to waiting agent' : 'Go to completed project'}
+              title={!(toast.projectId || toast.terminalId) ? undefined : toast.kind === 'blocked' ? 'Go to waiting agent' : 'Go to completed project'}
               onClick={() => openTaskCompleteTarget(toast)}
             >
               <div className="task-bubble-body">
@@ -25829,14 +25845,16 @@ Office project scaffold created by BBARIT Terminal.
                 </div>
               </div>
               <div className="task-bubble-actions">
-                <button
-                  className="task-bubble-jump"
-                  title="Go to project"
-                  aria-label="Go to project"
-                  onClick={(e) => { e.stopPropagation(); openTaskCompleteTarget(toast); }}
-                >
-                  <LucideIcons.ArrowRightToLine size={12} />
-                </button>
+                {(toast.projectId || toast.terminalId) && (
+                  <button
+                    className="task-bubble-jump"
+                    title="Go to project"
+                    aria-label="Go to project"
+                    onClick={(e) => { e.stopPropagation(); openTaskCompleteTarget(toast); }}
+                  >
+                    <LucideIcons.ArrowRightToLine size={12} />
+                  </button>
+                )}
                 <button
                   className="task-bubble-close"
                   title="Dismiss"
