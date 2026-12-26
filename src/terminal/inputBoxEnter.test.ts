@@ -175,4 +175,21 @@ describe('a dialog that may be open unseen, because the report of it was dropped
     expect(await stopped).toEqual({ ok: false, reason: 'blocked' });
     expect([written, leftoverOf(T)?.name]).toEqual([before, 'Bob']);
   });
+
+  it.each([
+    ['a guest’s text', { source: 'collab', guestName: 'Bob' }], ['a note of the app', { source: 'agent' }],
+  ] as [string, AutoInputOptions][])('may have got the held Ctrl+U, so the held Enter does not send %s', async (_whose, opts) => {
+    const during = async () => {
+      written = '';
+      void queueAutoInput(T, 'hello', { ...opts, submitDelayMs: 200, quietMs: 0, beforeSubmit: () => false });
+      await vi.advanceTimersByTimeAsync(100);
+      writeHumanInput(T, '\x15', write);
+      writeHumanInput(T, 'mine\r', write);
+      await vi.advanceTimersByTimeAsync(500);
+      return written;
+    };
+    expect(await during()).toBe('hello\x15mine\r');
+    lose();
+    expect(await during()).toBe('hello\x15mine');
+  });
 });

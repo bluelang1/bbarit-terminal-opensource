@@ -405,7 +405,7 @@ function upToSubmit(terminalId: string, held: HeldInput[]): HeldInput[] {
       if (data.startsWith(BRACKETED_PASTE_START, i)) inPaste = true;
       else if (data.startsWith(BRACKETED_PASTE_END, i)) inPaste = false;
       if (inPaste) continue;
-      if (data[i] === '\x15' && !isBlocked(terminalId)
+      if (data[i] === '\x15' && reachesInputBox(terminalId)
         && isEmptiedByCtrlU(terminalId, host?.getColumns?.(terminalId), ahead + data.slice(0, i))) return held;
       if (sends.some((key) => data.startsWith(key, i))) {
         if (i > 0) kept.push({ ...item, data: data.slice(0, i) });
