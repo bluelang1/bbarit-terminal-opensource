@@ -731,11 +731,10 @@ impl Registry {
     }
 
     /// His key opens nothing any more. A new one costs him nothing, so the common token takes
-    /// nobody new until the host opens it again. Not for a personal guest whose key we never saw:
-    /// nothing says that he has the common token.
+    /// nobody new until the host opens it again. The same for a personal guest whose key we do not
+    /// know, now or since the app started: he may have the common token as well.
     pub(super) fn throw_out(&self, entry: &mut Entry, live: &BTreeMap<u64, Live>, participant: &str) {
-        let person = entry.room.person(participant);
-        let (key, common) = person.map_or((None, false), |p| (p.key.clone(), p.common));
+        let key = entry.room.person(participant).and_then(|p| p.key.clone());
         // The same page may be in with an invite and with the common token.
         let same = |p: &&Participant| p.common && p.key.is_some() && p.key == key && p.id != participant;
         let mut out: Vec<_> = entry.room.people.iter().filter(same).map(|p| p.id.clone()).collect();
@@ -745,7 +744,7 @@ impl Registry {
             entry.room.forget(id);
             live.values().filter(|l| l.participant == *id).for_each(|l| cut(l, EndReason::Revoked));
         }
-        if let Some(token) = entry.share.common.as_mut().filter(|_| common || key.is_some()) {
+        if let Some(token) = &mut entry.share.common {
             token.open = false;
         }
         let kicked = &mut entry.share.kicked.0;

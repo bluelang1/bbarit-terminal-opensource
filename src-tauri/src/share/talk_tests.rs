@@ -32,11 +32,12 @@ fn after_somebody_was_thrown_out_the_common_token_takes_nobody_new() {
     desk.registry.end_common(&desk.share_id);
     assert!(!desk.registry.set_common_open(&desk.share_id, true));
 
-    // A revoke does the same when the guest's page is known, wherever else that page is in.
+    // A revoke does the same, whether or not the guest's page is known, and wherever else it is in.
     let desk = self::desk();
     let never_came = desk.registry.create(new_share("t1", "Never")).unwrap();
     desk.registry.revoke(&desk.share_id, &never_came.invite_id);
-    assert!(open(&desk));
+    assert!(!open(&desk));
+    desk.registry.set_common_open(&desk.share_id, true);
     let invite = desk.registry.create(new_share("t1", "Mina")).unwrap();
     let caller = Caller { token: invite.token.expose(), guest: Some(&key(5)), name: None };
     let mina = desk.registry.admit(&desk.share_id, caller, Way::Local).unwrap();
@@ -729,6 +730,9 @@ fn a_new_common_token_ends_the_old_one_and_the_last_way_in_ends_the_share() {
     // The last personal invite goes, and the share stays for the common one.
     assert!(desk.registry.revoke(&desk.share_id, &mina.who.participant_id));
     assert_eq!(desk.registry.states().len(), 1);
+    // She may have the common token, and never said with which key she would use it.
+    assert!(!desk.view().common.unwrap().open);
+    desk.registry.set_common_open(&desk.share_id, true);
     let caller = Caller { token: token.expose(), guest: None, name: Some("Juno") };
     let last = desk.registry.admit(&desk.share_id, caller, Way::Local).unwrap();
     assert!(desk.registry.end_common(&desk.share_id) && !desk.registry.end_common(&desk.share_id));
