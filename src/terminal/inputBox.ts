@@ -320,8 +320,11 @@ export const confirmInputBoxEmpty = (terminalId: string): void => { setEmpty(ter
 export function automaticTextComes(terminalId: string, text: string): void {
   const box = boxOf(terminalId);
   // Whose text it is when it stays (`automaticTextStays`) depends on what was known before.
-  if (knownTextOf(terminalId) === 'mixed') box.left = 'mixed';
+  const isMixed = knownTextOf(terminalId) === 'mixed';
   addText(box, text.replace(/\r\n?/g, '\n'));
+  // After it, because a control character in the text makes the picture unknown, but not whose the draft is.
+  // A mere key adds nothing, and may have changed the draft.
+  if (isMixed && /[^\x00-\x09\x0b-\x1f\x7f]/.test(text.replace(new RegExp(ESCAPE_RE.source, 'g'), ''))) box.left = 'mixed';
   // If the app goes away before the Enter, the text is still there after the restart.
   if (isSavedEmpty(terminalId)) { Object.assign(box, { wasEmpty: true, outside: writtenOutside(terminalId) }); saveEmpty(terminalId, false); }
   if (!isHere(terminalId)) save(OUTSIDE_KEY + terminalId, Math.random().toString(36).slice(2));
