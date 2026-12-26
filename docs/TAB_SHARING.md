@@ -137,15 +137,17 @@ The bar below the terminal says when requests stand still and need you:
 
 | The bar says | Why, and what to do |
 | --- | --- |
-| "A request is waiting: your own text may be in the input box" | You pressed keys there and did not send or clear the text, or the app was restarted and cannot know. Send it, clear it with Ctrl+U or Ctrl+C, or press **The input box is empty** if it is. |
-| "Text from … is still in the input box" | A guest's text was written, but its Enter was held back, for example because you removed the guest at that moment. Press **Clear**. Until then the app types nothing there by itself, also no scheduled job. |
+| "A request is waiting: your own text may be in the input box" | You pressed keys there and did not send or clear the text, or the app was restarted and cannot know. Send it, clear it with Ctrl+C, or press **The input box is empty** if it is. Ctrl+U is enough only for a short text in one line: in Claude Code it removes one row of the screen, not the whole text. |
+| "Text from … is still in the input box" | A guest's text was written, but its Enter was held back, for example because you removed the guest at that moment. Press **Clear**: the app presses Ctrl+U until all rows are gone, which can take 5 seconds. If the message stays, press **Clear** again, or Ctrl+C in the tab if you moved the cursor there. Until then the app types nothing there by itself, also no scheduled job. |
 | "The agent did not react to the last request" | The agent did not report any work within 10 seconds. Look at the tab, then press **Go on** to have the next request typed. |
 
 **After the app was restarted, or its window was loaded again**, it cannot know whether a guest's text is
 left in the input box of a tab in which requests were on. So the bar says "Text from Guest is still in the
-input box" there, even when the box is empty. Until you press Enter, Ctrl+C or Ctrl+U in the tab, or
+input box" there, even when the box is empty. Until you press Enter or Ctrl+C in the tab, or
 **Clear** in the bar, whatever the app would type there is refused: scheduled jobs, notes of other agents,
 and also buttons you click. Look at the box first: Enter sends what is in it.
+
+How Ctrl+U and Ctrl+C empty the box was measured in Claude Code 2.1.358, and in no other agent.
 
 ### Blocking and removing somebody
 
