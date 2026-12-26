@@ -308,7 +308,7 @@ describe('PromptLibraryPanel approval requests tab', () => {
   it('the existing tabs keep sending prompt text', async () => {
     const { onSend } = renderPanel([req('a')]);
     await act(async () => {});
-    expect(screen.getByText('app')).toBeTruthy(); // project scope tab
+    expect(screen.getByText('promptLib.project.tab')).toBeTruthy(); // project scope tab
     expect(screen.getByText('settings.common.all')).toBeTruthy();
     expect(onSend).not.toHaveBeenCalled();
   });

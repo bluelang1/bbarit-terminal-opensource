@@ -3172,6 +3172,7 @@ export const ko: Record<TranslationKey, string> = {
   'iconPicker.rightClickToCopy': "우클릭으로 이름 복사",
   'promptLib.favoritesOnly': "즐겨찾기만",
   'promptLib.favorite': "즐겨찾기",
+  'promptLib.project.tab': "현재 프로젝트",
   'promptLib.history.tab': "기록",
   'promptLib.tabTip.project': "이 프로젝트에서 키보드로 치고 Enter 한 글이 자동으로 모입니다 (붙여넣은 글은 제외).\n줄을 누르면 지금 보는 탭으로 보냅니다.",
   'promptLib.tabTip.all': "모든 프로젝트에서 모인 글입니다.",

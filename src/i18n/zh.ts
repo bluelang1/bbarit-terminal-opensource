@@ -3114,6 +3114,7 @@ export const zh: Record<TranslationKey, string> = {
   'iconPicker.rightClickToCopy': "右键复制名称",
   'promptLib.favoritesOnly': "仅收藏",
   'promptLib.favorite': "收藏",
+  'promptLib.project.tab': "当前项目",
   'promptLib.history.tab': "历史",
   'promptLib.tabTip.project': "在此项目中用键盘输入并按 Enter 的内容会自动收集到这里（粘贴的内容除外）。\n点击一行即可发送到当前标签页。",
   'promptLib.tabTip.all': "从所有项目收集的内容。",
