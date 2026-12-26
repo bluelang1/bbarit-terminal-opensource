@@ -1,10 +1,35 @@
 import { describe, expect, it } from 'vitest';
-import { heldJamoInput, heldJamoKey, isLoneJamo, type HeldKey } from './heldJamo';
+import { heldJamoInput, heldJamoKey, isJamoEcho, isLoneJamo, type HeldKey } from './heldJamo';
 import type { KeyChord } from './imeEscape';
 
 describe('isLoneJamo', () => {
   it.each(['ㄱ', 'ㅎ', 'ㅏ', 'ㅣ', 'ㅋ', '\u1112', '\u1161'])('holds %s', (c) => expect(isLoneJamo(c)).toBe(true));
   it.each(['', 'a', ' ', '1', '하', 'ㅋㅋ', 'ㅎa', 'に', 'ニ', '你', '\u3164'])('does not hold "%s"', (c) => expect(isLoneJamo(c)).toBe(false));
+});
+
+describe('isJamoEcho', () => {
+  it.each<[boolean, string, string, string]>([
+    [true, '게', 'ㅔ', ''],
+    [true, '게', '\u1166', ''], // the same letter as a conjoining one
+    [true, '한', 'ㄴ', ''],
+    [true, '한', '\u11AB', ''],
+    [true, '닭', 'ㄺ', ''], // the whole final, or its last letter
+    [true, '닭', 'ㄱ', ''],
+    [true, '와', 'ㅘ', ''],
+    [true, '와', 'ㅏ', ''],
+    [true, '안녕', 'ㅇ', ''],
+    [true, 'ㅋ', 'ㅋ', ''],
+    [true, '각', 'ㄱ', ' '], // the key that ended the syllable
+    [false, '각', 'ㄱ', 'ㄱ'], // its own key
+    [false, 'ㅋ', 'ㅋ', 'ㅋ'],
+    [false, '하', 'ㅎ', ''],
+    [false, '한', 'ㅏ', ''],
+    [false, '닭', 'ㄹ', ''],
+    [false, 'abc', 'ㅎ', ''],
+    [false, '', 'ㅎ', ''],
+  ])('%s: committed "%s", then %s, last key "%s"', (echo, committed, letter, key) => {
+    expect(isJamoEcho(committed, letter, key)).toBe(echo);
+  });
 });
 
 describe('heldJamoInput', () => {

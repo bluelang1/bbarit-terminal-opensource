@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { advanceImeAnchor, shouldResyncImeAnchor } from './terminal/imeAnchor';
 import { tmuxAutoStartCommand } from './terminal/tmuxAutoStart';
 import { TERMINAL_CTRL_CODES, isImeKeyEvent, routeKeyDuringComposition, type KeyChord } from './terminal/imeEscape';
-import { HELD_JAMO_MS, heldJamoInput, heldJamoKey, isLoneJamo } from './terminal/heldJamo';
+import { HELD_JAMO_MS, heldJamoInput, heldJamoKey, isJamoEcho, isLoneJamo } from './terminal/heldJamo';
 import { attachImeTrace } from './terminal/imeTrace';
 import { applyWheelToScrollPin } from './terminal/scrollPin';
 import { wheelToTicks } from './terminal/wheelTicks';
@@ -1527,6 +1527,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   const imeBridgePendingEnterRef = useRef<'enter' | 'shift-enter' | 'cmd-enter' | false>(false);
   const imeBridgeLastCommittedRef = useRef('');
   const imeBridgeLastCommittedAtRef = useRef(0);
+  /** `key` of the last key pressed since that commit, without Ctrl or Cmd. */
+  const imeKeySinceCommitRef = useRef('');
   // 재동기화 게이트용 타임스탬프 — imeBridgeLastCommittedAtRef는 compositionstart가
   // 0으로 리셋하므로(중복 커밋 dedup 용도) 별도로 둔다.
   const imeLastPtySendAtRef = useRef(0);
@@ -5190,6 +5192,13 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     setImePreeditText(next);
   }, []);
 
+  /** The input method may send `text` again after this; see handleImeBridgeInput. */
+  const noteImeCommit = useCallback((text: string, at: number) => {
+    imeBridgeLastCommittedRef.current = text;
+    imeBridgeLastCommittedAtRef.current = at;
+    imeKeySinceCommitRef.current = '';
+  }, []);
+
   const commitImeBridgeText = useCallback((raw: string) => {
     const finalText = raw ? raw.replace(/\r?\n/g, '').normalize('NFC') : '';
     const now = Date.now();
@@ -5204,10 +5213,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       return;
     }
 
-    imeBridgeLastCommittedRef.current = finalText;
-    imeBridgeLastCommittedAtRef.current = now;
+    noteImeCommit(finalText, now);
     if (finalText) sendImeText(finalText);
-  }, [sendImeText]);
+  }, [noteImeCommit, sendImeText]);
 
   const resolveImeCommitText = useCallback((el: HTMLTextAreaElement, eventData?: string | null) => {
     const current = (el.value || '').toString();
@@ -5250,15 +5258,15 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   // Throw away the text being composed together with the line it belongs to.
   const dropOpenImeComposition = useCallback((el: HTMLTextAreaElement) => {
     // An input event may still bring the syllable after compositionend; it is known, not new.
-    imeBridgeLastCommittedRef.current = resolveImeCommitText(el).normalize('NFC');
-    imeBridgeLastCommittedAtRef.current = Date.now();
+    noteImeCommit(resolveImeCommitText(el).normalize('NFC'), Date.now());
     discardImeBridgeComposition(el);
-  }, [discardImeBridgeComposition, resolveImeCommitText]);
+  }, [discardImeBridgeComposition, noteImeCommit, resolveImeCommitText]);
 
   const handleImeBridgeKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // While composing, let the IME handle most keys. If Enter is pressed, we defer sending it to
     // the terminal until the composition commits.
     let nativeIsComposing = isImeKeyEvent(e.nativeEvent);
+    if (!e.ctrlKey && !e.metaKey) imeKeySinceCommitRef.current = e.key;
     const isJisYen = jisYenRef.current && !e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'IntlYen' || e.key === '¥');
     if (heldJamoRef.current && !imeBridgeComposingRef.current) {
       const action = isJisYen ? 'send' : heldJamoKey(e.key, keyChord(e), nativeIsComposing);
@@ -5647,8 +5655,11 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     // Use wider window on Windows to catch delayed echo events.
     const suppressWindowMs = IS_MAC_IME ? 1200 : 500;
     const timeSinceCommit = Date.now() - imeBridgeLastCommittedAtRef.current;
-    if (timeSinceCommit < suppressWindowMs) {
-      const committed = imeBridgeLastCommittedRef.current;
+    const committed = imeBridgeLastCommittedRef.current;
+    if (IS_MAC_IME && isLoneJamo(value) && !isJamoEcho(committed, value, imeKeySinceCommitRef.current)) {
+      // A new letter (held below): what the input method sends from now on belongs to it.
+      noteImeCommit('', 0);
+    } else if (timeSinceCommit < suppressWindowMs) {
       // Suppress exact match of committed text
       if (committed && (value === committed || value === `${committed}\n` || value === `${committed}\r\n`)) {
         el.value = '';
@@ -5684,10 +5695,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       imeBridgeCompositionTextRef.current = '';
       setImePreeditText('');
     }
-    imeBridgeLastCommittedRef.current = '';
-    imeBridgeLastCommittedAtRef.current = 0;
+    noteImeCommit('', 0);
     imeBridgePendingEnterRef.current = false;
-  }, [composeOverHeldJamo, scrollDownForIme]);
+  }, [composeOverHeldJamo, noteImeCommit, scrollDownForIme]);
 
   const handleImeBridgeCompositionUpdate = useCallback((e: React.CompositionEvent<HTMLTextAreaElement>) => {
     composeOverHeldJamo();
