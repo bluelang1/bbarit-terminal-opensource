@@ -158,8 +158,14 @@ These end such a message, and nothing else does:
 
 **Clear** does not end it: the app cannot see whether the box is empty, so look at it and press **The input
 box is empty**. While Claude Code does not report its status, **Clear** presses nothing, because a question
-may be open. The same bar, with a count, is there in a tab that is not shared when other automatic input
-(agent notes, scheduled jobs) waits behind your text.
+may be open.
+
+Only guests' requests wait whenever text **may** be in the box. Your own automatic input (agent notes,
+scheduled jobs, `term write`, your messages from Telegram, Discord or Slack) waits only behind text the app
+knows of: a draft you typed and left, or text of the app that was not sent. The same bar, with a count, says
+so, also in a tab that is not shared. When the app does not know what is in the box, for example after Esc
+or an arrow key, your own automatic input is typed, and it can end up behind a draft of yours. Text a guest
+left in the box holds everything.
 
 Ctrl+C and Ctrl+U in the tab do not end it. Ctrl+C may only stop the agent, and Ctrl+U removes one row and
 leaves shell mode (`!`) on. So after you gave up a draft with Ctrl+C, a waiting request needs one more
