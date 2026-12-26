@@ -162,6 +162,8 @@ import type { GanttEventLite, GanttStatus, KanbanTaskSyncDetail } from './kanban
 import { useSkills } from './skills/useSkills';
 import { useFileWatcher } from './hooks/useFileWatcher';
 import { useEditorFileClose } from './hooks/useEditorFileClose';
+import { runFileSaveShortcut, saveActiveFile } from './components/editorKeyScope';
+import { withSavedData } from './components/editorSave';
 import type { Skill } from './skills/types';
 import type { McpServerConfig, ShellType } from './config/schema';
 import { effectiveKeepRunningOnQuit } from './config/schema';
@@ -13560,6 +13562,24 @@ Office project scaffold created by BBARIT Terminal.
     requestCloseFiles((path) => !root || isSameOrChildFsPath(path, root));
   }, [activeProject?.workDir, isSameOrChildFsPath, requestCloseFiles]);
 
+  // Save by shortcut or from the command palette. A save that writes nothing says why.
+  const requestSave = useCallback((saveActive: typeof runFileSaveShortcut | typeof saveActiveFile) => saveActive(
+    openFilesRef.current.find((f) => f.path === activeFilePathRef.current),
+    () => { void handleFileSaveRef.current(); },
+    {
+      isLoaded: (path) => openFilesRef.current.find((f) => f.path === path)?.loaded !== false,
+      notify: (reason) => showTabLimitToast(reason === 'notLoaded'
+        ? t('editor.saveFailedNotLoaded')
+        : reason === 'notShown'
+          ? locale === 'ko'
+            ? '저장하지 않았습니다: 이 파일이 화면에 열려 있지 않습니다. 파일 탭을 연 다음 다시 저장하세요.'
+            : "Not saved: this file is not on screen. Open the file's tab, then save again."
+          : locale === 'ko'
+            ? '저장하지 않았습니다: 문서가 여러 개 열려 있습니다. 저장할 문서를 클릭한 다음 다시 저장하세요.'
+            : 'Not saved: several documents are open. Click the one to save, then save again.'),
+    },
+  ), [showTabLimitToast, t, locale]);
+
   // Keybindings (Default / VSCode / IntelliJ presets)
   useEffect(() => {
     const isMac = (() => {
@@ -13793,7 +13813,7 @@ Office project scaffold created by BBARIT Terminal.
         return true;
       } },
       { id: 'file.reveal-location', handler: () => revealActiveFileLocation() },
-      { id: 'file.save', handler: () => { try { void handleFileSaveRef.current(); } catch { /* ignore */ } } },
+      { id: 'file.save', handler: () => requestSave(runFileSaveShortcut) },
       { id: 'editor.close-all', handler: () => closeAllEditorFiles() },
       { id: 'file.rename', handler: () => {
         const p = selectedFileEntryRef.current?.path;
@@ -13985,7 +14005,7 @@ Office project scaffold created by BBARIT Terminal.
       if (keybindingManagerRef.current === km) keybindingManagerRef.current = null;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeProject, activeProjectId, projects, terminalSplitMode, keybindingPreset, openDocumentQuick, openPreviousCompletedTask, revealActiveFileLocation, closeAllEditorFiles]);
+  }, [activeProject, activeProjectId, projects, terminalSplitMode, keybindingPreset, openDocumentQuick, openPreviousCompletedTask, revealActiveFileLocation, closeAllEditorFiles, requestSave]);
 
   const paletteCommands: PaletteCommand[] = [
     { id: 'cp.settings', label: t('cp.settings' as any), category: 'settings', shortcut: '⌘,', run: () => setShowGlobalSettings(true) },
@@ -14055,7 +14075,7 @@ Office project scaffold created by BBARIT Terminal.
       window.dispatchEvent(new CustomEvent('octo-go-to-line', { detail: { line: maxLine ? Math.min(parsed, maxLine) : parsed } }));
     } },
     { id: 'cp.file.revealLocation', label: t('cp.fileReveal' as any), category: 'file', run: () => revealActiveFileLocation() },
-    { id: 'cp.file.save', label: t('cp.fileSave' as any), category: 'file', shortcut: '⌘S', run: () => { try { void handleFileSaveRef.current(); } catch { /* ignore */ } } },
+    { id: 'cp.file.save', label: t('cp.fileSave' as any), category: 'file', shortcut: '⌘S', run: () => { requestSave(saveActiveFile); } },
     { id: 'cp.file.closeAllEditors', label: t('editor.closeAll' as any), category: 'file', run: () => closeAllEditorFiles() },
     { id: 'cp.note.dailyToday', label: "Daily Note: Open Today", category: 'file', run: () => { void openDailyNote(0); } },
     { id: 'cp.note.dailyYesterday', label: "Daily Note: Open Yesterday", category: 'file', run: () => { void openDailyNote(-1); } },
@@ -15363,6 +15383,11 @@ Office project scaffold created by BBARIT Terminal.
   const handleFileSave = async () => {
     if (!activeFile) return;
     if (activeFile.kind === 'image' || activeFile.kind === 'video' || activeFile.kind === 'audio' || activeFile.kind === 'pptx' || activeFile.kind === 'pdf' || activeFile.kind === 'docx' || activeFile.kind === 'xlsx' || activeFile.kind === 'epub' || activeFile.kind === 'sqlite' || activeFile.kind === 'book') return;
+    // Not read (yet): its content here is empty and must not replace the file.
+    if (!isOpenFileLoaded(activeFile) && !activeFile.modified) {
+      showTabLimitToast(t('editor.saveFailedNotLoaded'));
+      return;
+    }
     try {
       const disk = await invoke<string>('read_file', { path: activeFile.path }).catch(() => null);
       if (disk !== null && diskChangedSinceLoad(disk, activeFile.diskHash)) {
@@ -15590,10 +15615,15 @@ Office project scaffold created by BBARIT Terminal.
   }, [syncVimMode]);
 
   // After an editor writes to disk (image/pdf/office), resync the open tab and file tree.
-  const handleEditorFileSaved = useCallback((path: string) => {
+  // The Word, Excel, PowerPoint and PDF editors pass what they wrote (`savedBase64`).
+  const handleEditorFileSaved = useCallback((path: string, savedBase64?: string) => {
     const p = String(path || '').trim();
     if (!p) return;
     void refreshFileTree();
+    if (savedBase64) {
+      setOpenFiles((prev) => prev.map((f) => (f.path === p ? withSavedData(f, savedBase64) : f)));
+      return;
+    }
     const current = openFilesRef.current.find((f) => f.path === p);
     if (!current) return;
     // Viewer-style tabs render straight from content, so reload it; office editors

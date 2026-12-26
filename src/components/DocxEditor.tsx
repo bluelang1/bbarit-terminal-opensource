@@ -5,7 +5,7 @@
  * and docx library for exporting back to DOCX format.
  */
 
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import {
   Bold, Italic, Underline, Strikethrough,
   List, ListOrdered, AlignLeft, AlignCenter, AlignRight, AlignJustify,
@@ -62,6 +62,7 @@ import {
   type DocxQualityReport,
 } from './docxDesign';
 import { focusOutsideEditor } from './editorKeyScope';
+import { afterSaves, useEditorSave, useEditorSource, useEditorView, writeEditorFile } from './editorSave';
 import './DocxEditor.css';
 
 interface DocxEditorProps {
@@ -69,7 +70,8 @@ interface DocxEditorProps {
   /** base64 data URL (data:application/...) */
   docData: string;
   style: { bg: string; text: string; accent: string };
-  onSaved?: (path: string) => void;
+  /** `savedBase64`: what was written to `path`. */
+  onSaved?: (path: string, savedBase64?: string) => void;
   onModifiedChange?: (modified: boolean) => void;
 }
 
@@ -106,7 +108,8 @@ interface DocxFindState {
   total: number;
 }
 
-export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange }: DocxEditorProps) {
+export function DocxEditor({ filePath, docData: openData, style, onSaved, onModifiedChange }: DocxEditorProps) {
+  const [docData, keepSource] = useEditorSource(openData);
   const { t } = useTranslation();
   const [htmlContent, setHtmlContent] = useState<string>('');
   const [loading, setLoading] = useState(true);
@@ -135,6 +138,13 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
   const [tableHover, setTableHover] = useState({ rows: 0, cols: 0 });
   const [inTable, setInTable] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
+  // The document as it was when the editor was left, for a save still waiting then. Null while
+  // the editor is shown, and when it was left before the document was loaded.
+  const leftContentRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    leftContentRef.current = null;
+    return () => { leftContentRef.current = contentRef.current; };
+  }, []);
   const editorRootRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
@@ -161,9 +171,9 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
   useEffect(() => () => { if (toastTimerRef.current) clearTimeout(toastTimerRef.current); }, []);
 
   // Notify the parent whenever the dirty state flips.
-  useEffect(() => {
-    onModifiedChange?.(modified);
-  }, [modified, onModifiedChange]);
+  const { written, loaded, isStale } = useEditorView({
+    filePath, content: openData, modified, keep: keepSource, onSaved, onModifiedChange,
+  });
 
   // Load and convert DOCX to HTML on mount or when docData changes
   const blobUrlsRef = useRef<string[]>([]);
@@ -242,26 +252,36 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
           setLoadError(true);
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setModified(false);
+        }
       }
     };
     loadDoc();
     return () => {
       cancelled = true;
-      for (const url of blobUrlsRef.current) {
-        URL.revokeObjectURL(url);
-        docxImageStore.delete(url);
-      }
+      const urls = blobUrlsRef.current;
       blobUrlsRef.current = [];
+      if (!urls.length) return;
+      // A save still running or waiting reads the images of the document.
+      afterSaves(filePath, () => {
+        for (const url of urls) {
+          URL.revokeObjectURL(url);
+          docxImageStore.delete(url);
+        }
+      });
     };
   }, [docData]);
 
-  // Set HTML content into the contentEditable div when htmlContent changes
+  // Set HTML content into the contentEditable div when htmlContent changes. A document without
+  // any text converts to '' and has to replace the previous one too.
   useEffect(() => {
-    if (contentRef.current && htmlContent && !loading) {
-      contentRef.current.innerHTML = htmlContent;
+    if (contentRef.current && !loading) {
+      contentRef.current.innerHTML = htmlContent || '<p></p>';
+      loaded();
     }
-  }, [htmlContent, loading]);
+  }, [htmlContent, loading, loaded]);
 
   // Word/char counts: reading innerText forces a layout flush, so never do it
   // per render — refresh on a debounce after typing (also keeps the status bar
@@ -370,6 +390,8 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
   const [colorMenu, setColorMenu] = useState<null | 'text' | 'highlight'>(null);
   const [lineSpacingMenu, setLineSpacingMenu] = useState(false);
   const [pageSetup, setPageSetup] = useState<DocxPageSetup>(DEFAULT_PAGE_SETUP);
+  const pageSetupRef = useRef(pageSetup);
+  useEffect(() => { pageSetupRef.current = pageSetup; }, [pageSetup]);
   interface PainterSnapshot {
     bold: boolean; italic: boolean; underline: boolean; strike: boolean;
     color: string; highlight: string; fontFamily: string;
@@ -559,7 +581,7 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
   // Unwrap every temporary highlight, restoring the original text nodes so the
   // document HTML is never left polluted.
   const clearFindHighlights = useCallback(() => {
-    const el = contentRef.current;
+    const el = contentRef.current ?? leftContentRef.current;
     if (!el) return;
     el.querySelectorAll('mark.dx-find-hit').forEach((mark) => {
       const parent = mark.parentNode;
@@ -966,12 +988,15 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
 
   // Export current HTML content back to DOCX
   const fidelityWarnedRef = useRef(false);
-  const exportToDocx = useCallback(async (
+  const exportNow = useCallback(async (
     saveAs?: boolean,
     opts?: { fromBridge?: boolean },
   ): Promise<{ ok: boolean; path?: string; cancelled?: boolean; warning?: string; error?: string }> => {
-    const el = contentRef.current;
-    if (!el) return { ok: false, error: 'document not mounted' };
+    const el = contentRef.current ?? leftContentRef.current;
+    if (!el || isStale()) {
+      showToast({ type: 'error', message: t('editor.saveFailedNotLoaded') });
+      return { ok: false, error: 'document not mounted' };
+    }
 
     // Block saving over the original when the source failed to load, to avoid
     // overwriting it with a blank document.
@@ -1003,6 +1028,8 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
 
     // Strip temporary find highlights so they never leak into the saved file.
     clearFindHighlights();
+    // An edit made while the file is being written is not in it: the document stays modified.
+    const savedHtml = el.innerHTML;
 
     try {
       const docxLib = await import('docx');
@@ -1216,8 +1243,9 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
         targetPath = bridgeCopyPath;
       }
 
-      await invoke('write_file_base64', { path: targetPath, base64Data: base64 });
-      setModified(false);
+      await writeEditorFile(targetPath, base64);
+      const stillModified = el.innerHTML !== savedHtml || pageSetupRef.current !== pageSetup;
+      setModified(stillModified);
       const now = new Date();
       const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       if (droppedImages > 0) {
@@ -1225,7 +1253,8 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
       } else {
         showToast({ type: 'success', message: `Saved ${hhmm}` });
       }
-      onSaved?.(targetPath);
+      if (targetPath === filePath) keepSource(base64);
+      written(targetPath, base64, stillModified);
       const warning = [
         bridgeCopyPath ? 'saved a copy to preserve the original (headers/footers, footnotes, and some original styles are not preserved)' : '',
         droppedImages > 0 ? `${droppedImages} image(s) skipped (unsupported format)` : '',
@@ -1238,7 +1267,8 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
       // instead of a false success.
       return { ok: false, error: String((err as any)?.message || err) };
     }
-  }, [filePath, onSaved, loadError, showToast, clearFindHighlights, pageSetup, docData, L]);
+  }, [filePath, written, isStale, keepSource, loadError, showToast, clearFindHighlights, pageSetup, docData, L, t]);
+  const exportToDocx = useEditorSave(filePath, editorRootRef, exportNow);
 
   // ─── Editor control bridge (terminal agent → document control) ──
   // App.tsx delegates `docx.*` commands here via a window CustomEvent, matched
@@ -1345,13 +1375,9 @@ export function DocxEditor({ filePath, docData, style, onSaved, onModifiedChange
       const meta = e.metaKey || e.ctrlKey;
       // Lowercase compare — with Shift (or CapsLock) e.key arrives uppercase,
       // which used to kill Save-As (and Save under CapsLock) silently.
-      if (meta && e.key.toLowerCase() === 's' && !e.shiftKey) {
+      if (meta && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        exportToDocx();
-      }
-      if (meta && e.key.toLowerCase() === 's' && e.shiftKey) {
-        e.preventDefault();
-        exportToDocx(true);
+        if (!e.repeat) void (e.shiftKey ? exportToDocx(true) : exportToDocx());
       }
       // Document-editing shortcuts must not fire while typing in the find /
       // replace fields — Ctrl+Z there used to undo the document itself.

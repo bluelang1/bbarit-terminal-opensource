@@ -242,6 +242,7 @@ export const it: Record<TranslationKey, string> = {
   'editor.saving': 'Salvataggio...',
   'editor.saveComplete': 'Salvato',
   'editor.saveFailed': 'Salvataggio fallito',
+  'editor.saveFailedNotLoaded': 'Salvataggio fallito: il file non è stato caricato',
   'editor.fileSave': 'Salva file (Cmd+S)',
   'editor.loading': 'Caricamento...',
   'editor.loadingEditor': 'Caricamento editor...',

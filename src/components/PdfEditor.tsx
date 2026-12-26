@@ -28,6 +28,9 @@ import {
   ChevronUp, ChevronDown,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { useTranslation } from '../i18n';
+import { focusOutsideEditor } from './editorKeyScope';
+import { isOwnSavedData, useEditorSave, useEditorSource, useEditorView, writeEditorFile } from './editorSave';
 import './PdfEditor.css';
 
 // Configure PDF.js worker (required by react-pdf)
@@ -44,7 +47,8 @@ interface PdfEditorProps {
   filePath: string;
   pdfData: string; // base64 data URL (data:application/pdf;base64,...)
   style: { bg: string; text: string; accent: string };
-  onSaved?: (path: string) => void;
+  /** `savedBase64`: what was written to `path`. */
+  onSaved?: (path: string, savedBase64?: string) => void;
   onModifiedChange?: (modified: boolean) => void;
 }
 
@@ -263,7 +267,10 @@ interface Snapshot {
   pages: PageSlot[];
 }
 
-export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange }: PdfEditorProps) {
+export function PdfEditor({ filePath, pdfData: openData, style, onSaved, onModifiedChange }: PdfEditorProps) {
+  const { t } = useTranslation();
+  // The file `pages` and `annotations` belong to.
+  const [pdfData, keepSource, restartFrom] = useEditorSource(openData);
   const [originalCount, setOriginalCount] = useState(0);
   const [pages, setPages] = useState<PageSlot[]>([]);
   const [currentPage, setCurrentPage] = useState(1); // 1-based slot position
@@ -293,6 +300,7 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
   const pageCount = pages.length;
 
   // Refs
+  const editorRootRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const drawCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfProxyRef = useRef<any>(null);
@@ -310,6 +318,25 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
   useEffect(() => { annotationsRef.current = annotations; }, [annotations]);
   useEffect(() => { pagesRef.current = pages; }, [pages]);
 
+  // What this editor last wrote to its own file. `pdfData` stays the old file until the app
+  // hands the new one over, so the next save starts from here. Any other new content wins.
+  const savedDataRef = useRef<string | null>(null);
+  // What was last written to `filePath`, also when the pages still belong to an older source
+  // (edited during that save, or another view of the file saved). Null: nothing since `pdfData`.
+  const fileDataRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (isOwnSavedData(pdfData, savedDataRef.current)) return;
+    savedDataRef.current = null;
+    fileDataRef.current = null;
+  }, [pdfData]);
+  const keepDocument = useCallback((saved: string) => {
+    fileDataRef.current = saved;
+    keepSource(saved);
+  }, [keepSource]);
+  const { written, loaded, isStale } = useEditorView({
+    filePath, content: openData, modified, keep: keepDocument, onSaved, onModifiedChange,
+  });
+
   // Shape / highlight drag-create state
   const shapeStart = useRef<{ x: number; y: number } | null>(null);
   const [shapePreview, setShapePreview] = useState<{ x: number; y: number; x2: number; y2: number } | null>(null);
@@ -317,9 +344,6 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
   // Text / image move-drag state
   const dragRef = useRef<{ id: string; startX: number; startY: number; origX: number; origY: number } | null>(null);
   const resizeRef = useRef<{ id: string; startX: number; startY: number; origW: number; origH: number } | null>(null);
-
-  // Notify parent of dirty transitions
-  useEffect(() => { onModifiedChange?.(modified); }, [modified, onModifiedChange]);
 
   const showToast = useCallback((kind: 'ok' | 'err', msg: string) => {
     setToast({ kind, msg });
@@ -380,8 +404,13 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
     pageTextCache.current.clear();
     const n = pdf.numPages;
     setOriginalCount(n);
-    setPages(createInitialPages(n));
-    setAnnotations([]);
+    // Our own save coming back: the pages already match it, and there may be newer edits.
+    if (isOwnSavedData(pdfData, savedDataRef.current)) return;
+    pagesRef.current = createInitialPages(n);
+    annotationsRef.current = [];
+    setPages(pagesRef.current);
+    setAnnotations(annotationsRef.current);
+    loaded();
     undoStack.current = [];
     redoStack.current = [];
     setModified(false);
@@ -389,7 +418,7 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
     setPageInputValue('1');
     setSelectedId(null);
     setLoadError('');
-  }, []);
+  }, [pdfData, loaded]);
 
   // ── Freehand overlay canvas ────────────────────────────────────
   const redrawDrawAnnotations = useCallback(() => {
@@ -761,11 +790,16 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
   const closeFind = useCallback(() => { setFindOpen(false); setFindMatches([]); setFindIndex(0); }, []);
 
   // ── Save ───────────────────────────────────────────────────────
-  const handleSave = useCallback(async (saveAs?: boolean) => {
+  const saveNow = useCallback(async (saveAs?: boolean) => {
+    // No pages yet (still loading, or the load failed): saving would write one blank page.
+    if (!pagesRef.current.length || isStale()) {
+      showToast('err', t('editor.saveFailedNotLoaded'));
+      return;
+    }
     setSaveBusy(true);
     try {
       const { PDFDocument, rgb, StandardFonts, degrees } = await import('pdf-lib');
-      const base64 = pdfData.replace(/^data:[^;]+;base64,/, '');
+      const base64 = savedDataRef.current ?? pdfData.replace(/^data:[^;]+;base64,/, '');
       if (!base64) throw new Error('PDF data is empty');
       const srcBytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
       const srcDoc = await PDFDocument.load(srcBytes);
@@ -926,20 +960,39 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
         }
       }
 
-      await invoke('write_file_base64', { path: targetPath, base64Data: savedBase64 });
+      await writeEditorFile(targetPath, savedBase64);
 
-      // Clear the overlay so the reloaded (already-baked) file doesn't double-bake.
-      const finalCount = curPages.length;
-      setAnnotations([]);
-      setPages(createInitialPages(finalCount));
-      setOriginalCount(finalCount);
-      undoStack.current = [];
-      redoStack.current = [];
-      setSelectedId(null);
-      setModified(false);
-      pageTextCache.current.clear();
+      const savedHere = targetPath === filePath;
+      if (savedHere) fileDataRef.current = savedBase64;
+      // After a Save As elsewhere this file's own pages come back, as they are on disk now.
+      const fileData = fileDataRef.current;
+      const finalCount = savedHere ? curPages.length
+        : !fileData || fileData === base64 ? srcDoc.getPageCount()
+          : (await PDFDocument.load(fileData)).getPageCount();
 
-      onSaved?.(targetPath);
+      // Edited while the file was being written: those edits are not in it. Keep everything on
+      // top of the old source and stay modified; the next save writes it all.
+      if (annotationsRef.current !== curAnnos || pagesRef.current !== curPages) {
+        if (savedHere) keepSource(savedBase64);
+        written(targetPath, savedBase64, true);
+      } else {
+        // Clear the overlay so the reloaded (already-baked) file doesn't double-bake.
+        // The refs move along here too: the next save can start before the next render.
+        annotationsRef.current = [];
+        pagesRef.current = createInitialPages(finalCount);
+        savedDataRef.current = fileData;
+        if (!savedHere && fileData && fileData !== base64) restartFrom(fileData);
+        setAnnotations(annotationsRef.current);
+        setPages(pagesRef.current);
+        setOriginalCount(finalCount);
+        undoStack.current = [];
+        redoStack.current = [];
+        setSelectedId(null);
+        setModified(false);
+        pageTextCache.current.clear();
+
+        written(targetPath, savedBase64, false);
+      }
       const now = new Date();
       const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       showToast('ok', `Saved ${hhmm}`);
@@ -949,7 +1002,8 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
     } finally {
       setSaveBusy(false);
     }
-  }, [pdfData, filePath, onSaved, showToast]);
+  }, [pdfData, filePath, written, isStale, keepSource, restartFrom, showToast, t]);
+  const handleSave = useEditorSave(filePath, editorRootRef, saveNow);
 
   // ── Keyboard shortcuts ─────────────────────────────────────────
   useEffect(() => {
@@ -958,8 +1012,13 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
       const target = e.target as HTMLElement;
       const inField = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
 
-      if (meta && e.key.toLowerCase() === 's' && !e.shiftKey) { e.preventDefault(); handleSave(); return; }
-      if (meta && e.key.toLowerCase() === 's' && e.shiftKey) { e.preventDefault(); handleSave(true); return; }
+      if (meta && e.key.toLowerCase() === 's') {
+        // A save meant for another editor on screen must not write this PDF too.
+        if (focusOutsideEditor(editorRootRef.current, e)) return;
+        e.preventDefault();
+        if (!e.repeat) void handleSave(e.shiftKey);
+        return;
+      }
       if (meta && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
       if (meta && (e.key.toLowerCase() === 'z' && e.shiftKey || e.key.toLowerCase() === 'y')) { e.preventDefault(); redo(); return; }
       if (meta && e.key.toLowerCase() === 'f') { e.preventDefault(); openFind(); return; }
@@ -1020,7 +1079,7 @@ export function PdfEditor({ filePath, pdfData, style, onSaved, onModifiedChange 
     + `${tool === 'draw' ? ' pe-drawing' : ''}${isDragTool ? ' pe-crosshair' : ''}`;
 
   return (
-    <div className="pdf-editor" style={rootStyle}>
+    <div className="pdf-editor" ref={editorRootRef} style={rootStyle}>
       {/* Single top toolbar */}
       <div className="pe-toolbar">
         <div className="pe-toolbar-group">

@@ -205,6 +205,7 @@ export const ko: Record<TranslationKey, string> = {
   'editor.saving': '저장 중...',
   'editor.saveComplete': '저장 완료',
   'editor.saveFailed': '저장 실패',
+  'editor.saveFailedNotLoaded': '저장 실패: 파일을 아직 불러오지 못했습니다',
   'editor.fileSave': '파일 저장 (Cmd+S)',
   'editor.loading': '로딩 중...',
   'editor.loadingEditor': '에디터 로딩 중...',

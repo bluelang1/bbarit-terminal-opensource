@@ -8,7 +8,8 @@ export interface PptxEditorProps {
   filePath: string;
   pptxData: string; // base64 data URL
   style: { bg: string; text: string; accent: string };
-  onSaved?: (path: string) => void;
+  /** `savedBase64`: what was written to `path`. */
+  onSaved?: (path: string, savedBase64?: string) => void;
   onModifiedChange?: (modified: boolean) => void;
 }
 

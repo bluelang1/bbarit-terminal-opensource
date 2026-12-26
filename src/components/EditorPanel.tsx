@@ -140,7 +140,7 @@ export interface EditorPanelProps {
   onOrganizeNote?: (content: string, filePath: string) => void;
 
   // Image editor saved callback
-  onImageSaved?: (path: string) => void;
+  onImageSaved?: (path: string, savedBase64?: string) => void;
 
   // Office editors (docx/pptx/xlsx) dirty-state propagation to parent tabs
   onFileModifiedChange?: (path: string, modified: boolean) => void;

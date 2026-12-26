@@ -242,6 +242,7 @@ export const de: Record<TranslationKey, string> = {
   'editor.saving': 'Speichern...',
   'editor.saveComplete': 'Gespeichert',
   'editor.saveFailed': 'Speichern fehlgeschlagen',
+  'editor.saveFailedNotLoaded': 'Speichern fehlgeschlagen: Die Datei wurde nicht geladen',
   'editor.fileSave': 'Datei speichern (Cmd+S)',
   'editor.loading': 'Laden...',
   'editor.loadingEditor': 'Editor wird geladen...',

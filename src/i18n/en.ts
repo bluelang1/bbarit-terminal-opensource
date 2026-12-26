@@ -203,6 +203,7 @@ export const en = {
   'editor.saving': 'Saving...',
   'editor.saveComplete': 'Saved',
   'editor.saveFailed': 'Save failed',
+  'editor.saveFailedNotLoaded': 'Save failed: the file has not been loaded',
   'editor.fileSave': 'Save file (Cmd+S)',
   'editor.loading': 'Loading...',
   'editor.loadingEditor': 'Loading editor...',

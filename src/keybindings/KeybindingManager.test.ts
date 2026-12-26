@@ -250,6 +250,38 @@ describe('focus.nextRegion / focus.prevRegion', () => {
     }
   });
 
+  it('a held save key saves once, also in an editor with its own save key; other keys still repeat', () => {
+    setPlatform('MacIntel');
+    document.body.innerHTML = '<textarea id="own"></textarea><div class="monaco-editor"><textarea id="code"></textarea></div>';
+    const ownSave = vi.fn();
+    const own = document.getElementById('own') as HTMLElement;
+    own.addEventListener('keydown', ownSave);
+    const km = new KeybindingManager();
+    km.init();
+    const save = vi.fn();
+    const next = vi.fn();
+    km.register('file.save', save);
+    km.register('terminal.next', next);
+    km.attach();
+    const press = (el: HTMLElement, key: string, repeat: boolean) => el.dispatchEvent(
+      new KeyboardEvent('keydown', { key, metaKey: true, repeat, bubbles: true, cancelable: true }),
+    );
+    try {
+      for (const el of [own, document.getElementById('code') as HTMLElement]) {
+        press(el, 's', false);
+        expect(press(el, 's', true)).toBe(false);
+        press(el, 's', true);
+      }
+      expect(ownSave).toHaveBeenCalledTimes(1);
+      expect(save).toHaveBeenCalledTimes(1);
+      press(document.body, ']', false);
+      press(document.body, ']', true);
+      expect(next).toHaveBeenCalledTimes(2);
+    } finally {
+      km.destroy();
+    }
+  });
+
   it('task.open-last-completed from a text field lets the opened terminal take focus', () => {
     setPlatform('MacIntel');
     document.body.innerHTML = '<input id="field">';
