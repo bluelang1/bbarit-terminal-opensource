@@ -240,6 +240,49 @@ describe('a report of a prompt that the host has not typed', () => {
   });
 });
 
+describe('what is kept for the comparison with a report', () => {
+  it('is no text, neither while it is typed nor after Enter, also not what the app typed', async () => {
+    const { inputBoxForTests } = await import('./inputBox');
+    const hasText = () => /:"/.test(JSON.stringify(inputBoxForTests(T)));
+    human(...'비밀번호');
+    expect(hasText()).toBe(false);
+    human('\r');
+    expect(inputBoxForTests(T).enters).toHaveLength(1);
+    expect(hasText()).toBe(false);
+    void queueAutoInput(T, 'note', { source: 'agent', quietMs: 0, submitDelayMs: 200 });
+    await settle(100);
+    expect(hasText()).toBe(false);
+    await settle(200);
+    expect(hasText()).toBe(false);
+  });
+
+  it('is gone with the report, 2 seconds after an Enter for nothing, and when the host says that the box is empty', async () => {
+    const { inputBoxForTests } = await import('./inputBox');
+    const lengths = () => inputBoxForTests(T).enters.map((e) => e.digest?.length);
+    human('abc', '\r');
+    expect(lengths()).toEqual([3]);
+    // By itself, without another key.
+    await settle(2_000);
+    expect(lengths()).toEqual([]);
+    state = 'working';
+    human('abc', '\r');
+    report('abc');
+    expect(lengths()).toEqual([]);
+    human('abc', '\r');
+    confirmInputBoxEmpty(T);
+    expect(lengths()).toEqual([undefined]);
+  });
+
+  it('is nothing about keys while no agent reports: they may be for a program that asks for a password', async () => {
+    const { inputBoxForTests } = await import('./inputBox');
+    state = undefined;
+    human('abc');
+    expect(inputBoxForTests(T).typed).toBeNull();
+    human('\r');
+    expect(inputBoxForTests(T).enters.map((e) => e.digest)).toEqual([undefined]);
+  });
+});
+
 describe('the click on Clear', () => {
   it('ends the mark when the text and the width are known, and nothing moved the cursor', async () => {
     human('\x1b[<0;5;5M');

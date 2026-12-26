@@ -8,6 +8,7 @@
 import { isMainWindow } from '../mainWindow';
 import { PTY_REPLAYED_EVENT } from './agentPresence';
 import { BRACKETED_PASTE_END, BRACKETED_PASTE_START } from './pasteChunks';
+import { addToDigest, digestOf, endsWithDigest, startDigest, type DigestRun, type TextDigest } from './textDigest';
 
 /** Text of a guest that was pasted, and not sent. */
 export interface Leftover {
@@ -35,12 +36,12 @@ interface Box {
   /** Presses of the key that sends, in a tab that reports its prompts, which no report has answered. */
   enters: Enter[];
   /**
-   * What the host typed last and stands at the end of the box, for the comparison with a report. null:
-   * the cursor may be elsewhere. Only in Claude tabs, only here in memory, and never shown or saved.
+   * What the host typed last and stands at the end of the box, for the comparison with a report: not the
+   * text, only a digest of it (textDigest.ts). null: the cursor may be elsewhere, or no agent reports.
    */
-  typed: string | null;
-  /** The text that the app wrote last, when nobody typed after it. */
-  appText: string | undefined;
+  typed: DigestRun | null;
+  /** The same for the text that the app wrote last, when nobody typed after it. */
+  appTyped: TextDigest | undefined;
 }
 
 /**
@@ -52,7 +53,7 @@ interface Box {
 interface Enter {
   at: number;
   /** What the prompt ends with when it is the one of this Enter. Absent: not known. */
-  text: string | undefined;
+  digest: TextDigest | undefined;
   /** The app pressed it. */
   isApps: boolean;
   /** Something was written into the box after it, so its report does not say that the box is empty. */
@@ -91,29 +92,22 @@ const boxOf = (terminalId: string): Box => {
   if (!box) {
     box = {
       mayHoldText: false, inPaste: false, afterBackslash: false, isSizeKnown: true, cells: 0, breaks: 0, pressed: 0, enters: [],
-      typed: '', appText: undefined,
+      typed: startDigest(), appTyped: undefined,
     };
     boxes.set(terminalId, box);
   }
   return box;
 };
 const setEmptySize = (box: Box) => {
-  Object.assign(box, { isSizeKnown: true, cells: 0, breaks: 0, pressed: 0, typed: '' } satisfies Partial<Box>);
+  Object.assign(box, { isSizeKnown: true, cells: 0, breaks: 0, pressed: 0, typed: startDigest() } satisfies Partial<Box>);
 };
 /** A text as it is compared with what an agent has got. */
 export const comparableInput = (text: string) => text.normalize('NFC').replace(/\r\n?/g, '\n').trim();
-/** Enough to tell one prompt from another. */
-const MAX_TYPED = 200;
 /** `typed` after one more key. A paste may be reported in another form, and so may be what was corrected. */
-const typedAfter = ({ typed, inPaste }: Box, key: string): string | null => {
+const typedAfter = ({ typed, inPaste }: Box, key: string): DigestRun | null => {
   if (typed === null) return null;
-  if (inPaste || /^(?:\x1b?[\r\n]|\x7f|\x08)$/.test(key)) return '';
-  return /^[^\x00-\x1f\x7f]$/.test(key) ? (typed + key).slice(-MAX_TYPED) : null;
-};
-/** Not known: nothing, keys, and a command, which the menu may complete. */
-const knownText = (text: string | null | undefined): string | undefined => {
-  const comparable = comparableInput(text ?? '');
-  return !comparable || /^\/\S*$|[\x00-\x08\x0b-\x1f\x7f]/.test(comparable) ? undefined : comparable;
+  if (inPaste || /^(?:\x1b?[\r\n]|\x7f|\x08)$/.test(key)) return startDigest();
+  return /^[^\x00-\x1f\x7f]$/.test(key) ? addToDigest(typed, key) : null;
 };
 const noteTextAfter = (box: Box) => { box.enters.forEach((enter) => { enter.textAfter = true; }); };
 /** Those that sent nothing. `isFree`: Claude is free now, so nothing waits there to be reported. */
@@ -189,9 +183,10 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     else if (key !== '\x7f' && key !== '\b') box.isSizeKnown = false;
     const maySend = (submitKey === null ? ANY_ENTER_RE : OTHER_ENTER_RE).test(key);
     if (needsReport && maySend && !blocked && !box.inPaste && !isEnterEscaped) noteEnter(terminalId, isFree);
-    // What answers a dialog is not in the box.
-    else if (needsReport && !blocked) box.typed = typedAfter(box, key);
-    box.appText = undefined;
+    // What answers a dialog is not in the box. And while no agent reports, another program may get the
+    // keys, for example one that asks for a password: nothing is kept of those.
+    else if (needsReport && !blocked) box.typed = submitKey === null ? null : typedAfter(box, key);
+    box.appTyped = undefined;
     i += key.length;
   }
   setMayHold(terminalId, mayHold);
@@ -205,9 +200,11 @@ export function noteEnter(terminalId: string, isFree: boolean, isApps = false): 
   // It may have put the entry of a menu into the text.
   box.isSizeKnown = false;
   const enter: Enter = {
-    at: Date.now(), text: knownText(isApps ? box.appText : box.typed), isApps, textAfter: false, isSoon: isFree && box.enters.length === 0,
+    at: Date.now(), digest: isApps ? box.appTyped : digestOf(box.typed), isApps, textAfter: false, isSoon: isFree && box.enters.length === 0,
   };
-  box.typed = '';
+  box.typed = startDigest();
+  // At once, not with the next key: nothing is kept longer than it is needed.
+  if (enter.isSoon) setTimeout(() => { box.enters = box.enters.filter((other) => other !== enter); }, REPORT_WAIT_MS);
   if (box.enters.length < MAX_ENTERS) box.enters.push(enter); else box.enters = [{ ...enter, isSoon: false, isMany: true }];
 }
 
@@ -230,7 +227,7 @@ export function promptReported(terminalId: string, { text, truncated = false, is
   dropUnanswered(box, false);
   const reported = comparableInput(text);
   const index = box.enters.findIndex((e) => e.isMany
-    || ((e.isApps || !isApps) && (truncated || e.text === undefined || reported.endsWith(e.text))));
+    || ((e.isApps || !isApps) && (truncated || e.digest === undefined || endsWithDigest(reported, e.digest))));
   if (index < 0 || box.enters[index].isMany) return;
   // They come in the order they were sent, so no report comes any more for those before it.
   const [enter] = box.enters.splice(0, index + 1).slice(-1);
@@ -261,7 +258,9 @@ export const inputBoxMayHoldText = (terminalId: string): boolean => boxes.get(te
 
 /** Something else than typing may have put text of the host there. */
 export function markInputBox(terminalId: string): void {
-  boxOf(terminalId).isSizeKnown = false;
+  const box = boxOf(terminalId);
+  box.isSizeKnown = false;
+  box.typed = startDigest();
   setMayHold(terminalId, true);
 }
 
@@ -269,6 +268,9 @@ export function markInputBox(terminalId: string): void {
 export function confirmInputBoxEmpty(terminalId: string): void {
   const box = boxOf(terminalId);
   if (leftovers.has(terminalId)) box.isSizeKnown = false; else setEmptySize(box);
+  // Their reports may still come, and are counted, but what was typed is of no more use.
+  box.enters.forEach((enter) => { enter.digest = undefined; });
+  box.typed = startDigest();
   setMayHold(terminalId, false);
 }
 
@@ -277,8 +279,9 @@ export function automaticTextComes(terminalId: string, text: string): void {
   if (text === '\x15') return;
   const box = boxOf(terminalId);
   noteTextAfter(box);
-  box.appText = text;
-  if (box.typed !== null) box.typed = '';
+  const comparable = comparableInput(text);
+  box.appTyped = /[\x00-\x08\x0b-\x1f\x7f]/.test(comparable) ? undefined : digestOf(addToDigest(startDigest(), comparable));
+  if (box.typed !== null) box.typed = startDigest();
   if (/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/.test(text)) box.isSizeKnown = false; else addToSize(box, text);
 }
 
@@ -374,7 +377,7 @@ export function setGuestsMayType(terminalIds: readonly string[]): void {
 /** Attached again, after a restart of the app or from another window: nobody here saw what was typed. */
 export function attachInputBox(terminalId: string): void {
   markInputBox(terminalId);
-  boxOf(terminalId).enters = [{ at: Date.now(), text: undefined, isApps: false, textAfter: true, isSoon: false, isMany: true }];
+  boxOf(terminalId).enters = [{ at: Date.now(), digest: undefined, isApps: false, textAfter: true, isSoon: false, isMany: true }];
   const isUnknown = couldType.delete(terminalId) && isMainWindow();
   if (leftovers.has(terminalId)) return;
   const leftover = savedLeftover(terminalId);
@@ -410,6 +413,9 @@ export function dropInputBox(terminalId: string): void {
   couldType.delete(terminalId);
   endLeftover(terminalId);
 }
+
+/** For tests: all that is kept in memory about a box. */
+export const inputBoxForTests = (terminalId: string): Readonly<Box> => boxOf(terminalId);
 
 /** For tests. What is saved stays. */
 export function resetInputBoxes(): void {
