@@ -43,7 +43,7 @@ const BASH_WRAPPED = `
  ❯ 1. Yes
    2. Yes, and don't ask again for npm run test:run commands in
       /Users/me/projects/a-rather-long-folder-name/worktrees/one
-   3. No, and tell Claude what to do differently (esc)
+   3. No, and tell Claude what to do differently
 `;
 
 const EDIT = `
@@ -71,7 +71,7 @@ const FETCH = `
  Do you want to allow Claude to fetch this content?
  ❯ 1. Yes
    2. Yes, and don't ask again for example.com
-   3. No, and tell Claude what to do differently (esc)
+   3. No, and tell Claude what to do differently
 `;
 
 const BOXED = `
@@ -83,7 +83,7 @@ const BOXED = `
 │ Do you want to proceed?                                      │
 │ ❯ 1. Yes                                                     │
 │   2. Yes, and don't ask again for git status commands        │
-│   3. No, and tell Claude what to do differently (esc)        │
+│   3. No, and tell Claude what to do differently        │
 │                                                              │
 ╰──────────────────────────────────────────────────────────────╯
 `;
@@ -147,7 +147,9 @@ describe('readPermissionDialog', () => {
     ['a prefix from the row above', asks('Do you want to list files\n Delete the production database?')],
     ['a known question with a row below it', asks('Do you want to proceed?\n Delete the production database?')],
     ['a question that goes on after its mark', asks('Do you want to make this edit to a.ts? Delete everything?')],
-    ['a question over two rows', asks('Do you want to create a-long-name\n of-a-file.ts?')],
+    ['a new file, whose question is not known for sure', asks('Do you want to create a.ts?')],
+    ['another ending of "No"', BASH_TWO_OPTIONS.replace('2. No\n', '2. No, and tell Claude what to do differently (esc)\n')],
+    ['a question over two rows', asks('Do you want to make this edit to a-long-name\n of-a-file.ts?')],
     ['an empty row below the question', asks('Do you want to proceed?\n')],
     ['a row between the options', BASH.replace('   3. No', '      ❯ Accept all\n   3. No')],
     ['a marked row below "No"', BASH_TWO_OPTIONS.replace('2. No\n', '2. No\n     ❯ Accept all\n')],
@@ -159,8 +161,7 @@ describe('readPermissionDialog', () => {
   });
 
   it.each([
-    ['a new file', asks('Do you want to create a.ts?'), 'Do you want to create a.ts?'],
-    ['"No" in a narrow window', BASH_WRAPPED.replace('differently (esc)', '\n      differently (esc)'), 'Do you want to proceed?'],
+    ['"No" in a narrow window', BASH_WRAPPED.replace('differently', '\n      differently'), 'Do you want to proceed?'],
   ])('knows %s', (_name, screen, question) => {
     expect(readPermissionDialog(screen)).toEqual({ question });
   });

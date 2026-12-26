@@ -16,16 +16,17 @@ const RULE = /^[\s─━═╌╰╯╭╮]*$/;
 /** "Esc to cancel · Tab to amend · ctrl+e to explain" */
 const KEY_HINT = /^(?:esc|enter|tab|shift\+tab|ctrl\+[a-z]|[↑↓/]+) to [a-z ]+$/i;
 /**
- * The questions of the tools, each on one row. Not on the list, so left to the user: a connection out
- * of the sandbox, an API key, the trust in a folder, and whatever a later version asks.
+ * The questions of the tools, each on one row. Only texts that are in the program of Claude Code
+ * 2.1.358. Of the second one only a fragment was found there, "make this edit to"; the words around it
+ * are from memory. Not on the list, so left to the user: a new file, a connection out of the sandbox,
+ * an API key, and whatever a later version asks.
  */
 const QUESTIONS = [
   /^Do you want to proceed\?$/,
   /^Do you want to make this edit to [^?]+\?$/,
-  /^Do you want to create [^?]+\?$/,
   /^Do you want to allow Claude to fetch this content\?$/,
 ];
-const NO = /^No(?:, and tell Claude what to do differently(?: \(esc\))?)?$/;
+const NO = /^No(?:, and tell Claude what to do differently)?$/;
 /** An option takes no more rows than this, however narrow the window. */
 const MAX_WRAPPED_ROWS = 4;
 

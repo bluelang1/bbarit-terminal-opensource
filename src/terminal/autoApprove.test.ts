@@ -345,12 +345,12 @@ describe('the record', () => {
   it('has the time, the tab and the question, without secrets', async () => {
     const { auto, world, report } = setup();
     auto.setGlobal(true);
-    world.screen = DIALOG.replace('proceed?', 'create OPENAI_API_KEY=abcdefgh12345678?');
+    world.screen = DIALOG.replace('proceed?', 'make this edit to OPENAI_API_KEY=abcdefgh12345678?');
     report('blocked', 'permission');
     await wait();
     const [entry] = auto.records();
     expect(entry).toMatchObject({ terminalId: T, at: Date.now() - 50 });
-    expect(entry.question).toMatch(/^Do you want to create /);
+    expect(entry.question).toMatch(/^Do you want to make this edit to /);
     expect(entry.question).not.toContain('abcdefgh12345678');
   });
 
