@@ -140,6 +140,11 @@ The bar below the terminal says when requests stand still and need you:
 | "A request is waiting: your own text may be in the input box" | You pressed keys there and did not send or clear the text, or the app was restarted and cannot know. Send it, clear it with Ctrl+C, or press **The input box is empty** if it is. Ctrl+U is enough only for a short text in one line: in Claude Code it removes one row of the screen, not the whole text. |
 | "Text from … is still in the input box" | A guest's text was written, but its Enter was held back, for example because you removed the guest at that moment. Press **Clear**: the app presses Ctrl+U until all rows are gone, which can take 5 seconds. If the message stays, press **Clear** again, or Ctrl+C in the tab if you moved the cursor there. Until then the app types nothing there by itself, also no scheduled job. |
 | "The agent did not react to the last request" | The agent did not report any work within 10 seconds. Look at the tab, then press **Go on** to have the next request typed. |
+| "A request was refused: the app has no key that sends in this Claude Code" | In Claude Code's `keybindings.json` the text is sent with a key that the app cannot press. Bind `chat:submit` to `enter`, `shift+enter` or `cmd+enter`. |
+
+Enter counts as having sent your text only while Claude Code reports its status and Enter is its key for
+that. After a restart of the app it may not report any more. If the bar still speaks of your text then,
+press **The input box is empty**.
 
 **After the app was restarted, or its window was loaded again**, it cannot know whether a guest's text is
 left in the input box of a tab in which requests were on. So the bar says "Text from Guest is still in the
