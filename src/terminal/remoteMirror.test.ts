@@ -13,6 +13,10 @@ vi.mock('../config/ConfigContext', () => ({
   getConfigSnapshot: () => ({ agent: {
     discordAllowedChannels: [{ channelId: '100000000000000001', commands: false, allowedUserIds: [] }],
     slackAllowedChannels: [{ channelId: 'C0000001', commands: false, allowedUserIds: [] }],
+    discordEnabled: true,
+    slackEnabled: true,
+    discordMirrorChannels: ['100000000000000001'],
+    slackMirrorChannels: ['C0000001'],
   } }),
 }));
 

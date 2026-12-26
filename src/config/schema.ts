@@ -12,7 +12,7 @@ import { DEFAULT_AGENT_BOARD_CONFIG, normalizeAgentBoardConfig, type AgentBoardC
 import { DEFAULT_LEAD_PHRASE, agentTeamEnabled, readLeadPhrase } from '../terminal/agentTeamSwitch';
 import { DEFAULT_AGENT_BUDGETS, normalizeAgentBudgets, type AgentBudgets } from '../terminal/agentBudget';
 import { DEFAULT_TELEGRAM_ACCESS, normalizeTelegramAllowedChats, type TelegramAccessConfig } from '../terminal/telegramAccess';
-import { DEFAULT_CHAT_ACCESS, normalizeAllowedChannels, type ChatAccessConfig } from '../terminal/chatAccess';
+import { DEFAULT_CHAT_ACCESS, DEFAULT_CHAT_MIRROR, normalizeAllowedChannels, normalizeMirrorChannels, type ChatAccessConfig, type ChatMirrorConfig } from '../terminal/chatAccess';
 
 /** config.agents: relay limits plus `board` (team board lease timing, src/terminal/agentTasks.ts)
  *  and `enabled` (Settings → "Agent team in tabs", src/terminal/agentTeamSwitch.ts; default on).
@@ -86,9 +86,10 @@ export function effectivePtyHolder(value: string | undefined, defaultOn: boolean
 
 /**
  * `telegramAllowedChats` and the other access fields: src/terminal/telegramAccess.ts.
- * `discordAllowedChannels` / `slackAllowedChannels`: src/terminal/chatAccess.ts.
+ * `discordAllowedChannels` / `slackAllowedChannels` and `discordMirrorChannels` /
+ * `slackMirrorChannels`: src/terminal/chatAccess.ts.
  */
-export interface AgentConfig extends TelegramAccessConfig, ChatAccessConfig {
+export interface AgentConfig extends TelegramAccessConfig, ChatAccessConfig, ChatMirrorConfig {
   claudeMode: 'normal' | 'auto-accept' | 'bypass-permissions';
   claudeFlags: string[];
   claudeModel: string;
@@ -493,6 +494,7 @@ export const DEFAULT_AGENT_CONFIG: AgentConfig = {
   slackMirrorOutput: true,
   slackRemoteControl: false,
   ...DEFAULT_CHAT_ACCESS,
+  ...DEFAULT_CHAT_MIRROR,
 };
 
 export const DEFAULT_EDITOR_CONFIG: EditorConfig = {
@@ -650,6 +652,8 @@ export function validateConfig(raw: unknown): OctoConfig {
       telegramRemoteTurnedOff: agent.telegramRemoteTurnedOff === true,
       discordAllowedChannels: normalizeAllowedChannels('discord', agent.discordAllowedChannels),
       slackAllowedChannels: normalizeAllowedChannels('slack', agent.slackAllowedChannels),
+      discordMirrorChannels: normalizeMirrorChannels('discord', agent.discordMirrorChannels),
+      slackMirrorChannels: normalizeMirrorChannels('slack', agent.slackMirrorChannels),
     },
     editor: deepMerge(input.editor ?? {}, DEFAULT_EDITOR_CONFIG),
     stt: deepMerge(input.stt ?? {}, DEFAULT_STT_CONFIG),

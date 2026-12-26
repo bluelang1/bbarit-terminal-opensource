@@ -1,18 +1,23 @@
 /**
- * Shared remote mirroring logic for Telegram and Discord.
- *
- * Extracted from telegramMirror.ts to avoid code duplication.
+ * Shared remote mirroring logic. The app uses it for Discord and Slack; its Telegram mirror is
+ * still the older copy in XTerminal.tsx, which has no replay guard and does not send a lost
+ * screen again.
  */
 
 import type { Terminal } from 'xterm';
 import type { TerminalState } from './terminalStates';
 
+/** What the mirror reads and keeps on a terminal. XTerminal.tsx's own state holds more. */
+export type MirrorState = Pick<TerminalState,
+  'term' | PlatformKey | `${PlatformKey}${'ScreenSnapshot' | 'ScreenTimer' | 'ScreenDirty' | 'ScreenFirstDirtyAt' | 'LastSent'}`
+> & { replayingOutput?: boolean };
+
 // Lazy import to break circular dependency
-let _getStates: () => Map<string, TerminalState>;
-export const setTerminalStatesGetter = (getter: () => Map<string, TerminalState>) => {
+let _getStates: () => Map<string, MirrorState>;
+export const setTerminalStatesGetter = (getter: () => Map<string, MirrorState>) => {
   _getStates = getter;
 };
-const getStates = (): Map<string, TerminalState> => {
+const getStates = (): Map<string, MirrorState> => {
   if (typeof _getStates !== 'function') return new Map();
   return _getStates();
 };
@@ -89,6 +94,10 @@ export interface RemotePlatformConfig {
   /** A promise of false: the text did not go out. */
   sendFn: (text: string, channelId?: string) => void | Promise<boolean>;
   stateKey: 'telegram' | 'discord' | 'slack';
+  /** Where the terminal mirrors to right now. Without it, what is stored on the terminal's state. */
+  link?: (terminalId: string) => PlatformState | undefined;
+  /** The message made of label and text; one after the other by default. May add a few characters to maxChunkSize. */
+  format?: (label: string, text: string) => string;
 }
 
 // Platform-specific state accessors
@@ -103,9 +112,12 @@ type PlatformState = {
 
 type PlatformKey = 'telegram' | 'discord' | 'slack';
 
-function getPlatformState(st: TerminalState, key: PlatformKey): PlatformState | undefined {
-  return st[key] as PlatformState | undefined;
+function getPlatformState(terminalId: string, st: MirrorState, config: RemotePlatformConfig): PlatformState | undefined {
+  return config.link ? config.link(terminalId) : st[config.stateKey];
 }
+
+const labelOf = (ps: PlatformState): string => (ps.label ? `[${ps.label}] ` : '');
+const joined = (label: string, text: string): string => label + text;
 
 function getPlatformChannel(ps: PlatformState): string | undefined {
   return ps.chatId || ps.channelId;
@@ -120,7 +132,7 @@ type ScreenStateFields = {
   lastSent: string | undefined;
 };
 
-function getScreenState(st: TerminalState, key: PlatformKey): ScreenStateFields {
+function getScreenState(st: MirrorState, key: PlatformKey): ScreenStateFields {
   if (key === 'telegram') {
     return {
       snapshot: st.telegramScreenSnapshot,
@@ -148,31 +160,31 @@ function getScreenState(st: TerminalState, key: PlatformKey): ScreenStateFields 
   };
 }
 
-function setScreenSnapshot(st: TerminalState, key: PlatformKey, val: string) {
+function setScreenSnapshot(st: MirrorState, key: PlatformKey, val: string) {
   if (key === 'telegram') st.telegramScreenSnapshot = val;
   else if (key === 'slack') st.slackScreenSnapshot = val;
   else st.discordScreenSnapshot = val;
 }
 
-function setScreenTimer(st: TerminalState, key: PlatformKey, val: number | null) {
+function setScreenTimer(st: MirrorState, key: PlatformKey, val: number | null) {
   if (key === 'telegram') st.telegramScreenTimer = val;
   else if (key === 'slack') st.slackScreenTimer = val;
   else st.discordScreenTimer = val;
 }
 
-function setScreenDirty(st: TerminalState, key: PlatformKey, val: boolean) {
+function setScreenDirty(st: MirrorState, key: PlatformKey, val: boolean) {
   if (key === 'telegram') st.telegramScreenDirty = val;
   else if (key === 'slack') st.slackScreenDirty = val;
   else st.discordScreenDirty = val;
 }
 
-function setScreenFirstDirtyAt(st: TerminalState, key: PlatformKey, val: number | null) {
+function setScreenFirstDirtyAt(st: MirrorState, key: PlatformKey, val: number | null) {
   if (key === 'telegram') st.telegramScreenFirstDirtyAt = val;
   else if (key === 'slack') st.slackScreenFirstDirtyAt = val;
   else st.discordScreenFirstDirtyAt = val;
 }
 
-function setLastSent(st: TerminalState, key: PlatformKey, val: string) {
+function setLastSent(st: MirrorState, key: PlatformKey, val: string) {
   if (key === 'telegram') st.telegramLastSent = val;
   else if (key === 'slack') st.slackLastSent = val;
   else st.discordLastSent = val;
@@ -180,14 +192,30 @@ function setLastSent(st: TerminalState, key: PlatformKey, val: string) {
 
 // ── Screen-snapshot flush ──
 
+/** The chat that got a terminal's last screen. */
+const shownIn = new WeakMap<MirrorState, Partial<Record<PlatformKey, string>>>();
+
 export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConfig) => {
   const st = getStates().get(terminalId);
   if (!st || !st.term) return;
 
-  const { stateKey, maxChunkSize, sendFn } = config;
+  const { stateKey, maxChunkSize, sendFn, format = joined } = config;
   setScreenTimer(st, stateKey, null);
   setScreenFirstDirtyAt(st, stateKey, null);
   setScreenDirty(st, stateKey, false);
+
+  // The link may have gone since the output that set the timer.
+  const ps = getPlatformState(terminalId, st, config);
+  if (!ps?.enabled || !ps.mirrorOutput || st.replayingOutput) return;
+  const channel = getPlatformChannel(ps);
+  const shown = shownIn.get(st) ?? {};
+  shownIn.set(st, shown);
+  if (shown[stateKey] !== undefined && shown[stateKey] !== channel) {
+    // Another chat has not seen the screen that the changes are counted from.
+    setScreenSnapshot(st, stateKey, '');
+    setLastSent(st, stateKey, '');
+  }
+  shown[stateKey] = channel;
 
   const trimmed = mirrorScreenText(readTerminalScreen(st.term!));
 
@@ -208,7 +236,7 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
   if (diffStart >= currLines.length) return;
 
   const newLines = currLines.slice(diffStart);
-  const newText = newLines.join('\n').trim();
+  const newText = newLines.join('\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd(); // the first line keeps its indent
   if (!newText) return;
 
   let payload: string;
@@ -220,9 +248,7 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
 
   if (!payload.trim()) return;
 
-  const ps = getPlatformState(st, stateKey);
-  const label = ps?.label ? `[${ps.label}] ` : '';
-  const channel = ps ? getPlatformChannel(ps) : undefined;
+  const label = labelOf(ps);
   const maxChunk = maxChunkSize - label.length;
 
   const sends: Array<void | Promise<boolean>> = [];
@@ -230,16 +256,16 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
     const bottomPayload = '...\n' + payload.slice(-maxChunk + 4);
     const topPayload = payload.slice(0, maxChunk);
 
-    const bottomMsg = label + bottomPayload;
+    const bottomMsg = format(label, bottomPayload);
     if (ss.lastSent !== bottomMsg) {
       setLastSent(st, stateKey, bottomMsg);
       sends.push(sendFn(bottomMsg, channel));
     }
     if (topPayload.trim() && topPayload.trim() !== bottomPayload.trim()) {
-      sends.push(sendFn(label + topPayload + '\n...', channel));
+      sends.push(sendFn(format(label, topPayload + '\n...'), channel));
     }
   } else {
-    const msg = label + payload;
+    const msg = format(label, payload);
     if (ss.lastSent === msg) return;
     setLastSent(st, stateKey, msg);
     sends.push(sendFn(msg, channel));
@@ -250,13 +276,13 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
 /** A tab that prints nothing more is looked at again after this long, this many times in a row. */
 const SCREEN_RESEND_MS = 30_000;
 const SCREEN_MAX_RESENDS = 5;
-const failedInARow = new WeakMap<TerminalState, Partial<Record<PlatformKey, number>>>();
+const failedInARow = new WeakMap<MirrorState, Partial<Record<PlatformKey, number>>>();
 
 /**
  * The snapshot was recorded when the send started. If it did not arrive, forget it: the next flush
  * then sends the whole screen as it is by then, not only what changed since the lost one.
  */
-const afterSend = (terminalId: string, st: TerminalState, config: RemotePlatformConfig, ok: boolean) => {
+const afterSend = (terminalId: string, st: MirrorState, config: RemotePlatformConfig, ok: boolean) => {
   const key = config.stateKey;
   const failures = failedInARow.get(st) ?? {};
   failedInARow.set(st, failures);
@@ -280,9 +306,10 @@ const afterSend = (terminalId: string, st: TerminalState, config: RemotePlatform
 export const enqueueRemoteOutput = (terminalId: string, _chunk: string, config: RemotePlatformConfig) => {
   void _chunk;
   const state = getStates().get(terminalId);
-  if (!state?.term) return;
+  // Saved output that is replayed after a restart is not news.
+  if (!state?.term || state.replayingOutput) return;
 
-  const ps = getPlatformState(state, config.stateKey);
+  const ps = getPlatformState(terminalId, state, config);
   if (!ps?.enabled || !ps.mirrorOutput) return;
 
   const ss = getScreenState(state, config.stateKey);
@@ -307,6 +334,15 @@ export const enqueueRemoteOutput = (terminalId: string, _chunk: string, config: 
   setScreenTimer(state, config.stateKey, window.setTimeout(() => flushRemoteScreen(terminalId, config), waitMs));
 };
 
+/** The terminal is closed: no screen is waiting to be sent any more. */
+export const clearRemoteTimers = (state: MirrorState) => {
+  for (const key of ['discord', 'slack'] as const) {
+    const { timer } = getScreenState(state, key);
+    if (timer) clearTimeout(timer);
+    setScreenTimer(state, key, null);
+  }
+};
+
 // ── Enqueue command ──
 
 /**
@@ -315,9 +351,11 @@ export const enqueueRemoteOutput = (terminalId: string, _chunk: string, config: 
  */
 export const enqueueRemoteCommand = (terminalId: string, data: string, config: RemotePlatformConfig) => {
   const state = getStates().get(terminalId);
-  const ps = state && getPlatformState(state, config.stateKey);
+  const ps = state && getPlatformState(terminalId, state, config);
   if (!ps?.enabled || !ps.mirrorCommands) return;
-  const cmd = data.trim().slice(-4000);
+  const label = labelOf(ps);
+  // Secrets first: a cut could leave the value without its name.
+  const cmd = redactSecrets(data.trim()).slice(-(config.maxChunkSize - label.length - 2));
   if (!cmd) return;
-  config.sendFn(`${ps.label ? `[${ps.label}] ` : ''}$ ${redactSecrets(cmd)}`, getPlatformChannel(ps));
+  void config.sendFn((config.format ?? joined)(label, `$ ${cmd}`), getPlatformChannel(ps));
 };

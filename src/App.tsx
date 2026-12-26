@@ -223,6 +223,7 @@ import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type 
 import { chatPacerByToken, startChatPolling } from './terminal/chatPollPacer';
 import { chatLimitToast, onChatLimitNotice, reportChatReadHeld } from './terminal/chatLimitNotice';
 import { reportChatSendFailure } from './terminal/chatSendFailure';
+import { setChatMirrorProjects } from './terminal/chatMirror';
 import { chatLinksFromSaved, chatLinksToSave, linkChatToTab, oneTabPerChat, tabsByChat } from './terminal/chatLinks';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
@@ -2522,6 +2523,7 @@ function App() {
     return () => { cancelled = true; };
   }, [applyRestoredProjects]);
   useEffect(() => { projectsRef.current = projects; }, [projects]);
+  useEffect(() => { setChatMirrorProjects(() => projectsRef.current); }, []);
   useEffect(() => { activeProjectIdLatestRef.current = activeProjectId; }, [activeProjectId]);
   const confirmActionRef = useRef<null | (() => void | Promise<void>)>(null);
   const [confirmModal, setConfirmModal] = useState<null | {

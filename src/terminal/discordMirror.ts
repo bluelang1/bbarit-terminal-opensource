@@ -6,33 +6,21 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   flushRemoteScreen,
   enqueueRemoteOutput,
+  enqueueRemoteCommand,
   type RemotePlatformConfig,
 } from './remoteMirror';
-import { kvGet } from '../hooks/useKV';
-import { getConfigSnapshot } from '../config/ConfigContext';
-import { chatSendTarget } from './chatAccess';
-import { reportChatSendFailure } from './chatSendFailure';
+import { currentChatMirrorLink, inCodeBlock, sendMirrored } from './chatMirror';
 
-/** Sends only to an allowed channel (chatAccess.ts). False when the message should have gone out and did not. */
-export const discordSendBestEffort = async (text: string, channelId?: string): Promise<boolean> => {
-  const t = (text || '').trim();
-  if (!t) return true;
-  const channel = chatSendTarget('discord', getConfigSnapshot().agent, channelId);
-  if (!channel) return true;
-  try {
-    const botToken = ((await kvGet('octo-discord-bot-token')) || '').trim();
-    if (botToken) await invoke('discord_send_message', { botToken, channelId: channel, text: t });
-    return true;
-  } catch (e) {
-    reportChatSendFailure('discord', e);
-    return false;
-  }
-};
+/** Sends only to a channel that may receive mirrored text. False when the message should have gone out and did not. */
+export const discordSendBestEffort = (text: string, channelId?: string): Promise<boolean> =>
+  sendMirrored('discord', text, channelId, (botToken, channel, t) => invoke('discord_send_message', { botToken, channelId: channel, text: t }));
 
 const discordConfig: RemotePlatformConfig = {
-  maxChunkSize: 1950,
+  maxChunkSize: 1950, // with the code block still under the 2000 where Discord's limit and the host's split are
   sendFn: discordSendBestEffort,
   stateKey: 'discord',
+  link: (terminalId) => currentChatMirrorLink('discord', terminalId),
+  format: inCodeBlock,
 };
 
 export const flushDiscordScreen = (terminalId: string) =>
@@ -40,3 +28,6 @@ export const flushDiscordScreen = (terminalId: string) =>
 
 export const enqueueDiscordOutput = (terminalId: string, chunk: string) =>
   enqueueRemoteOutput(terminalId, chunk, discordConfig);
+
+export const enqueueDiscordCommand = (terminalId: string, data: string) =>
+  enqueueRemoteCommand(terminalId, data, discordConfig);

@@ -52,11 +52,15 @@ it('every sender reports it', () => {
   for (const [path, service] of [
     ['src/App.tsx', 'discord'],
     ['src/App.tsx', 'slack'],
-    ['src/terminal/discordMirror.ts', 'discord'],
-    ['src/terminal/slackMirror.ts', 'slack'],
     ['src/pm2/pm2Commands.ts', 'slack'],
   ]) {
     const [, after] = read(path).split(`invoke('${service}_send_message'`);
     expect(after.slice(0, 200), `${path} ${service}`).toContain(`reportChatSendFailure('${service}', e`);
   }
+  // The two mirrors send through one function, which reports.
+  for (const service of ['discord', 'slack']) {
+    const [before] = read(`src/terminal/${service}Mirror.ts`).split(`invoke('${service}_send_message'`);
+    expect(before.slice(-120), service).toContain(`sendMirrored('${service}', `);
+  }
+  expect(read('src/terminal/chatMirror.ts')).toContain('reportChatSendFailure(service, e);');
 });

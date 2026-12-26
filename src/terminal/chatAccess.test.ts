@@ -263,7 +263,14 @@ describe('who may change the lists', () => {
 describe('mirrored text goes only to a listed channel', () => {
   beforeEach(() => {
     mocks.invoke.mockClear();
-    mocks.agent = { ...access };
+    mocks.agent = {
+      ...access,
+      discordEnabled: true,
+      slackEnabled: true,
+      // Opting in is not enough: the first channel of each is not on the allowed list.
+      discordMirrorChannels: ['100000000000000009', CH2],
+      slackMirrorChannels: ['C0000009', 'G0000002'],
+    };
   });
 
   it('Discord and Slack', async () => {

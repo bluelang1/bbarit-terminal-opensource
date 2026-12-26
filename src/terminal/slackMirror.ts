@@ -9,31 +9,18 @@ import {
   enqueueRemoteCommand,
   type RemotePlatformConfig,
 } from './remoteMirror';
-import { kvGet } from '../hooks/useKV';
-import { getConfigSnapshot } from '../config/ConfigContext';
-import { chatSendTarget } from './chatAccess';
-import { reportChatSendFailure } from './chatSendFailure';
+import { currentChatMirrorLink, inCodeBlock, sendMirrored } from './chatMirror';
 
-/** Sends only to an allowed channel (chatAccess.ts). False when the message should have gone out and did not. */
-export const slackSendBestEffort = async (text: string, channelId?: string): Promise<boolean> => {
-  const t = (text || '').trim();
-  if (!t) return true;
-  const channel = chatSendTarget('slack', getConfigSnapshot().agent, channelId);
-  if (!channel) return true;
-  try {
-    const botToken = ((await kvGet('octo-slack-bot-token')) || '').trim();
-    if (botToken) await invoke('slack_send_message', { botToken, channel, text: t });
-    return true;
-  } catch (e) {
-    reportChatSendFailure('slack', e);
-    return false;
-  }
-};
+/** Sends only to a channel that may receive mirrored text. False when the message should have gone out and did not. */
+export const slackSendBestEffort = (text: string, channelId?: string): Promise<boolean> =>
+  sendMirrored('slack', text, channelId, (botToken, channel, t) => invoke('slack_send_message', { botToken, channel, text: t }));
 
 const slackConfig: RemotePlatformConfig = {
-  maxChunkSize: 3900,
+  maxChunkSize: 3880, // with the code block still under the 3900 where the host splits a message
   sendFn: slackSendBestEffort,
   stateKey: 'slack',
+  link: (terminalId) => currentChatMirrorLink('slack', terminalId),
+  format: inCodeBlock,
 };
 
 export const flushSlackScreen = (terminalId: string) =>
