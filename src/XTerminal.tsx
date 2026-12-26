@@ -74,7 +74,9 @@ import { detectCliLaunchFailure, buildCliInstallGuide, type CliLaunchFailureKind
 import { AGENT_INSTALL_COMMAND } from './config/endpoints';
 import { Delete, Eraser, ListX, SquarePen } from 'lucide-react';
 import { withShortcut } from './shortcutLabel';
-import { EDIT_IN_EDITOR_SHORTCUT, canEditInputInEditor, sendEditInEditor } from './terminal/editInEditor';
+import {
+  EDIT_IN_EDITOR_SHORTCUT, TERMINAL_NOTICE_EVENT, canEditInputInEditor, isShellInFront, sendEditInEditor,
+} from './terminal/editInEditor';
 import * as LucideIcons from 'lucide-react';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { quickCommandColumn, quickCommandDisplayName } from './terminal/quickCommandColumn';
@@ -94,7 +96,7 @@ import { dropLineWatch } from './terminal/lineWatch';
 import { dropRequestHistory } from './terminal/requestHistory';
 import { parseOsc133 } from './terminal/shellIntegration';
 import {
-  agentPresenceOf, agentQuitToShell, noteShellCommandEntered, PTY_REPLAYED_EVENT, reportAgentGone, reportShellCommand,
+  agentPresenceOf, agentQuitToShell, noteShellCommandEntered, noteShellInFront, PTY_REPLAYED_EVENT, reportAgentGone, reportShellCommand,
   setAgentPresenceHost, subscribeAgentQuit,
 } from './terminal/agentPresence';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
@@ -6768,6 +6770,16 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     }
     run();
   };
+  // The button may show while the shell prompt is in front (after any command that followed the
+  // agent's quit), and there zsh takes ^G as send-break: look first, so that a typed line is not lost.
+  const editInputInEditor = async () => {
+    if (!await isShellInFront(terminalId)) {
+      void sendEditInEditor(terminalId);
+      return;
+    }
+    if (noteShellInFront(terminalStates.get(terminalId))) reportShellCommand(terminalId);
+    window.dispatchEvent(new CustomEvent(TERMINAL_NOTICE_EVENT, { detail: t('terminal.editInEditorAtShell') }));
+  };
   // Acts on this pane's terminal, not the active one; goes through the button input gate.
   const renderColumnQuickCommand = (cmd: QuickCommand) => {
     // The icon name comes from user config: only accept real icon components
@@ -7449,7 +7461,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
               title={withShortcut(t('terminal.editInEditor'), EDIT_IN_EDITOR_SHORTCUT)}
               onMouseDown={keepTerminalFocus}
               onClick={stripClick('enter', () => {
-                void sendEditInEditor(terminalId);
+                void editInputInEditor();
                 focusActiveInput();
               })}
               style={{ ...columnButtonStyle, marginTop: 'auto' }}

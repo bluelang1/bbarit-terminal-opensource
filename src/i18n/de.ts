@@ -3018,6 +3018,7 @@ export const de: Record<TranslationKey, string> = {
   'skills.priorityTitle': "Skills mit höherer Priorität erscheinen zuerst",
   // i18n batch: misc2
   'terminal.editInEditor': "Eingabe im Editor bearbeiten",
+  'terminal.editInEditorAtShell': "Dieser Tab zeigt eine Shell-Eingabeaufforderung, daher gibt es keine Eingabe, die im Editor geöffnet werden kann.",
   'terminal.clearInput': "Eingabe löschen",
   'terminal.clearInputAll': 'Gesamte Eingabe löschen (alle Zeilen)',
   'terminal.searchPlaceholder': "Suchen...",

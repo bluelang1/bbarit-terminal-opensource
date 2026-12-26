@@ -18,7 +18,7 @@
 mod assets;
 pub mod commands;
 mod connection;
-mod foreground;
+pub(crate) mod foreground;
 mod host;
 mod install;
 mod lobby;

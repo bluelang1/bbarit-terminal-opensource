@@ -3074,6 +3074,7 @@ export const en = {
   'skills.priorityTitle': "Higher priority skills appear first",
   // i18n batch: misc2
   'terminal.editInEditor': "Edit input in editor",
+  'terminal.editInEditorAtShell': "This tab is at a shell prompt, so there is no input to open in an editor.",
   'terminal.clearInput': "Clear input",
   'terminal.clearInputAll': 'Clear all input (every line)',
   'terminal.searchPlaceholder': "Search...",

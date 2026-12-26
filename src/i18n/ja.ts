@@ -3018,6 +3018,7 @@ export const ja: Record<TranslationKey, string> = {
   'skills.priorityTitle': "優先度の高いスキルが先に表示されます",
   // i18n batch: misc2
   'terminal.editInEditor': "入力をエディタで編集",
+  'terminal.editInEditorAtShell': "このタブは現在シェルのプロンプトのため、エディタで開く入力がありません。",
   'terminal.clearInput': "入力をクリア",
   'terminal.clearInputAll': '入力をすべてクリア(全行)',
   'terminal.searchPlaceholder': "検索...",

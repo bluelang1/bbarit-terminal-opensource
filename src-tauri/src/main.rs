@@ -4563,6 +4563,14 @@ fn pty_list_recovered(state: State<'_, AppState>) -> serde_json::Value {
     state.pty_selection.recovered_list()
 }
 
+/// Is the tab's own shell in the foreground (or its process gone) rather than a program such as an
+/// agent? `None`: cannot tell, always so on Windows. Async: asking the holder may block.
+#[tauri::command(async)]
+fn terminal_shell_in_front(state: State<'_, AppState>, terminal_id: String) -> Option<bool> {
+    use share::foreground::{Foreground, TabShells};
+    TabShells(state.pty.clone()).shell_in_foreground(&terminal_id)
+}
+
 /// One-shot: the next exit ends every terminal (menu "quit and end all terminals").
 static KILL_TERMINALS_ON_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// One-shot: the next exit is an update relaunch (GOODBYE handover).
@@ -11211,6 +11219,7 @@ fn main() {
             close_pty,
             pty_backend_info,
             pty_list_recovered,
+            terminal_shell_in_front,
             pty_prepare_handover,
             pty_cancel_handover,
             app_relaunch_for_update,

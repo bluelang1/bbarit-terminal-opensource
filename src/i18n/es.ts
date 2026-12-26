@@ -3018,6 +3018,7 @@ export const es: Record<TranslationKey, string> = {
   'skills.priorityTitle': "Las skills con mayor prioridad aparecen primero",
   // i18n batch: misc2
   'terminal.editInEditor': "Editar la entrada en el editor",
+  'terminal.editInEditorAtShell': "Esta pestaña está en el prompt del shell, así que no hay ninguna entrada que abrir en un editor.",
   'terminal.clearInput': "Borrar entrada",
   'terminal.clearInputAll': 'Borrar toda la entrada (todas las líneas)',
   'terminal.searchPlaceholder': "Buscar...",

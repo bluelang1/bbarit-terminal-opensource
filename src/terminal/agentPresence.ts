@@ -45,13 +45,26 @@ export function noteShellCommandEntered(state: QuitState | undefined): boolean {
   return true;
 }
 
+/**
+ * The tab's shell was seen in front (the system says so): the command entered after the quit is over.
+ * True when that changes the answer of agentQuitToShell.
+ */
+export function noteShellInFront(state: QuitState | undefined): boolean {
+  if (!state?.enteredAfterQuit) return false;
+  state.enteredAfterQuit = false;
+  return true;
+}
+
 /** The saved output of a terminal was written into it again (XTerminal). */
 export const PTY_REPLAYED_EVENT = 'octo-pty-replayed';
 
 /** The shell prompt is back (OSC 133 A), or the terminal's process ended: no agent runs in it. */
 export const AGENT_GONE_EVENT = 'octo-agent-gone';
 
-/** A command was started at the shell prompt (OSC 133 C, or entered after the agent quit): it may be an agent that does not report. */
+/**
+ * A command was started at the shell prompt (OSC 133 C, or entered after the agent quit): it may be
+ * an agent that does not report. Also sent when noteShellInFront takes that back.
+ */
 export const SHELL_COMMAND_EVENT = 'octo-shell-command';
 
 export function reportAgentGone(terminalId: string): void {

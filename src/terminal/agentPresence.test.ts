@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  agentPresence, agentPresenceHere, agentPresenceOf, agentQuitToShell, noteAgentPresenceElsewhere, noteShellCommandEntered,
+  agentPresence, agentPresenceHere, agentPresenceOf, agentQuitToShell, noteAgentPresenceElsewhere, noteShellCommandEntered, noteShellInFront,
   reportAgentGone, setAgentPresenceHost, subscribeAgentPresence, type AgentPresence,
 } from './agentPresence';
 import { handleProgramStatusOsc, handleShellIntegrationOsc, type ProgramStatusHost } from './programStatusHandler';
@@ -66,6 +66,26 @@ describe('agentQuitToShell', () => {
     [true, 'saved output does not count as an entered command', ['state=clear', 'replay', '?', 'state=idle', 'state=clear']],
   ])('%s: %s', (expected, _why, sequences) => {
     expect(agentQuitToShell(hostAfter(...sequences))).toBe(expected);
+  });
+
+  it('is known again when the shell is seen in front after an entered command', () => {
+    const state = hostAfter('state=done', 'state=clear', 'enter');
+    expect(noteShellInFront(state)).toBe(true);
+    expect(agentQuitToShell(state)).toBe(true);
+    expect(noteShellInFront(state)).toBe(false);
+    // The next command makes it unknown once more.
+    expect(noteShellCommandEntered(state)).toBe(true);
+    expect(agentQuitToShell(state)).toBe(false);
+  });
+
+  it('a shell in front changes nothing for sharing, nor where no agent is known to have quit', () => {
+    const quit = hostAfter('state=done', 'state=clear', 'enter');
+    noteShellInFront(quit);
+    expect(agentPresenceOf(quit)).toBe('shell');
+    const silent = hostAfter(); // for example a tab whose agent is still starting
+    expect(noteShellInFront(silent)).toBe(false);
+    expect(agentPresenceOf(silent)).toBe('unknown');
+    expect(agentQuitToShell(silent)).toBe(false);
   });
 
   it('an entered command changes only this answer: a shared tab still counts as a shell', () => {
