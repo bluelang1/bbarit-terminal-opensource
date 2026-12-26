@@ -292,6 +292,9 @@
 .share-chat-note { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .share-chat-locked { font-weight: 700; }
 .share-composer + .share-chat-note { margin-top: 5px; }
+/* A phone on its side has no room for a list under the search: all of it moves. */
+[data-layout="short"] .share-pane:has(> .share-found) { overflow-y: auto; overscroll-behavior: contain; }
+[data-layout="short"] .share-pane:has(> .share-found) > ol { flex: none; overflow: visible; }
 [data-layout="short"] .share-rooms { padding: 6px 10px; }
 [data-layout="short"] .share-chat-foot { padding: 6px 10px calc(5px + env(safe-area-inset-bottom)); }
 
