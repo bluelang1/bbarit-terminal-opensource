@@ -41,12 +41,20 @@ describe('the bar of a tab whose line stands still', () => {
 
   it('names the guest whose text is left, before anything else, and clears it', async () => {
     await setup();
-    act(() => { markInputBox('t1'); setCollabHold('t1', { kind: 'box' }); markLeftover('t1', '민수', 1); });
+    act(() => { markInputBox('t1'); setCollabHold('t1', { kind: 'box' }); markLeftover('t1', '민수', 1, false); });
     expect(screen.getByRole('alert').textContent).toBe(fill(s.holdLeftover, { name: '민수' }));
     await act(async () => { fireEvent.click(screen.getByText(s.holdClear)); });
     expect(written).toBe('\x15');
     expect(leftoverOf('t1')).toBeUndefined();
     expect(screen.getByRole('alert').textContent).toBe(s.holdBox);
+  });
+
+  it('marks a name that the guest chose, and not the word for a guest without a name', async () => {
+    await setup();
+    act(() => markLeftover('t1', '희성', 1, true));
+    expect(screen.getByRole('alert').textContent).toBe(fill(s.holdLeftover, { name: `희성 (${s.chosenName})` }));
+    act(() => markLeftover('t1', '', 1));
+    expect(screen.getByRole('alert').textContent).toBe(fill(s.holdLeftover, { name: s.guestFallback }));
   });
 
   it('asks whether the box is empty', async () => {

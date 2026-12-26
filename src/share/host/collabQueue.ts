@@ -60,7 +60,7 @@ export interface CollabQueueDeps {
   /** Before the last look, for example to learn which key sends the text. */
   prepare(terminalId: string): Promise<void>;
   /** Through the input gate. */
-  type(terminalId: string, text: string, guestName: string, questions: TypeQuestions): Promise<AutoInputResult>;
+  type(terminalId: string, text: string, author: CollabRequest['author'], questions: TypeQuestions): Promise<AutoInputResult>;
   /** This is written now, and the agent will report it as a prompt. */
   noteLine(terminalId: string, line: string): void;
   record(entry: SharedRequest): void;
@@ -238,7 +238,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       },
     };
     deps.setHold(terminalId, null);
-    const result = await deps.type(terminalId, typed, request.author.name, questions);
+    const result = await deps.type(terminalId, typed, request.author, questions);
     if (lookAgain) return null;
     if (result.ok) { entered(line, terminalId); return SENT; }
     if (result.unsent) {

@@ -33,6 +33,8 @@ export interface AutoInputOptions {
    * forced or not, until the person at this computer has sent or cleared the text.
    */
   guestName?: string;
+  /** false: the host chose that name, with a personal invite. Left out, it counts as self-chosen. */
+  guestCommon?: boolean;
   /** 기본 true. 텍스트 뒤에 Enter 를 따로 보낸다. */
   submit?: boolean;
   /** blocked 상태여도 쓴다(사용자가 직접 누른 버튼 등). */
@@ -565,7 +567,7 @@ async function runAutoInput(
   /** Text is in the box, or on its way there, that wanted an Enter, and nobody owes it. */
   let unsent = opts.guestName !== undefined || (submit && text !== '');
   g.clearedByHuman = false;
-  if (opts.guestName !== undefined) guestTextComes(terminalId, opts.guestName, clock.now());
+  if (opts.guestName !== undefined) guestTextComes(terminalId, opts.guestName, clock.now(), opts.guestCommon);
   try {
     // 4. 본문. submit:false(write-raw)는 바이트 그대로 — 안의 \r 은 예전처럼 제출된다.
     if (!submit) noteAutomaticInput(terminalId, text, opts.source);
@@ -620,7 +622,7 @@ async function runAutoInput(
   } finally {
     const isTextLeft = unsent && !g.clearedByHuman;
     // Before the held keys, which may clear it.
-    if (isTextLeft && opts.guestName !== undefined) markLeftover(terminalId, opts.guestName, clock.now());
+    if (isTextLeft && opts.guestName !== undefined) markLeftover(terminalId, opts.guestName, clock.now(), opts.guestCommon);
     // Not while its Enter is owed: the record of that tells when it is over.
     else if (opts.guestName !== undefined && !g.pending) guestTextGone(terminalId);
     // 6. 보류한 사람 키를 순서대로(쓰기 함수가 던져도)
@@ -646,7 +648,7 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
       // The text of a guest stays in the box, unless the box went away with the agent or the tab.
       const { guestName } = fields.opts;
       if (guestName !== undefined) {
-        if (o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed') markLeftover(terminalId, guestName, clock.now());
+        if (o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed') markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon);
         else guestTextGone(terminalId);
       }
       settle(o);

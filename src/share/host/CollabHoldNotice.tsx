@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { queueButtonInput } from '../../terminal/buttonInput';
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, subscribeInputBox } from '../../terminal/inputBox';
 import { collabHoldOf, subscribeCollabHold } from './collabHold';
-import { fill, useShareStrings } from './strings';
+import { fill, shownName, useShareStrings } from './strings';
 
 interface NoticeProps {
   terminalId: string;
@@ -25,8 +25,10 @@ export function CollabHoldNotice({ terminalId, language }: NoticeProps) {
     </>
   );
   if (leftover) {
+    // Without a name there is nothing that somebody could have chosen.
+    const name = shownName(leftover.name, leftover.common && !!leftover.name, s);
     // Ctrl+U. The input gate ends the mark once the key was written.
-    return notice(fill(s.holdLeftover, { name: leftover.name || s.guestFallback }), s.holdClear, () => {
+    return notice(fill(s.holdLeftover, { name }), s.holdClear, () => {
       void queueButtonInput(terminalId, '\x15', { submit: false });
     });
   }

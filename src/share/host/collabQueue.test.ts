@@ -456,6 +456,15 @@ describe('text that is in the box while a dialog is open', () => {
     await settle(60_000);
     expect([prompts(), unsent()]).toEqual([[], 'a']);
   });
+
+  it.each([['민수', MINSU, false], ['지영', JIYOUNG, true]])('leaves a mark that says whether the name was chosen: %s', async (name, id, common) => {
+    const { api, ask } = await setup();
+    dialogAfterPaste();
+    ask(id, 'a');
+    await settle(5_000);
+    await api.allowRequests({ shareId: S, on: false });
+    expect(leftoverOf('t1')).toMatchObject({ name, common });
+  });
 });
 
 describe('the typed line', () => {

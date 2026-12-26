@@ -111,6 +111,29 @@ describe('text of a guest that was left in the box', () => {
     expect(saved).not.toContain('secret');
   });
 
+  it.each([[true, true], [false, false], [undefined, true]])(
+    'remembers whether the guest chose the name (%s), and takes it for chosen when nobody said', async (guestCommon, common) => {
+      void gate.queueAutoInput(T, 'secret words', {
+        source: 'collab', guestName: 'Bob', guestCommon, submitDelayMs: 200, maxWaitMs: 0, beforeSubmit: () => false,
+      });
+      await settle(500);
+      expect(box.leftoverOf(T)).toMatchObject({ name: 'Bob', common });
+      await restart();
+      recovered();
+      expect(box.leftoverOf(T)).toMatchObject({ name: 'Bob', common });
+    },
+  );
+
+  it('takes a name saved by an older version for one that the guest chose', async () => {
+    void guest();
+    await settle(500);
+    const [key] = Object.keys(localStorage);
+    localStorage.setItem(key, JSON.stringify({ from: 'collab', name: 'Bob', at: 1 }));
+    await restart();
+    recovered();
+    expect(box.leftoverOf(T)).toEqual({ from: 'collab', name: 'Bob', common: true, at: 1 });
+  });
+
   it('is forgotten with the terminal, and a damaged record still counts', async () => {
     void guest();
     await settle(500);

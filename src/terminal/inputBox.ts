@@ -10,7 +10,13 @@ import { PTY_REPLAYED_EVENT } from './agentPresence';
 import { BRACKETED_PASTE_END, BRACKETED_PASTE_START } from './pasteChunks';
 
 /** Text of a guest that was pasted, and not sent. */
-export interface Leftover { from: 'collab'; name: string; at: number }
+export interface Leftover {
+  from: 'collab';
+  name: string;
+  /** The guest chose the name, and nobody checked it. Also when nobody said so. */
+  common: boolean;
+  at: number;
+}
 
 interface Box {
   mayHoldText: boolean;
@@ -84,8 +90,8 @@ export function confirmInputBoxEmpty(terminalId: string): void {
 /** The same object until it ends (useSyncExternalStore snapshot). */
 export const leftoverOf = (terminalId: string): Leftover | undefined => leftovers.get(terminalId);
 
-export function markLeftover(terminalId: string, name: string, at: number): void {
-  const leftover: Leftover = { from: 'collab', name, at };
+export function markLeftover(terminalId: string, name: string, at: number, common = true): void {
+  const leftover: Leftover = { from: 'collab', name, common, at };
   leftovers.set(terminalId, leftover);
   save(leftoverKey(terminalId), JSON.stringify(leftover));
   notify();
@@ -115,14 +121,17 @@ function savedLeftover(terminalId: string): Leftover | undefined {
   const raw = saved(leftoverKey(terminalId));
   if (raw === null) return undefined;
   let name: unknown;
+  let common: unknown;
   let at: unknown;
-  try { ({ name, at } = JSON.parse(raw) as Record<string, unknown>); } catch { /* damaged */ }
-  return { from: 'collab', name: typeof name === 'string' ? name : '', at: typeof at === 'number' ? at : Date.now() };
+  try { ({ name, common, at } = JSON.parse(raw) as Record<string, unknown>); } catch { /* damaged */ }
+  return {
+    from: 'collab', name: typeof name === 'string' ? name : '', common: common !== false, at: typeof at === 'number' ? at : Date.now(),
+  };
 }
 
 /** Before the text of a guest is written: from now on it is in the box if this page goes away. */
-export function guestTextComes(terminalId: string, name: string, at: number): void {
-  save(leftoverKey(terminalId), JSON.stringify({ from: 'collab', name, at } satisfies Leftover));
+export function guestTextComes(terminalId: string, name: string, at: number, common = true): void {
+  save(leftoverKey(terminalId), JSON.stringify({ from: 'collab', name, common, at } satisfies Leftover));
 }
 
 /** It was sent, or the box went away with it. */
