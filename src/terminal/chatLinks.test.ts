@@ -130,8 +130,8 @@ describe('the access rule: a link to a chat that is not allowed grants nothing',
     const update = { chat_id: Number(links.telegramChatId), from_id: 1234567890, chat_type: 'private' };
     const allowed = { telegramAllowedChats: [{ chatId: '1234567890', label: '', commands: true }], telegramAllowGroups: true };
     const removed = { ...allowed, telegramAllowedChats: [] };
-    expect(telegramCommandUpdates(allowed, [update])).toEqual([update]);
-    expect(telegramCommandUpdates(removed, [update])).toEqual([]);
+    expect(telegramCommandUpdates(allowed, [update], 0)).toEqual([update]);
+    expect(telegramCommandUpdates(removed, [update], 0)).toEqual([]);
     expect(telegramMirrorTarget(allowed, links.telegramChatId)).toBe('1234567890');
     expect(telegramMirrorTarget(removed, links.telegramChatId)).toBe('');
   });

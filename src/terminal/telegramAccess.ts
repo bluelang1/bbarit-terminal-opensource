@@ -9,6 +9,7 @@
  */
 
 import type { DbImportStatus } from '../dbImportNotice';
+import { MAX_COMMAND_AGE_MS } from './chatAccess';
 
 export interface TelegramAllowedChat {
   /** Numeric chat id as text; negative = group. */
@@ -59,6 +60,8 @@ export interface TelegramIncoming {
   chat_type?: string | null;
   from_id?: number | null;
   from_name?: string | null;
+  /** When it was sent, in Unix seconds. */
+  date?: number | null;
 }
 
 export interface TelegramAccess {
@@ -108,13 +111,25 @@ export function isAllowedSender(
   return { mirror: true, commands: row.commands && !!from && !!row.allowedUserIds?.includes(from) };
 }
 
+/**
+ * Was this message sent too long ago to act on (the same limit as Discord and Slack)? Telegram keeps unread messages for up to 24 hours
+ * and delivers them all once the app is back. `date` is in Unix seconds, `nowMs` in milliseconds.
+ * A message without a date is handled as before the rule existed: not knowing its age is no reason
+ * to drop it.
+ */
+export function isStaleTelegramMessage(date: number | null | undefined, nowMs: number): boolean {
+  return typeof date === 'number' && nowMs - date * 1000 > MAX_COMMAND_AGE_MS;
+}
+
 /** The incoming updates that may be handled at all; the rest must cause nothing, not even a reply. */
-export function telegramCommandUpdates<T extends Pick<TelegramIncoming, 'chat_id' | 'from_id' | 'chat_type'>>(
+export function telegramCommandUpdates<T extends Pick<TelegramIncoming, 'chat_id' | 'from_id' | 'chat_type' | 'date'>>(
   rules: Rules,
   updates: readonly T[] | null | undefined,
+  nowMs: number,
 ): T[] {
   return (updates ?? []).filter((u) => (
     isAllowedSender(rules.telegramAllowedChats, rules.telegramAllowGroups, u?.chat_id, u?.from_id, u?.chat_type).commands
+    && !isStaleTelegramMessage(u.date, nowMs)
   ));
 }
 

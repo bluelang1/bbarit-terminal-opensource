@@ -11,7 +11,7 @@ The invoke bridge refuses a few things even to local clients (`src-tauri/src/bri
 - The `kv_*` commands refuse keys that hold tokens, API keys, passwords, the prompt library, a tab's prompt history or the older agent settings. Other saved text, such as agent chats, scheduled jobs and memos, stays readable.
 - `telegram_send_message` sends only while Telegram is on and only to an allowed chat; `telegram_get_updates` is refused. `discord_send_message` and `slack_send_message` send only while that integration is on and only to a channel id on its list (`agent.discordAllowedChannels`, `agent.slackAllowedChannels`).
 
-Discord and Slack remote control runs only messages from a listed person in a listed channel (`src/terminal/chatAccess.ts`), and never one that is more than two minutes old, such as those that arrive together after sleep, an offline time, or a late permission to read the channel's history.
+Discord and Slack remote control runs only messages from a listed person in a listed channel (`src/terminal/chatAccess.ts`), and, like Telegram remote control, never one that is more than two minutes old, such as those that arrive together after sleep, an offline time, or a late permission to read the channel's history.
 
 None of this is a boundary against a hostile program running as the same user. The bridge also writes files and runs shell commands, and any such program can edit `~/.config/octo/config.json` or read `~/.config/octo/.env` directly.
 

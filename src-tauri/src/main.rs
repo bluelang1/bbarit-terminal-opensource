@@ -1841,6 +1841,12 @@ struct DiscordVerifyOutput {
     username: String,
 }
 
+/// The body of a Discord message. Without `allowed_mentions` Discord notifies everyone the text
+/// names (`@everyone`, a role, a person), and the text can be terminal output.
+fn discord_message_body(text: &str) -> serde_json::Value {
+    serde_json::json!({ "content": text, "allowed_mentions": { "parse": [] } })
+}
+
 #[tauri::command]
 async fn discord_send_message(
     bot_token: String,
@@ -1877,7 +1883,7 @@ async fn discord_send_message(
         let res = client
             .post(url)
             .header("Authorization", format!("Bot {}", token))
-            .json(&serde_json::json!({ "content": chunk }))
+            .json(&discord_message_body(&chunk))
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -2083,6 +2089,47 @@ struct SlackVerifyOutput {
     team: String,
 }
 
+/// The body of a Slack message. Slack reads `<…>` as a mention (`<!channel>`, `<@U…>`) or a link with
+/// its own label, and the text can be terminal output, so `&`, `<` and `>` are escaped. This is the
+/// only place that does it: callers pass plain text. It runs on a chunk already cut to size, so no
+/// entity is cut in half, and even a chunk of only `&` stays far below Slack's limit.
+fn slack_message_body(channel: &str, text: &str) -> serde_json::Value {
+    let text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    serde_json::json!({ "channel": channel, "text": text })
+}
+
+/// What the person typed, from the `text` Slack hands out: a typed `&`, `<`, `>` arrives as
+/// `&amp;`, `&lt;`, `&gt;`, and an address Slack recognised arrives as `<https://x>` or
+/// `<https://x|label>`. Without this `a && b` reached the shell as `a &amp;&amp; b`, and an address
+/// as a redirection. Address tokens become the address; other tokens (`<@U…>`, `<#C…>`, `<!here>`)
+/// stay as they are. `&amp;` is undone last, so a typed `&lt;` stays `&lt;`.
+fn slack_incoming_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('>') else {
+            rest = &rest[start..];
+            break;
+        };
+        let token = &after[..end];
+        let target = token.split('|').next().unwrap_or(token);
+        if target.starts_with("http://") || target.starts_with("https://") {
+            out.push_str(target);
+        } else if let Some(address) = target.strip_prefix("mailto:") {
+            out.push_str(address);
+        } else {
+            out.push('<');
+            out.push_str(token);
+            out.push('>');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
 #[tauri::command]
 async fn slack_send_message(
     bot_token: String,
@@ -2121,10 +2168,7 @@ async fn slack_send_message(
             .post(url)
             .header("Authorization", format!("Bearer {}", token))
             .header("Content-Type", "application/json; charset=utf-8")
-            .json(&serde_json::json!({
-                "channel": ch,
-                "text": chunk,
-            }))
+            .json(&slack_message_body(&ch, &chunk))
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -2252,11 +2296,7 @@ fn parse_slack_history(
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let text = msg
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
+            let text = slack_incoming_text(msg.get("text").and_then(|v| v.as_str()).unwrap_or_default());
             let subtype = msg.get("subtype").and_then(|v| v.as_str());
 
             if ts > latest_ts {
@@ -2287,8 +2327,26 @@ fn parse_slack_history(
 
 #[cfg(test)]
 mod chat_messages_tests {
-    use super::{parse_discord_messages, parse_slack_history};
+    use super::{discord_message_body, parse_discord_messages, parse_slack_history, slack_incoming_text, slack_message_body};
     use serde_json::{json, Value};
+
+    #[test]
+    fn slack_incoming_text_is_what_the_person_typed() {
+        assert_eq!(slack_incoming_text("a &amp;&amp; b &gt; out.txt"), "a && b > out.txt");
+        assert_eq!(slack_incoming_text("echo &amp;lt;"), "echo &lt;", "a typed entity stays as typed");
+        assert_eq!(slack_incoming_text("curl <https://example.com/a?b=1&amp;c=2>"), "curl https://example.com/a?b=1&c=2");
+        assert_eq!(slack_incoming_text("open <http://example.com|example.com> now"), "open http://example.com now");
+        assert_eq!(slack_incoming_text("mail <mailto:a@example.com|a@example.com>"), "mail a@example.com");
+        assert_eq!(slack_incoming_text("hi <@U0000001> <!here> <#C0000001|general>"), "hi <@U0000001> <!here> <#C0000001|general>");
+        assert_eq!(slack_incoming_text("x &lt; y <unclosed"), "x < y <unclosed");
+        assert_eq!(slack_incoming_text("ls"), "ls");
+    }
+
+    #[test]
+    fn slack_history_hands_out_typed_text() {
+        let out = slack(json!([{ "ts": "1700000001.000000", "user": "U0000001", "text": "a &amp;&amp; b" }]), "1700000000.000000");
+        assert_eq!(out["messages"][0]["text"], "a && b");
+    }
 
     fn slack(messages: Value, oldest: &str) -> Value {
         let out = parse_slack_history(&json!({ "ok": true, "messages": messages }), "C0000001", oldest.into(), "U0000BOT");
@@ -2337,6 +2395,30 @@ mod chat_messages_tests {
         let texts: Vec<&str> = out.messages.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(texts, ["old", "ls"]);
         assert_eq!(parse_discord_messages(&[], "5".into()).last_message_id, "5");
+    }
+
+    #[test]
+    fn discord_text_never_pings_anyone() {
+        assert_eq!(
+            discord_message_body("@everyone <@200000000000000001> <@&300000000000000001>"),
+            json!({
+                "content": "@everyone <@200000000000000001> <@&300000000000000001>",
+                "allowed_mentions": { "parse": [] }
+            })
+        );
+    }
+
+    #[test]
+    fn slack_text_is_sent_as_plain_characters() {
+        let sent = |text: &str| slack_message_body("C0000001", text)["text"].as_str().unwrap().to_string();
+        assert_eq!(sent("<!channel> <@U0000001>"), "&lt;!channel&gt; &lt;@U0000001&gt;");
+        assert_eq!(sent("<https://example.com|your bank>"), "&lt;https://example.com|your bank&gt;");
+        // `&` first, so the entities made here are not escaped again, and one in the text stays visible.
+        assert_eq!(sent("a && b < c"), "a &amp;&amp; b &lt; c");
+        assert_eq!(sent("&lt;"), "&amp;lt;");
+        // The formatting the app's own replies use is untouched.
+        assert_eq!(sent("- `/octo status`: *linked*\nhttps://example.com"), "- `/octo status`: *linked*\nhttps://example.com");
+        assert_eq!(slack_message_body("C0000001", "ls"), json!({ "channel": "C0000001", "text": "ls" }));
     }
 }
 
@@ -2533,6 +2615,8 @@ struct TelegramMessage {
     chat: TelegramChat,
     #[serde(default)]
     from: Option<TelegramUser>,
+    #[serde(default)]
+    date: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2577,6 +2661,9 @@ struct TelegramIncoming {
     from_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     from_name: Option<String>,
+    /// When it was sent, in Unix seconds; telegramAccess.ts leaves out commands that are too old.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2779,6 +2866,7 @@ fn parse_telegram_updates(
             chat_type: msg.chat.chat_type.clone(),
             from_id: msg.from.as_ref().map(|f| f.id),
             from_name,
+            date: msg.date,
         });
     }
 
@@ -2841,6 +2929,17 @@ mod telegram_updates_tests {
         assert!(updates[1].get("from_id").is_none());
         assert!(updates[1].get("from_name").is_none());
         assert_eq!(out["next_offset"], 4);
+    }
+
+    #[test]
+    fn the_date_is_passed_on_and_does_not_decide_the_offset() {
+        let out = parse(json!([
+            { "update_id": 1, "message": { "text": "old", "date": 1_600_000_000, "chat": { "id": 11, "type": "private" } } },
+            { "update_id": 2, "message": { "text": "no date", "chat": { "id": 11, "type": "private" } } }
+        ]));
+        assert_eq!(out["updates"][0]["date"], 1_600_000_000);
+        assert!(out["updates"][1].get("date").is_none());
+        assert_eq!(out["next_offset"], 3);
     }
 }
 
