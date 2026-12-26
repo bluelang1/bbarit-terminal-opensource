@@ -175,9 +175,10 @@ impl ShareHost {
         let reason = match (shut(), self.share(share_id)) {
             (None, Ok(share)) => {
                 let (front, fault) = self.seen(&share.terminal_id).await;
-                let changed = front.is_some_and(|front| self.registry.front_changed(share_id, front));
-                // Again: the look takes a while, and the host may have stopped it meanwhile.
-                changed.then_some(GateReason::Changed).or_else(shut).or(fault)
+                let changed = || front.is_some_and(|front| self.registry.front_changed(share_id, front));
+                // Again: the look takes a while, and the host may have stopped it meanwhile. What
+                // he allowed after that is not for this look to judge.
+                shut().or_else(|| changed().then_some(GateReason::Changed)).or(fault)
             }
             (reason, _) => reason.or(Some(GateReason::Paused)),
         };

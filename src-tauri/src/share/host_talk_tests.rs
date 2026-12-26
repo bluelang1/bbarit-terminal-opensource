@@ -518,6 +518,41 @@ async fn requests_are_for_the_guests_and_the_program_the_host_allowed_them_for()
         rig.front.stuck.store(false, SeqCst);
     });
     assert_eq!((allowing.unwrap_err().code, rig.share().allow_requests), (ErrorCode::Cancelled, false));
+
+    // So does every later choice, also when the look for the one before it takes longer.
+    let from = || serde_json::to_value(rig.share()).unwrap()["requestsFrom"].take();
+    rig.front.stuck.store(true, SeqCst);
+    let (all, personal, ()) = tokio::join!(
+        on(RequestsFrom::All),
+        async {
+            sleep(Duration::from_millis(50)).await;
+            on(RequestsFrom::Personal).await
+        },
+        async {
+            sleep(Duration::from_millis(100)).await;
+            rig.front.stuck.store(false, SeqCst);
+        },
+    );
+    assert_eq!((all.map_err(|e| e.code), personal.is_ok()), (Err(ErrorCode::Cancelled), true));
+    assert_eq!((rig.share().allow_requests, from()), (true, json!("personal")));
+    let registry = &rig.host.registry;
+    let [older, newer] =
+        [RequestsFrom::All, RequestsFrom::Personal].map(|from| registry.before_allowing(share, from).unwrap().unwrap());
+    registry.allow_requests_of(share, RequestsFrom::Personal, 101, newer).unwrap();
+    assert!(registry.allow_requests_of(share, RequestsFrom::All, 101, older).is_err());
+    assert_eq!(from(), "personal");
+
+    // A gate that looked before the host allowed another program does not stop that one.
+    let third = rig.taken(&mut one, 3).await;
+    rig.front.stuck.store(true, SeqCst);
+    let (gate, ()) = tokio::join!(rig.host.request_gate(share, &third), async {
+        sleep(Duration::from_millis(100)).await;
+        registry.forbid_requests(share).unwrap();
+        let stops = registry.before_allowing(share, RequestsFrom::Personal).unwrap().unwrap();
+        registry.allow_requests_of(share, RequestsFrom::Personal, 102, stops).unwrap();
+        rig.front.stuck.store(false, SeqCst);
+    });
+    assert_eq!((gate, rig.share().allow_requests), (SHUT(GateReason::Withdrawn), true));
 }
 
 impl Rig {

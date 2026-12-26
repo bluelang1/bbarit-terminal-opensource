@@ -606,17 +606,18 @@ impl Registry {
 
     /// The first half of allowing requests: the app has to look what is in front of the tab, and
     /// passes the answer on to [`Registry::allow_requests_of`]. `None` when nothing is left to do,
-    /// because fewer guests than now may ask: no look may stand in the way of that.
+    /// because fewer guests than now may ask: no look may stand in the way of that. Either way the
+    /// looks that are still under way for earlier calls count for nothing any more.
     pub fn before_allowing(&self, share_id: &str, from: RequestsFrom) -> Result<Option<u64>, TalkError> {
         let mut stops = None;
         self.change(share_id, |entry, live| {
             if entry.paused {
                 return Err(TalkError::Paused);
             }
+            entry.room.stops += 1;
             match &mut entry.room.requests {
                 Some(now) if now.from == RequestsFrom::All && from == RequestsFrom::Personal => {
                     now.from = from;
-                    entry.room.stops += 1;
                     self.only_invited(entry, live);
                 }
                 _ => stops = Some(entry.room.stops),
