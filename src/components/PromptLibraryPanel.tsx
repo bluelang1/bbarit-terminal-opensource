@@ -25,6 +25,7 @@ import {
 import type { ApprovalRequest } from '../terminal/approvalRequests';
 import { loadRequestHistory, requestHistoryOf, subscribeRequestHistory } from '../terminal/requestHistory';
 import { ApprovalRequestList } from './ApprovalRequestList';
+import { AutoApproveGlobalSwitch } from './AutoApproveControls';
 import { RequestHistoryList, type RequestHistoryListProps } from './RequestHistoryList';
 
 export interface PromptEntry {
@@ -408,6 +409,7 @@ export function PromptLibraryPanel({
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', padding: '3px 5px' }}>
+        {showApprovals && <AutoApproveGlobalSwitch />}
         {showApprovals && onOpenApprovalRequest && (
           <ApprovalRequestList
             items={approvalRequests}

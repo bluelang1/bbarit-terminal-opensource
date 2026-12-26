@@ -247,6 +247,8 @@ import { ShareHostRoot } from './share/host/ShareHostRoot';
 import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
 import { SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
+import { setChatDrivenTabs, startAutoApprove } from './terminal/autoApproveHost';
+import { chatDrivenTabs } from './terminal/chatDriven';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -7490,6 +7492,17 @@ Office project scaffold created by BBARIT Terminal.
   // Prompt panel "approval requests" tab: blocked tabs across all projects, oldest first.
   // Derived from state only (no effect keyed on agentStatus, no polling).
   const approvalRequests = useMemo(() => buildApprovalRequests(projects, agentStatus), [projects, agentStatus]);
+  // Automatic approval stays off in tabs that a linked chat may command. The switches are the ones
+  // the pollers go by, the lists are read from the config like they do.
+  useEffect(() => startAutoApprove(), []);
+  const chatDrivenKey = useMemo(() => JSON.stringify(chatDrivenTabs(projects, {
+    ...agentSettings,
+    telegramAllowedChats: appConfig.agent.telegramAllowedChats,
+    telegramAllowGroups: appConfig.agent.telegramAllowGroups,
+    discordAllowedChannels: appConfig.agent.discordAllowedChannels,
+    slackAllowedChannels: appConfig.agent.slackAllowedChannels,
+  })), [projects, agentSettings, appConfig.agent]);
+  useEffect(() => setChatDrivenTabs(JSON.parse(chatDrivenKey) as string[]), [chatDrivenKey]);
   const approvalsShortcut = useMemo(() => {
     try { return approvalsShortcutLabel(navigator.platform.toUpperCase().includes('MAC')); } catch { return approvalsShortcutLabel(false); }
   }, []);

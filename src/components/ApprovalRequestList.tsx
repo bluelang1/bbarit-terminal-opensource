@@ -8,6 +8,7 @@
 // Tab on the last option and Shift+Tab on the first leave the list as usual.
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { ApprovalRequest } from '../terminal/approvalRequests';
+import { AutoApproveMark } from './AutoApproveControls';
 
 export interface ApprovalRequestListProps {
   items: ApprovalRequest[];
@@ -177,6 +178,7 @@ export function ApprovalRequestList({ items, onOpen, kindLabel, emptyText, label
                 <span style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'rgba(255,255,255,0.75)' }}>
                   {title}
                 </span>
+                <AutoApproveMark terminalId={item.terminalId} />
                 <span style={{
                   flexShrink: 0, fontSize: 9, fontWeight: 700, padding: '0 4px', borderRadius: 3,
                   color: '#000', background: KIND_COLOR[item.kind],

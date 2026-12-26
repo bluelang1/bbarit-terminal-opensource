@@ -78,6 +78,8 @@ import { withShortcut } from './shortcutLabel';
 import { EDIT_IN_EDITOR_SHORTCUT, canEditInputInEditor, sendEditInEditor } from './terminal/editInEditor';
 import * as LucideIcons from 'lucide-react';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
+import { autoApprove, noteAutoApproveStatus, setAutoApproveTerminals } from './terminal/autoApproveHost';
+import { AutoApproveTabButton } from './components/AutoApproveControls';
 import { quickCommandColumn, quickCommandDisplayName } from './terminal/quickCommandColumn';
 import { FIT_SCROLLBAR_LANE, fitAddonCols, terminalAreaWidth } from './terminal/terminalStripLayout';
 import { useConfig } from './config/ConfigContext';
@@ -487,6 +489,7 @@ const dispatchAgentStatus = (terminalId: string, store: ProgramStatusStore, extr
   // Last-command tracking in agent tabs commits on the working transition (terminal/lastCommand.ts).
   if (!detail.replaying) noteAgentStatus(terminalId, detail.state, { cleared: detail.cleared });
   recordAgentStatusLog(detail);
+  noteAutoApproveStatus(detail);
   window.dispatchEvent(new CustomEvent(AGENT_STATUS_EVENT, { detail }));
 };
 // Diagnostics for "the dot shows the wrong state": recent status events per terminal.
@@ -598,6 +601,20 @@ setInputGateHost({
   isBracketedPaste: (terminalId) => !!terminalStates.get(terminalId)?.term?.modes?.bracketedPasteMode,
   isAgentRunning: isTerminalAgentRunning,
   isReplaying: (terminalId) => !!terminalStates.get(terminalId)?.replayingOutput,
+});
+
+// Automatic approval looks at the terminals that run in this window, not at replayed output.
+setAutoApproveTerminals({
+  live: (terminalId) => {
+    const st = terminalStates.get(terminalId);
+    const store = st?.programStatus;
+    if (!st?.term || !st.writeToPty || st.replayingOutput || !store?.reported) return undefined;
+    return { state: rollupAgentState(store), kind: rollupRecord(store)?.kind };
+  },
+  readScreen: (terminalId) => {
+    const term = terminalStates.get(terminalId)?.term;
+    return term ? readTerminalScreen(term) : null;
+  },
 });
 
 // Model limit fallback (docs/MODEL_LIMIT_FALLBACK.md): 7501 state, replay flag and the last
@@ -1294,6 +1311,7 @@ const disposeTerminalRuntime = (terminalId: string, closePty: boolean) => {
   if (closePty) dropLastCommand(terminalId);
   if (closePty) dropRequestHistory(terminalId);
   if (closePty) endShareOfClosedTab(terminalId);
+  if (closePty) autoApprove.dropTab(terminalId);
   if (closePty) clearAwaitingRestart(terminalId);
   // Process asynchronously to avoid conflicts with React rendering
   setTimeout(() => {
@@ -7467,6 +7485,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           >
             <Eraser size={10} />
           </button>
+          <AutoApproveTabButton terminalId={terminalId} cliType={cliType} style={columnButtonStyle} onMouseDown={keepTerminalFocus} />
           {columnQuickCommands.custom.length > 0 && (
             <>
               <div
