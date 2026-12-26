@@ -732,7 +732,8 @@ describe('submit key (Claude Code with Enter rebound to newline)', () => {
   it('presses twice, 300 ms apart, when the resolver says the first press only closes a menu', async () => {
     const t = fakeTerminal();
     const seen: string[] = [];
-    setInputGateSubmitKeyResolver((_id, text) => { seen.push(text); return text.startsWith('/') ? { key: '\x1b[13;2u', presses: 2 } : '\x1b[13;2u'; });
+    // Without a text it is only asked what kind of tab this is.
+    setInputGateSubmitKeyResolver((_id, text) => { if (text) seen.push(text); return text.startsWith('/') ? { key: '\x1b[13;2u', presses: 2 } : '\x1b[13;2u'; });
     const p = queueAutoInput(T, '/cost', { source: 'ctl', submitDelayMs: 200 });
     await vi.advanceTimersByTimeAsync(1000);
     expect((await p).ok).toBe(true);

@@ -23,15 +23,36 @@ interface Box {
   inPaste: boolean;
   /** The last character is a `\`, which makes a line break of the next Enter. */
   afterBackslash: boolean;
-  /** `cells` and `breaks` are at least all that is in the box, whoever wrote it. */
+  /**
+   * `cells` and `breaks` are at least all that is in the box, whoever wrote it, and the cursor is
+   * behind it: Ctrl+U takes only what is before the cursor.
+   */
   isSizeKnown: boolean;
   cells: number;
   breaks: number;
-  /** Ctrl+U takes only what is before the cursor. */
-  cursorMoved: boolean;
   /** Ctrl+U presses that were not enough yet (`planClear`). */
   pressed: number;
+  /** Presses of the key that sends, in a tab that reports its prompts, which no report has answered. */
+  enters: Enter[];
 }
+
+/**
+ * Claude Code reports each prompt it gets, in the order they were sent. That is the only proof that
+ * the text went out: Enter can also take an entry of a menu, answer a dialog that nobody knows of, or
+ * send nothing. A report may come much later, because prompts wait while Claude works.
+ */
+interface Enter {
+  at: number;
+  /** Something was written into the box after it, so its report does not say that the box is empty. */
+  textAfter: boolean;
+  /** Claude was free and had nothing in line: the report comes at once, or never. */
+  isSoon: boolean;
+  /** Stands for any number of them, which nobody has counted. No report answers it. */
+  isMany?: true;
+}
+/** How long a report may take after an Enter, while Claude is free. */
+export const REPORT_WAIT_MS = 2_000;
+const MAX_ENTERS = 30;
 
 // ── Ctrl+U. Measured in Claude Code 2.1.358, and in no other agent: one press removes what is before
 // the cursor in its screen row, and in an empty row the line break before it. It does not empty the
@@ -57,14 +78,19 @@ const boxOf = (terminalId: string): Box => {
   let box = boxes.get(terminalId);
   if (!box) {
     box = {
-      mayHoldText: false, inPaste: false, afterBackslash: false, isSizeKnown: true, cells: 0, breaks: 0, cursorMoved: false, pressed: 0,
+      mayHoldText: false, inPaste: false, afterBackslash: false, isSizeKnown: true, cells: 0, breaks: 0, pressed: 0, enters: [],
     };
     boxes.set(terminalId, box);
   }
   return box;
 };
 const setEmptySize = (box: Box) => {
-  Object.assign(box, { isSizeKnown: true, cells: 0, breaks: 0, cursorMoved: false, pressed: 0 } satisfies Partial<Box>);
+  Object.assign(box, { isSizeKnown: true, cells: 0, breaks: 0, pressed: 0 } satisfies Partial<Box>);
+};
+const noteTextAfter = (box: Box) => { box.enters.forEach((enter) => { enter.textAfter = true; }); };
+/** Those that sent nothing. `isFree`: Claude is free now, so nothing waits there to be reported. */
+const dropUnanswered = (box: Box, isFree: boolean) => {
+  box.enters = box.enters.filter(({ at, isSoon }) => Date.now() - at < REPORT_WAIT_MS || !(isSoon || isFree));
 };
 /** A letter that is not ASCII counts as a wide one, and a control character as a tab. */
 const addToSize = (box: Box, text: string) => {
@@ -82,69 +108,106 @@ const setMayHold = (terminalId: string, mayHoldText: boolean) => {
 
 const ESCAPE_RE = /\x1b(?:\[[0-9;?<=>]*[ -/]*[@-~]|O[@-~]|[\s\S])?/y;
 
-/**
- * Would one Ctrl+U empty the box, with `ahead` written into it before? Only when all of the text is
- * known, is in one row and ends at the cursor. Not sure is no.
- */
-export function isEmptiedByCtrlU(terminalId: string, columns: number | undefined, ahead = ''): boolean {
-  const { isSizeKnown, cursorMoved, breaks, cells } = boxOf(terminalId);
-  const more = { breaks, cells } as Box;
-  const text = ahead.replaceAll(BRACKETED_PASTE_START, '').replaceAll(BRACKETED_PASTE_END, '');
-  addToSize(more, text);
-  return isSizeKnown && !cursorMoved && !!columns && !/[\x00-\x1f\x7f]/.test(text)
-    && more.breaks === 0 && more.cells <= cellsPerRow(columns);
-}
-
 export interface TypedInput {
-  /** What sends in this terminal, when it is not Enter. null: not known, so no key proves that it did. */
+  /** What sends in this terminal, when it is not Enter. null: not known. */
   submitKey?: string | null;
-  /** A dialog is open and gets the keys: none of them says that the box is empty. */
+  /** A dialog is open and gets the keys: none of them says anything about the box. */
   blocked?: boolean;
-  /** false: a dialog may be open without a report of it. Then Ctrl+C proves nothing. */
-  isCtrlCSure?: boolean;
-  /** The width of the terminal. Not known: Ctrl+U proves nothing. */
-  columns?: number;
+  /** A Claude tab: not the key that sends proves that the text went out, but the report of the prompt. */
+  needsReport?: boolean;
+  /** Claude reports that it is not at work and asks nothing. */
+  isFree?: boolean;
 }
 
+/** All the ways an Enter is written, one of which may send when the key for that is not known. */
+const ANY_ENTER_RE = /^(?:\x1b?[\r\n]|\x1b\[13(?:;\d+)?u)$/;
+/** Enter with a modifier: Claude Code may have more than one key that sends. */
+const OTHER_ENTER_RE = /^\x1b\[13(?:;\d+)?u$/;
+
 /**
- * What a person types, in the order it is written. Any key may leave text in the box (an arrow
- * brings back an old prompt). Known to empty it are the key that sends, Ctrl+C (measured once, in
- * Claude Code 2.1.358 with three lines) and, only for a text in one row, Ctrl+U.
+ * What a person types, in the order it is written. Any key may leave text in the box (an arrow brings
+ * back an old prompt, and so may a Ctrl+C that interrupts the agent). None is known to empty it but
+ * the key that sends, and in a Claude tab not even that one (`promptReported`). Ctrl+C can interrupt
+ * the agent instead, and Ctrl+U takes one row and leaves shell mode on.
  */
-export function feedInputBox(terminalId: string, data: string, { submitKey = '\r', blocked = false, isCtrlCSure = true, columns }: TypedInput = {}): void {
+export function feedInputBox(terminalId: string, data: string, { submitKey = '\r', blocked = false, needsReport = false, isFree = false }: TypedInput = {}): void {
   const box = boxOf(terminalId);
+  dropUnanswered(box, isFree);
   let mayHold = box.mayHoldText;
   let emptied = false;
   for (let i = 0; i < data.length;) {
     if (data.startsWith(BRACKETED_PASTE_START, i)) { box.inPaste = true; i += BRACKETED_PASTE_START.length; continue; }
     if (data.startsWith(BRACKETED_PASTE_END, i)) { box.inPaste = false; i += BRACKETED_PASTE_END.length; continue; }
-    const sends = submitKey !== null && data.startsWith(submitKey, i) && !box.afterBackslash;
-    if (!box.inPaste && (sends || data[i] === '\x03' || data[i] === '\x15')) {
-      // A dialog that is open unseen gets Ctrl+U as well.
-      const isEmptied = sends || (isCtrlCSure && (data[i] !== '\x15' || isEmptiedByCtrlU(terminalId, columns)));
-      if (!blocked && isEmptied) { mayHold = false; emptied = true; setEmptySize(box); }
-      box.afterBackslash = false;
-      i += sends ? submitKey.length : 1;
+    if (!box.inPaste && submitKey !== null && data.startsWith(submitKey, i) && !box.afterBackslash) {
+      if (!blocked && needsReport) noteEnter(terminalId, isFree);
+      else if (!blocked) { mayHold = false; emptied = true; setEmptySize(box); }
+      i += submitKey.length;
       // CRLF is one Enter.
-      if (sends && submitKey === '\r' && data[i] === '\n') i += 1;
+      if (submitKey === '\r' && data[i] === '\n') i += 1;
       continue;
     }
+    // It takes text away and adds none.
+    if (!box.inPaste && data[i] === '\x15') { box.afterBackslash = false; i += 1; continue; }
     mayHold = true;
+    noteTextAfter(box);
     ESCAPE_RE.lastIndex = i;
     const escape = ESCAPE_RE.exec(data);
+    const isEnterEscaped = box.afterBackslash;
     // A key that moves the cursor does not take the backslash away.
     if (!escape) box.afterBackslash = data[i] === '\\';
     const key = escape ? escape[0] : data[i];
     if (box.inPaste || /^(?:[^\x00-\x1f\x7f]|\x1b?[\r\n])$/.test(key)) addToSize(box, key.replace(/^\x1b(?=[\r\n])/, ''));
-    else if (key !== '\x7f' && key !== '\b') {
-      // It may have brought back an old prompt, or moved the cursor (not Esc, nor what a dialog got).
-      box.isSizeKnown = false;
-      if (!blocked && key !== '\x1b') box.cursorMoved = true;
-    }
+    // It may have brought back an old prompt, or moved the cursor (Esc does in vim mode).
+    else if (key !== '\x7f' && key !== '\b') box.isSizeKnown = false;
+    const maySend = (submitKey === null ? ANY_ENTER_RE : OTHER_ENTER_RE).test(key);
+    if (needsReport && maySend && !blocked && !box.inPaste && !isEnterEscaped) noteEnter(terminalId, isFree);
     i += key.length;
   }
   setMayHold(terminalId, mayHold);
   if (emptied) { couldType.delete(terminalId); endLeftover(terminalId); }
+}
+
+/** The key that sends was pressed, by a person or by the app, in a tab that reports its prompts. */
+export function noteEnter(terminalId: string, isFree: boolean): void {
+  const box = boxOf(terminalId);
+  dropUnanswered(box, isFree);
+  // It may have put the entry of a menu into the text.
+  box.isSizeKnown = false;
+  const enter: Enter = { at: Date.now(), textAfter: false, isSoon: isFree && box.enters.length === 0 };
+  if (box.enters.length < MAX_ENTERS) box.enters.push(enter); else box.enters = [{ ...enter, isSoon: false, isMany: true }];
+}
+
+/**
+ * Claude Code has got a prompt from this terminal. It is the one of the oldest Enter that is not
+ * answered. When nothing was written after that one, the box is empty.
+ */
+export function promptReported(terminalId: string): void {
+  const box = boxes.get(terminalId);
+  if (!box) return;
+  dropUnanswered(box, false);
+  const [enter] = box.enters;
+  if (!enter || enter.isMany) return;
+  if (enter.textAfter) { box.enters.shift(); return; }
+  // Those after it had nothing to send.
+  box.enters = [];
+  setEmptySize(box);
+  couldType.delete(terminalId);
+  setMayHold(terminalId, false);
+  endLeftover(terminalId);
+}
+
+const MOUSE_REPORT_RE = /\x1b\[(?:<(\d+);\d+;\d+M|M([\s\S])[\s\S]{2})/g;
+
+/** What the terminal tells the program about the mouse. A press puts the cursor where the mouse is. */
+export function noteMouseReport(terminalId: string, data: string): void {
+  const isPress = [...data.matchAll(MOUSE_REPORT_RE)].some(([, sgr, old]) => {
+    const button = sgr === undefined ? old.charCodeAt(0) - 32 : Number(sgr);
+    // 32: moved, 64: wheel, and 3 is the release in the old way.
+    return (button & 96) === 0 && (button & 3) !== 3;
+  });
+  const box = boxOf(terminalId);
+  // In an empty box there is nowhere else to go.
+  if (isPress && (box.mayHoldText || box.cells > 0 || box.breaks > 0)) box.isSizeKnown = false;
 }
 
 export const inputBoxMayHoldText = (terminalId: string): boolean => boxes.get(terminalId)?.mayHoldText ?? false;
@@ -166,10 +229,8 @@ export function confirmInputBoxEmpty(terminalId: string): void {
 export function automaticTextComes(terminalId: string, text: string): void {
   if (text === '\x15') return;
   const box = boxOf(terminalId);
-  if (/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/.test(text)) {
-    box.isSizeKnown = false;
-    if (text !== '\x1b') box.cursorMoved = true;
-  } else addToSize(box, text);
+  noteTextAfter(box);
+  if (/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/.test(text)) box.isSizeKnown = false; else addToSize(box, text);
 }
 
 /** What automatic input put there was sent, or went away with the box. */
@@ -179,15 +240,16 @@ export function automaticTextGone(terminalId: string): void {
 }
 
 /**
- * How often Ctrl+U has to be pressed now to empty the box, and whether it is empty after that. It is
- * not when the host may have moved the cursor, nor when the text may have more rows than one click
- * takes: the next click takes the rest. Without knowing the text or the width, the most there is.
+ * How often Ctrl+U has to be pressed now to empty the box, and whether it is surely empty after that.
+ * It is not when the text may have more rows than one click takes (the next click takes the rest), nor
+ * when the text, the width or the place of the cursor is not known: then it is pressed as often as it
+ * ever is, which helps, and the host says whether the box is empty.
  */
 export function planClear(terminalId: string, columns: number | undefined): { presses: number; empties: boolean } {
   const box = boxOf(terminalId);
-  if (!box.isSizeKnown || !columns) return { presses: MAX_CLEAR_PRESSES, empties: !box.cursorMoved };
+  if (!box.isSizeKnown || !columns) return { presses: MAX_CLEAR_PRESSES, empties: false };
   const needed = Math.ceil(box.cells / cellsPerRow(columns)) + 2 * box.breaks + SPARE_PRESSES - box.pressed;
-  return { presses: Math.min(MAX_CLEAR_PRESSES, Math.max(SPARE_PRESSES, needed)), empties: needed <= MAX_CLEAR_PRESSES && !box.cursorMoved };
+  return { presses: Math.min(MAX_CLEAR_PRESSES, Math.max(SPARE_PRESSES, needed)), empties: needed <= MAX_CLEAR_PRESSES };
 }
 
 /** All presses of `planClear` were written, and it did not promise an empty box. */
@@ -263,6 +325,7 @@ export function setGuestsMayType(terminalIds: readonly string[]): void {
 /** Attached again, after a restart of the app or from another window: nobody here saw what was typed. */
 export function attachInputBox(terminalId: string): void {
   markInputBox(terminalId);
+  boxOf(terminalId).enters = [{ at: Date.now(), textAfter: true, isSoon: false, isMany: true }];
   const isUnknown = couldType.delete(terminalId) && isMainWindow();
   if (leftovers.has(terminalId)) return;
   const leftover = savedLeftover(terminalId);

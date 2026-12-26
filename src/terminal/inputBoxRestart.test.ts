@@ -248,10 +248,10 @@ describe('a terminal in which guests could type when the app went away', () => {
     recovered();
     expect(box.leftoverOf(T)).toMatchObject({ from: 'collab', name: '' });
     expect(await note()).toEqual(TYPING);
-    // One screen row, and nobody knows how many there are.
-    gate.writeHumanInput(T, '\x15', write);
+    // Nobody knows what these did.
+    gate.writeHumanInput(T, '\x15\x03', write);
     expect(box.leftoverOf(T)).toBeDefined();
-    gate.writeHumanInput(T, '\x03', write);
+    gate.writeHumanInput(T, '\r', write);
     recovered();
     expect(box.leftoverOf(T)).toBeUndefined();
     expect((await note()).ok).toBe(true);

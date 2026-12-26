@@ -39,7 +39,7 @@ const clear = () => queueAutoInput(T, '\x15', { source: 'button', submit: false,
 
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.setSystemTime(1_000_000);
+  localStorage.clear();
   resetInputGate();
   columns = COLUMNS; state = 'idle'; box = ''; sent = []; presses = 0; onPress = () => {};
   setInputGateHost({ getWriter: () => write, getAgentState: () => state, isBracketedPaste: () => false, isAgentRunning: () => true, getColumns: () => columns });
@@ -80,12 +80,13 @@ describe('the click that clears a guest’s text', () => {
   it.each([
     ['how wide the terminal is', () => { columns = undefined; }],
     ['what is in the box', () => { markInputBox(T); }],
-  ])('presses as often as it ever does when it is not known %s', async (_what, act) => {
+    ['where the cursor is', () => { human('\x1b[D'); }],
+  ])('presses as often as it ever does when it is not known %s, and keeps the mark', async (_what, act) => {
     await refuse('short');
     act();
     void clear();
     await settle();
-    expect([presses, leftoverOf(T)]).toEqual([MAX_CLEAR_PRESSES, undefined]);
+    expect([presses, leftoverOf(T)?.name]).toEqual([MAX_CLEAR_PRESSES, 'Minsu']);
   });
 
   it('keeps the mark when the text may have more rows than that, and the next click takes the rest', async () => {
@@ -108,19 +109,10 @@ describe('the click that clears a guest’s text', () => {
     expect([box, leftoverOf(T), inputBoxMayHoldText(T)]).toEqual(['', undefined, true]);
   });
 
-  it('keeps the mark when the host may have moved the cursor: what is behind it stays', async () => {
-    await refuse('short');
-    human('\x1b[D');
-    void clear();
-    await settle();
-    expect(leftoverOf(T)?.name).toBe('Minsu');
-    human('\x03');
-    expect(leftoverOf(T)).toBeUndefined();
-  });
-
   it.each([
     ['a dialog opens', () => { state = 'blocked'; }, 'blocked'],
     ['the agent is stopped', () => { dropQueuedAutoInput(T); }, 'cancelled'],
+    ['the host presses Ctrl+C', () => { human('\x03', 'mine', '\r'); }, 'cancelled'],
   ])('stops and keeps the mark when %s, and the Enter pressed meanwhile is not written', async (_what, act, reason) => {
     await refuse(LONG);
     onPress = () => { if (presses === 3) { human('a', '\r'); act(); } };
@@ -128,14 +120,6 @@ describe('the click that clears a guest’s text', () => {
     await settle();
     expect(await result).toEqual({ ok: false, reason });
     expect([presses, leftoverOf(T)?.name, sent]).toEqual([3, 'Minsu', []]);
-  });
-
-  it('has nothing left to do after a Ctrl+C of the host', async () => {
-    await refuse(LONG);
-    onPress = () => { if (presses === 3) human('\x03', 'mine', '\r'); };
-    void clear();
-    await settle();
-    expect([presses, leftoverOf(T), sent]).toEqual([3, undefined, ['mine']]);
   });
 
   it('counts anew after the host said that the box is empty', async () => {
@@ -149,59 +133,27 @@ describe('the click that clears a guest’s text', () => {
 });
 
 describe('a Ctrl+U of the host', () => {
-  const mayHold = () => inputBoxMayHoldText(T);
-
-  it('empties the box when all of its text is in one row for sure', () => {
-    human('short draft', '\x15');
-    expect([box, mayHold()]).toEqual(['', false]);
-    human('x'.repeat(3_000), '\r', '한글', '\x7f', '\x15');
-    expect([box, mayHold()]).toEqual(['', false]);
-  });
-
   it.each([
-    ['two lines', ['host line one', '\x1b\r', 'host line two']],
-    ['a paste of two lines', ['\x1b[200~host line one\rhost line two\x1b[201~']],
-    ['a line break after a backslash', ['one\\', '\r', 'two']],
-    ['one line of several rows', ['x'.repeat(200)]],
-    ['wide letters', ['가'.repeat(60)]],
-    ['an old prompt', ['\x1b[A']],
-    ['a completed word', ['/he', '\t']],
-    ['a cursor that is not at the end', ['short', '\x1b[D']],
-  ])('proves nothing after %s', async (_what, keys) => {
+    ['a short draft', ['short draft']], ['two lines', ['host line one', '\x1b\r', 'host line two']], ['an old prompt', ['\x1b[A']],
+  ])('proves nothing after %s: Enter or the host’s word does', (_what, keys) => {
     human(...keys, '\x15');
-    expect(mayHold()).toBe(true);
-    // Nor does what is written after it, or one more.
-    human('a', '\x15');
-    expect(mayHold()).toBe(true);
+    expect(inputBoxMayHoldText(T)).toBe(true);
+    human('\r');
+    expect(inputBoxMayHoldText(T)).toBe(false);
+    human(...keys, '\x15');
     confirmInputBoxEmpty(T);
-    expect(mayHold()).toBe(false);
+    expect(inputBoxMayHoldText(T)).toBe(false);
   });
 
-  it.each([['\r'], ['\x03']])('leaves it to %j to empty the box', (key) => {
-    human('one', '\x1b\r', 'two', '\x15', key);
-    expect(mayHold()).toBe(false);
-  });
-
-  it('proves nothing when the width is not known, or the terminal was attached again', () => {
-    human('ab');
-    columns = undefined;
+  it('puts nothing into an empty box', () => {
     human('\x15');
-    expect(mayHold()).toBe(true);
-    columns = COLUMNS;
-    window.dispatchEvent(new CustomEvent('octo-pty-recovered', { detail: { terminalId: T } }));
-    human('\x15');
-    expect(mayHold()).toBe(true);
+    expect(inputBoxMayHoldText(T)).toBe(false);
   });
 
-  it('ends the mark of a short text of a guest, and not that of a long one', async () => {
+  it('does not end the mark of a guest’s text', async () => {
     await refuse('short');
     human('\x15');
-    expect([box, leftoverOf(T)]).toEqual(['', undefined]);
-    await settle();
-    await refuse(LONG);
-    human('\x15');
-    expect(box).not.toBe('');
-    expect(leftoverOf(T)?.name).toBe('Minsu');
+    expect([box, leftoverOf(T)?.name]).toEqual(['', 'Minsu']);
   });
 
   it.each([
@@ -213,25 +165,5 @@ describe('a Ctrl+U of the host', () => {
     await settle();
     expect(sent).toEqual([]);
     expect(box).toMatch(/^\[guest Minsu\].*mine$/);
-    // The same behind a short text, when what is held before the Ctrl+U is long.
-    human('\x03');
-    void queueAutoInput(T, 'short', { ...opts, submitDelayMs: 200, quietMs: 0, beforeSubmit: () => false });
-    await settle(100);
-    human('x'.repeat(300), '\x15', '\r');
-    await settle();
-    expect(sent).toEqual([]);
-  });
-
-  it('counts a note of the app that was left there without its Enter', async () => {
-    void queueAutoInput(T, LONG, { source: 'agent', submitDelayMs: 200, beforeSubmit: () => false });
-    await settle();
-    human('a', '\x15');
-    expect(mayHold()).toBe(true);
-    human('\r');
-    // One that was sent takes no room.
-    void queueAutoInput(T, LONG, { source: 'agent', submitDelayMs: 200 });
-    await settle();
-    human('a', '\x15');
-    expect(mayHold()).toBe(false);
   });
 });

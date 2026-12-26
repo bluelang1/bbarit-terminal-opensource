@@ -15,8 +15,13 @@ export interface ClaudeKeybindings { chat?: ChatBindings; autocomplete?: ChatBin
 export interface SubmitSpec {
   key: string;
   presses?: number;
-  /** It is the best there is, but nobody knows that it sends. So it proves nothing about the input box. */
+  /** It is the best there is, but nobody knows that it sends. */
   uncertain?: true;
+  /**
+   * Claude Code may be there: also a key that does send can take an entry of a menu instead. That the
+   * text went out is known only from the report of the prompt (promptReported in inputBox.ts).
+   */
+  needsReport?: true;
 }
 
 export const CLAUDE_SUBMIT_BYTES = { enter: '\r', 'shift+enter': '\x1b[13;2u', 'cmd+enter': '\x1b[13;9u' } as const;
@@ -145,10 +150,12 @@ export function claudeSubmitSpec(text = ''): SubmitSpec {
 export function submitKeyForTerminal(t: { cliType?: string; state?: AgentTabState; agentRunning?: boolean; text?: string }): SubmitSpec {
   const enter: SubmitSpec = { key: CLAUDE_SUBMIT_BYTES.enter, presses: 1 };
   if (t.cliType === 'claude') {
-    if (!t.agentRunning || t.state === 'blocked') return { ...enter, uncertain: true };
-    return { ...claudeSubmitSpec(t.text || ''), ...(isLoaded ? {} : { uncertain: true }) };
+    if (!t.agentRunning || t.state === 'blocked') return { ...enter, uncertain: true, needsReport: true };
+    return { ...claudeSubmitSpec(t.text || ''), ...(isLoaded ? {} : { uncertain: true }), needsReport: true };
   }
-  // The agent that somebody started in another tab may be Claude Code as well.
-  const isEnterSure = !t.agentRunning || (isLoaded && current.via === 'enter' && !current.reason);
-  return isEnterSure ? enter : { ...enter, uncertain: true };
+  if (!t.agentRunning) return enter;
+  // An agent that reports its state in another tab may be Claude Code as well, started by hand. That
+  // one has no hook for its prompts, so only the host can say there that the box is empty.
+  const isEnterSure = isLoaded && current.via === 'enter' && !current.reason;
+  return { ...enter, ...(isEnterSure ? {} : { uncertain: true }), needsReport: true };
 }

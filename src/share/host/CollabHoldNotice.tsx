@@ -2,7 +2,7 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { queueButtonInput } from '../../terminal/buttonInput';
 import {
-  confirmInputBoxEmpty, endLeftover, inputBoxMayHoldText, leftoverOf, subscribeInputBox, type Leftover,
+  confirmInputBoxEmpty, endLeftover, inputBoxMayHoldText, leftoverOf, subscribeInputBox,
 } from '../../terminal/inputBox';
 import { collabHoldOf, setCollabHold, subscribeCollabHold } from './collabHold';
 import { fill, shownName, useShareStrings } from './strings';
@@ -21,8 +21,6 @@ export function CollabHoldNotice({ terminalId, language }: NoticeProps) {
   const boxInUse = useSyncExternalStore(subscribeInputBox, () => inputBoxMayHoldText(terminalId));
   const hold = useSyncExternalStore(subscribeCollabHold, () => collabHoldOf(terminalId));
   const [clearing, setClearing] = useState(false);
-  /** The text that was still marked after Clear. */
-  const [kept, setKept] = useState<Leftover>();
   const notice = (text: string, button: string, onClick: () => void, disabled = false) => (
     <>
       <span className="share-bar-label share-host-bad" role="alert" title={text}>{text}</span>
@@ -33,17 +31,15 @@ export function CollabHoldNotice({ terminalId, language }: NoticeProps) {
     // Without a name there is nothing that somebody could have chosen.
     const name = shownName(leftover.name, leftover.common && !!leftover.name, s);
     // Ctrl+U. The input gate presses it as often as the text needs, which takes up to 5 seconds, and
-    // ends the mark after that. A second click meanwhile would take what the host writes next.
+    // ends the mark after that when it is sure. A second click meanwhile would take what the host writes next.
     const clear = notice(fill(s.holdLeftover, { name }), s.holdClear, () => {
       setClearing(true);
-      void queueButtonInput(terminalId, '\x15', { submit: false }).finally(() => {
-        setClearing(false);
-        setKept(leftoverOf(terminalId));
-      });
+      void queueButtonInput(terminalId, '\x15', { submit: false }).finally(() => setClearing(false));
     }, clearing);
-    // The app may never be sure (the cursor was moved, the agent does not report): the host looks.
+    // Always there: the app is often not sure (the host pressed Ctrl+C, the cursor was moved, the
+    // agent does not report), and then only the host, who sees the box, can say it.
     const onEmpty = () => { endLeftover(terminalId); confirmInputBoxEmpty(terminalId); };
-    return <>{clear}{kept === leftover && !clearing && <button type="button" onClick={onEmpty}>{s.holdBoxEmpty}</button>}</>;
+    return <>{clear}<button type="button" onClick={onEmpty} disabled={clearing}>{s.holdBoxEmpty}</button></>;
   }
   if (hold?.kind === 'noReaction') return notice(s.holdNoReaction, s.holdGoOn, hold.goOn);
   if (hold?.kind === 'noSubmitKey') return notice(s.holdNoSubmitKey, s.holdSeen, () => setCollabHold(terminalId, null));

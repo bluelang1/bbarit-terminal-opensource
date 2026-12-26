@@ -8,6 +8,7 @@ import { invoke } from '@tauri-apps/api/core';
 import Editor from '@monaco-editor/react';
 import { getTerminalAgentState, isTerminalAgentRunning, XTerminal } from '../XTerminal';
 import { refreshClaudeSubmitKey, submitKeyForTerminal, type ClaudeKeybindings } from '../terminal/claudeSubmitKey';
+import { followPromptsOf } from '../terminal/claudePromptReport';
 import { setInputGateSubmitKeyResolver } from '../terminal/inputGate';
 import { PoppedOutShareBar } from '../share/host/shareMounts';
 import { resolveTerminalClickPath } from '../terminal/openTerminalPath';
@@ -62,6 +63,7 @@ export default function AgentTerminalPage() {
       setInputGateSubmitKeyResolver(null);
     };
   }, [cliType]);
+  useEffect(() => followPromptsOf(terminalId), [terminalId]);
 
   // Cmd/Ctrl+클릭한 경로를 이 창 안에서 문서 뷰로 전환해 보여준다.
   // (octo-open-terminal-path는 창별 window 이벤트라 메인 창이 대신 받지 못한다)

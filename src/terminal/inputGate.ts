@@ -4,7 +4,7 @@
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
   automaticTextComes, automaticTextGone, CLEAR_PRESS_GAP_MS, dropInputBox, endLeftover, feedInputBox, guestTextComes, guestTextGone,
-  isEmptiedByCtrlU, leftoverOf, markInputBox, markLeftover, notePresses, planClear, resetInputBoxes,
+  leftoverOf, markInputBox, markLeftover, noteEnter, noteMouseReport, notePresses, planClear, resetInputBoxes,
 } from './inputBox';
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
@@ -157,8 +157,6 @@ interface GateState {
   writing: boolean;
   /** 자동 쓰기 중 사람이 Ctrl-C 를 눌렀다 — 남은 Enter 를 보내지 않는다. */
   cancelled: boolean;
-  /** That Ctrl-C also emptied the input box: all of the text was there already. */
-  clearedByHuman?: boolean;
   held: HeldInput[];
   /** dropQueuedAutoInput 가 올린다 — 그 전에 들어온 요청은 쓰지 않고 'cancelled' 로 끝난다. */
   epoch: number;
@@ -173,9 +171,10 @@ type TailReader = (terminalId: string) => Promise<string> | string;
 let tailReader: TailReader | null = null;
 /**
  * Bytes for one submit press and how many presses (2: the first only closes a menu). `uncertain`: it
- * may not send there, so it does not prove that the input box is empty (claudeSubmitKey.ts).
+ * may not send there. `needsReport`: only Claude's report of the prompt proves that the input box is
+ * empty, not the key (claudeSubmitKey.ts).
  */
-export interface SubmitSpec { key: string; presses?: number; uncertain?: true }
+export interface SubmitSpec { key: string; presses?: number; uncertain?: true; needsReport?: true }
 type SubmitKeyResolver = (terminalId: string, text: string) => string | SubmitSpec | null | undefined;
 let submitKeyResolver: SubmitKeyResolver | null = null;
 /** Gap between two submit presses (Claude Code redraws after closing its autocomplete menu). */
@@ -216,7 +215,12 @@ export function setInputGateSubmitKeyResolver(resolver: SubmitKeyResolver | null
 function toSpec(value: string | SubmitSpec | null | undefined): SubmitSpec {
   if (!value) return { key: '\r', presses: 1 };
   if (typeof value === 'string') return { key: value, presses: 1 };
-  return { key: value.key || '\r', presses: Math.max(1, Math.min(2, Math.floor(value.presses ?? 1))), ...(value.uncertain ? { uncertain: true } : {}) };
+  return {
+    key: value.key || '\r',
+    presses: Math.max(1, Math.min(2, Math.floor(value.presses ?? 1))),
+    ...(value.uncertain ? { uncertain: true } : {}),
+    ...(value.needsReport ? { needsReport: true } : {}),
+  };
 }
 
 /** The submit for a terminal and the text just typed (CR once unless the resolver says otherwise). */
@@ -390,30 +394,26 @@ export function holdHumanInput(terminalId: string, data: string, write: PtyWrite
 /**
  * What of the held keys may be written while text that was refused its Enter is in the box: all up
  * to the first key that would send it. The host pressed that one without having seen the text. A
- * line break in a paste sends nothing, and after a Ctrl+U the text is gone if it was in one row (not
- * in a dialog).
+ * line break in a paste sends nothing. A Ctrl+U or Ctrl+C before it does not prove that the text is gone.
  */
 function upToSubmit(terminalId: string, held: HeldInput[]): HeldInput[] {
-  // Enter and \n in any case: if the agent went away, a shell reads them.
-  const sends = ['\r', '\n', '\x1b\r', '\x1b\n', submitKeyFor(terminalId).key];
+  // Enter and \n in any case: if the agent went away, a shell reads them. Claude Code may have more
+  // than one key that sends.
+  const sends = ['\r', '\n', '\x1b\r', '\x1b\n', '\x1b[13;2u', '\x1b[13;9u', submitKeyFor(terminalId).key];
   const kept: HeldInput[] = [];
   let inPaste = false;
-  let ahead = '';
   for (const item of held) {
     const { data } = item;
     for (let i = 0; i < data.length; i += 1) {
       if (data.startsWith(BRACKETED_PASTE_START, i)) inPaste = true;
       else if (data.startsWith(BRACKETED_PASTE_END, i)) inPaste = false;
       if (inPaste) continue;
-      if (data[i] === '\x15' && reachesInputBox(terminalId)
-        && isEmptiedByCtrlU(terminalId, host?.getColumns?.(terminalId), ahead + data.slice(0, i))) return held;
       if (sends.some((key) => data.startsWith(key, i))) {
         if (i > 0) kept.push({ ...item, data: data.slice(0, i) });
         return kept;
       }
     }
     kept.push(item);
-    ahead += data;
   }
   return kept;
 }
@@ -439,7 +439,7 @@ export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyW
   if (!data) return;
   // 사람 입력은 쓰이는 순서대로(보류 후 flush 포함) 마지막 명령 추적에도 넣는다.
   const write = trackedWriter(terminalId, writeRaw, tap);
-  if (isNonTypingInput(data)) { write(data); return; }
+  if (isNonTypingInput(data)) { noteMouseReport(terminalId, data); write(data); return; }
   noteHumanInput(terminalId);
   const g = gates.get(terminalId);
   // Keys typed while the dialog is open answer it. Keys typed with no dialog open go into the
@@ -449,7 +449,6 @@ export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyW
     if (data.includes('\x03')) {
       g.held = [];
       g.cancelled = true;
-      g.clearedByHuman = reachesInputBox(terminalId);
       write(data);
       return;
     }
@@ -467,11 +466,9 @@ function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap, type
     // 질의 응답·마우스·포커스 보고는 사람이 친 글이 아니다(마지막 명령에 섞이지 않게).
     if (isNonTypingInput(data)) { write(data); return; }
     if (typed) {
-      const { key, uncertain } = submitKeyFor(terminalId);
+      const { key, uncertain, needsReport } = submitKeyFor(terminalId);
       const blocked = isBlocked(terminalId);
-      feedInputBox(terminalId, data, {
-        submitKey: uncertain && !blocked ? null : key, blocked, isCtrlCSure: reachesInputBox(terminalId), columns: host?.getColumns?.(terminalId),
-      });
+      feedInputBox(terminalId, data, { submitKey: uncertain && !blocked ? null : key, blocked, needsReport, isFree: isAgentFree(terminalId) });
     }
     feedTerminalInput(terminalId, data, tap);
     write(data);
@@ -492,8 +489,21 @@ function isBlocked(terminalId: string): boolean {
   return host?.getAgentState?.(terminalId) === 'blocked';
 }
 
+/** The agent reports that it is not at work and asks nothing: what is sent now does not wait in a line. */
+function isAgentFree(terminalId: string): boolean {
+  const state = host?.getAgentState?.(terminalId);
+  return state === 'idle' || state === 'done';
+}
+
+const isReportNeeded = (terminalId: string): boolean => !!submitKeyFor(terminalId).needsReport;
+
+/** The app has pressed the key that sends. A report of a prompt may be about that one. */
+function noteOwnEnter(terminalId: string): void {
+  if (isReportNeeded(terminalId) && !isBlocked(terminalId)) noteEnter(terminalId, isAgentFree(terminalId));
+}
+
 /**
- * Does the input box surely get a Ctrl+C or Ctrl+U now? Not when a dialog gets it, and in a Claude
+ * Does the input box surely get the Ctrl+U of Clear now? Not when a dialog gets it, and in a Claude
  * tab without a report nobody knows whether one is open: an old report is dropped after 10 minutes.
  */
 function reachesInputBox(terminalId: string): boolean {
@@ -608,7 +618,6 @@ async function runAutoInput(
   const clearsLeftover = clears && leftoverOf(terminalId) !== undefined;
   /** Text is in the box, or on its way there, that wanted an Enter, and nobody owes it. */
   let unsent = opts.guestName !== undefined || (submit && text !== '') || clearsLeftover;
-  g.clearedByHuman = false;
   if (opts.guestName !== undefined) guestTextComes(terminalId, opts.guestName, clock.now(), opts.guestCommon);
   try {
     if (clearsLeftover) {
@@ -620,10 +629,14 @@ async function runAutoInput(
     // 4. 본문. submit:false(write-raw)는 바이트 그대로 — 안의 \r 은 예전처럼 제출된다.
     if (!submit) noteAutomaticInput(terminalId, text, opts.source);
     if (text) {
-      // Bytes that end with the key that sends leave nothing there, and a dialog gets all of them.
+      // Bytes that end with the key that sends leave nothing there (in a Claude tab its report says
+      // that), and a dialog gets all of them.
       const raw = submit ? null : submitKeyFor(terminalId);
-      const isSentRaw = !!raw && ((!raw.uncertain && text.endsWith(raw.key) && !text.endsWith(`\x1b${raw.key}`)) || text.endsWith('\x03'));
-      const noteText = () => { if (isSentRaw) automaticTextGone(terminalId); else automaticTextComes(terminalId, text); };
+      const endsWithEnter = !!raw && text.endsWith(raw.key) && !text.endsWith(`\x1b${raw.key}`);
+      const noteText = () => {
+        if (endsWithEnter && !raw.uncertain && !raw.needsReport) automaticTextGone(terminalId);
+        else if (!endsWithEnter || text !== raw.key) automaticTextComes(terminalId, text);
+      };
       if (submit || !isBlocked(terminalId)) noteText();
       if (!submit || isKeyInput(text) || isCommandToken(text)) {
         write(text);
@@ -633,8 +646,7 @@ async function runAutoInput(
         const w = write;
         await writePasteChunked((data) => w(data), body, bracketed, clock.sleep);
       }
-      // A Ctrl+C before this has not cleared all of it.
-      g.clearedByHuman = false;
+      if (endsWithEnter) noteOwnEnter(terminalId);
       if (g.cancelled) noteText();
       // A click that puts text there without sending it: from now on it is the host's.
       if (!submit && CLICKED_SOURCES.has(opts.source) && !/[\r\x03\x15\x1b]$/.test(text)) markInputBox(terminalId);
@@ -669,15 +681,19 @@ async function runAutoInput(
         if (!enter) return { ok: false, reason: 'disposed' };
         noteAutomaticInput(terminalId, text, opts.source);
         enter(spec.key);
+        noteOwnEnter(terminalId);
       }
-      // A line break, maybe.
-      if (spec.uncertain) automaticTextComes(terminalId, spec.key);
-      else if (!isBlocked(terminalId)) automaticTextGone(terminalId);
+      // A line break, maybe. In a Claude tab the report of the prompt says that the text is gone.
+      if (!isReportNeeded(terminalId)) {
+        if (spec.uncertain) automaticTextComes(terminalId, spec.key);
+        else if (!isBlocked(terminalId)) automaticTextGone(terminalId);
+      }
     }
     unsent = false;
   } finally {
-    const isTextLeft = unsent && !g.clearedByHuman;
-    // Before the held keys, which may clear it.
+    // Also after a Ctrl+C: it may have interrupted the agent, and left the text.
+    const isTextLeft = unsent;
+    // Before the held keys, which come behind it.
     if (isTextLeft && opts.guestName !== undefined) markLeftover(terminalId, opts.guestName, clock.now(), opts.guestCommon);
     // Not while its Enter is owed: the record of that tells when it is over.
     else if (opts.guestName !== undefined && !g.pending) guestTextGone(terminalId);
@@ -723,12 +739,10 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
       // The text of a guest stays in the box, unless the box went away with the agent or the tab.
       const { guestName } = fields.opts;
       if (guestName !== undefined) {
-        // Only the Ctrl+C of the write that runs now counts: `clearedByHuman` is kept after it.
-        const isCleared = g.writing && g.clearedByHuman;
-        if (o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed' && !isCleared) markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon);
+        if (o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed') markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon);
         else guestTextGone(terminalId);
       }
-      if (o.outcome !== 'dropped' || o.why === 'gone') automaticTextGone(terminalId);
+      if (o.outcome === 'dropped' ? o.why === 'gone' : !isReportNeeded(terminalId)) automaticTextGone(terminalId);
       settle(o);
     },
   };
@@ -789,7 +803,6 @@ function agentEndedWhy(terminalId: string): 'gone' | 'unknown' | null {
 async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent): Promise<'sent' | 'blocked' | 'stopped'> {
   g.writing = true;
   g.cancelled = false;
-  g.clearedByHuman = false;
   try {
     while (rec.presses > 0) {
       const allowed = !rec.opts.beforeSubmit || await maySubmit(rec.opts.beforeSubmit);
@@ -803,6 +816,7 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
       if (!enter) { dropPending(g, 'disposed'); return 'stopped'; }
       noteAutomaticInput(terminalId, rec.text, rec.source);
       enter(rec.key);
+      noteOwnEnter(terminalId);
       rec.presses -= 1;
       if (rec.presses > 0) await clock.sleep(SUBMIT_REPEAT_GAP_MS);
     }
@@ -816,7 +830,7 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
     g.cancelled = false;
     // Dropped, by the last question or from outside, while the text is still in the box.
     const why = g.pending !== rec && rec.presses > 0 ? await rec.outcome.then((o) => (o.outcome === 'dropped' ? o.why : null)) : null;
-    flushHeld(terminalId, !g.clearedByHuman && (why === 'cancelled' || why === 'unknown' || why === 'human'));
+    flushHeld(terminalId, why === 'cancelled' || why === 'unknown' || why === 'human');
   }
 }
 

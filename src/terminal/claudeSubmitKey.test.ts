@@ -69,7 +69,7 @@ describe('cached submit key', () => {
 
   it('applies only to Claude tabs where Claude is running and not in a dialog', async () => {
     await refreshClaudeSubmitKey(async () => ({ chat: { enter: 'chat:newline', 'shift+enter': 'chat:submit' } }), { force: true });
-    expect(submitKeyForTerminal({ cliType: 'claude', state: 'working', agentRunning: true })).toEqual({ key: '\x1b[13;2u', presses: 1 });
+    expect(submitKeyForTerminal({ cliType: 'claude', state: 'working', agentRunning: true })).toEqual({ key: '\x1b[13;2u', presses: 1, needsReport: true });
     expect(submitKeyForTerminal({ cliType: 'claude', state: 'idle', agentRunning: true }).key).toBe('\x1b[13;2u');
     // Claude exited (its 7501 clear left the rollup at idle) or has not started: zsh prompt — CR.
     expect(submitKeyForTerminal({ cliType: 'claude', state: 'idle', agentRunning: false }).key).toBe('\r');
@@ -111,7 +111,7 @@ describe('autocomplete dismiss (double press)', () => {
     expect(submitSpecFor(pick, 'run tests')).toEqual({ key: '\x1b[13;2u', presses: 1 });
     expect(submitSpecFor(pickClaudeSubmitKey(chat), '/cost')).toEqual({ key: '\x1b[13;2u', presses: 1 });
     await refreshClaudeSubmitKey(async () => ({ chat, autocomplete }), { force: true });
-    expect(submitKeyForTerminal({ cliType: 'claude', state: 'idle', agentRunning: true, text: '/cost' })).toEqual({ key: '\x1b[13;2u', presses: 2 });
-    expect(submitKeyForTerminal({ cliType: 'claude', state: 'idle', agentRunning: false, text: '/cost' })).toEqual({ key: '\r', presses: 1, uncertain: true });
+    expect(submitKeyForTerminal({ cliType: 'claude', state: 'idle', agentRunning: true, text: '/cost' })).toEqual({ key: '\x1b[13;2u', presses: 2, needsReport: true });
+    expect(submitKeyForTerminal({ cliType: 'claude', state: 'idle', agentRunning: false, text: '/cost' })).toEqual({ key: '\r', presses: 1, uncertain: true, needsReport: true });
   });
 });

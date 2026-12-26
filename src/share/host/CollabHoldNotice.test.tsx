@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inputBoxMayHoldText, leftoverOf, markInputBox, markLeftover } from '../../terminal/inputBox';
-import { resetInputGate, setInputGateHost, writeHumanInput } from '../../terminal/inputGate';
+import { resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../../terminal/inputGate';
 import { CollabBar } from './CollabBar';
 import { setCollabHold } from './collabHold';
 import { createFakeShareApi, fakeShare } from './fakeShareApi';
@@ -23,11 +23,13 @@ async function setup(shared = true) {
   await act(async () => {});
   return { bar: () => rendered.container.querySelector<HTMLElement>('.share-bar'), scope: rendered.container.querySelector('[data-terminal-scope]')! };
 }
+const button = (text: string) => screen.getByText<HTMLButtonElement>(text);
+const clear = () => act(async () => { fireEvent.click(button(s.holdClear)); await vi.advanceTimersByTimeAsync(10_000); });
 
 beforeEach(() => {
   vi.useFakeTimers();
   written = '';
-  setInputGateHost({ getWriter: () => (data) => { written += data; }, getAgentState: () => 'idle' });
+  setInputGateHost({ getWriter: () => (data) => { written += data; }, getAgentState: () => 'idle', getColumns: () => 100 });
 });
 afterEach(() => { cleanup(); setCollabHold('t1', null); resetInputGate(); vi.useRealTimers(); });
 
@@ -42,13 +44,13 @@ describe('the bar of a tab whose line stands still', () => {
 
   it('names the guest whose text is left, before anything else, and clears it', async () => {
     await setup();
-    act(() => { markInputBox('t1'); setCollabHold('t1', { kind: 'box' }); markLeftover('t1', '민수', 1, false); });
+    act(() => { writeHumanInput('t1', 'x', () => {}); setCollabHold('t1', { kind: 'box' }); markLeftover('t1', '민수', 1, false); });
     expect(screen.getByRole('alert').textContent).toBe(fill(s.holdLeftover, { name: '민수' }));
-    await act(async () => { fireEvent.click(screen.getByText(s.holdClear)); });
+    await act(async () => { fireEvent.click(button(s.holdClear)); });
     // Not again while the presses are written.
-    expect([written, screen.getByText<HTMLButtonElement>(s.holdClear).disabled]).toEqual(['\x15', true]);
+    expect([written, button(s.holdClear).disabled, button(s.holdBoxEmpty).disabled]).toEqual(['\x15', true, true]);
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-    expect(written).toMatch(/^\x15{100,}$/);
+    expect(written).toMatch(/^\x15{8,}$/);
     expect(leftoverOf('t1')).toBeUndefined();
     expect(screen.getByRole('alert').textContent).toBe(s.holdBox);
   });
@@ -94,23 +96,29 @@ describe('the bar of a tab whose line stands still', () => {
     act(() => markLeftover('t1', '민수', 1));
     expect(bar()!.textContent).toContain('민수');
     expect(scope.className).toBe('has-share-bar');
-    await act(async () => { fireEvent.click(screen.getByText(s.holdClear)); await vi.advanceTimersByTimeAsync(10_000); });
+    await clear();
     expect(bar()).toBeNull();
     expect(scope.className).toBe('');
   });
 });
 
 describe('text of a guest that Clear could not take away for sure', () => {
-  it('can be said to be gone, and only then', async () => {
-    await setup();
-    act(() => { markLeftover('t1', '민수', 1, false); writeHumanInput('t1', '\x1b[D', () => {}); });
-    expect(screen.queryByText(s.holdBoxEmpty)).toBeNull();
-    await act(async () => { fireEvent.click(screen.getByText(s.holdClear)); await vi.advanceTimersByTimeAsync(10_000); });
-    expect(leftoverOf('t1')).toBeDefined();
-    act(() => { fireEvent.click(screen.getByText(s.holdBoxEmpty)); });
-    expect([leftoverOf('t1'), inputBoxMayHoldText('t1'), screen.queryByRole('alert')]).toEqual([undefined, false, null]);
-    // Not offered for the next one before Clear was tried.
-    act(() => markLeftover('t1', '지영', 2, false));
-    expect(screen.queryByText(s.holdBoxEmpty)).toBeNull();
+  const unknown = () => setInputGateSubmitKeyResolver(() => ({ key: '\r', uncertain: true, needsReport: true }));
+  it.each([
+    ['the cursor was moved', true, () => { writeHumanInput('t1', '\x1b[D', () => {}); }],
+    ['the terminal was attached again', true, () => { window.dispatchEvent(new CustomEvent('octo-pty-recovered', { detail: { terminalId: 't1' } })); }],
+    ['the agent does not report', false, unknown],
+  ])('can always be said to be gone, in a shared tab and in one that is not: %s', async (_when, presses, act1) => {
+    for (const shared of [true, false]) {
+      await setup(shared);
+      act(() => { markLeftover('t1', '민수', 1, false); act1(); });
+      expect(button(s.holdBoxEmpty).disabled).toBe(false);
+      written = '';
+      await clear();
+      expect([written !== '', leftoverOf('t1') !== undefined]).toEqual([presses, true]);
+      act(() => { fireEvent.click(button(s.holdBoxEmpty)); });
+      expect([leftoverOf('t1'), inputBoxMayHoldText('t1'), screen.queryByRole('alert')]).toEqual([undefined, false, null]);
+      cleanup();
+    }
   });
 });
