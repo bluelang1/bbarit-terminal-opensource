@@ -51,8 +51,16 @@ norm=$(printf ' %s ' "$prompt" | LC_ALL=C sed -e "s/\\\\\\\\/$bs/g" -e 's/\\[nrt
 
 # Text the relay types into tabs (child briefs, <bbarit from=… state=…> notes, agent send
 # messages from another tab) always starts with "<bbarit": never a lead request.
+# A long one comes inside <pasted_content id="..."> and </pasted_content id="...">: it counts when
+# nothing follows the wrapper, or what the user wrote behind it would not be read.
 case "$norm" in
   ' <bbarit'*) exit 0 ;;
+  ' <pasted_content id='*'> <bbarit'*'</pasted_content id='*'> ')
+    inner=${norm#*>}
+    after=${norm##*'</pasted_content id='}
+    case "$inner" in
+      ' <bbarit'*) case "${after% }" in *' '*) ;; *) exit 0 ;; esac ;;
+    esac ;;
 esac
 
 # A request from a guest of a shared tab starts with "[guest <name>]", or "[guest]" when nothing of

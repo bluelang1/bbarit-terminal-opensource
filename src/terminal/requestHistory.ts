@@ -236,12 +236,23 @@ export function noteGuestLine(terminalId: string, line: string): void {
   h.guestLines = [...h.guestLines.filter((l) => l.text !== text), { text, at: Date.now() }].slice(-MAX_GUEST_LINES);
 }
 
-/** How Claude Code (2.1.358) reports a long paste. Only one line, with nothing before or after it. */
-const PASTED_LINE_RE = /^<pasted_content id="([\w-]+)">\n([^\n]*)\n<\/pasted_content id="\1">$/;
+/**
+ * The text of a prompt that is one long paste and nothing else, without the wrapper in which Claude
+ * Code (2.1.358) reports it. null: it is not. `isCut`: only its beginning was reported, so the end of
+ * the wrapper may be missing.
+ */
+export function pastedText(prompt: string, isCut = false): string | null {
+  const [, id, rest] = /^<pasted_content id="([\w-]+)">\n([\s\S]*)$/.exec(prompt.trim()) ?? [];
+  if (rest === undefined) return null;
+  const end = `\n</pasted_content id="${id}">`;
+  const at = rest.indexOf(end);
+  if (at < 0) return isCut ? rest : null;
+  return at + end.length === rest.length ? rest.slice(0, at) : null;
+}
 
 const isGuestLine = (h: TerminalHistory, text: string): boolean => {
   const whole = comparable(text);
-  const reported = PASTED_LINE_RE.exec(whole)?.[2] ?? whole;
+  const reported = pastedText(whole) ?? whole;
   return h.guestLines.some((l) => l.text === reported && Date.now() - l.at <= GUEST_LINE_MS);
 };
 

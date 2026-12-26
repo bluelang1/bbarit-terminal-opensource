@@ -4,7 +4,7 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { takeAutomaticInput } from './inputGate';
-import { recordHostPrompt } from './requestHistory';
+import { pastedText, recordHostPrompt } from './requestHistory';
 
 export const CLAUDE_PROMPT_REPORTED_EVENT = 'claude-prompt-reported';
 
@@ -26,9 +26,11 @@ export function recordReportedPrompt(
 ): void {
   if (typeof report?.terminalId !== 'string' || typeof report.prompt !== 'string') return;
   const { terminalId, prompt } = report;
-  if (!isOpenTab(terminalId) || prompt.trimStart().startsWith('<bbarit')) return;
   const truncated = report.truncated === true;
-  recordHostPrompt(terminalId, prompt, { truncated, automatic: takeAutomaticInput(terminalId, prompt, truncated) });
+  // As it was typed: a long text comes in a wrapper.
+  const typed = pastedText(prompt, truncated) ?? prompt;
+  if (!isOpenTab(terminalId) || typed.trimStart().startsWith('<bbarit')) return;
+  recordHostPrompt(terminalId, prompt, { truncated, automatic: takeAutomaticInput(terminalId, typed, truncated) });
 }
 
 /** Main window only: it alone writes the history. Returns the stop function. */
