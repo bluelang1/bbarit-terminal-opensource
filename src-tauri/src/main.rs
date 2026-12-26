@@ -2098,6 +2098,38 @@ fn slack_message_body(channel: &str, text: &str) -> serde_json::Value {
     serde_json::json!({ "channel": channel, "text": text })
 }
 
+/// What the person typed, from the `text` Slack hands out: a typed `&`, `<`, `>` arrives as
+/// `&amp;`, `&lt;`, `&gt;`, and an address Slack recognised arrives as `<https://x>` or
+/// `<https://x|label>`. Without this `a && b` reached the shell as `a &amp;&amp; b`, and an address
+/// as a redirection. Address tokens become the address; other tokens (`<@U…>`, `<#C…>`, `<!here>`)
+/// stay as they are. `&amp;` is undone last, so a typed `&lt;` stays `&lt;`.
+fn slack_incoming_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('>') else {
+            rest = &rest[start..];
+            break;
+        };
+        let token = &after[..end];
+        let target = token.split('|').next().unwrap_or(token);
+        if target.starts_with("http://") || target.starts_with("https://") {
+            out.push_str(target);
+        } else if let Some(address) = target.strip_prefix("mailto:") {
+            out.push_str(address);
+        } else {
+            out.push('<');
+            out.push_str(token);
+            out.push('>');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
 #[tauri::command]
 async fn slack_send_message(
     bot_token: String,
@@ -2264,11 +2296,7 @@ fn parse_slack_history(
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let text = msg
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
+            let text = slack_incoming_text(msg.get("text").and_then(|v| v.as_str()).unwrap_or_default());
             let subtype = msg.get("subtype").and_then(|v| v.as_str());
 
             if ts > latest_ts {
@@ -2299,8 +2327,26 @@ fn parse_slack_history(
 
 #[cfg(test)]
 mod chat_messages_tests {
-    use super::{discord_message_body, parse_discord_messages, parse_slack_history, slack_message_body};
+    use super::{discord_message_body, parse_discord_messages, parse_slack_history, slack_incoming_text, slack_message_body};
     use serde_json::{json, Value};
+
+    #[test]
+    fn slack_incoming_text_is_what_the_person_typed() {
+        assert_eq!(slack_incoming_text("a &amp;&amp; b &gt; out.txt"), "a && b > out.txt");
+        assert_eq!(slack_incoming_text("echo &amp;lt;"), "echo &lt;", "a typed entity stays as typed");
+        assert_eq!(slack_incoming_text("curl <https://example.com/a?b=1&amp;c=2>"), "curl https://example.com/a?b=1&c=2");
+        assert_eq!(slack_incoming_text("open <http://example.com|example.com> now"), "open http://example.com now");
+        assert_eq!(slack_incoming_text("mail <mailto:a@example.com|a@example.com>"), "mail a@example.com");
+        assert_eq!(slack_incoming_text("hi <@U0000001> <!here> <#C0000001|general>"), "hi <@U0000001> <!here> <#C0000001|general>");
+        assert_eq!(slack_incoming_text("x &lt; y <unclosed"), "x < y <unclosed");
+        assert_eq!(slack_incoming_text("ls"), "ls");
+    }
+
+    #[test]
+    fn slack_history_hands_out_typed_text() {
+        let out = slack(json!([{ "ts": "1700000001.000000", "user": "U0000001", "text": "a &amp;&amp; b" }]), "1700000000.000000");
+        assert_eq!(out["messages"][0]["text"], "a && b");
+    }
 
     fn slack(messages: Value, oldest: &str) -> Value {
         let out = parse_slack_history(&json!({ "ok": true, "messages": messages }), "C0000001", oldest.into(), "U0000BOT");
