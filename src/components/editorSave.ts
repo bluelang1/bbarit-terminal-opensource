@@ -154,7 +154,7 @@ export function useEditorView({
 
   const written = useCallback((targetPath: string, savedBase64: string, stillModified: boolean) => {
     const self = viewRef.current;
-    fileWritten(self, targetPath);
+    fileWritten(self, targetPath, isOwnSavedData(self.content, savedBase64));
     self.modified = stillModified;
     if (!stillModified && targetPath === self.path) releaseSavedDraft(self);
     for (const view of editorViews) {

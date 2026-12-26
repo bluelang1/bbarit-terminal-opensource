@@ -170,21 +170,27 @@ export function startFromFile(view: EditorView): void {
 /**
  * `self` wrote the file at `path`; call it while `self` is still marked as it was before. Edits
  * of other views are not in what was written, so they must not come back over it: a draft is
- * dropped now, and a view on screen keeps its edits only as long as it stays there.
+ * dropped now, and a view on screen keeps its edits only as long as it stays there. A view without
+ * edits is not `outdated`: it loads what was written if that is new to it (`stale`).
+ * `unchanged`: the file had this very content already.
  */
-export function fileWritten(self: EditorView, path: string): void {
+export function fileWritten(self: EditorView, path: string, unchanged: boolean): void {
   const own = path === self.path;
   const { line } = idOf(self);
   if (own) line.outdated = false;
+  // It wrote what the file had: there is nothing to protect from the edits of others.
+  if (own && (unchanged || !isDirty(self))) {
+    // Later, because `self` is still to be marked: it may have been edited during the save.
+    queueMicrotask(() => offerDraft(path));
+    return;
+  }
   const draft = editorDrafts.get(path);
   if (draft && draft.from.line !== line) {
     dropDraft(path);
     tellDropped(path);
   }
-  // Without edits of its own it wrote what the file had: there is nothing to protect.
-  if (own && !isDirty(self)) return;
   for (const view of editorViews) {
-    if (view !== self && view.path === path && idOf(view).line !== line) idOf(view).line.outdated = true;
+    if (view !== self && view.path === path && isDirty(view) && idOf(view).line !== line) idOf(view).line.outdated = true;
   }
 }
 

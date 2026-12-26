@@ -1049,6 +1049,65 @@ describe('a tab left in the middle of something', { timeout: 20_000 }, () => {
     expect(app.file()!.modified).toBe(false);
   });
 
+  const showPanes = async (...panes: string[]) => {
+    act(() => app.show(...panes));
+    await ready();
+    await act(async () => { await pause(400); });
+  };
+  const saveInPane = async (id: string, count: number) => {
+    act(() => { document.querySelector<HTMLElement>(`#${id} ${editor.toolbar}`)!.focus(); key(); });
+    await settle(count);
+    await act(async () => { await pause(400); });
+  };
+
+  // `edited`: when the right pane gets its edit, before or after a save that changes nothing in the file.
+  it.each(['after', 'before'])('keeps the edit of an Excel pane made %s the other pane saved what was in the file already', async (edited) => {
+    const type = async (id: string, ref: string, value: string) => {
+      const cell = document.querySelector(`#${id} [data-cell-ref="${ref}"]`)!;
+      await act(async () => { fireEvent.mouseDown(cell); fireEvent.doubleClick(cell); await pause(30); });
+      const input = document.querySelector(`#${id} .xe-cell-input`)!;
+      await act(async () => { fireEvent.change(input, { target: { value } }); await pause(30); });
+      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); await pause(30); });
+    };
+    await start(xlsx);
+    await showPanes('left', 'right');
+    await type('left', 'A1', 'a');
+    await saveInPane('left', 1);
+    if (edited === 'before') await type('right', 'B2', 'mine');
+    await type('left', 'A1', 'b');
+    await type('left', 'A1', 'a');
+    await saveInPane('left', 2);
+    expect(written[1].data).toBe(written[0].data);
+    if (edited === 'after') await type('right', 'B2', 'mine');
+    await showPanes('left');
+    expect(dropped).not.toHaveBeenCalled();
+    expect(app.file()!.modified).toBe(true);
+    await saveInPane('left', 3);
+    const files = (await JSZip.loadAsync(written[2].data, { base64: true })).files;
+    const texts = await Promise.all(['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml'].map((name) => files[name]?.async('string')));
+    expect(texts.join()).toContain('mine');
+    expect(app.file()!.modified).toBe(false);
+  });
+
+  it('keeps the slide of a closed PowerPoint pane when the other pane saves without edits of its own', async () => {
+    const click = (selector: string) => act(async () => { fireEvent.click(document.querySelector(selector)!); await pause(30); });
+    await start(editors[2]);
+    await showPanes('left', 'right');
+    await click('#left .px-add-slide-compact');
+    await click('#right .px-add-slide-compact');
+    await showPanes('right');
+    await click('#right button[title*="Cmd+Z"]');
+    expect(app.file()!.modified).toBe(true); // the slide of the closed pane
+    await saveInPane('right', 1);
+    expect(dropped).not.toHaveBeenCalled();
+    expect(await editsOnDisk()).toEqual([0]);
+    expect(app.file()!.modified).toBe(true);
+    expect(heldDrafts()).toBe(0); // on screen now
+    await saveInPane('right', 2);
+    expect(await editsOnDisk()).toEqual([0, 1]);
+    expect(app.file()!.modified).toBe(false);
+  });
+
   it.each([false, true])('keeps the images of a Word file (strict mode: %s)', async (strict) => {
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
     const live = new Set<string>();
