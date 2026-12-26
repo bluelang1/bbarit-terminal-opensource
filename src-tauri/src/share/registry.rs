@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, watch};
 
-/// How many connections the common token may have at once.
+/// How many people may be connected with the common token at once. Each has one connection.
 pub const COMMON_MAX: RangeInclusive<usize> = 2..=50;
 const COMMON_MAX_DEFAULT: usize = 10;
 
@@ -309,7 +309,7 @@ pub enum Refused {
     TooOften,
     /// A valid token, but the host paused the share.
     Paused,
-    /// The common token, and it has as many connections as the host allows.
+    /// The common token, and as many others as the host allows are connected with it.
     Full,
     /// The common token, and somebody we do not know who gave no usable name.
     Name,
@@ -345,8 +345,7 @@ pub struct GuestRef {
 
 /// What the host is told. Per participant, `Connected` and `Disconnected` always alternate;
 /// `Replaced` comes in between and means "still connected, but from a new connection"; it is
-/// reported once a minute per invite at most, and never for the common one, whose guests may
-/// have several connections.
+/// reported once a minute per participant at most.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShareEvent {
     Connected(GuestRef),
@@ -527,7 +526,7 @@ pub(super) fn cut(live: &Live, reason: EndReason) {
 pub(super) struct Inner {
     /// By share id.
     pub shares: HashMap<String, Entry>,
-    /// Open connections by their number, so in the order they came. One per personal invite.
+    /// Open connections by their number, so in the order they came. One per participant.
     pub live: BTreeMap<u64, Live>,
     /// Plain tokens by invite id, only for invites created in this run.
     tokens: HashMap<String, Token>,
@@ -919,11 +918,11 @@ impl Registry {
     }
 
     /// Checks a token and, in the same step, registers the connection. An older connection of the
-    /// same invite is told `replaced` and cut. Dropping the [`Guest`] ends the registration.
+    /// same participant is told `replaced` and cut. Dropping the [`Guest`] ends the registration.
     /// A share that is not open to those who come this way is one that does not exist.
     ///
-    /// With the common token the connection belongs to whoever has the caller's key, and is one
-    /// more of his; nothing is replaced.
+    /// The participant is the one of the personal invite. With the common token it is whoever has
+    /// the caller's key, and without a key somebody new each time.
     pub fn admit<'a>(&self, share_id: &str, caller: impl Into<Caller<'a>>, way: Way) -> Result<Guest, Refused> {
         self.admit_at(share_id, caller, way, Instant::now())
     }
