@@ -16,26 +16,29 @@ export interface ClaudePromptReport {
   /** `prompt` is only the beginning of what was submitted. */
   truncated?: boolean;
 }
+type MaybeReport = Partial<ClaudePromptReport> | null | undefined;
+
+/** With the prompt as it was typed: a long text comes in a wrapper. */
+function readReport(report: MaybeReport) {
+  if (typeof report?.terminalId !== 'string' || typeof report.prompt !== 'string') return null;
+  const { terminalId, prompt } = report;
+  const truncated = report.truncated === true;
+  return { terminalId, prompt, truncated, typed: pastedText(prompt, truncated) ?? prompt };
+}
 
 /**
  * Add a reported prompt to its tab's history. `isOpenTab`: a late report may name a tab that was
  * just closed, and its history would have no tab to delete it with. Text the agent relay types
  * (it always starts with `<bbarit`) is a message between tabs, not a request.
  */
-export function recordReportedPrompt(
-  report: Partial<ClaudePromptReport> | null | undefined,
-  isOpenTab: (terminalId: string) => boolean,
-): void {
-  if (typeof report?.terminalId !== 'string' || typeof report.prompt !== 'string') return;
-  const { terminalId, prompt } = report;
-  if (!isOpenTab(terminalId)) return;
-  // Whoever wrote it: each report answers one Enter.
-  promptReported(terminalId);
-  const truncated = report.truncated === true;
-  // As it was typed: a long text comes in a wrapper.
-  const typed = pastedText(prompt, truncated) ?? prompt;
+export function recordReportedPrompt(report: MaybeReport, isOpenTab: (terminalId: string) => boolean): void {
+  const read = readReport(report);
+  if (!read || !isOpenTab(read.terminalId)) return;
+  const { terminalId, prompt, truncated, typed } = read;
+  const automatic = takeAutomaticInput(terminalId, typed, truncated);
+  promptReported(terminalId, { text: typed, truncated, isApps: automatic });
   if (typed.trimStart().startsWith('<bbarit')) return;
-  recordHostPrompt(terminalId, prompt, { truncated, automatic: takeAutomaticInput(terminalId, typed, truncated) });
+  recordHostPrompt(terminalId, prompt, { truncated, automatic });
 }
 
 function followReports(onReport: (report: ClaudePromptReport) => void): () => void {
@@ -52,5 +55,8 @@ export function startClaudePromptHistory(isOpenTab: (terminalId: string) => bool
 
 /** A tab in a window of its own: only what the report says about its input box. */
 export function followPromptsOf(terminalId: string): () => void {
-  return followReports((report) => { if (report?.terminalId === terminalId) promptReported(terminalId); });
+  return followReports((report) => {
+    const read = readReport(report);
+    if (read?.terminalId === terminalId) promptReported(terminalId, { text: read.typed, truncated: read.truncated });
+  });
 }

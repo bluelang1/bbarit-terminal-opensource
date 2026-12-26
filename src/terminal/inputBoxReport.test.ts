@@ -20,10 +20,15 @@ let state: AgentTabState | undefined = 'idle';
 let columns: number | undefined = 100;
 let written = '';
 const write = (data: string) => { written += data; };
-const human = (...keys: string[]) => keys.forEach((data) => writeHumanInput(T, data, write));
+/** The words of the host so far, which a report ends with. */
+let words = '';
+const human = (...keys: string[]) => keys.forEach((data) => {
+  if (!/[\x00-\x1f]/.test(data)) words += data;
+  writeHumanInput(T, data, write);
+});
 const settle = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const mayHold = () => inputBoxMayHoldText(T);
-const report = (prompt = 'whatever') => recordReportedPrompt({ terminalId: T, prompt }, () => true);
+const report = (prompt = words) => recordReportedPrompt({ terminalId: T, prompt }, () => true);
 const bind = (chat: ChatBindings) => refreshClaudeSubmitKey(async () => ({ chat }), { force: true });
 const refuse = async () => {
   void queueAutoInput(T, 'hello', { source: 'collab', guestName: 'Bob', submitDelayMs: 200, quietMs: 0, beforeSubmit: () => false });
@@ -181,6 +186,57 @@ describe('the report of a prompt', () => {
     state = 'working';
     report();
     expect(mayHold()).toBe(true);
+  });
+});
+
+describe('a report of a prompt that the host has not typed', () => {
+  const NOTICE = '<task-notification>done</task-notification>';
+
+  it('is not taken for the one of the host’s Enter, whose own report still counts', () => {
+    human('see @fi', '\r');
+    report(NOTICE);
+    expect(mayHold()).toBe(true);
+    human(' and explain', '\r');
+    report('see @file.ts and explain');
+    expect(mayHold()).toBe(false);
+  });
+
+  it('is not when the app typed it, also when that was long ago or in another window', async () => {
+    void queueAutoInput(T, 'note', { source: 'agent', quietMs: 0, submitDelayMs: 200 });
+    await settle(3_000);
+    human('see @fi', '\r');
+    report('note');
+    report('<bbarit from="t2">hello</bbarit>');
+    expect(mayHold()).toBe(true);
+  });
+
+  it('is not when the host’s text is not known, but the app knows that it typed that one', async () => {
+    void queueAutoInput(T, 'note', { source: 'agent', quietMs: 0, submitDelayMs: 200 });
+    await settle(3_000);
+    human('\x1b[A', '\r');
+    report('note');
+    expect(mayHold()).toBe(true);
+    report('an old prompt');
+    expect(mayHold()).toBe(false);
+  });
+
+  it.each([
+    ['decomposed letters', ['한글'], '한글'.normalize('NFD')], ['a corrected word', ['helo', '\x7f', 'lo'], 'hello'],
+    ['more lines', ['one', '\x1b\r', 'two '], 'one\ntwo'], ['text behind a paste', ['\x1b[200~long\x1b[201~', 'mine'], '<pasted_content id="1">\nlong\n</pasted_content id="1">\nmine'],
+    ['only a paste', ['\x1b[200~long\x1b[201~'], '<pasted_content id="1">\nlong\n</pasted_content id="1">'],
+    ['a command that the menu completed', ['/rev'], '/review'], ['a moved cursor', ['ac', '\x1b[D', 'b'], 'abc'],
+    ['a key for a dialog', [() => { state = 'blocked'; }, '1', () => { state = 'idle'; }, 'draft'], 'draft'],
+  ] as [string, (string | (() => void))[], string][])('is told from the host’s own with %s', (_what, keys, prompt) => {
+    keys.forEach((key) => { if (typeof key === 'string') human(key); else key(); });
+    human('\r');
+    report(prompt);
+    expect(mayHold()).toBe(false);
+  });
+
+  it('counts for the host’s when only its beginning is reported', () => {
+    human('a very long text', '\r');
+    recordReportedPrompt({ terminalId: T, prompt: 'a very', truncated: true }, () => true);
+    expect(mayHold()).toBe(false);
   });
 });
 

@@ -34,15 +34,27 @@ interface Box {
   pressed: number;
   /** Presses of the key that sends, in a tab that reports its prompts, which no report has answered. */
   enters: Enter[];
+  /**
+   * What the host typed last and stands at the end of the box, for the comparison with a report. null:
+   * the cursor may be elsewhere. Only in Claude tabs, only here in memory, and never shown or saved.
+   */
+  typed: string | null;
+  /** The text that the app wrote last, when nobody typed after it. */
+  appText: string | undefined;
 }
 
 /**
  * Claude Code reports each prompt it gets, in the order they were sent. That is the only proof that
  * the text went out: Enter can also take an entry of a menu, answer a dialog that nobody knows of, or
- * send nothing. A report may come much later, because prompts wait while Claude works.
+ * send nothing. A report may come much later, because prompts wait while Claude works. And not each
+ * one was typed here: Claude Code also starts by itself, for example when a background task is done.
  */
 interface Enter {
   at: number;
+  /** What the prompt ends with when it is the one of this Enter. Absent: not known. */
+  text: string | undefined;
+  /** The app pressed it. */
+  isApps: boolean;
   /** Something was written into the box after it, so its report does not say that the box is empty. */
   textAfter: boolean;
   /** Claude was free and had nothing in line: the report comes at once, or never. */
@@ -79,13 +91,29 @@ const boxOf = (terminalId: string): Box => {
   if (!box) {
     box = {
       mayHoldText: false, inPaste: false, afterBackslash: false, isSizeKnown: true, cells: 0, breaks: 0, pressed: 0, enters: [],
+      typed: '', appText: undefined,
     };
     boxes.set(terminalId, box);
   }
   return box;
 };
 const setEmptySize = (box: Box) => {
-  Object.assign(box, { isSizeKnown: true, cells: 0, breaks: 0, pressed: 0 } satisfies Partial<Box>);
+  Object.assign(box, { isSizeKnown: true, cells: 0, breaks: 0, pressed: 0, typed: '' } satisfies Partial<Box>);
+};
+/** A text as it is compared with what an agent has got. */
+export const comparableInput = (text: string) => text.normalize('NFC').replace(/\r\n?/g, '\n').trim();
+/** Enough to tell one prompt from another. */
+const MAX_TYPED = 200;
+/** `typed` after one more key. A paste may be reported in another form, and so may be what was corrected. */
+const typedAfter = ({ typed, inPaste }: Box, key: string): string | null => {
+  if (typed === null) return null;
+  if (inPaste || /^(?:\x1b?[\r\n]|\x7f|\x08)$/.test(key)) return '';
+  return /^[^\x00-\x1f\x7f]$/.test(key) ? (typed + key).slice(-MAX_TYPED) : null;
+};
+/** Not known: nothing, keys, and a command, which the menu may complete. */
+const knownText = (text: string | null | undefined): string | undefined => {
+  const comparable = comparableInput(text ?? '');
+  return !comparable || /^\/\S*$|[\x00-\x08\x0b-\x1f\x7f]/.test(comparable) ? undefined : comparable;
 };
 const noteTextAfter = (box: Box) => { box.enters.forEach((enter) => { enter.textAfter = true; }); };
 /** Those that sent nothing. `isFree`: Claude is free now, so nothing waits there to be reported. */
@@ -161,6 +189,9 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     else if (key !== '\x7f' && key !== '\b') box.isSizeKnown = false;
     const maySend = (submitKey === null ? ANY_ENTER_RE : OTHER_ENTER_RE).test(key);
     if (needsReport && maySend && !blocked && !box.inPaste && !isEnterEscaped) noteEnter(terminalId, isFree);
+    // What answers a dialog is not in the box.
+    else if (needsReport && !blocked) box.typed = typedAfter(box, key);
+    box.appText = undefined;
     i += key.length;
   }
   setMayHold(terminalId, mayHold);
@@ -168,26 +199,42 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
 }
 
 /** The key that sends was pressed, by a person or by the app, in a tab that reports its prompts. */
-export function noteEnter(terminalId: string, isFree: boolean): void {
+export function noteEnter(terminalId: string, isFree: boolean, isApps = false): void {
   const box = boxOf(terminalId);
   dropUnanswered(box, isFree);
   // It may have put the entry of a menu into the text.
   box.isSizeKnown = false;
-  const enter: Enter = { at: Date.now(), textAfter: false, isSoon: isFree && box.enters.length === 0 };
+  const enter: Enter = {
+    at: Date.now(), text: knownText(isApps ? box.appText : box.typed), isApps, textAfter: false, isSoon: isFree && box.enters.length === 0,
+  };
+  box.typed = '';
   if (box.enters.length < MAX_ENTERS) box.enters.push(enter); else box.enters = [{ ...enter, isSoon: false, isMany: true }];
 }
 
+export interface ReportedPrompt {
+  text: string;
+  /** `text` is only its beginning. */
+  truncated?: boolean;
+  /** The app typed exactly this a moment ago. */
+  isApps?: boolean;
+}
+
 /**
- * Claude Code has got a prompt from this terminal. It is the one of the oldest Enter that is not
- * answered. When nothing was written after that one, the box is empty.
+ * Claude Code has got a prompt in this terminal. It is the one of the oldest Enter that is not
+ * answered and that it can be about: it ends with what was typed before that Enter, as far as that is
+ * known. When nothing was written after that Enter, the box is empty.
  */
-export function promptReported(terminalId: string): void {
+export function promptReported(terminalId: string, { text, truncated = false, isApps = false }: ReportedPrompt): void {
   const box = boxes.get(terminalId);
   if (!box) return;
   dropUnanswered(box, false);
-  const [enter] = box.enters;
-  if (!enter || enter.isMany) return;
-  if (enter.textAfter) { box.enters.shift(); return; }
+  const reported = comparableInput(text);
+  const index = box.enters.findIndex((e) => e.isMany
+    || ((e.isApps || !isApps) && (truncated || e.text === undefined || reported.endsWith(e.text))));
+  if (index < 0 || box.enters[index].isMany) return;
+  // They come in the order they were sent, so no report comes any more for those before it.
+  const [enter] = box.enters.splice(0, index + 1).slice(-1);
+  if (enter.textAfter) return;
   // Those after it had nothing to send.
   box.enters = [];
   setEmptySize(box);
@@ -230,6 +277,8 @@ export function automaticTextComes(terminalId: string, text: string): void {
   if (text === '\x15') return;
   const box = boxOf(terminalId);
   noteTextAfter(box);
+  box.appText = text;
+  if (box.typed !== null) box.typed = '';
   if (/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/.test(text)) box.isSizeKnown = false; else addToSize(box, text);
 }
 
@@ -325,7 +374,7 @@ export function setGuestsMayType(terminalIds: readonly string[]): void {
 /** Attached again, after a restart of the app or from another window: nobody here saw what was typed. */
 export function attachInputBox(terminalId: string): void {
   markInputBox(terminalId);
-  boxOf(terminalId).enters = [{ at: Date.now(), textAfter: true, isSoon: false, isMany: true }];
+  boxOf(terminalId).enters = [{ at: Date.now(), text: undefined, isApps: false, textAfter: true, isSoon: false, isMany: true }];
   const isUnknown = couldType.delete(terminalId) && isMainWindow();
   if (leftovers.has(terminalId)) return;
   const leftover = savedLeftover(terminalId);

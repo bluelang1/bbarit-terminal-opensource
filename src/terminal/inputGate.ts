@@ -3,7 +3,7 @@
 // 때까지 대기, bracketed paste, Enter 는 따로, OSC 7501 blocked 면 거부.
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
-  automaticTextComes, automaticTextGone, CLEAR_PRESS_GAP_MS, dropInputBox, endLeftover, feedInputBox, guestTextComes, guestTextGone,
+  automaticTextComes, automaticTextGone, CLEAR_PRESS_GAP_MS, comparableInput, dropInputBox, endLeftover, feedInputBox, guestTextComes, guestTextGone,
   leftoverOf, markInputBox, markLeftover, noteEnter, noteMouseReport, notePresses, planClear, resetInputBoxes,
 } from './inputBox';
 import { feedTerminalInput } from './lastCommand';
@@ -243,8 +243,6 @@ const MAX_AUTOMATIC_INPUTS = 20;
 /** Sources behind which a person just clicked something in the app. */
 const CLICKED_SOURCES: ReadonlySet<AutoInputSource> = new Set(['button', 'hub', 'editor', 'kanban']);
 const automaticInputs = new Map<string, { text: string; at: number }[]>();
-
-const comparableInput = (text: string) => text.normalize('NFC').replace(/\r\n?/g, '\n').trim();
 
 const freshAutomaticInputs = (terminalId: string) => (
   (automaticInputs.get(terminalId) ?? []).filter((r) => clock.now() - r.at <= AUTOMATIC_INPUT_MS)
@@ -499,7 +497,7 @@ const isReportNeeded = (terminalId: string): boolean => !!submitKeyFor(terminalI
 
 /** The app has pressed the key that sends. A report of a prompt may be about that one. */
 function noteOwnEnter(terminalId: string): void {
-  if (isReportNeeded(terminalId) && !isBlocked(terminalId)) noteEnter(terminalId, isAgentFree(terminalId));
+  if (isReportNeeded(terminalId) && !isBlocked(terminalId)) noteEnter(terminalId, isAgentFree(terminalId), true);
 }
 
 /**
