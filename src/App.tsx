@@ -7140,7 +7140,7 @@ Office project scaffold created by BBARIT Terminal.
         sendKey: async (id, key) => {
           const r = await queueAutoInput(id, key, {
             source: 'agent',
-          origin: 'own',
+            origin: 'own',
             submit: false,
             force: true,
             quietMs: 0,

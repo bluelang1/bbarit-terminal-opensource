@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getTranslation, LOCALE_LABELS, type Locale } from '../i18n';
 import { resendPrompt } from './historyResend';
-import { resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from './inputGate';
+import { queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from './inputGate';
 import type { AgentTabState } from './programStatus';
 
 let written = '';
@@ -30,6 +30,14 @@ it('is refused at once behind a draft, and goes out when the draft is deleted', 
   writeHumanInput('t1', '\x7f', write);
   writeHumanInput('t1', '\x7f', write);
   expect([await send(), written]).toEqual([null, 'ab\x7f\x7fagain\r']);
+});
+
+it('does not speak of text in the box when other input that waited goes first', async () => {
+  writeHumanInput('t1', 'a', write);
+  void queueAutoInput('t1', 'note', { source: 'agent', origin: 'own', waitForBox: true });
+  await vi.advanceTimersByTimeAsync(5_000);
+  writeHumanInput('t1', '\x7f', write);
+  expect([await send(50), written]).toEqual(['notNow', 'a\x7f']);
 });
 
 it('goes out when only the mark is set, as after an Esc', async () => {

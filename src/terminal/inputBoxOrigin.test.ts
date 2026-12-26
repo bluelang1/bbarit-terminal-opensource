@@ -60,7 +60,7 @@ const UNKNOWN: [string, () => void][] = [
 ];
 
 describe('with a mark, and no text that the app knows of', () => {
-  it.each(UNKNOWN)('its own input goes out without the button, a guest and a chat message wait: %s', async (_what, act) => {
+  it.each(UNKNOWN)('its own input goes out without the button, a guest and any text that is not labelled as own wait: %s', async (_what, act) => {
     act();
     expect(mayHold()).toBe(true);
     await settle();
