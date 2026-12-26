@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { reportChatSendFailure } from '../terminal/chatSendFailure';
 
 interface HttpResponseOutput {
   status: number;
@@ -46,7 +47,8 @@ export async function sendSlackMessage(token: string, channel: string, text: str
   try {
     await invoke('slack_send_message', { botToken: token, channel, text });
     return true;
-  } catch {
+  } catch (e) {
+    reportChatSendFailure('slack', e);
     return false;
   }
 }

@@ -11,6 +11,7 @@ import {
 import { kvGet } from '../hooks/useKV';
 import { getConfigSnapshot } from '../config/ConfigContext';
 import { chatSendTarget } from './chatAccess';
+import { reportChatSendFailure } from './chatSendFailure';
 
 /** Sends only to an allowed channel (chatAccess.ts). */
 export const discordSendBestEffort = (text: string, channelId?: string) => {
@@ -21,7 +22,7 @@ export const discordSendBestEffort = (text: string, channelId?: string) => {
   kvGet('octo-discord-bot-token').then(raw => {
     const botToken = (raw || '').trim();
     if (!botToken) return;
-    invoke('discord_send_message', { botToken, channelId: channel, text: t }).catch(() => {});
+    invoke('discord_send_message', { botToken, channelId: channel, text: t }).catch((e) => reportChatSendFailure('discord', e));
   }).catch(() => {});
 };
 

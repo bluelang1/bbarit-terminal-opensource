@@ -12,6 +12,7 @@ import {
 import { kvGet } from '../hooks/useKV';
 import { getConfigSnapshot } from '../config/ConfigContext';
 import { chatSendTarget } from './chatAccess';
+import { reportChatSendFailure } from './chatSendFailure';
 
 /** Sends only to an allowed channel (chatAccess.ts). */
 export const slackSendBestEffort = (text: string, channelId?: string) => {
@@ -22,7 +23,7 @@ export const slackSendBestEffort = (text: string, channelId?: string) => {
   kvGet('octo-slack-bot-token').then(raw => {
     const botToken = (raw || '').trim();
     if (!botToken) return;
-    invoke('slack_send_message', { botToken, channel, text: t }).catch(() => {});
+    invoke('slack_send_message', { botToken, channel, text: t }).catch((e) => reportChatSendFailure('slack', e));
   }).catch(() => {});
 };
 

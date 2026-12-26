@@ -400,6 +400,8 @@ export const ko: Record<TranslationKey, string> = {
   'settings.terminal.keepRunningOnQuit.desc': 'PTY 홀더가 켜져 있으면 앱을 종료해도 터미널과 에이전트가 계속 돌고, 다시 열면 이어 붙습니다. 메뉴의 "종료하고 모든 터미널 끝내기"는 항상 전부 끝냅니다.',
   'pty.recovery.waiting': "터미널 복구 대기 중…",
   'pty.recovery.waitingDesc': "PTY 홀더의 응답을 기다리고 있습니다. 응답이 오면 터미널이 바로 열립니다.",
+  'chat.sendLimited.title': "{service}에 보내지 못한 메시지가 있습니다",
+  'chat.sendLimited.desc': "{service}의 전송 횟수 제한에 걸려 답장이나 터미널 내용 일부가 빠졌습니다.",
   'pty.recovered.tab': "복구됨",
   'pty.recovered.project': "복구된 터미널",
   'pty.recovered.omitted': "[앱이 꺼진 동안 {n} MB 생략]",

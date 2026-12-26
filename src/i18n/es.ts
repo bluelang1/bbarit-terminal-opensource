@@ -76,6 +76,8 @@ export const es: Record<TranslationKey, string> = {
   'settings.terminal.keepRunningOnQuit.desc': 'With the PTY holder on, quitting leaves terminals and agents running and the next start reattaches them. The "Quit and End All Terminals" menu item always ends them.',
   'pty.recovery.waiting': "Waiting to recover terminals…",
   'pty.recovery.waitingDesc': "The PTY holder has not answered yet. Your terminals open as soon as it does.",
+  'chat.sendLimited.title': "No se envió un mensaje a {service}",
+  'chat.sendLimited.desc': "{service} limita la frecuencia de envío, así que allí falta parte de las respuestas o del texto del terminal.",
   'pty.recovered.tab': "Recovered",
   'pty.recovered.project': "Recovered terminals",
   'pty.recovered.omitted': "[{n} MB omitted while the app was closed]",
