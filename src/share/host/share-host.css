@@ -318,3 +318,60 @@
   .share-bar > button:first-of-type { margin-left: auto; }
   .share-bar > .share-bar-stop { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
+
+/* ── The question before guests may type ── */
+.share-host-confirm .confirm-message { max-height: 45vh; overflow-y: auto; }
+.share-allow-who { display: grid; gap: 8px; margin: 12px 0 0; padding: 0; border: 0; color: var(--text-color); }
+.share-allow-who legend { margin-bottom: 8px; padding: 0; font-size: 12px; font-weight: 750; }
+
+/* ── Common invite ── */
+.share-host-input.share-host-number { flex: 0 0 90px; }
+
+/* Room for the mark beside a self-chosen name. */
+.share-people { width: min(560px, calc(100vw - 16px)); }
+
+/* ── Chat, a tab of the prompt panel, which is black in every theme ── */
+.share-chat {
+  --text-color: #fff;
+  --bg-color: #000;
+  --share-paused: #e3a008;
+  --share-bad: #ff7b72;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 5px 3px;
+  color: var(--text-color);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.share-chat .share-host-input { width: 100%; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--text-color) 34%, transparent); }
+.share-chat .share-host-check input { color-scheme: dark; }
+.share-chat select { color-scheme: dark; padding: 4px 6px; }
+.share-chat textarea { flex: none; resize: vertical; min-height: 54px; }
+/* Only the list gives way in a low window. */
+.share-chat-list { display: flex; flex: 1 1 0; flex-direction: column; gap: 6px; min-height: 80px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+/* One block for each message: whatever the text looks like, it cannot pass for another one. */
+.share-chat-item { flex: none; border: 1px solid color-mix(in srgb, var(--text-color) 30%, transparent); }
+.share-chat-item[data-own='true'] { border-color: color-mix(in srgb, var(--accent-color) 70%, transparent); }
+.share-chat-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  background: color-mix(in srgb, var(--text-color) 12%, transparent);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.share-chat-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
+.share-chat-head time { margin-left: auto; opacity: 0.7; }
+.share-chat-text {
+  max-height: 180px;
+  padding: 6px 8px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+  user-select: text;
+}

@@ -13,8 +13,9 @@ import { ShareConfirm } from './ShareConfirm';
 import { ShareDialog } from './ShareDialog';
 import { useSharePublisher } from './sharePublisher';
 import { shareStore, useAnyLiveShare, useShareForTerminal, type ShareStore } from './shareStore';
+import { chatStoreFor } from './chatStore';
 import {
-  askToEndShare, closeShareDialog, openShareDialog, setShareTabs, SHARE_ASK_EVENT, SHARE_PRESENCE_EVENT, useShareUi,
+  approvalsOf, askToEndShare, closeShareDialog, openShareDialog, setShareTabs, SHARE_ASK_EVENT, SHARE_PRESENCE_EVENT, useShareUi,
   type ShareAsk, type SharePresence,
 } from './shareUi';
 import { errorText, fill, noticeText, pauseNewsText, useShareStrings } from './strings';
@@ -30,7 +31,13 @@ export interface ShareToast {
 
 export interface ShareHostRootProps {
   installer: InstallHost;
-  projects: readonly { terminals: readonly { id: string; name: string; cliType?: string }[] }[];
+  projects: readonly {
+    terminals: readonly { id: string; name: string; cliType?: string; startupMode?: string; autoAccept?: boolean }[];
+  }[];
+  /** The extra flags that agents of this kind are started with. */
+  agentFlags?(cliType: string): readonly string[] | undefined;
+  /** Brings the terminal into view, with the prompt panel beside it. */
+  onOpenChat?(terminalId: string): void;
   /** The app's language setting. */
   language: string;
   /** The saved display name; empty until the user has set one. */
@@ -65,13 +72,26 @@ async function comeForward(): Promise<void> {
 export function ShareHostRoot(props: ShareHostRootProps) {
   const { projects, language, hostName, onHostNameChange, store = shareStore } = props;
   const s = useShareStrings(language);
-  const { tabs, dialogFor, endFor } = useShareUi();
+  const { tabs, dialogFor, endFor, chatFor } = useShareUi();
   const latest = useRef({ ...props, s });
   latest.current = { ...props, s };
 
   useEffect(() => {
-    setShareTabs(projects.flatMap((p) => p.terminals.map((t) => ({ id: t.id, name: t.name, cliType: t.cliType || 'shell' }))));
+    const flagsOf = (cliType: string) => latest.current.agentFlags?.(cliType) ?? [];
+    setShareTabs(projects.flatMap((p) => p.terminals.map(({ id, name, cliType = 'shell', startupMode, autoAccept }) => (
+      { id, name, cliType: cliType || 'shell', approvals: approvalsOf(startupMode, autoAccept, flagsOf(cliType)) }
+    ))));
   }, [projects]);
+
+  useEffect(() => { if (chatFor) latest.current.onOpenChat?.(chatFor.terminalId); }, [chatFor]);
+  // Fixed words and the name of the tab: a guest must not choose what a notice of this app says.
+  useEffect(() => chatStoreFor(store).onNews(({ shareId }) => {
+    const share = store.getSnapshot().shares.find((one) => one.shareId === shareId);
+    if (!share) return;
+    const { toast, notify, s: texts } = latest.current;
+    toast({ id: `share-chat:${shareId}`, terminalId: share.terminalId, title: texts.chatNews, text: share.tabName });
+    windowIsAway().then((away) => { if (away) notify(texts.chatNews, share.tabName); }).catch(() => {});
+  }), [store]);
 
   const shownName = hostName.trim() || s.hostFallback;
   useSharePublisher({ hostName: shownName, store });

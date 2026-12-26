@@ -38,7 +38,7 @@ export const fakeParticipant = (name: string, more: Partial<ShareParticipant> = 
 });
 
 export const fakeCommon = (more: Partial<CommonInvite> = {}): CommonInvite => ({
-  createdAt: 1_766_556_000_000, max: COMMON_MAX.usual, connected: 0, ...more,
+  createdAt: 1_766_556_000_000, max: COMMON_MAX.usual, connected: 0, open: true, ...more,
 });
 
 /**
@@ -62,10 +62,13 @@ export const fakeShare = (more: Partial<SharedTab> = {}): SharedTab => ({
   allowChat: true,
   participants: [],
   common: null,
+  requestsFrom: 'personal',
   ...more,
 });
 
 export interface FakeShareApi extends ShareApi {
+  /** Some chat messages were lost on the way to the window. */
+  reloadChat(shareId: string): void;
   /** What the Rust side would say on its own. */
   setView(change: Partial<ShareHostView>): void;
   notify(notice: ShareNotice): void;
@@ -155,6 +158,7 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
   const requests = listeners<CollabRequest>();
   const typings = listeners<{ shareId: string; ids: string[] }>();
   const chatNews = listeners<{ shareId: string; item: HostChatItem }>();
+  const chatReloads = listeners<{ shareId: string }>();
   const wait = () => (delayMs ? new Promise<void>((done) => { setTimeout(done, delayMs); }) : Promise.resolve());
   const addresses = () => options.addresses ?? [VPN, LAN];
 
@@ -363,18 +367,26 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     },
     publish: async ({ terminalId }) => view.shares.some((s) => s.terminalId === terminalId),
     async setHostName() {},
-    async allowRequests({ shareId, on }) {
+    async allowRequests({ shareId, on, who = 'personal' }) {
       if (!isLive(find(shareId))) throw refusal('paused');
-      change(shareId, (s) => ({ ...s, allowRequests: on }));
+      change(shareId, (s) => ({ ...s, allowRequests: on, requestsFrom: who }));
     },
     async allowChat({ shareId, on }) { find(shareId); change(shareId, (s) => ({ ...s, allowChat: on })); },
+    async commonOpen({ shareId, open }) {
+      if (!find(shareId).common) throw refusal('commonOff');
+      change(shareId, (s) => ({ ...s, common: s.common && { ...s.common, open } }));
+    },
+    onChatReload: chatReloads.on,
+    reloadChat: (shareId) => chatReloads.tell({ shareId }),
     async participantMute({ shareId, participantId, muted }) {
       if (!find(shareId).participants.some((p) => p.id === participantId)) throw refusal('participantNotFound');
-      changePerson(shareId, participantId, (p) => ({ ...p, chatMuted: muted }));
+      // What this person has waiting is taken back.
+      changePerson(shareId, participantId, (p) => ({ ...p, chatMuted: muted, waiting: muted ? 0 : p.waiting }));
     },
     async participantKick({ shareId, participantId }) {
       const person = find(shareId).participants.find((p) => p.id === participantId);
       if (!person) throw refusal('participantNotFound');
+      change(shareId, (s) => ({ ...s, common: s.common && { ...s.common, open: false } }));
       if (person.inviteId) await inviteRevoke({ inviteId: person.inviteId });
       else change(shareId, (s) => ({ ...s, participants: s.participants.filter((p) => p.id !== participantId) }));
     },

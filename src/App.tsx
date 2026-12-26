@@ -25692,6 +25692,13 @@ Office project scaffold created by BBARIT Terminal.
           language={locale}
           hostName={appConfig.collab.displayName}
           onHostNameChange={(displayName) => updateConfig((prev) => ({ ...prev, collab: { ...prev.collab, displayName } }))}
+          agentFlags={(cliType) => (agentSettings as unknown as Record<string, string[] | undefined>)[`${cliType}Flags`]}
+          onOpenChat={(terminalId) => {
+            const project = projectsRef.current.find((p) => p.terminals.some((tm) => tm.id === terminalId));
+            if (project && project.activeTerminalId !== terminalId) updateProject(project.id, { activeTerminalId: terminalId });
+            noteKeyboardStaysInChrome();
+            setShowPromptLibrary(true);
+          }}
           toast={({ id, terminalId, title, text }) => {
             setTaskToasts((prev) => [...prev.filter((x) => x.id !== id), { id, terminalId, title, prompt: text, duration: '', kind: 'info' as const }].slice(-4));
             window.clearTimeout(taskToastTimersRef.current[id]);

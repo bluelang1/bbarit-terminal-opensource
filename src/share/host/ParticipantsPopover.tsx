@@ -48,8 +48,11 @@ export function ParticipantsPopover({ share, store, language, anchor, onClose }:
   }, [ids, asked]);
 
   const isLast = (p: ShareParticipant) => !share.common && !activeInvites(share).some((i) => i.id !== p.inviteId);
-  const removeText = (p: ShareParticipant) =>
-    (p.invite === 'common' ? s.removeCommonText : isLast(p) ? s.revokeLastText : s.removePersonalText);
+  const removeText = (p: ShareParticipant) => {
+    if (p.invite === 'common') return s.removeCommonPerson;
+    if (isLast(p)) return s.revokeLastText;
+    return share.common?.open ? `${s.removePersonalText} ${s.closesDoor}` : s.removePersonalText;
+  };
 
   return (
     <div ref={rootRef} className="share-people-layer" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -60,7 +63,7 @@ export function ParticipantsPopover({ share, store, language, anchor, onClose }:
           {participants.map((p) => (
             <li key={p.id} data-connected={p.connected}>
               <span className="share-people-name">{p.name}</span>
-              {p.invite === 'common' && <span className="share-host-badge" title={s.commonHint}>{s.common}</span>}
+              {p.invite === 'common' && <span className="share-host-badge" title={s.commonHint}>{s.chosenName}</span>}
               <span className="share-people-state">
                 {p.connected ? s.connected : s.notConnected}{p.waiting > 0 && ` · ${fill(s.waiting, { count: p.waiting })}`}
               </span>
@@ -68,11 +71,12 @@ export function ParticipantsPopover({ share, store, language, anchor, onClose }:
                 type="button"
                 className="ui-button"
                 aria-pressed={p.chatMuted}
-                aria-label={`${p.name}: ${s.muteChat}`}
+                aria-label={`${p.name}: ${s.blockInput}`}
+                title={s.blockInputHint}
                 disabled={busy}
                 onClick={() => { void run(() => store.api.participantMute({ shareId, participantId: p.id, muted: !p.chatMuted })); }}
               >
-                {p.chatMuted && '✓ '}{s.muteChat}
+                {p.chatMuted && '✓ '}{s.blockInput}
               </button>
               <button type="button" className="ui-button ui-button-danger" aria-label={`${p.name}: ${s.remove}`} disabled={busy} onClick={() => setRemoving(p)}>
                 {s.remove}
