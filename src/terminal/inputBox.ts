@@ -173,7 +173,7 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     if (data.startsWith(BRACKETED_PASTE_START, i)) { box.inPaste = true; i += BRACKETED_PASTE_START.length; continue; }
     if (data.startsWith(BRACKETED_PASTE_END, i)) { box.inPaste = false; i += BRACKETED_PASTE_END.length; continue; }
     if (!box.inPaste && submitKey !== null && data.startsWith(submitKey, i) && !box.afterBackslash) {
-      if (!blocked && (needsReport || wasPoppedOut(terminalId))) noteEnter(terminalId);
+      if (!blocked && (needsReport || wasPoppedOut(terminalId))) { noteEnter(terminalId); mayHold ||= box.mayHoldText; }
       else if (!blocked) { mayHold = false; emptied = true; Object.assign(box, emptyText()); }
       i += submitKey.length;
       // CRLF is one Enter.
@@ -185,6 +185,17 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
       box.afterBackslash = false;
       if (mayHold || leftovers.has(terminalId)) addText(box, null);
       i += 1;
+      continue;
+    }
+    if (!box.inPaste && !blocked && needsReport && data[i] === '\x13') {
+      box.afterBackslash = false;
+      i += 1;
+      const isEmpty = !mayHold && !leftovers.has(terminalId) && box.typed?.length === 0;
+      // Nothing to put away, and nothing to bring back.
+      if (isEmpty && !isStashed(terminalId)) continue;
+      if (!isEmpty) setStashed(terminalId, true);
+      addText(box, null);
+      mayHold = true;
       continue;
     }
     if (!blocked || !DIALOG_KEY_RE.test(data)) mayHold = true;
@@ -216,6 +227,13 @@ export function noteEnter(terminalId: string, isApps = false): void {
   box.left = null;
   // It is pressed again, or behind nothing.
   if (box.typed?.length === 0) { saveKnownText(terminalId); return; }
+  // The draft that was put away comes back now, and no report tells of it.
+  if (isStashed(terminalId)) {
+    setStashed(terminalId, false);
+    box.sent = null;
+    markInputBox(terminalId);
+    return;
+  }
   const digest = box.sent ? undefined : digestOf(box.typed);
   box.sent = digest ? { digest, touched: false, isApps, outside: writtenOutside(terminalId) } : null;
   box.typed = digest ? startDigest() : null;
@@ -459,6 +477,18 @@ export function notePoppedOut(terminalId: string): void {
 }
 
 /**
+ * Terminals with a draft that Ctrl+S has put away. The box is empty then, but Claude Code (2.1.358) puts the
+ * draft back right after the next prompt was sent, or with another Ctrl+S. The host's button does not end this.
+ */
+const STASH_KEY = 'octo-input-box-stash:';
+const stashed = new Set<string>();
+const isStashed = (terminalId: string): boolean => stashed.has(terminalId) || saved(STASH_KEY + terminalId) !== null;
+function setStashed(terminalId: string, isAway: boolean): void {
+  if (isAway) stashed.add(terminalId); else stashed.delete(terminalId);
+  if ((saved(STASH_KEY + terminalId) !== null) !== isAway) save(STASH_KEY + terminalId, isAway ? '1' : null);
+}
+
+/**
  * Takes over what is saved about a box in which something was typed that this window did not see. That
  * decides, not the news about it, which may be older than what was written since. `isNews`: another window
  * wrote there, and all that the host types comes here. So the picture goes on with the keys. It lacks the
@@ -504,6 +534,8 @@ export function followOtherWindows(): () => void {
       if (!isTextSaved(terminalId) || !knownTextOf(terminalId)) takeOverSaved(terminalId, true);
       return;
     }
+    // Put away or brought back in the other window. What is saved counts, and only that when it is over.
+    if (key?.startsWith(STASH_KEY) && saved(key) === null) stashed.delete(key.slice(STASH_KEY.length));
     if (!key?.startsWith(LEFTOVER_KEY)) return;
     const terminalId = key.slice(LEFTOVER_KEY.length);
     // The news may be older than what this window has written since: what is saved now decides.
@@ -525,6 +557,7 @@ export function dropInputBox(terminalId: string, isNewShell = false): void {
   setEmpty(terminalId);
   boxes.delete(terminalId);
   save(OUTSIDE_KEY + terminalId, null);
+  setStashed(terminalId, false);
   // A new shell in the window of its own: the tab has still to come back from there.
   if (!isNewShell || isMainWindow()) { poppedOut.delete(terminalId); save(POPPED_OUT_KEY + terminalId, null); }
   if (!isNewShell) saveEmpty(terminalId, false);
@@ -538,6 +571,7 @@ export function resetInputBoxes(): void {
   boxes.clear();
   leftovers.clear();
   poppedOut.clear();
+  stashed.clear();
 }
 
 export function subscribeInputBox(fn: () => void): () => void {
