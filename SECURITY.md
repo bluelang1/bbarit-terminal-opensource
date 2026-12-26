@@ -77,6 +77,19 @@ Chat never reaches a terminal. It is shown as plain text without links, is kept 
 - **The common invite** is one token for several people (2 to 50 at once). It is saved as a hash too. Each browser makes a random key for itself, by which the server knows it again; the key gives no access without the token, and the app saves only the hashes of those that were removed.
 - **Limits:** 64 guests at once (8 of these places are kept for personal invites), 20 invites per tab, one connection per invite or, with the common invite, per browser, 6 connects per guest and minute, and 10 new people at once and then 10 a minute with the common invite. Someone with a link but without a valid token cannot see anything, but can take up waiting places and so delay other guests of that share when they connect. The page itself does not tell whether a share exists.
 
+## Automatic approval
+
+**With automatic approval on, a tab runs as if permission checks were off, destructive commands included.** The app does not know what it approves. It sees that a yes/no permission request is open and presses Enter on the selected "Yes" (`src/terminal/autoApprove.ts`). It does not read or judge the command, the file or the address.
+
+- **Off by default,** and off again after a restart of the app or a reload of its page. The switches live in the memory of the main window only, not in the config, a file or a KV entry.
+- **What it answers:** only a request that the agent reports as `blocked` with the kind `permission` over OSC 7501 (Claude Code 2.1.295 or newer), and only when the dialog on the screen has the English shape it knows: "Do you want to …?", a selected first option that is exactly "Yes", and a last option "No". It never picks "don't ask again". Questions, sign-ins, plans, dialogs that were open before it was switched on, and dialogs within 3 seconds of a key press in that tab are left to you. The dialog texts in the tests were written from memory and are unverified against a running Claude Code.
+- **The shape is all it checks.** A program in the tab that sends the same report and draws the same dialog gets an Enter too.
+- **Where it is refused:** in a shared tab while its guests may send requests; in a tab, or any tab of a project, that is linked to a Telegram, Discord or Slack chat that may send commands; and in a tab the remote secretary gave work. The secretary types into a tab only through scheduled jobs. A tab is refused while such a job for it exists, and from the moment one is typed into it until the app restarts. Jobs the secretary made before this version are not marked and do not count.
+- **Local programs are not refused.** A program on this computer that can write into a tab, for example with `bbarit-ctl term write`, gets the permission requests of its work approved while the switch is on. The same goes for an agent that another agent started (`agent run`).
+- **What can switch it on:** a click or key press in the main window. No command of the bridge, `bbarit-ctl`, the gateway or a chat does it, and a click made by a script is ignored. `bbarit-ctl js` runs any code in the app window, so it can still get around that.
+
+The last 50 automatic approvals are listed in the Approval requests tab, with the time, the tab and the question. The question often does not name the command, so look at the tab itself for that. The list is gone after a restart.
+
 ## Update-signing key
 
 Installed fork builds accept an update only if it is signed with the fork's minisign key; the matching public key is built into the app.

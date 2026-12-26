@@ -184,6 +184,20 @@ tmux 안에서는 tmux 가 지원해야만 보고한다. 백그라운드 세션�
   done 도 알림이 간다.
 - 실기 확인(macOS + Claude Code)은 하지 않았다. 단위 테스트, `npm run build`, `npm run lint` 만 통과.
 
+## Automatic approval
+
+A live `state=blocked:kind=permission` report can be answered by the app. What it may and may not do is
+in SECURITY.md ("Automatic approval").
+
+- `src/terminal/autoApprove.ts`: the switches, one press for each `blocked` episode, counts and records. Pure.
+- `src/terminal/autoApproveDialog.ts`: the yes/no shape of the dialog, read from the bottom of the screen. Not
+  known: null, and the request stays with the user. Extend it only with a text copied from a running Claude Code.
+- `src/terminal/autoApproveHost.ts`: the instance of the main window, `autoApproveRefusal` (who else may drive the
+  tab) and the press: one CR through the input gate, forced, 400 ms after the report. `stillWanted` checks
+  everything again in the step that writes it. An Enter the gate owes is still pressed after the dialog.
+- `src/terminal/chatDriven.ts`, `src/scheduler/secretaryJobs.ts`: the tabs of chats and of the remote secretary. A
+  new way to type into a tab from outside this computer has to be added to `autoApproveRefusal`.
+
 ## Model limit fallback
 
 `state=error` reports whose msg is the primary model's limit text (`You've hit your Fable limit ·
