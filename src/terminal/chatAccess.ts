@@ -24,11 +24,16 @@ export interface ChatAllowedChannel {
 export interface ChatAccessConfig {
   discordAllowedChannels: ChatAllowedChannel[];
   slackAllowedChannels: ChatAllowedChannel[];
+  /** May the people who command from a listed channel also do it in a direct message to the bot? (chatDirectMessages.ts) */
+  discordDirectMessages: boolean;
+  slackDirectMessages: boolean;
 }
 
 export const DEFAULT_CHAT_ACCESS: ChatAccessConfig = {
   discordAllowedChannels: [],
   slackAllowedChannels: [],
+  discordDirectMessages: false,
+  slackDirectMessages: false,
 };
 
 /** `discord_get_messages` (src-tauri/src/main.rs `DiscordGetMessagesOutput`). */
@@ -154,11 +159,39 @@ export function chatMayCommand(service: ChatService, access: ChatAccessConfig, c
 }
 
 /**
+ * The people who may talk to the bot in a direct message: with the switch on, everyone who may
+ * command from a listed channel. A channel that only receives text gives nobody this.
+ */
+export function chatDirectMessagePeople(service: ChatService, access: ChatAccessConfig): string[] {
+  if (access[`${service}DirectMessages`] !== true) return [];
+  return [...new Set(SERVICES[service].list(access).flatMap((c) => (c.commands ? c.allowedUserIds : [])))];
+}
+
+/**
+ * The same rules plus one row for each open direct message (person to channel id) of those people:
+ * only that person may command there. A channel that is on the list itself keeps its own row.
+ */
+export function chatAccessWithDirectMessages(service: ChatService, access: ChatAccessConfig, opened: ReadonlyMap<string, string>): ChatAccessConfig {
+  const rows: ChatAllowedChannel[] = [];
+  for (const person of chatDirectMessagePeople(service, access)) {
+    const channelId = opened.get(person);
+    if (channelId && !findChannel(service, access, channelId)) rows.push({ channelId, commands: true, allowedUserIds: [person] });
+  }
+  return rows.length === 0 ? access : { ...access, [`${service}AllowedChannels`]: [...SERVICES[service].list(access), ...rows] };
+}
+
+/**
  * Settings saves its whole copy of `config.agent` when it closes. That copy can be older than the
- * config, so the lists come from `current`.
+ * config, so these fields come from `current`.
  */
 export function keepChatAccess<T extends ChatAccessConfig>(current: ChatAccessConfig, next: T): T {
-  return { ...next, discordAllowedChannels: current.discordAllowedChannels, slackAllowedChannels: current.slackAllowedChannels };
+  return {
+    ...next,
+    discordAllowedChannels: current.discordAllowedChannels,
+    slackAllowedChannels: current.slackAllowedChannels,
+    discordDirectMessages: current.discordDirectMessages,
+    slackDirectMessages: current.slackDirectMessages,
+  };
 }
 
 /**

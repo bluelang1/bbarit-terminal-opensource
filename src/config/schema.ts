@@ -86,7 +86,8 @@ export function effectivePtyHolder(value: string | undefined, defaultOn: boolean
 
 /**
  * `telegramAllowedChats` and the other access fields: src/terminal/telegramAccess.ts.
- * `discordAllowedChannels` / `slackAllowedChannels`: src/terminal/chatAccess.ts.
+ * `discordAllowedChannels` / `slackAllowedChannels`, `discordDirectMessages` / `slackDirectMessages`:
+ * src/terminal/chatAccess.ts.
  */
 export interface AgentConfig extends TelegramAccessConfig, ChatAccessConfig {
   claudeMode: 'normal' | 'auto-accept' | 'bypass-permissions';
@@ -650,6 +651,8 @@ export function validateConfig(raw: unknown): OctoConfig {
       telegramRemoteTurnedOff: agent.telegramRemoteTurnedOff === true,
       discordAllowedChannels: normalizeAllowedChannels('discord', agent.discordAllowedChannels),
       slackAllowedChannels: normalizeAllowedChannels('slack', agent.slackAllowedChannels),
+      discordDirectMessages: agent.discordDirectMessages === true,
+      slackDirectMessages: agent.slackDirectMessages === true,
     },
     editor: deepMerge(input.editor ?? {}, DEFAULT_EDITOR_CONFIG),
     stt: deepMerge(input.stt ?? {}, DEFAULT_STT_CONFIG),

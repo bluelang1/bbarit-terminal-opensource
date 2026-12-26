@@ -237,10 +237,10 @@ it('App.tsx reads channels only through the pacer', () => {
     expect(app).toContain(`const pacer = ${service}PacerRef.current(${service}BotToken);`);
     expect(app.split(`invoke<${Output}>(`)).toHaveLength(2);
     expect(app).toContain(`pacer.call(channelId, () => invoke<${Output}>('${service}_get_messages'`);
-    expect(app).toContain(`pacer.waitMs(${service}CursorsRef.current.channels(`);
+    expect(app).toContain(`return [...${service}CursorsRef.current.channels(currentChatAccess('${service}'), Array.from(ids)), ...directMessages.toOpen(agent)];`);
   }
-  expect(app.split('for (const channelId of pacer.turns(channelIds)) {')).toHaveLength(3);
-  expect(app.split('startChatPolling(pollOnce, ')).toHaveLength(3);
+  expect(app.split('for (const channelId of pacer.turns(getTurns())) {')).toHaveLength(3);
+  expect(app.split('startChatPolling(pollOnce, () => pacer.waitMs(getTurns()));')).toHaveLength(3);
 });
 
 describe('startChatPolling', () => {

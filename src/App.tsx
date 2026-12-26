@@ -220,6 +220,7 @@ import { isProtectedConfigPath, protectedConfigRefusal, readBoardModeSetting } f
 import { applyConfigPatch, readConfigForAgent } from './config/configSecrets';
 import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
 import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type SlackGetMessagesOutput } from './terminal/chatAccess';
+import { chatDirectMessages, currentChatAccess } from './terminal/chatDirectMessages';
 import { chatPacerByToken, startChatPolling } from './terminal/chatPollPacer';
 import { chatLimitToast, onChatLimitNotice, reportChatReadHeld } from './terminal/chatLimitNotice';
 import { reportChatSendFailure } from './terminal/chatSendFailure';
@@ -9731,26 +9732,32 @@ Office project scaffold created by BBARIT Terminal.
     if (!agentSettings.discordEnabled) return;
     const t = (text || '').trim();
     if (!t) return;
-    const channel = chatSendTarget('discord', getConfigSnapshot().agent, channelId);
+    const channel = chatSendTarget('discord', currentChatAccess('discord'), channelId);
     if (!channel) return;
     invoke('discord_send_message', {
       botToken: discordBotToken,
       channelId: channel,
       text: t,
-    }).catch((e) => reportChatSendFailure('discord', e));
+    }).catch((e) => {
+      reportChatSendFailure('discord', e);
+      chatDirectMessages.discord.failed(channel, e, 'send');
+    });
   }, [agentSettings.discordEnabled, discordBotToken]);
 
   const slackSend = useCallback((text: string, channelId?: string) => {
     if (!agentSettings.slackEnabled) return;
     const t = (text || '').trim();
     if (!t) return;
-    const channel = chatSendTarget('slack', getConfigSnapshot().agent, channelId);
+    const channel = chatSendTarget('slack', currentChatAccess('slack'), channelId);
     if (!channel) return;
     invoke('slack_send_message', {
       botToken: slackBotToken,
       channel,
       text: t,
-    }).catch((e) => reportChatSendFailure('slack', e));
+    }).catch((e) => {
+      reportChatSendFailure('slack', e);
+      chatDirectMessages.slack.failed(channel, e, 'send');
+    });
   }, [agentSettings.slackEnabled, slackBotToken]);
 
   const openTelegramLink = useCallback((projectId: string, terminalId: string) => {
@@ -11382,22 +11389,26 @@ Office project scaffold created by BBARIT Terminal.
     // The Broker Harness window mounts this App too (see Telegram above).
     if (isHarnessWindowRef.current) return;
     const remoteOn = agentSettings.discordEnabled && agentSettings.discordRemoteControl && !!discordBotToken;
+    const directMessages = chatDirectMessages.discord;
     discordCursorsRef.current.sync(remoteOn ? discordBotToken : null);
+    directMessages.sync(remoteOn ? discordBotToken : null);
     if (!remoteOn) return;
 
     let cancelled = false;
     const pacer = discordPacerRef.current(discordBotToken);
 
-    // Collect all Discord channel IDs to poll
-    const getChannelIds = (): string[] => {
-      const ids = new Set<string>();
+    // The linked channels and the open direct messages (which need no link) to read, and a direct
+    // message to open (src/terminal/chatDirectMessages.ts).
+    const getTurns = (): string[] => {
+      const agent = getConfigSnapshot().agent;
+      const ids = new Set<string>(directMessages.channels(agent));
       for (const proj of projectsRef.current) {
         if (proj.discordChannelId) ids.add(proj.discordChannelId);
         for (const t of (proj.terminals || [])) {
           if (t.discordChannelId) ids.add(t.discordChannelId);
         }
       }
-      return Array.from(ids);
+      return [...discordCursorsRef.current.channels(currentChatAccess('discord'), Array.from(ids)), ...directMessages.toOpen(agent)];
     };
 
     const pollOnce = async () => {
@@ -11406,15 +11417,15 @@ Office project scaffold created by BBARIT Terminal.
       discordPollInFlightRef.current = true;
 
       try {
-        const channelIds = discordCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds());
-        if (channelIds.length === 0) return;
-
-        for (const channelId of pacer.turns(channelIds)) {
+        for (const channelId of pacer.turns(getTurns())) {
           if (cancelled) break;
           try {
+            if (await directMessages.open(channelId, (userId) => (
+              pacer.call(channelId, () => invoke<string>('discord_open_direct_message', { botToken: discordBotToken, userId }))
+            ))) continue;
             // Access check first (src/terminal/chatAccess.ts): only new messages from people who may
             // command here come back; the others get no reply either.
-            const messages = await discordCursorsRef.current.read(channelId, () => getConfigSnapshot().agent, (cursor) => (
+            const messages = await discordCursorsRef.current.read(channelId, () => currentChatAccess('discord'), (cursor) => (
               pacer.call(channelId, () => invoke<DiscordGetMessagesOutput>('discord_get_messages', { botToken: discordBotToken, channelId, afterMessageId: cursor }))
             ));
             // From a ref, so that a project change does not restart the polling.
@@ -11583,8 +11594,9 @@ Office project scaffold created by BBARIT Terminal.
                 } else discordSend(`⚠️ ${autoInputRefusalMessage(res.reason)} (${boundLabel})`, channelId);
               });
             }
-          } catch {
-            // Ignore per-channel errors
+          } catch (e) {
+            // Per-channel errors are ignored, except that they can end a direct message
+            directMessages.failed(channelId, e, 'read');
           }
         }
       } catch {
@@ -11595,9 +11607,7 @@ Office project scaffold created by BBARIT Terminal.
     };
 
     // Discord doesn't support long-polling. The pacer decides when (src/terminal/chatPollPacer.ts).
-    const stop = startChatPolling(pollOnce, () => (
-      pacer.waitMs(discordCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds()))
-    ));
+    const stop = startChatPolling(pollOnce, () => pacer.waitMs(getTurns()));
 
     return () => {
       cancelled = true;
@@ -11615,7 +11625,9 @@ Office project scaffold created by BBARIT Terminal.
     // The Broker Harness window mounts this App too (see Telegram above).
     if (isHarnessWindowRef.current) return;
     const remoteOn = agentSettings.slackEnabled && agentSettings.slackRemoteControl && !!slackBotToken;
+    const directMessages = chatDirectMessages.slack;
     slackCursorsRef.current.sync(remoteOn ? slackBotToken : null);
+    directMessages.sync(remoteOn ? slackBotToken : null);
     if (!remoteOn) return;
 
     let cancelled = false;
@@ -11663,15 +11675,17 @@ Office project scaffold created by BBARIT Terminal.
       return newTerm;
     };
 
-    const getChannelIds = (): string[] => {
-      const ids = new Set<string>();
+    // As for Discord above.
+    const getTurns = (): string[] => {
+      const agent = getConfigSnapshot().agent;
+      const ids = new Set<string>(directMessages.channels(agent));
       for (const proj of projectsRef.current) {
         if (proj.slackChannelId) ids.add(proj.slackChannelId);
         for (const t of (proj.terminals || [])) {
           if (t.slackChannelId) ids.add(t.slackChannelId);
         }
       }
-      return Array.from(ids);
+      return [...slackCursorsRef.current.channels(currentChatAccess('slack'), Array.from(ids)), ...directMessages.toOpen(agent)];
     };
 
     const pollOnce = async () => {
@@ -11680,15 +11694,15 @@ Office project scaffold created by BBARIT Terminal.
       slackPollInFlightRef.current = true;
 
       try {
-        const channelIds = slackCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds());
-        if (channelIds.length === 0) return;
-
-        for (const channelId of pacer.turns(channelIds)) {
+        for (const channelId of pacer.turns(getTurns())) {
           if (cancelled) break;
           try {
+            if (await directMessages.open(channelId, (userId) => (
+              pacer.call(channelId, () => invoke<string>('slack_open_direct_message', { botToken: slackBotToken, userId }))
+            ))) continue;
             // Access check first (src/terminal/chatAccess.ts): only new messages from people who may
             // command here come back; the others get no reply either.
-            const messages = await slackCursorsRef.current.read(channelId, () => getConfigSnapshot().agent, (cursor) => (
+            const messages = await slackCursorsRef.current.read(channelId, () => currentChatAccess('slack'), (cursor) => (
               pacer.call(channelId, () => invoke<SlackGetMessagesOutput>('slack_get_messages', { botToken: slackBotToken, channel: channelId, oldestTs: cursor }))
             ));
             // From a ref, so that a project change does not restart the polling.
@@ -11919,8 +11933,9 @@ Office project scaffold created by BBARIT Terminal.
                 } else slackSend(`⚠️ ${autoInputRefusalMessage(res.reason)} (${boundLabel})`, channelId);
               });
             }
-          } catch {
-            // Ignore per-channel errors
+          } catch (e) {
+            // Per-channel errors are ignored, except that they can end a direct message
+            directMessages.failed(channelId, e, 'read');
           }
         }
       } catch {
@@ -11930,9 +11945,7 @@ Office project scaffold created by BBARIT Terminal.
       }
     };
 
-    const stop = startChatPolling(pollOnce, () => (
-      pacer.waitMs(slackCursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds()))
-    ));
+    const stop = startChatPolling(pollOnce, () => pacer.waitMs(getTurns()));
 
     return () => {
       cancelled = true;

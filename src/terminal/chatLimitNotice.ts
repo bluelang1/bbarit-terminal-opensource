@@ -1,4 +1,7 @@
-/** What the user is told when a rate limit of Discord or Slack gets in the way: the notices and their toast. */
+/**
+ * What the user is told when Discord or Slack gets in the way (a rate limit, a direct message it
+ * does not allow): the notices and their toast.
+ */
 
 import type { TranslationKey } from '../i18n/en';
 import type { ChatService } from './chatAccess';
@@ -7,7 +10,9 @@ export type ChatLimitNotice =
   /** A message was not sent. */
   | { kind: 'send'; service: ChatService }
   /** No commands are read for about that long, from every channel or only from some. */
-  | { kind: 'read'; service: ChatService; waitMs: number; all: boolean };
+  | { kind: 'read'; service: ChatService; waitMs: number; all: boolean }
+  /** This person gets no direct messages with the bot; `code` is the service's reason. */
+  | { kind: 'dm'; service: ChatService; person: string; code: string };
 
 const EVENT = 'octo-chat-limit-notice';
 
@@ -28,19 +33,41 @@ export function reportChatReadHeld(service: ChatService, waitMs: number, all: bo
   showChatLimitNotice({ kind: 'read', service, waitMs, all });
 }
 
+/** For chatDirectMessages.ts, which calls it once per person. The log names neither the person nor the channel. */
+export function reportDirectMessageRefused(service: ChatService, person: string, code: string): void {
+  console.warn(`[${service}] no direct messages with a listed person: ${code}`);
+  showChatLimitNotice({ kind: 'dm', service, person, code });
+}
+
 /** The toast in App.tsx; `info` keeps the "Task complete" label off it. */
 export function chatLimitToast(notice: ChatLimitNotice, t: (key: TranslationKey) => string) {
-  const read = notice.kind === 'read';
-  const text = (key: TranslationKey) => t(key)
-    .replaceAll('{service}', notice.service === 'slack' ? 'Slack' : 'Discord')
-    .replaceAll('{minutes}', String(read ? Math.max(1, Math.round(notice.waitMs / 60_000)) : ''));
+  const values: Record<string, string> = {
+    service: notice.service === 'slack' ? 'Slack' : 'Discord',
+    minutes: notice.kind === 'read' ? String(Math.max(1, Math.round(notice.waitMs / 60_000))) : '',
+    person: notice.kind === 'dm' ? notice.person : '',
+    code: notice.kind === 'dm' ? notice.code : '',
+  };
+  const text = (key: TranslationKey) => t(key).replace(/\{(service|minutes|person|code)\}/g, (_, name: string) => values[name]);
+  const words: { title: TranslationKey; desc: TranslationKey; showMs: number } = {
+    send: { title: 'chat.sendLimited.title', desc: 'chat.sendLimited.desc', showMs: 12_000 } as const,
+    read: {
+      title: notice.kind === 'read' && notice.all ? 'chat.readHeld.title' : 'chat.readHeld.titleSome',
+      desc: 'chat.readHeld.desc',
+      showMs: 60_000,
+    } as const,
+    dm: {
+      title: 'chat.dmRefused.title',
+      desc: notice.kind === 'dm' && notice.code === 'missing_scope' ? 'chat.dmRefused.scope' : 'chat.dmRefused.desc',
+      showMs: 60_000,
+    } as const,
+  }[notice.kind];
   return {
-    id: `chat-limit:${notice.kind}:${notice.service}`,
+    id: `chat-limit:${notice.kind}:${notice.service}${notice.kind === 'dm' ? `:${notice.person}` : ''}`,
     terminalId: '',
-    title: text(!read ? 'chat.sendLimited.title' : notice.all ? 'chat.readHeld.title' : 'chat.readHeld.titleSome'),
-    prompt: text(read ? 'chat.readHeld.desc' : 'chat.sendLimited.desc'),
+    title: text(words.title),
+    prompt: text(words.desc),
     duration: '',
     kind: 'info' as const,
-    showMs: read ? 60_000 : 12_000,
+    showMs: words.showMs,
   };
 }

@@ -10,6 +10,8 @@ export type ChatCallError =
   | { kind: 'rate_limited'; retry_after_ms: number; global: boolean; message: string }
   /** Not sent: the messages before it to the same channel take too long. */
   | { kind: 'busy'; message: string }
+  /** The service said no and would again: `code` is its own, such as `50007` or `missing_scope`. */
+  | { kind: 'refused'; code: string; message: string }
   | { kind: 'failed'; message: string };
 
 function isRateLimited(error: unknown): error is Extract<ChatCallError, { kind: 'rate_limited' }> {
