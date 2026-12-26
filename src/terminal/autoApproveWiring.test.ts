@@ -119,8 +119,13 @@ describe('the writes of a chat in App.tsx', () => {
   });
 
   it('text, jobs, notes and briefs from another tab go through the functions that pass the mark on', () => {
-    expect(app).toMatch(/noteRelayWork\(callerTab\(request\), terminalId\);\n\s*const result = await queueAutoInput\(terminalId, text, \{\n\s*source: 'ctl'/);
-    expect(app).toMatch(/scheduleOrigin\(!!fromSecretary, callerTab\(request\)\)/);
+    // A caller without a token of its tab could name a clean one: it counts as unknown.
+    expect(app).toMatch(/const callerTab = async [^\n]*\n\s*const check = await checkAgentCaller\(r, cmd\);\n\s*return check\.ok && check\.verified === true \? check\.caller : undefined;/);
+    expect(app).toMatch(/noteRelayWork\(callerVerified === true \? caller : undefined, terminalId\);/);
+    expect(app).toMatch(/sendRelayText\(callerCheck\.verified === true \? caller : undefined, terminalId, wrapped, \{/);
+    expect(readFileSync('scripts/bbarit-ctl.mjs', 'utf8')).toMatch(/\^\(terminal\\\.write\|schedule\\\..*callerToken/s);
+    expect(app).toMatch(/noteRelayWork\(await callerTab\(request\), terminalId\);\n\s*const result = await queueAutoInput\(terminalId, text, \{\n\s*source: 'ctl'/);
+    expect(app).toMatch(/scheduleOrigin\(!!fromSecretary, await callerTab\(request\)\)/);
     expect(app).toMatch(/typeJob\(job, terminalId, \{ source: 'scheduler'/);
     expect(app).toMatch(/sendChildNote\(parentId, note, \{/);
     expect(app).toMatch(/enqueueChildNote\(agentNoteQueueRef\.current, link, note\)/);

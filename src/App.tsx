@@ -211,7 +211,7 @@ import { useGuideHost } from './guide/useGuideHost';
 import { agentTeamEnabled, agentTeamRefusal, gaugeButtonLabel, refusalAfterWorktree, showStopTeamButton, showTeamStatusButton, teamBadgeCount, teamGatedNoteSend } from './terminal/agentTeamSwitch';
 import { Spotlight } from './guide/Spotlight';
 import { anyRelayChildWorking, effectiveAgentState, markLinkStopped, restoreStopMark, selectStopTargets, stopAgentTerminal, type AgentStopResult } from './terminal/agentRelay';
-import { UNREPORTED_SETTLE_MS, orphanAgentLink, agentRunTerminalSpec, agentSettledBy, dedicatedClaudeSessionFields, canDeliverToParent, decideAgentNote, decideExitNote, dropParent, enqueueNote, flushNotes, formatAgentBrief, formatAgentNote, parentAcceptsNotes, restoreAgentLinks, resyncLinkAfterReplay, runAgentBrief, serializeAgentLinks, wrapAgentMessage, type AgentLink, type PersistedAgentLink, type AgentNoteState, type AgentStatusSnapshot, type PendingNotes } from './terminal/agentRelay';
+import { UNREPORTED_SETTLE_MS, orphanAgentLink, agentRunTerminalSpec, agentSettledBy, dedicatedClaudeSessionFields, canDeliverToParent, decideAgentNote, decideExitNote, dropParent, flushNotes, formatAgentBrief, formatAgentNote, parentAcceptsNotes, restoreAgentLinks, resyncLinkAfterReplay, runAgentBrief, serializeAgentLinks, wrapAgentMessage, type AgentLink, type PersistedAgentLink, type AgentNoteState, type AgentStatusSnapshot, type PendingNotes } from './terminal/agentRelay';
 import { forgetTerminal as forgetSubmitWatch, noteAgentSubmit, noteSubmitWatchStatus, pruneSubmitWatch, submitNotStarted, submitWatching } from './terminal/submitWatch';
 import { agentWorktreeBaseDir, parseWorktreeRequest, prepareAgentWorktree } from './terminal/agentWorktree';
 import { agentDepth, createAgentRunReservations, normalizeAgentLimits } from './terminal/agentLimits';
@@ -227,7 +227,7 @@ import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type 
 import { chatLinksFromSaved, chatLinksToSave, linkChatToTab, oneTabPerChat, tabsByChat } from './terminal/chatLinks';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
-import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
+import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
 import { createStatusPoller } from './git/statusPoll';
 import { createAgentUsagePoller, tauriAgentUsageDeps, useAgentUsage } from './terminal/agentUsage';
 import { createAgentBudgetWatcher, normalizeAgentBudgets, type BudgetChild, type BudgetOutcome, type GateResult } from './terminal/agentBudget';
@@ -6855,7 +6855,7 @@ Office project scaffold created by BBARIT Terminal.
         lastReportAt: agentRelayStatusRef.current.get(c.parentId)?.at,
         now: Date.now(),
       })) return;
-      enqueueNote(agentNoteQueueRef.current, c.parentId, text);
+      enqueueChildNote(agentNoteQueueRef.current, { childId: c.id, parentId: c.parentId }, text);
       void flushAgentNotes(c.parentId);
     },
     log: (c, o) => logAgentRelay({
@@ -8304,10 +8304,10 @@ Office project scaffold created by BBARIT Terminal.
   // `fromSecretary`: over the gateway. bbarit-ctl, a local program, comes here without it.
   const gatewayUiHandlerRef = useRef<(request: any, fromSecretary?: boolean) => Promise<any>>(async () => ({ ok: false, error: 'gateway ui not ready' }));
   gatewayUiHandlerRef.current = async (request: any, fromSecretary = false) => {
-    /** The tab a command says it was run in. An unknown one counts as none. */
-    const callerTab = (r: any): string | undefined => {
-      const id = String(r?.caller || '').trim();
-      return id && findTerminalAnywhere(id) ? id : undefined;
+    /** The tab a command was run in, if the token of that tab proves it. For automatic approval alone: nothing is refused. */
+    const callerTab = async (r: any): Promise<string | undefined> => {
+      const check = await checkAgentCaller(r, cmd);
+      return check.ok && check.verified === true ? check.caller : undefined;
     };
     // Resolve a note reference (absolute path, file name, title, or alias) to its path
     const resolveNotePathForBus = async (input: string): Promise<string | null> => {
@@ -8621,7 +8621,7 @@ Office project scaffold created by BBARIT Terminal.
         // 자동 입력 게이트: 사람이 치는 중이면 기다리고, 에이전트가 승인 대기(blocked)면
         // force 없이는 거부한다. Enter 는 게이트가 본문과 따로 보낸다.
         const targetTerminal = projects.flatMap((p) => p.terminals).find((tt) => tt.id === terminalId);
-        noteRelayWork(callerTab(request), terminalId);
+        noteRelayWork(await callerTab(request), terminalId);
         const result = await queueAutoInput(terminalId, text, {
           source: 'ctl',
           submit: request?.submit !== false,
@@ -8753,6 +8753,8 @@ Office project scaffold created by BBARIT Terminal.
             ...(caller ? { teamId: teamRootOf(agentLinksRef.current, caller) } : {}),
             ...(worktree ? { worktree: worktree.path, branch: worktree.branch } : {}),
           });
+          // A caller without a token (`legacy`) may be another tab than it says.
+          noteRelayWork(callerVerified === true ? caller : undefined, terminalId);
           // The link counts from here on: hand back the reserved slot.
           releaseSlot();
           void injectAgentBrief(terminalId, cliType, prompt, caller || undefined, callerTerm?.name, worktree);
@@ -8829,7 +8831,7 @@ Office project scaffold created by BBARIT Terminal.
         if (target.cliType === 'claude') await refreshClaudeSubmitKey(loadClaudeChatBindings);
         const sentTurn = agentRelayStatusRef.current.get(terminalId)?.turn ?? 0;
         const sentWhileBlocked = getTerminalAgentState(terminalId) === 'blocked';
-        const result = await sendRelayText(caller || undefined, terminalId, wrapped, {
+        const result = await sendRelayText(callerCheck.verified === true ? caller : undefined, terminalId, wrapped, {
           source: 'agent',
           submit: true,
           force: request?.force === true,
@@ -9321,7 +9323,7 @@ Office project scaffold created by BBARIT Terminal.
           })),
         };
       case 'schedule.add': case 'schedule.delete': case 'schedule.toggle': case 'schedule.run':
-        return writeSchedule(cmd, request, scheduleOrigin(!!fromSecretary, callerTab(request)), {
+        return writeSchedule(cmd, request, scheduleOrigin(!!fromSecretary, await callerTab(request)), {
           jobs: schedulerJobs, setJobs: setSchedulerJobs, run: runSchedulerJob,
         });
       case 'schedule.panel': {

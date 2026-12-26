@@ -190,11 +190,17 @@ A live `state=blocked:kind=permission` report can be answered by the app. What i
 in SECURITY.md ("Automatic approval").
 
 - `src/terminal/autoApprove.ts`: the switches, one press for each `blocked` episode, counts and records. Pure.
-- `src/terminal/foreignWork.ts`: the saved mark of a tab that somebody else gave work. It goes when the agent quit
-  and then a `startup` session with a clean id is reported, or with `allowAgain` after the user confirmed.
-  `useAutoApproveHost.ts` feeds it from App, `relayWork.ts` passes it on with `agent run` and `agent send`.
-  Whatever types text of somebody else into a tab calls `noteForeignWork` before the write.
+- `src/terminal/foreignWork.ts`: the saved mark of a tab that somebody else gave work. It goes with
+  `allowAgain` after the user confirmed (not if more work came meanwhile, `workRevision`), or when an agent was
+  seen after the mark, quit (OSC 133 `A` or the end of the PTY) and a `startup` session with a clean id is
+  reported. `useAutoApproveHost.ts` feeds it from App. Whatever types text of somebody else into a tab calls
+  `noteForeignWork` before the write.
+- `src/terminal/relayWork.ts`: passes the mark on with `agent run`, `agent send` and the notes of a child to its
+  parent. `src/scheduler/scheduleCtl.ts`: the `schedule.*` commands; a job keeps `bySecretary` / `fromMarked` and
+  marks the tab when it is typed. App passes a caller to them, and to `noteRelayWork` for `terminal.write`, only
+  if its token was checked (`verified === true`). No caller: the target is marked while any tab has the mark.
 - `src/terminal/recentAnswer.ts`: clicks and forced writes that count as an answer, like keys do in the gate.
+  `src/terminal/appInput.ts` is the gate as App has to use it: it notes every forced write.
 - `src/terminal/autoApproveDialog.ts`: the three known questions and the yes/no shape, read from the bottom of the
   screen. Not known: null, and the request stays with the user. Extend it only with a text of Claude Code itself.
 - `src/terminal/autoApproveHost.ts`: the instance of the main window, `autoApproveRefusal` (who else may drive the
