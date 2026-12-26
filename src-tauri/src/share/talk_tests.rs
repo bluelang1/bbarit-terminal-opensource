@@ -421,6 +421,20 @@ fn no_guest_gets_the_name_of_somebody_else() {
 }
 
 #[test]
+fn another_spelling_of_the_hosts_name_is_still_the_hosts_name() {
+    for (host, guest, shown) in [
+        ("Ren\u{e9}", "Rene\u{301}", "Ren\u{e9} (2)"),
+        ("Ren\u{e9}", "Ｒｅｎ\u{e9}", "Ｒｅｎ\u{e9} (2)"),
+        ("희성", "\u{1112}\u{1174}\u{1109}\u{1165}\u{11bc}", "희성 (2)"),
+        ("Host", "Ｈｏｓｔ", "Ｈｏｓｔ (2)"),
+    ] {
+        let desk = desk();
+        desk.registry.set_host_name(host);
+        assert_eq!(desk.join(1, guest).who.name, shown);
+    }
+}
+
+#[test]
 fn the_common_token_has_its_limits() {
     let desk = desk();
     assert!(desk.registry.set_common_max(&desk.share_id, 2));

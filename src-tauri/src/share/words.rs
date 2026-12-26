@@ -3,6 +3,7 @@
 
 use super::registry::MAX_NAME_CHARS;
 use std::time::Instant;
+use unicode_normalization::UnicodeNormalization as _;
 
 pub const MAX_REQUEST_CHARS: usize = 4_000;
 pub const MAX_CHAT_CHARS: usize = 2_000;
@@ -55,62 +56,37 @@ pub fn is_guest_key(key: &str) -> bool {
 }
 
 /// A name that somebody chose for himself, on one line; `None` when it is empty or too long.
-///
-/// The page sends it composed (NFC). Whoever does not would get a name that looks like another
-/// one and is not equal to it, so Hangul is composed here, and marks that are still loose are
-/// left out.
 pub fn clean_own_name(name: &str) -> Option<String> {
-    let name = one_line(name);
+    let name = one_line(name.chars()).nfc().collect::<String>();
     let fits = name.chars().count() <= MAX_NAME_CHARS && !name_key(&name).is_empty();
     fits.then_some(name)
 }
 
-/// Two names with the same key look the same to a reader, as far as we can tell.
+/// Two names with the same key look the same to a reader, as far as we can tell: composed or
+/// not, full-width or not, in capitals or not. Only for comparing, never shown.
 pub fn name_key(name: &str) -> String {
-    one_line(name).chars().filter(|c| !is_invisible(*c)).collect::<String>().trim().to_lowercase()
+    let small = one_line(name.nfkc().filter(|c| !is_invisible(*c))).to_lowercase();
+    // Small letters can come apart again.
+    small.nfkc().collect()
 }
 
-fn one_line(name: &str) -> String {
+fn one_line(name: impl Iterator<Item = char>) -> String {
     let mut line = String::new();
-    for c in name.chars().filter(|c| !turns_text(*c) && !is_loose_mark(*c)) {
-        if is_blank(c) || c.is_control() {
-            if !line.is_empty() && !line.ends_with(' ') {
-                line.push(' ');
-            }
-            continue;
-        }
-        match line.chars().next_back().and_then(|last| hangul(last, c)) {
-            Some(syllable) => {
-                line.pop();
-                line.push(syllable);
-            }
-            None => line.push(c),
+    for c in name.filter(|c| !turns_text(*c)) {
+        if !is_blank(c) && !c.is_control() {
+            line.push(c);
+        } else if !line.is_empty() && !line.ends_with(' ') {
+            line.push(' ');
         }
     }
     line.truncate(line.trim_end().len());
     line
 }
 
-/// Accents and voicing marks that go on top of the character before them.
-fn is_loose_mark(c: char) -> bool {
-    matches!(c, '\u{300}'..='\u{36f}' | '\u{3099}' | '\u{309a}')
-}
-
 fn is_invisible(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
         | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
         | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
-}
-
-/// The syllable these two make, by the arithmetic of the Unicode standard (3.12).
-fn hangul(last: char, next: char) -> Option<char> {
-    let (last, next) = (last as u32, next as u32);
-    let syllable = match (last, next) {
-        (0x1100..=0x1112, 0x1161..=0x1175) => 0xac00 + ((last - 0x1100) * 21 + next - 0x1161) * 28,
-        (0xac00..=0xd7a3, 0x11a8..=0x11c2) if (last - 0xac00) % 28 == 0 => last + next - 0x11a7,
-        _ => return None,
-    };
-    char::from_u32(syllable)
 }
 
 /// So many at once, and then so many a second.
@@ -199,8 +175,12 @@ mod tests {
         }
         assert_ne!(name_key("Mina"), name_key("Mina (2)"));
         assert_eq!(clean_own_name("\u{1106}\u{1175}\u{11ab}\u{1109}\u{116e}").as_deref(), Some("민수"));
-        // Not shown as the "é" of somebody else.
-        assert_eq!(clean_own_name("Rene\u{301}").as_deref(), Some("Rene"));
+        assert_eq!(name_key("Ｒｅｎé"), name_key("RENE\u{301}"));
+        assert_eq!(clean_own_name("Rene\u{301}").as_deref(), Some("Ren\u{e9}"));
+        // Shown as it was written; there is no composed form of this one.
+        assert_eq!(clean_own_name("Ｍina J\u{30c}").as_deref(), Some("Ｍina J\u{30c}"));
+        // What people write to each other stays as it is.
+        assert_eq!(clean_text("Ｒene\u{301}", 100).as_deref(), Ok("Ｒene\u{301}"));
         assert_eq!(clean_own_name("👩\u{200d}💻").as_deref(), Some("👩\u{200d}💻"));
     }
 
