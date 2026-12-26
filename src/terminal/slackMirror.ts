@@ -7,33 +7,23 @@ import {
   flushRemoteScreen,
   enqueueRemoteOutput,
   enqueueRemoteCommand,
+  noteRemoteAgentState,
   type RemotePlatformConfig,
 } from './remoteMirror';
-import { kvGet } from '../hooks/useKV';
-import { getConfigSnapshot } from '../config/ConfigContext';
-import { chatSendTarget } from './chatAccess';
-import { reportChatSendFailure } from './chatSendFailure';
+import { currentChatMirrorLink, inCodeBlock, sendMirrored, splitLongScreen } from './chatMirror';
 
-/** Sends only to an allowed channel (chatAccess.ts). False when the message should have gone out and did not. */
-export const slackSendBestEffort = async (text: string, channelId?: string): Promise<boolean> => {
-  const t = (text || '').trim();
-  if (!t) return true;
-  const channel = chatSendTarget('slack', getConfigSnapshot().agent, channelId);
-  if (!channel) return true;
-  try {
-    const botToken = ((await kvGet('octo-slack-bot-token')) || '').trim();
-    if (botToken) await invoke('slack_send_message', { botToken, channel, text: t });
-    return true;
-  } catch (e) {
-    reportChatSendFailure('slack', e);
-    return false;
-  }
-};
+/** Sends only while the tab mirrors to that channel. False when the message should have gone out and did not. */
+export const slackSendBestEffort = (text: string, channelId?: string, terminalId?: string): Promise<boolean> =>
+  sendMirrored('slack', terminalId, text, channelId, (botToken, channel, t) => invoke('slack_send_message', { botToken, channel, text: t }));
 
 const slackConfig: RemotePlatformConfig = {
-  maxChunkSize: 3900,
+  maxChunkSize: 3880, // with the code block still under the 3900 where the host splits a message
   sendFn: slackSendBestEffort,
   stateKey: 'slack',
+  minGapMs: 30_000, // people read the channel: a program that repaints must not fill it
+  link: (terminalId) => currentChatMirrorLink('slack', terminalId),
+  format: inCodeBlock,
+  split: splitLongScreen,
 };
 
 export const flushSlackScreen = (terminalId: string) =>
@@ -44,3 +34,6 @@ export const enqueueSlackOutput = (terminalId: string, chunk: string) =>
 
 export const enqueueSlackCommand = (terminalId: string, data: string) =>
   enqueueRemoteCommand(terminalId, data, slackConfig);
+
+export const noteSlackAgentState = (terminalId: string, agentState: string) =>
+  noteRemoteAgentState(terminalId, agentState, slackConfig);

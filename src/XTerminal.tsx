@@ -84,8 +84,9 @@ import { runClearAllInput, usesSingleLineClear } from './terminal/clearInputAll'
 import { codexLaunchCommand } from './terminal/codexSession';
 import { useTranslation } from './i18n';
 import 'xterm/css/xterm.css';
-import { enqueueSlackCommand } from './terminal/slackMirror';
-import { mirrorScreenText, redactSecrets } from './terminal/remoteMirror';
+import { enqueueDiscordCommand, enqueueDiscordOutput, noteDiscordAgentState } from './terminal/discordMirror';
+import { enqueueSlackCommand, enqueueSlackOutput, noteSlackAgentState } from './terminal/slackMirror';
+import { clearRemoteTimers, mirrorScreenText, readTerminalScreen, redactSecrets, setTerminalStatesGetter } from './terminal/remoteMirror';
 import { type GridSize } from './terminal/ptySize';
 import { createResizeSequencer, waitForQuietWrites, browserTimers, type ResizeJob, type ResizeSequencer } from './terminal/resizeSequencer';
 import { clearPendingCommand, dropLastCommand, noteAgentStatus, setLastCommandHost, setLastCommandMode } from './terminal/lastCommand';
@@ -484,7 +485,11 @@ const dispatchAgentStatus = (terminalId: string, store: ProgramStatusStore, extr
     ...extra,
   };
   // Last-command tracking in agent tabs commits on the working transition (terminal/lastCommand.ts).
-  if (!detail.replaying) noteAgentStatus(terminalId, detail.state, { cleared: detail.cleared });
+  if (!detail.replaying) {
+    noteAgentStatus(terminalId, detail.state, { cleared: detail.cleared });
+    noteDiscordAgentState(terminalId, detail.state);
+    noteSlackAgentState(terminalId, detail.state);
+  }
   recordAgentStatusLog(detail);
   window.dispatchEvent(new CustomEvent(AGENT_STATUS_EVENT, { detail }));
 };
@@ -722,7 +727,7 @@ const processTerminalOutput = (terminalId: string, data: string) => {
       await writeWithDsrHandling(state, data);
       state.onOutputChunk?.(data);
       state.onOutputExternal?.(data);
-      enqueueTelegramOutput(terminalId, data);
+      mirrorOutputToChats(terminalId, data);
     } catch (err) {
       console.warn('[PTY] output processing error for', terminalId, err);
       // 에러 발생해도 체인이 계속 진행되도록 catch 내에서 처리
@@ -1012,21 +1017,6 @@ const telegramSendBestEffort = (text: string, botToken: string | undefined, chat
   invoke('telegram_send_message_with_token', { botToken: token, chatId: chat, text: t }).catch(() => {});
 };
 
-/**
- * Read the current visible screen content from xterm.js buffer.
- * This preserves cursor-moved UIs (menus, prompts) far better than raw chunk mirroring.
- */
-const readTerminalScreen = (term: Terminal): string => {
-  const buf = term.buffer.active;
-  const baseY = buf.baseY;
-  const lines: string[] = [];
-  for (let i = 0; i < term.rows; i++) {
-    const line = buf.getLine(baseY + i);
-    lines.push(line ? line.translateToString(true) : '');
-  }
-  return lines.join('\n');
-};
-
 const flushTelegramScreen = (terminalId: string) => {
   const st = terminalStates.get(terminalId);
   if (!st?.term) return;
@@ -1111,8 +1101,19 @@ const enqueueTelegramOutput = (terminalId: string, chunk: string) => {
   state.telegramScreenTimer = window.setTimeout(() => flushTelegramScreen(terminalId), waitMs);
 };
 
+// The Discord and Slack mirrors (terminal/remoteMirror.ts) read the screens from here.
+setTerminalStatesGetter(() => terminalStates);
+
+/** The screen changed: the linked chats get it a moment later. */
+const mirrorOutputToChats = (terminalId: string, chunk: string) => {
+  enqueueTelegramOutput(terminalId, chunk);
+  enqueueDiscordOutput(terminalId, chunk);
+  enqueueSlackOutput(terminalId, chunk);
+};
+
 /** Sends a submitted command to the linked chats. Only text the terminal showed may get here. */
 const mirrorCommandToChats = (terminalId: string, command: string) => {
+  enqueueDiscordCommand(terminalId, command);
   enqueueSlackCommand(terminalId, command);
   const telegram = terminalStates.get(terminalId)?.telegram;
   if (!telegram?.enabled || !telegram.mirrorCommands) return;
@@ -1324,6 +1325,7 @@ const disposeTerminalRuntime = (terminalId: string, closePty: boolean) => {
           clearTimeout(state.telegramScreenTimer);
           state.telegramScreenTimer = null;
         }
+        clearRemoteTimers(state);
         if (state.inputDisposable) {
           try {
             state.inputDisposable.dispose();
@@ -1794,7 +1796,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     if (!term) return;
     const normalized = normalizeNewlines(text);
     term.write(normalized);
-    enqueueTelegramOutput(terminalId, normalized);
+    mirrorOutputToChats(terminalId, normalized);
   }, [terminalId]);
 
   const writeClipboardTextSafe = useCallback(async (text: string) => {

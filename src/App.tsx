@@ -223,6 +223,8 @@ import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type 
 import { chatPacerByToken, startChatPolling } from './terminal/chatPollPacer';
 import { chatLimitToast, onChatLimitNotice, reportChatReadHeld } from './terminal/chatLimitNotice';
 import { reportChatSendFailure } from './terminal/chatSendFailure';
+import { acknowledgeChatMirror, loadChatMirrorStops, setChatMirrorProjects, stopChatMirror } from './terminal/chatMirror';
+import { chatMirrorToast, limitToasts, onChatMirrorNotice } from './terminal/chatMirrorNotice';
 import { chatLinksFromSaved, chatLinksToSave, linkChatToTab, oneTabPerChat, tabsByChat } from './terminal/chatLinks';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
@@ -2522,6 +2524,11 @@ function App() {
     return () => { cancelled = true; };
   }, [applyRestoredProjects]);
   useEffect(() => { projectsRef.current = projects; }, [projects]);
+  useEffect(() => {
+    if (isHarnessWindowRef.current) return;
+    setChatMirrorProjects(() => projectsRef.current);
+    void loadChatMirrorStops();
+  }, []);
   useEffect(() => { activeProjectIdLatestRef.current = activeProjectId; }, [activeProjectId]);
   const confirmActionRef = useRef<null | (() => void | Promise<void>)>(null);
   const [confirmModal, setConfirmModal] = useState<null | {
@@ -5856,6 +5863,10 @@ Office project scaffold created by BBARIT Terminal.
     /** blocked = OSC 7501 입력 대기 알림(완료 말풍선 재사용). info = 종류 표시 없음. 없으면 완료 토스트. */
     kind?: 'done' | 'blocked' | 'info';
     leaving?: boolean;
+    /** A button in the bubble; it closes the bubble too. */
+    action?: { label: string; run: () => void };
+    /** Closed with ×, not by time. */
+    onClose?: () => void;
   };
   type CompletedTaskTarget = Pick<TaskToast, 'id' | 'projectId' | 'terminalId' | 'title'>;
   const [taskToasts, setTaskToasts] = useState<TaskToast[]>([]);
@@ -5880,7 +5891,15 @@ Office project scaffold created by BBARIT Terminal.
   // Discord or Slack refused a message, or lets no commands be read for a while (rate limits).
   useEffect(() => onChatLimitNotice((notice) => {
     const { showMs, ...toast } = chatLimitToast(notice, tLatestRef.current);
-    setTaskToasts((prev) => [...prev.filter((t) => t.id !== toast.id), toast].slice(-4));
+    setTaskToasts((prev) => limitToasts([...prev.filter((t) => t.id !== toast.id), toast]));
+    window.clearTimeout(taskToastTimersRef.current[toast.id]);
+    taskToastTimersRef.current[toast.id] = window.setTimeout(() => dismissTaskToast(toast.id), showMs);
+  }), [dismissTaskToast]);
+  // A tab's screen goes to a Discord or Slack channel: say so, with the button that stops it. Comes
+  // again with every message, so it stays where it is instead of jumping to the end.
+  useEffect(() => onChatMirrorNotice((notice) => {
+    const { showMs, ...toast } = chatMirrorToast(notice, tLatestRef.current, { stop: stopChatMirror, seen: acknowledgeChatMirror });
+    setTaskToasts((prev) => (prev.some((t) => t.id === toast.id) ? prev.map((t) => (t.id === toast.id ? toast : t)) : limitToasts([...prev, toast])));
     window.clearTimeout(taskToastTimersRef.current[toast.id]);
     taskToastTimersRef.current[toast.id] = window.setTimeout(() => dismissTaskToast(toast.id), showMs);
   }), [dismissTaskToast]);
@@ -5892,7 +5911,7 @@ Office project scaffold created by BBARIT Terminal.
   const ptyNoticeShownRef = useRef(false);
   useEffect(() => {
     const pushToast = (id: string, title: string, prompt: string, ms: number, terminalId = '', kind?: 'blocked') => {
-      setTaskToasts((prev) => [...prev.filter((t) => t.id !== id), { id, terminalId, title, prompt, duration: '', kind }].slice(-4));
+      setTaskToasts((prev) => limitToasts([...prev.filter((t) => t.id !== id), { id, terminalId, title, prompt, duration: '', kind }]));
       taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), ms);
     };
     // Holder slow to answer: the project area stays empty (no shells until the recovery list
@@ -5968,14 +5987,14 @@ Office project scaffold created by BBARIT Terminal.
       if (cancelled || exists) return;
       missingWorkDirWarnedRef.current.add(proj.id);
       const id = `missing-workdir:${proj.id}`;
-      setTaskToasts((prev) => [...prev.filter((t) => t.id !== id), {
+      setTaskToasts((prev) => limitToasts([...prev.filter((t) => t.id !== id), {
         id,
         projectId: proj.id,
         terminalId: '',
         title: `${proj.displayName || proj.name}: 프로젝트 폴더가 없습니다`,
         prompt: `${workDir} — 삭제되었거나 이동됨. 터미널은 홈 폴더에서 열립니다.`,
         duration: '',
-      }].slice(-4));
+      }]));
       taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 12000);
     }).catch(() => { /* path_exists 미지원(구버전 백엔드) 등은 무시 */ });
     return () => { cancelled = true; };
@@ -6059,7 +6078,7 @@ Office project scaffold created by BBARIT Terminal.
       const toast: TaskToast = { id, projectId, terminalId: d.terminalId || '', title, prompt, duration };
       rememberCompletedTask(toast);
       if (!settings.notifyOnTaskComplete) return;
-      setTaskToasts((prev) => [...prev.filter((t) => t.id !== id), toast].slice(-4));
+      setTaskToasts((prev) => limitToasts([...prev.filter((t) => t.id !== id), toast]));
       taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 9000);
 
       // Flash the terminal's pill in the bottom status bar (expand then shrink).
@@ -6149,7 +6168,7 @@ Office project scaffold created by BBARIT Terminal.
       }
       const { title, body } = blockedAlertText(projectName, terminalName, d.kind, d.msg);
       const toast: TaskToast = { id: blockedToastId, projectId, terminalId: tid, title, prompt: body.slice(0, 200), duration: '', kind: 'blocked' };
-      setTaskToasts((prev) => [...prev.filter((t) => t.id !== blockedToastId), toast].slice(-4));
+      setTaskToasts((prev) => limitToasts([...prev.filter((t) => t.id !== blockedToastId), toast]));
       if (taskToastTimersRef.current[blockedToastId]) window.clearTimeout(taskToastTimersRef.current[blockedToastId]);
       taskToastTimersRef.current[blockedToastId] = window.setTimeout(() => dismissTaskToast(blockedToastId), 15000);
       if (!looking) sendAgentOsNotification(title, body, settings);
@@ -7204,7 +7223,7 @@ Office project scaffold created by BBARIT Terminal.
         prompt: reason.slice(0, 200),
         duration: '',
       };
-      setTaskToasts((prev) => [...prev.filter((t) => t.id !== id), toast].slice(-4));
+      setTaskToasts((prev) => limitToasts([...prev.filter((t) => t.id !== id), toast]));
       taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 12000);
     };
     window.addEventListener('octo-broker-start-failed', onBrokerFail as EventListener);
@@ -16504,7 +16523,7 @@ Office project scaffold created by BBARIT Terminal.
         }
         const id = `model-fallback-${d.terminalId}-${Date.now()}`;
         const toast: TaskToast = { id, projectId, terminalId: d.terminalId, title: title || 'Claude', prompt: d.text, duration: '' };
-        setTaskToasts((prev) => [...prev.filter((tt) => tt.id !== id), toast].slice(-4));
+        setTaskToasts((prev) => limitToasts([...prev.filter((tt) => tt.id !== id), toast]));
         taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 12000);
       }
     };
@@ -25697,7 +25716,7 @@ Office project scaffold created by BBARIT Terminal.
           hostName={appConfig.collab.displayName}
           onHostNameChange={(displayName) => updateConfig((prev) => ({ ...prev, collab: { ...prev.collab, displayName } }))}
           toast={({ id, terminalId, title, text }) => {
-            setTaskToasts((prev) => [...prev.filter((x) => x.id !== id), { id, terminalId, title, prompt: text, duration: '', kind: 'info' as const }].slice(-4));
+            setTaskToasts((prev) => limitToasts([...prev.filter((x) => x.id !== id), { id, terminalId, title, prompt: text, duration: '', kind: 'info' as const }]));
             window.clearTimeout(taskToastTimersRef.current[id]);
             taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 10_000);
           }}
@@ -25855,11 +25874,17 @@ Office project scaffold created by BBARIT Terminal.
                     <LucideIcons.ArrowRightToLine size={12} />
                   </button>
                 )}
+                {toast.action && (
+                  <button
+                    className="task-bubble-action"
+                    onClick={(e) => { e.stopPropagation(); toast.action?.run(); dismissTaskToast(toast.id); }}
+                  >{toast.action.label}</button>
+                )}
                 <button
                   className="task-bubble-close"
                   title="Dismiss"
                   aria-label="Dismiss"
-                  onClick={(e) => { e.stopPropagation(); dismissTaskToast(toast.id); }}
+                  onClick={(e) => { e.stopPropagation(); toast.onClose?.(); dismissTaskToast(toast.id); }}
                 >×</button>
               </div>
             </div>

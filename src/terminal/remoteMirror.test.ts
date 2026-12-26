@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Terminal } from 'xterm';
+import { resetChatMirrorForTest, setChatMirrorProjects } from './chatMirror';
 import { discordSendBestEffort } from './discordMirror';
 import { enqueueRemoteOutput, flushRemoteScreen, mirrorScreenText, setTerminalStatesGetter, type RemotePlatformConfig } from './remoteMirror';
 import { slackSendBestEffort } from './slackMirror';
@@ -13,6 +14,10 @@ vi.mock('../config/ConfigContext', () => ({
   getConfigSnapshot: () => ({ agent: {
     discordAllowedChannels: [{ channelId: '100000000000000001', commands: false, allowedUserIds: [] }],
     slackAllowedChannels: [{ channelId: 'C0000001', commands: false, allowedUserIds: [] }],
+    discordEnabled: true,
+    slackEnabled: true,
+    discordMirrorChannels: ['100000000000000001'],
+    slackMirrorChannels: ['C0000001'],
   } }),
 }));
 
@@ -65,10 +70,11 @@ describe('flushRemoteScreen hides secrets in the mirrored screen', () => {
     expect(sent.map((m) => m.text).join('\n')).not.toContain('tok-of');
   });
 
-  it('hides them in a message that carries only the changed lines', () => {
+  it('hides them in a message that carries only the changed lines', async () => {
     const before = ['a', 'b', 'c', 'd', 'e', 'f', '$ '];
     const { state } = flush('telegram', before);
     const { sent } = flush('telegram', [...before.slice(0, 6), '$ echo TELEGRAM_TOKEN=tok-of-t1'], 3900, state);
+    await new Promise((resolve) => { setTimeout(resolve); }); // the screen before it goes first
     expect(sent.map((m) => m.text)).toEqual(['$ echo TELEGRAM_TOKEN=***']);
   });
 });
@@ -150,7 +156,10 @@ describe('a screen that was not sent', () => {
 it.each([
   ['Discord', discordSendBestEffort, '100000000000000001'],
   ['Slack', slackSendBestEffort, 'C0000001'],
-] as const)('%s: a send says whether it failed', async (_, send, channel) => {
+] as const)('%s: a send says whether it failed', async (_, sendTo, channel) => {
+  const send = (text: string, to: string) => sendTo(text, to, 't1');
+  resetChatMirrorForTest();
+  setChatMirrorProjects(() => [{ icon: 'P', displayName: 'web', terminals: [{ id: 't1', name: 'one', discordChannelId: '100000000000000001', slackChannelId: 'C0000001' }] }]);
   mocks.invoke.mockResolvedValueOnce(undefined);
   expect(await send('hi', channel)).toBe(true);
   for (const error of [{ kind: 'busy', message: 'x' }, { kind: 'failed', message: 'x' }, { kind: 'rate_limited', retry_after_ms: 1, global: false, message: 'x' }]) {

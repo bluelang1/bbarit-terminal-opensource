@@ -3867,4 +3867,7 @@ export const it: Record<TranslationKey, string> = {
   "settings.agentBoard.cleanup.confirm": "{n} team(s) on {target} have had no activity for 30 days. Cleaning up hides them for every computer that uses this server, and they are removed for good 30 days later. This cannot be undone from the app.",
   "settings.agentBoard.cleanup.yes": "Clean up {n} team(s)",
   "settings.agentBoard.status.failed": "Status could not be read (see below).",
+  'chat.mirrorOn.title': "La schermata di questa scheda viene inviata a {service} {channel}",
+  'chat.mirrorOn.desc': "{tab}: chiunque sia nel canale può leggerla. Se la interrompi, non viene inviato nulla fino al prossimo avvio dell'app.",
+  'chat.mirrorOn.stop': "Interrompi",
 };

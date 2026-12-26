@@ -31,6 +31,21 @@ export const DEFAULT_CHAT_ACCESS: ChatAccessConfig = {
   slackAllowedChannels: [],
 };
 
+/**
+ * The channels that may also receive a linked tab's screen and commands (chatMirrorLinks.ts), as
+ * channel ids. Empty = none. Being on the allowed list alone does not mirror anything: whoever is
+ * in the channel reads what the terminal shows. The same people as above add ids.
+ */
+export interface ChatMirrorConfig {
+  discordMirrorChannels: string[];
+  slackMirrorChannels: string[];
+}
+
+export const DEFAULT_CHAT_MIRROR: ChatMirrorConfig = {
+  discordMirrorChannels: [],
+  slackMirrorChannels: [],
+};
+
 /** `discord_get_messages` (src-tauri/src/main.rs `DiscordGetMessagesOutput`). */
 export interface DiscordGetMessagesOutput {
   messages: Array<{
@@ -135,6 +150,12 @@ export function normalizeAllowedChannels(service: ChatService, raw: unknown): Ch
   return out;
 }
 
+/** Read a mirror list from the config file; what is not a channel id of that service is dropped. */
+export function normalizeMirrorChannels(service: ChatService, raw: unknown): string[] {
+  const ids = (Array.isArray(raw) ? raw : []).map((id) => idText(id, SERVICES[service].channelId)).filter(Boolean);
+  return [...new Set(ids)];
+}
+
 function findChannel(service: ChatService, access: ChatAccessConfig, channelId: string | null | undefined): ChatAllowedChannel | undefined {
   const { list, channelId: shape } = SERVICES[service];
   const id = idText(channelId, shape);
@@ -144,6 +165,11 @@ function findChannel(service: ChatService, access: ChatAccessConfig, channelId: 
 /** The channel to send to, or '' (nothing is sent) when it is not listed. */
 export function chatSendTarget(service: ChatService, access: ChatAccessConfig, channelId: string | null | undefined): string {
   return findChannel(service, access, channelId)?.channelId ?? '';
+}
+
+/** The channel's name in the list, or its id. */
+export function chatChannelLabel(service: ChatService, access: ChatAccessConfig, channelId: string): string {
+  return findChannel(service, access, channelId)?.label || channelId;
 }
 
 /** Is a message by this person in this channel a command? */
@@ -157,8 +183,14 @@ export function chatMayCommand(service: ChatService, access: ChatAccessConfig, c
  * Settings saves its whole copy of `config.agent` when it closes. That copy can be older than the
  * config, so the lists come from `current`.
  */
-export function keepChatAccess<T extends ChatAccessConfig>(current: ChatAccessConfig, next: T): T {
-  return { ...next, discordAllowedChannels: current.discordAllowedChannels, slackAllowedChannels: current.slackAllowedChannels };
+export function keepChatAccess<T extends ChatAccessConfig & Partial<ChatMirrorConfig>>(current: ChatAccessConfig & Partial<ChatMirrorConfig>, next: T): T {
+  return {
+    ...next,
+    discordAllowedChannels: current.discordAllowedChannels,
+    slackAllowedChannels: current.slackAllowedChannels,
+    discordMirrorChannels: current.discordMirrorChannels,
+    slackMirrorChannels: current.slackMirrorChannels,
+  };
 }
 
 /**

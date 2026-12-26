@@ -22,10 +22,12 @@
   "agent.discordMirrorOutput",
   "agent.discordRemoteControl",
   "agent.discordAllowedChannels",
+  "agent.discordMirrorChannels",
   "agent.slackEnabled",
   "agent.slackMirrorCommands",
   "agent.slackMirrorOutput",
   "agent.slackRemoteControl",
   "agent.slackAllowedChannels",
+  "agent.slackMirrorChannels",
   "gateway.password"
 ]

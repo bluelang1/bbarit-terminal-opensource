@@ -3923,6 +3923,9 @@ export const en = {
   "settings.agentBoard.cleanup.confirm": "{n} team(s) on {target} have had no activity for 30 days. Cleaning up hides them for every computer that uses this server, and they are removed for good 30 days later. This cannot be undone from the app.",
   "settings.agentBoard.cleanup.yes": "Clean up {n} team(s)",
   "settings.agentBoard.status.failed": "Status could not be read (see below).",
+  'chat.mirrorOn.title': "This tab's screen is being sent to {service} {channel}",
+  'chat.mirrorOn.desc': "{tab}: everyone in the channel can read it. Stop lasts until the app starts again.",
+  'chat.mirrorOn.stop': "Stop",
 };
 
 export type TranslationKey = keyof typeof en;

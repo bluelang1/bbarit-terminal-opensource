@@ -263,13 +263,27 @@ describe('who may change the lists', () => {
 describe('mirrored text goes only to a listed channel', () => {
   beforeEach(() => {
     mocks.invoke.mockClear();
-    mocks.agent = { ...access };
+    mocks.agent = {
+      ...access,
+      discordEnabled: true,
+      slackEnabled: true,
+      // Opting in is not enough: the first channel of each is not on the allowed list.
+      discordMirrorChannels: ['100000000000000009', CH2],
+      slackMirrorChannels: ['C0000009', 'G0000002'],
+    };
   });
 
   it('Discord and Slack', async () => {
-    discordSendBestEffort('hi', '100000000000000009');
-    slackSendBestEffort('hi', 'C0000009');
-    discordSendBestEffort('hi', CH2);
+    const { resetChatMirrorForTest, setChatMirrorProjects } = await import('./chatMirror');
+    resetChatMirrorForTest();
+    const tab = (id: string, discordChannelId: string, slackChannelId: string) => ({ id, name: id, discordChannelId, slackChannelId });
+    setChatMirrorProjects(() => [{ icon: 'P', displayName: 'web', terminals: [tab('t1', '100000000000000009', 'C0000009'), tab('t2', CH2, 'G0000002')] }]);
+    discordSendBestEffort('hi', '100000000000000009', 't1');
+    slackSendBestEffort('hi', 'C0000009', 't1');
+    discordSendBestEffort('hi', CH2, 't2');
+    slackSendBestEffort('hi', 'G0000002', 't2');
+    // Another tab's channel, and no tab at all.
+    discordSendBestEffort('hi', CH2, 't1');
     slackSendBestEffort('hi', 'G0000002');
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
     expect(mocks.invoke.mock.calls).toEqual([

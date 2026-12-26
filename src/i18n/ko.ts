@@ -3925,4 +3925,7 @@ export const ko: Record<TranslationKey, string> = {
   "settings.agentBoard.cleanup.confirm": "{target} 에서 팀 {n}개가 30일 동안 활동이 없습니다. 정리하면 이 서버를 쓰는 모든 컴퓨터에서 보이지 않게 되고, 30일 뒤 완전히 지워집니다. 앱에서는 되돌릴 수 없습니다.",
   "settings.agentBoard.cleanup.yes": "팀 {n}개 정리",
   "settings.agentBoard.status.failed": "상태를 읽지 못했습니다 (아래 참고).",
+  'chat.mirrorOn.title': "이 탭의 화면을 {service} {channel} 채널로 보내는 중입니다",
+  'chat.mirrorOn.desc': "{tab}: 채널에 있는 모든 사람이 볼 수 있습니다. 중지하면 앱을 다시 켤 때까지 보내지 않습니다.",
+  'chat.mirrorOn.stop': "중지",
 };
