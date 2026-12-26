@@ -301,6 +301,39 @@ fn whoever_a_reopened_door_lets_in_may_not_ask_until_the_host_says_so_again() {
 }
 
 #[test]
+fn another_common_token_or_none_ends_the_yes_to_everyone() {
+    type Act = fn(&Desk);
+    let new_token: Act = |d| drop(d.registry.create_common(new_share("t1", ""), None).unwrap());
+    let off: Act = |d| assert!(d.registry.end_common(&d.share_id));
+    // What happens before the host says yes to everyone, and after.
+    let cases: [(&str, Act, Act); 3] = [("off", |_| (), off), ("renewed", |_| (), new_token), ("the first", off, new_token)];
+    for (what, before, act) in cases {
+        let desk = desk();
+        let mut events = desk.registry.subscribe();
+        let mina = desk.invited("Mina");
+        before(&desk);
+        desk.registry.allow_requests(&desk.share_id, true).unwrap();
+        desk.registry.request(mina.connection, "c1", "x");
+        let asked = requests(&mut events).remove(0).request_id;
+        assert!(desk.registry.answer_request(&asked, None));
+        let look = desk.registry.before_allowing(&desk.share_id, RequestsFrom::All).unwrap().unwrap();
+
+        act(&desk);
+        let from = || (desk.view().allow_requests, desk.view().requests_from);
+        assert_eq!(from(), (true, RequestsFrom::Personal), "{what}");
+        assert!(mina.perm.borrow().request && desk.registry.shut(&desk.share_id, &asked).is_none(), "{what}");
+        let late = desk.registry.allow_requests_of(&desk.share_id, RequestsFrom::All, 100, look);
+        assert_eq!(late, Err(TalkError::Cancelled), "{what}");
+
+        let (_, token) = desk.registry.create_common(new_share("t1", ""), None).unwrap();
+        let caller = Caller { token: token.expose(), guest: Some(&key(1)), name: Some("Juno") };
+        let mut juno = desk.registry.admit(&desk.share_id, caller, Way::Local).unwrap();
+        desk.registry.request(juno.connection, "c1", "x");
+        assert_eq!(answers(&mut juno), [no("c1", RefusedReason::NotAllowed)], "{what}");
+    }
+}
+
+#[test]
 fn three_may_wait_and_one_a_second_may_be_asked() {
     let desk = desk();
     let mut events = desk.registry.subscribe();

@@ -659,7 +659,8 @@ impl Registry {
 
     /// Makes the one token for everybody, and starts sharing the tab if it is not shared yet. The
     /// one before it stops working and its guests are cut. The guest name in `new` counts for
-    /// nothing; without `max` it stays as it was.
+    /// nothing; without `max` it stays as it was. A yes to requests of everyone does not hold for
+    /// this token, whether or not there was one before.
     pub fn create_common(&self, new: NewShare<'_>, max: Option<usize>) -> Result<(String, Token), CreateError> {
         if is_shell(new.cli_type) {
             return Err(CreateError::Shell);
@@ -748,11 +749,14 @@ impl Registry {
         Ok(entry)
     }
 
-    /// Their token works no more, and nothing they asked for is typed.
+    /// Their token works no more, and nothing they asked for is typed. Who has another one, now or
+    /// later, may not ask before the host says so.
     fn cut_common(&self, inner: &mut Inner, share_id: &str) {
         let Inner { shares, live, .. } = inner;
         if let Some(entry) = shares.get_mut(share_id) {
+            // First, since they were thrown out and are not only refused.
             self.take_back(entry, live, Whose::Common, TakenBack::Removed, None);
+            self.others_may_come(entry, live);
         }
         live.values().filter(|l| l.counts_as_common(share_id)).for_each(|l| cut(l, EndReason::Revoked));
     }
