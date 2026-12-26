@@ -220,6 +220,7 @@ import { isProtectedConfigPath, protectedConfigRefusal, readBoardModeSetting } f
 import { applyConfigPatch, readConfigForAgent } from './config/configSecrets';
 import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
 import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type SlackGetMessagesOutput } from './terminal/chatAccess';
+import { chatLinksFromSaved, chatLinksToSave } from './terminal/chatLinks';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
@@ -1960,6 +1961,7 @@ function saveProjects(projects: Project[], activeId: string | null, agentLinks?:
       fontIndex: p.fontIndex,
       customFontFamily: p.customFontFamily || undefined,
       githubAccount: p.githubAccount || undefined,
+      ...chatLinksToSave(p),
       terminalLayout: p.terminalLayout || undefined,
       terminalTiling: p.terminalTiling ? {
         leftIds: Array.isArray(p.terminalTiling.leftIds) ? p.terminalTiling.leftIds : [],
@@ -1975,7 +1977,7 @@ function saveProjects(projects: Project[], activeId: string | null, agentLinks?:
         shellType: t.shellType || undefined,
         autoAccept: !!t.autoAccept,
         startupMode: t.startupMode || undefined,
-        telegramChatId: (t.telegramChatId || '').trim(),
+        ...chatLinksToSave(t),
         lastWorkDir: t.lastWorkDir || '',
         claudeSessionId: t.claudeSessionId || undefined,
         claudeSessionSource: t.claudeSessionId ? (t.claudeSessionSource || undefined) : undefined,
@@ -2029,7 +2031,7 @@ async function loadProjects(): Promise<{ projects: Project[]; activeProjectId: s
               shellType,
               autoAccept: !!t?.autoAccept,
               startupMode,
-              telegramChatId: typeof t?.telegramChatId === 'string' ? t.telegramChatId : '',
+              ...chatLinksFromSaved(t),
               lastWorkDir,
               claudeSessionId: isClaudeSessionId(t?.claudeSessionId) ? t.claudeSessionId : undefined,
               claudeSessionSource: isClaudeSessionId(t?.claudeSessionId) ? (t?.claudeSessionSource === 'hook' ? 'hook' : 'app') : undefined,
@@ -2087,6 +2089,7 @@ async function loadProjects(): Promise<{ projects: Project[]; activeProjectId: s
         fontIndex: (typeof p.fontIndex === 'number' && p.fontIndex >= 0 && p.fontIndex < FONTS.length) ? p.fontIndex : 0,
         customFontFamily: typeof p.customFontFamily === 'string' && p.customFontFamily.trim() ? p.customFontFamily.trim() : undefined,
         githubAccount: typeof p.githubAccount === 'string' && p.githubAccount.trim() ? p.githubAccount.trim() : undefined,
+        ...chatLinksFromSaved(p),
         terminals,
         activeTerminalId,
         terminalLayout,
