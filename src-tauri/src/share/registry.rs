@@ -683,12 +683,22 @@ impl Registry {
 
     /// Whether the common token lets in people we do not know, see [`Common::open`]. False when
     /// there is no common token.
+    ///
+    /// Opening it lets in people the host has not seen, maybe the one who was thrown out. If
+    /// everybody may send requests, that goes back to those with a personal invite.
     pub fn set_common_open(&self, share_id: &str, open: bool) -> bool {
         let mut inner = self.lock();
-        let Some(common) = inner.shares.get_mut(share_id).and_then(|e| e.share.common.as_mut()) else {
+        let Inner { shares, live, .. } = &mut *inner;
+        let Some((entry, was_open)) = shares.get_mut(share_id).and_then(|e| {
+            let was_open = std::mem::replace(&mut e.share.common.as_mut()?.open, open);
+            Some((e, was_open))
+        }) else {
             return false;
         };
-        common.open = open;
+        if open && !was_open {
+            self.others_may_come(entry, live);
+            self.refresh(&mut inner, share_id);
+        }
         self.emit(ShareEvent::Changed);
         true
     }

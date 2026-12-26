@@ -604,6 +604,16 @@ impl Registry {
         self.take_back(entry, live, Whose::Common, TakenBack::Off, Some(RefusedReason::NotAllowed));
     }
 
+    /// The common token lets in other people than before. The host said yes to everyone when it was
+    /// those, so from now on only personal guests may ask, until the host says it again.
+    pub(super) fn others_may_come(&self, entry: &mut Entry, live: &BTreeMap<u64, Live>) {
+        entry.room.stops += 1;
+        if let Some(now) = entry.room.requests.as_mut().filter(|now| now.from == RequestsFrom::All) {
+            now.from = RequestsFrom::Personal;
+            self.only_invited(entry, live);
+        }
+    }
+
     /// The first half of allowing requests: the app has to look what is in front of the tab, and
     /// passes the answer on to [`Registry::allow_requests_of`]. `None` when nothing is left to do,
     /// because fewer guests than now may ask: no look may stand in the way of that. Either way the

@@ -262,6 +262,45 @@ fn a_request_that_was_taken_back_is_never_typed() {
 }
 
 #[test]
+fn whoever_a_reopened_door_lets_in_may_not_ask_until_the_host_says_so_again() {
+    let desk = desk();
+    let mut events = desk.registry.subscribe();
+    let (mina, mut juno, sora) = (desk.invited("Mina"), desk.join(1, "Juno"), desk.join(2, "Sora"));
+    desk.registry.allow_requests(&desk.share_id, true).unwrap();
+    assert!(desk.registry.set_common_open(&desk.share_id, true));
+    assert_eq!(desk.view().requests_from, RequestsFrom::All, "it was open");
+
+    for (guest, id) in [(&mina, "c1"), (&juno, "c1"), (&juno, "c2")] {
+        desk.registry.request(guest.connection, id, "x");
+    }
+    let asked: Vec<_> = requests(&mut events).into_iter().map(|r| r.request_id).collect();
+    assert!(desk.registry.answer_request(&asked[0], None) && desk.registry.answer_request(&asked[1], None));
+    desk.registry.kick(&desk.share_id, &sora.who.participant_id).unwrap();
+    assert!(juno.perm.borrow().request, "the others are who they were");
+    // The host said yes to everyone once more, and the look at the tab is not over yet.
+    let look = desk.registry.before_allowing(&desk.share_id, RequestsFrom::All).unwrap().unwrap();
+
+    assert!(desk.registry.set_common_open(&desk.share_id, true));
+    assert_eq!((desk.view().allow_requests, desk.view().requests_from), (true, RequestsFrom::Personal));
+    assert_eq!((mina.perm.borrow().request, juno.perm.borrow().request), (true, false));
+    assert_eq!(answers(&mut juno), [yes("c1"), no("c2", RefusedReason::NotAllowed)]);
+    let told = |event| if let ShareEvent::Withdrawn(news) = event { Some(news) } else { None };
+    let told: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).filter_map(told).collect();
+    let taken_back = Withdrawn { share_id: desk.share_id.clone(), request_ids: vec![asked[1].clone()], why: TakenBack::Off };
+    assert_eq!(told, [taken_back]);
+    assert_eq!(desk.registry.shut(&desk.share_id, &asked[0]), None);
+
+    // The same person from another browser.
+    let mut again = desk.join(3, "Sora");
+    desk.registry.request(again.connection, "c1", "x");
+    assert_eq!(answers(&mut again), [no("c1", RefusedReason::NotAllowed)]);
+    let late = desk.registry.allow_requests_of(&desk.share_id, RequestsFrom::All, 100, look);
+    assert_eq!(late, Err(TalkError::Cancelled));
+    desk.registry.allow_requests(&desk.share_id, true).unwrap();
+    assert!(again.perm.borrow().request);
+}
+
+#[test]
 fn three_may_wait_and_one_a_second_may_be_asked() {
     let desk = desk();
     let mut events = desk.registry.subscribe();
@@ -463,6 +502,7 @@ fn chat_can_be_switched_off_and_a_guest_muted() {
     assert!(open());
 
     // One agent has twenty requests to work off, whoever they are from.
+    desk.registry.allow_requests(&desk.share_id, true).unwrap();
     let others: Vec<_> = (2..9).map(|n| desk.join(n, "Guest")).collect();
     let mut full = desk.join(9, "Guest");
     others.iter().flat_map(|guest| [guest; 3]).take(19).for_each(|guest| {
