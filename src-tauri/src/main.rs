@@ -1819,7 +1819,7 @@ async fn telegram_verify_bot_token_any(bot_token: String) -> Result<TelegramVeri
 // ── Discord ──
 
 use bridge_guard::ChatService;
-use chat_rate_limit::{answer_body, discord_used_up_ms, send_in_order, ChatError};
+use chat_rate_limit::{answer_body, discord_used_up_ms, send_in_order, slack_error, ChatError};
 
 const DISCORD_API_BASE_URL: &str = "https://discord.com/api/v10";
 
@@ -1943,6 +1943,36 @@ async fn discord_get_messages(
     let headers = res.headers().clone();
     let body = answer_body(ChatService::Discord, "Discord getMessages failed: ", res).await?;
     discord_messages_output(&headers, &body, after_message_id.unwrap_or_default())
+}
+
+/// Open (or find again) the direct message between the bot and one person; returns its channel id.
+/// Who may have one is decided in src/terminal/chatDirectMessages.ts. The bridge does not offer this.
+#[tauri::command]
+async fn discord_open_direct_message(bot_token: String, user_id: String) -> Result<String, ChatError> {
+    let token = bot_token.trim().to_string();
+    if token.is_empty() {
+        return Err("Discord bot token is empty.".to_string().into());
+    }
+    let res = shared_http_client()
+        .post(format!("{}/users/@me/channels", DISCORD_API_BASE_URL))
+        .header("Authorization", format!("Bot {}", token))
+        .timeout(Duration::from_secs(15))
+        .json(&serde_json::json!({ "recipient_id": user_id.trim() }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let body = answer_body(ChatService::Discord, "Discord open direct message failed: ", res).await?;
+    discord_direct_message_id(&body)
+}
+
+/// The channel id in the answer to opening a direct message. Type 1 only: anything else is not a
+/// chat with one person.
+fn discord_direct_message_id(body: &str) -> Result<String, ChatError> {
+    let body: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    match body["id"].as_str() {
+        Some(id) if body["type"] == 1 => Ok(id.to_string()),
+        _ => Err("Discord returned no direct message.".to_string().into()),
+    }
 }
 
 /// What `discord_get_messages` returns for a successful answer.
@@ -2185,10 +2215,39 @@ async fn slack_answer(http_prefix: &str, api_prefix: &str, res: reqwest::Respons
     let body = answer_body(ChatService::Slack, http_prefix, res).await?;
     let body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     if body.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        let err = body.get("error").and_then(|v| v.as_str()).unwrap_or("unknown");
-        return Err(format!("{api_prefix}{err}").into());
+        return Err(slack_error(api_prefix, &body));
     }
     Ok(body)
+}
+
+/// Open (or find again) the direct message between the bot and one person; returns its channel id.
+/// Needs the bot scope `im:write`, and `im:history` to read there. Who may have one is decided in
+/// src/terminal/chatDirectMessages.ts. The bridge does not offer this.
+#[tauri::command]
+async fn slack_open_direct_message(bot_token: String, user_id: String) -> Result<String, ChatError> {
+    let token = bot_token.trim().to_string();
+    if token.is_empty() {
+        return Err("Slack bot token is empty.".to_string().into());
+    }
+    let res = shared_http_client()
+        .post(format!("{}/conversations.open", SLACK_API_BASE_URL))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("Content-Type", "application/json; charset=utf-8")
+        .timeout(Duration::from_secs(15))
+        .json(&serde_json::json!({ "users": user_id.trim() }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let body = slack_answer("Slack conversations.open failed: ", "Slack API error: ", res).await?;
+    slack_direct_message_id(&body)
+}
+
+/// The channel id in a `conversations.open` answer. `D…` only: anything else is not a chat with one person.
+fn slack_direct_message_id(body: &serde_json::Value) -> Result<String, ChatError> {
+    match body["channel"]["id"].as_str() {
+        Some(id) if id.starts_with('D') => Ok(id.to_string()),
+        _ => Err("Slack conversations.open returned no direct message.".to_string().into()),
+    }
 }
 
 #[tauri::command]
@@ -2306,8 +2365,27 @@ fn parse_slack_history(
 
 #[cfg(test)]
 mod chat_messages_tests {
-    use super::{discord_message_body, discord_messages_output, parse_discord_messages, parse_slack_history, slack_incoming_text, slack_message_body};
+    use super::{
+        discord_direct_message_id, discord_message_body, discord_messages_output, parse_discord_messages, parse_slack_history,
+        slack_direct_message_id, slack_incoming_text, slack_message_body,
+    };
     use serde_json::{json, Value};
+
+    #[test]
+    fn only_a_chat_with_one_person_is_a_direct_message() {
+        let discord = |body: Value| discord_direct_message_id(&body.to_string()).ok();
+        let recipients = json!([{ "id": "200000000000000001" }]);
+        assert_eq!(discord(json!({ "id": "300000000000000001", "type": 1, "recipients": recipients })).as_deref(), Some("300000000000000001"));
+        assert_eq!(discord(json!({ "id": "300000000000000001", "type": 3 })), None, "a group");
+        assert_eq!(discord(json!({ "id": "300000000000000001" })), None);
+        assert_eq!(discord(json!({ "type": 1 })), None);
+        assert!(discord_direct_message_id("<html>").is_err());
+
+        let slack = |body: Value| slack_direct_message_id(&body).ok();
+        assert_eq!(slack(json!({ "ok": true, "channel": { "id": "D0000001" } })).as_deref(), Some("D0000001"));
+        assert_eq!(slack(json!({ "ok": true, "channel": { "id": "G0000001" } })), None);
+        assert_eq!(slack(json!({ "ok": true })), None);
+    }
 
     #[test]
     fn slack_incoming_text_is_what_the_person_typed() {
@@ -11318,8 +11396,10 @@ fn main() {
             discord_send_message,
             slack_send_message,
             slack_get_messages,
+            slack_open_direct_message,
             slack_verify_token,
             discord_get_messages,
+            discord_open_direct_message,
             discord_verify_bot_token,
             search_files,
             code_search,

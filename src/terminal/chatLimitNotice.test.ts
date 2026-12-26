@@ -58,7 +58,7 @@ it('App.tsx shows the toast as it is made here, and hides the "Task complete" la
   expect(handler).toContain('const { showMs, ...toast } = chatLimitToast(notice, tLatestRef.current);');
   expect(handler).toContain('.filter((t) => t.id !== toast.id), toast]');
   expect(app).toContain(`{toast.kind !== 'info' && <span className="task-bubble-done">`);
-  for (const service of ['discord', 'slack']) expect(app).toContain(`chatPacerByToken('${service}', reportChatReadHeld)`);
+  for (const service of ['discord', 'slack']) expect(app).toContain(`chatPacerByToken('${service}', reportChatReadHeld,`);
 });
 
 it('App.tsx offers to go to a project only on a toast that has one', () => {

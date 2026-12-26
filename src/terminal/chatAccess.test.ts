@@ -13,6 +13,7 @@ import {
   type DiscordGetMessagesOutput,
   type SlackGetMessagesOutput,
 } from './chatAccess';
+import { chatDirectMessages, currentChatAccess } from './chatDirectMessages';
 import { discordSendBestEffort } from './discordMirror';
 import { slackSendBestEffort } from './slackMirror';
 
@@ -27,6 +28,7 @@ const ME = '200000000000000001';
 const OTHER = '200000000000000002';
 
 const access: ChatAccessConfig = {
+  ...DEFAULT_CHAT_ACCESS,
   discordAllowedChannels: [
     { channelId: CH, commands: true, allowedUserIds: [ME] },
     { channelId: CH2, commands: false, allowedUserIds: [ME] },
@@ -279,6 +281,29 @@ describe('mirrored text goes only to a listed channel', () => {
   });
 });
 
+describe('an open direct message gets command replies, but no mirrored terminal text', () => {
+  it.each([
+    ['discord', '300000000000000001', CH, discordSendBestEffort],
+    ['slack', 'D0000001', 'C0000001', slackSendBestEffort],
+  ] as const)('%s', async (service, dm, listed, mirror) => {
+    const dms = chatDirectMessages[service];
+    const config = { ...access, [`${service}DirectMessages`]: true };
+    mocks.agent = config;
+    mocks.invoke.mockClear();
+    dms.sync('tok-of-t1');
+    try {
+      await dms.open(dms.toOpen(config)[0], async () => dm);
+      expect(chatSendTarget(service, currentChatAccess(service), dm)).toBe(dm); // replies go there
+      await mirror('screen', dm);
+      expect(mocks.invoke).not.toHaveBeenCalled();
+      await mirror('screen', listed);
+      expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      dms.sync(null);
+    }
+  });
+});
+
 // App.tsx is too large to mount in a test; these keep the access check wired in.
 describe('App.tsx wiring', () => {
   const app = readFileSync('src/App.tsx', 'utf8');
@@ -297,8 +322,8 @@ describe('App.tsx wiring', () => {
     const poller = between(from, to);
     expect(poller).toMatch(/^[^\n]*\n\s*useEffect\(\(\) => \{\n\s*\/\/[^\n]*\n\s*if \(isHarnessWindowRef\.current\) return;/);
     expect(poller).toContain(`${service}CursorsRef.current.sync(remoteOn ? ${service}BotToken : null);`);
-    expect(poller).toContain(`const channelIds = ${service}CursorsRef.current.channels(getConfigSnapshot().agent, getChannelIds());`);
-    expect(poller).toContain(`const messages = await ${service}CursorsRef.current.read(channelId, () => getConfigSnapshot().agent, (cursor) => (`);
+    expect(poller).toContain(`...${service}CursorsRef.current.channels(currentChatAccess('${service}'), Array.from(ids))`);
+    expect(poller).toContain(`const messages = await ${service}CursorsRef.current.read(channelId, () => currentChatAccess('${service}'), (cursor) => (`);
     expect(poller.match(/for \(const msg of /g)).toHaveLength(1);
     expect(poller).toContain('for (const msg of messages) {');
     expect(poller.split(`_get_messages'`)).toHaveLength(2);
@@ -312,7 +337,7 @@ describe('App.tsx wiring', () => {
     for (const service of ['discord', 'slack']) {
       expect(app.split(`invoke('${service}_send_message'`)).toHaveLength(2);
       expect(between(`const ${service}Send = useCallback(`, `invoke('${service}_send_message'`))
-        .toContain(`const channel = chatSendTarget('${service}', getConfigSnapshot().agent, channelId);\n    if (!channel) return;`);
+        .toContain(`const channel = chatSendTarget('${service}', currentChatAccess('${service}'), channelId);\n    if (!channel) return;`);
     }
   });
 });

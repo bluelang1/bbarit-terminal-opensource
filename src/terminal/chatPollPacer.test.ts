@@ -212,6 +212,20 @@ it('a turn that is not used costs nothing, so a poller that restarts skips no ch
   expect([...pacer.turns(['a', 'b'])]).toEqual([]);
 });
 
+it('a channel that is read rarely is tried again every 3 s while its reads fail, no faster', async () => {
+  let clock = 0;
+  const pacer = createChatPollPacer('discord', () => clock, () => {}, () => 60_000);
+  const reads: number[] = [];
+  while (clock < 200_000) {
+    for (const channel of pacer.turns(['a'])) {
+      reads.push(clock);
+      await pacer.call(channel, async () => { if (clock >= 60_000 && clock < 69_000) throw { kind: 'failed', message: 'offline' }; }).catch(() => {});
+    }
+    clock += Math.max(100, pacer.waitMs(['a']));
+  }
+  expect(reads).toEqual([0, 60_000, 63_000, 66_000, 69_000, 129_000, 189_000]);
+});
+
 it('the wait is looked at again within 3 s, for a channel linked meanwhile', () => {
   const pacer = createChatPollPacer('discord', () => 0);
   expect(pacer.waitMs([])).toBe(3000);
@@ -222,7 +236,7 @@ it('the wait is looked at again within 3 s, for a channel linked meanwhile', () 
 });
 
 it('a restart with the same bot keeps the wait; another bot starts fresh', async () => {
-  const byToken = chatPacerByToken('slack', () => {}, () => 0);
+  const byToken = chatPacerByToken('slack', () => {}, undefined, () => 0);
   const pacer = byToken('tok-of-t1');
   await pacer.call('a', async () => { throw limited(60_000); }).catch(() => {});
   expect(byToken('tok-of-t1')).toBe(pacer);
@@ -237,10 +251,10 @@ it('App.tsx reads channels only through the pacer', () => {
     expect(app).toContain(`const pacer = ${service}PacerRef.current(${service}BotToken);`);
     expect(app.split(`invoke<${Output}>(`)).toHaveLength(2);
     expect(app).toContain(`pacer.call(channelId, () => invoke<${Output}>('${service}_get_messages'`);
-    expect(app).toContain(`pacer.waitMs(${service}CursorsRef.current.channels(`);
+    expect(app).toContain(`return [...${service}CursorsRef.current.channels(currentChatAccess('${service}'), Array.from(ids)), ...directMessages.toOpen(agent)];`);
   }
-  expect(app.split('for (const channelId of pacer.turns(channelIds)) {')).toHaveLength(3);
-  expect(app.split('startChatPolling(pollOnce, ')).toHaveLength(3);
+  expect(app.split('for (const channelId of pacer.turns(getTurns())) {')).toHaveLength(3);
+  expect(app.split('startChatPolling(pollOnce, () => pacer.waitMs(getTurns()));')).toHaveLength(3);
 });
 
 describe('startChatPolling', () => {

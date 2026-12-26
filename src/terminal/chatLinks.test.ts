@@ -137,6 +137,7 @@ describe('the access rule: a link to a chat that is not allowed grants nothing',
   });
 
   const allowed: ChatAccessConfig = {
+    ...DEFAULT_CHAT_ACCESS,
     discordAllowedChannels: [{ channelId: DISCORD, commands: true, allowedUserIds: [DISCORD_USER] }],
     slackAllowedChannels: [{ channelId: 'C0TESTCHAN', commands: true, allowedUserIds: ['U0TESTUSER'] }],
   };

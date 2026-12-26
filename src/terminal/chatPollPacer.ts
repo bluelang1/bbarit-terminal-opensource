@@ -10,6 +10,8 @@ export type ChatCallError =
   | { kind: 'rate_limited'; retry_after_ms: number; global: boolean; message: string }
   /** Not sent: the messages before it to the same channel take too long. */
   | { kind: 'busy'; message: string }
+  /** The service said no and would again: `code` is its own, such as `50007` or `missing_scope`. */
+  | { kind: 'refused'; code: string; message: string }
   | { kind: 'failed'; message: string };
 
 function isRateLimited(error: unknown): error is Extract<ChatCallError, { kind: 'rate_limited' }> {
@@ -43,11 +45,21 @@ const MIN_TIMER_MS = 100;
  */
 export type OnReadHeld = (service: ChatService, waitMs: number, all: boolean) => void;
 
+/** How often a channel is read when nothing holds it (an idle direct message: chatDirectMessages.ts). */
+export type PollMs = (channel: string) => number;
+const everyChannelAlike: PollMs = () => CHAT_POLL_MS;
+
 export interface ChatPollPacer {
-  /** The channels to read now, the one that waited longest first. The clock is read before each. Only `call` uses the turn up. */
+  /** The channels to read now, the one that is due longest first. The clock is read before each. Only `call` and `open` use the turn up. */
   turns(channels: readonly string[]): Generator<string, void>;
   /** Runs one read of that channel and remembers how long the service said to wait. */
   call<T>(channel: string, read: () => Promise<T>): Promise<T>;
+  /**
+   * Runs a call that takes a turn but reads no channel (opening a direct message). Its rate limit is
+   * not the one on reading, so it holds the channels only when it is on the whole bot; when to try
+   * again is up to the caller.
+   */
+  open<T>(call: () => Promise<T>): Promise<T>;
   /** Until the next look, at most CHAT_POLL_MS. */
   waitMs(channels: readonly string[]): number;
 }
@@ -57,6 +69,7 @@ export function createChatPollPacer(
   service: ChatService,
   now: () => number = () => performance.now(),
   onReadHeld: OnReadHeld = () => {},
+  pollMs: PollMs = everyChannelAlike,
 ): ChatPollPacer {
   const lastRead = new Map<string, number>();
   /** By channel; ALL holds every channel. */
@@ -71,10 +84,10 @@ export function createChatPollPacer(
   const answeredAt = new Map<string, number>();
   let lastLook = -Infinity;
 
-  const last = (channel: string) => lastRead.get(channel) ?? -Infinity;
+  const dueAt = (channel: string) => (lastRead.get(channel) ?? -Infinity) + pollMs(channel);
   const held = (key: string) => heldUntil.get(key) ?? -Infinity;
   const freeAt = (channel: string) => Math.max(
-    last(channel) + CHAT_POLL_MS,
+    dueAt(channel),
     lastCall + CALL_GAP_MS[service],
     held(channel),
     held(ALL),
@@ -83,6 +96,10 @@ export function createChatPollPacer(
     const ms = Math.min(waitMs, MAX_HOLD_MS);
     heldUntil.set(key, Math.max(held(key), now() + ms));
     if (ms > LONG_HOLD_MS) markLate(key, ms);
+  };
+  const holdRefused = (key: string, retryAfterMs: number) => {
+    refusedAt.set(key, now());
+    hold(key, Math.max(MIN_HOLD_MS, retryAfterMs));
   };
   const markLate = (key: string, ms: number) => {
     const first = late.size === 0;
@@ -108,7 +125,7 @@ export function createChatPollPacer(
     *turns(channels) {
       lookForUnread(channels);
       // `|| 0`: two channels that were never read (-Infinity - -Infinity is NaN) keep their order.
-      for (const channel of [...channels].sort((a, b) => (last(a) - last(b)) || 0)) {
+      for (const channel of [...channels].sort((a, b) => (dueAt(a) - dueAt(b)) || 0)) {
         if (freeAt(channel) <= now()) yield channel;
       }
     },
@@ -119,7 +136,8 @@ export function createChatPollPacer(
       try {
         const output = await read();
         // The first read after a long wait is not enough: at one call a minute, that is all there is.
-        if (now() - (answeredAt.get(channel) ?? now()) <= LONG_HOLD_MS) {
+        const normalGap = LONG_HOLD_MS + pollMs(channel) - CHAT_POLL_MS;
+        if (now() - (answeredAt.get(channel) ?? now()) <= normalGap) {
           late.delete(channel);
           late.delete(ALL);
         }
@@ -130,14 +148,24 @@ export function createChatPollPacer(
       } catch (error) {
         if (isRateLimited(error)) {
           // Slack counts per workspace, Discord per channel unless it says otherwise.
-          const key = service === 'slack' || error.global ? ALL : channel;
-          refusedAt.set(key, now());
-          hold(key, Math.max(MIN_HOLD_MS, error.retry_after_ms));
+          holdRefused(service === 'slack' || error.global ? ALL : channel, error.retry_after_ms);
           // It was not read, so it is first in line; otherwise another channel could take every turn.
           lastRead.delete(channel);
         } else {
           answeredAt.set(channel, now());
+          // Due again after CHAT_POLL_MS: waiting a longer `pollMs` once more could make a command too old.
+          lastRead.set(channel, lastCall - pollMs(channel) + CHAT_POLL_MS);
         }
+        throw error;
+      }
+    },
+
+    async open(call) {
+      lastCall = now();
+      try {
+        return await call();
+      } catch (error) {
+        if (isRateLimited(error) && error.global) holdRefused(ALL, error.retry_after_ms);
         throw error;
       }
     },
@@ -150,10 +178,10 @@ export function createChatPollPacer(
 }
 
 /** One pacer per bot token: a poller that restarts keeps to the waits, another bot has its own. */
-export function chatPacerByToken(service: ChatService, onReadHeld: OnReadHeld, now?: () => number): (token: string) => ChatPollPacer {
+export function chatPacerByToken(service: ChatService, onReadHeld: OnReadHeld, pollMs?: PollMs, now?: () => number): (token: string) => ChatPollPacer {
   let current: { token: string; pacer: ChatPollPacer } | null = null;
   return (token) => {
-    if (current?.token !== token) current = { token, pacer: createChatPollPacer(service, now, onReadHeld) };
+    if (current?.token !== token) current = { token, pacer: createChatPollPacer(service, now, onReadHeld, pollMs) };
     return current.pacer;
   };
 }
