@@ -1,7 +1,7 @@
 // Texts of the guest view. The page runs outside the app, so it does not use the app's i18n.
 // The Korean word for the host is "주인", as in the app (share.host.hostFallback in src/i18n/share.ts).
 
-import type { AgentState, EndReason } from '../protocol';
+import type { AgentState, ChatRoom, EndReason, RefusedReason, RequestState } from '../protocol';
 
 /** What the page is about when the screen is not live. */
 export type GuestStamp = 'connecting' | 'waiting' | 'reconnecting' | 'token' | EndReason;
@@ -95,11 +95,113 @@ export interface GuestStrings {
   tokenSubmit: string;
   tokenInvalid: string;
   badLink: string;
+
+  /** The form for a token that several people use. */
+  nameIntro: string;
+  nameTitle: string;
+  nameHint: string;
+  nameLabel: string;
+  nameSubmit: string;
+  nameEmpty: string;
+  nameTooLong(max: number): string;
+  nameRefused: string;
+  /** Beside a name that its owner chose; nobody checked it. */
+  commonMark: string;
+  commonHint: string;
+
+  people: string;
+  peopleNow(count: number): string;
+  youMark: string;
+
+  /** In place of `viewOnly` once the host allows requests. */
+  canRequest: string;
+  requestLabel: string;
+  requestPlaceholder: string;
+  requestLocked: string;
+  /** Also for the chat: there is no connection now. */
+  notConnected: string;
+  send: string;
+  sendAs(name: string): string;
+  sendKeys: string;
+  charsLeft(count: number): string;
+  /** Pasted text was longer than what fits. */
+  textCut(max: number): string;
+  waitingNow(count: number, max: number): string;
+  waitingFull(max: number): string;
+  myRequests: string;
+  requestSending: string;
+  requestState: Record<RequestState, string>;
+  refused: Record<RefusedReason, string>;
+  /** A word of a newer server. */
+  refusedUnknown: string;
+  /** The connection went before the answer came. */
+  lost: string;
+  lostHint: string;
+  /** Puts the text of something that was refused into the box again. */
+  putBack: string;
+  dismiss: string;
+  /** Puts an old request into the box. */
+  useAgain: string;
+  /** After the names of who is writing. */
+  typingAfter(count: number): string;
+  andMore(count: number): string;
+
+  chat: string;
+  /** The side panel once it holds both. */
+  panel: string;
+  openPanel: string;
+  closePanel: string;
+  resizePanel: string;
+  rooms: string;
+  room: Record<ChatRoom, string>;
+  roomHint: Record<ChatRoom, string>;
+  chatLabel: Record<ChatRoom, string>;
+  chatNote: string;
+  chatLocked: string;
+  chatEmpty: string;
+  chatSending: string;
+  chatFailed: string;
+  chatRefused: Record<RefusedReason, string>;
+  unread(count: number): string;
+  newMessages: string;
+  /** Read out by a screen reader. */
+  newChat(name: string, text: string): string;
+
+  linkTitle: string;
+  linkWarning: string;
+  linkHost(host: string): string;
+  linkOpen: string;
+  cancel: string;
 }
+
+const koRefused: Record<RefusedReason, string> = {
+  'not-allowed': '주인이 요청을 허용하지 않았습니다.',
+  blocked: 'AI 가 승인을 기다리는 중이라 받지 못했습니다. 잠시 후 다시 보내세요.',
+  typing: '주인이 계속 입력하는 중이라 넣지 못했습니다.',
+  'no-writer': '주인의 앱이 요청을 받지 못했습니다. 잠시 후 다시 보내세요.',
+  cancelled: '기다리는 동안 주인이 공유나 요청 허용을 멈췄습니다.',
+  'queue-full': '이미 3건이 대기 중입니다. 하나가 끝나면 다시 보내세요.',
+  'no-agent': '이 터미널에서 실행 중인 AI 가 없습니다.',
+  invalid: '보낼 수 없는 글자가 들어 있거나 내용이 비어 있습니다.',
+  'too-long': '글이 너무 깁니다. 줄여서 보내세요.',
+  rate: '너무 빨리 보냈습니다. 잠시 후 다시 보내세요.',
+};
+const enRefused: Record<RefusedReason, string> = {
+  'not-allowed': 'The host does not allow requests.',
+  blocked: 'The agent is waiting for an approval and could not take it. Send it again in a moment.',
+  typing: 'The host kept typing, so it could not be entered.',
+  'no-writer': "The host's app could not take the request. Send it again in a moment.",
+  cancelled: 'While it waited, the host stopped the sharing or the requests.',
+  'queue-full': '3 requests are waiting already. Send it again when one is through.',
+  'no-agent': 'No agent is running in this terminal.',
+  invalid: 'It has characters that cannot be sent, or it is empty.',
+  'too-long': 'The text is too long. Make it shorter.',
+  rate: 'That was too fast. Send it again in a moment.',
+};
 
 const ko: GuestStrings = {
   stamp: {
-    connecting: '똑똑!', waiting: '쿨쿨…', reconnecting: '끊김!', token: '어서 와요!',
+    connecting: '똑똑!', waiting: '쿨쿨…', reconnecting: '끊김!', token: '어서 와요!', name: '누구세요?',
     ended: '끝!', closing: '잠깐!', replaced: '교대!', slow: '헉헉…', busy: '북적북적', refused: '앗!', revoked: '앗!',
   },
   loadingTitle: '공유 터미널',
@@ -117,6 +219,7 @@ const ko: GuestStrings = {
     slow: '네트워크가 느려 화면을 따라가지 못해 연결을 끊었습니다. 다시 연결해 보세요.',
     refused: '접속할 수 없습니다. 링크와 토큰을 확인하세요.',
     busy: '지금은 연결할 수 없습니다. 잠시 후 자동으로 다시 연결합니다.',
+    name: '이름을 적으면 들어갈 수 있습니다.',
   },
   lastUpdate: time => `마지막 화면: ${time}`,
   reconnect: '다시 연결',
@@ -180,18 +283,87 @@ const ko: GuestStrings = {
   automatic: '자동',
   truncated: '잘림',
   truncatedHint: '긴 요청이라 앞부분만 받았습니다.',
-  tokenIntro: '다른 사람의 터미널을 보도록 초대받았습니다. 보기만 할 수 있고 입력은 할 수 없습니다.',
+  tokenIntro: '다른 사람의 터미널을 보도록 초대받았습니다. 주인이 허용하면 요청도 보낼 수 있습니다.',
   tokenTitle: '토큰 입력',
   tokenHint: '초대받을 때 받은 토큰이나 링크 전체를 붙여 넣으세요.',
   tokenLabel: '토큰',
   tokenSubmit: '접속',
   tokenInvalid: '토큰을 찾을 수 없습니다. 받은 그대로 다시 붙여 넣으세요.',
   badLink: '링크가 올바르지 않습니다. 받은 링크를 그대로 여세요.',
+
+  nameIntro: '여러 사람이 함께 쓰는 초대입니다. 다른 사람에게 보일 이름을 정하세요.',
+  nameTitle: '이름 정하기',
+  nameHint: '이름 옆에 "직접 쓴 이름" 이라고 표시됩니다. 이미 있는 이름이면 뒤에 번호가 붙습니다.',
+  nameLabel: '이름',
+  nameSubmit: '들어가기',
+  nameEmpty: '이름을 적어 주세요.',
+  nameTooLong: max => `이름은 ${max}자까지 쓸 수 있습니다.`,
+  nameRefused: '그 이름으로는 들어갈 수 없습니다. 다른 이름을 적어 주세요.',
+  commonMark: '직접 쓴 이름',
+  commonHint: '이 사람이 들어올 때 스스로 적은 이름입니다. 확인된 이름이 아닙니다.',
+
+  people: '참가자',
+  peopleNow: count => `${count}명`,
+  youMark: '(나)',
+
+  canRequest: '요청 가능',
+  requestLabel: 'AI 에게 보낼 요청',
+  requestPlaceholder: 'AI 에게 보낼 요청을 쓰세요',
+  requestLocked: '보기 전용입니다. 주인이 아직 요청을 허용하지 않았습니다.',
+  notConnected: '연결되면 보낼 수 있습니다.',
+  send: '보내기',
+  sendAs: name => `${name} 이름으로 보냅니다`,
+  sendKeys: 'Enter 보내기 · Shift+Enter 줄 바꿈',
+  charsLeft: count => `${count}자 남음`,
+  textCut: max => `${max.toLocaleString('ko')}자까지만 들어갑니다. 넘은 글은 빠졌습니다.`,
+  waitingNow: (count, max) => `대기 ${count}/${max}`,
+  waitingFull: max => `내 요청 ${max}건이 대기 중입니다. 하나가 끝나면 보낼 수 있습니다.`,
+  myRequests: '내가 보낸 요청',
+  requestSending: '보내는 중',
+  requestState: { queued: '대기 중', sent: '전달됨', refused: '거부됨' },
+  refused: koRefused,
+  refusedUnknown: '이유를 알 수 없습니다.',
+  lost: '확인 안 됨',
+  lostHint: '연결이 끊겨 전달됐는지 알 수 없습니다.',
+  putBack: '다시 쓰기',
+  dismiss: '이 줄 지우기',
+  useAgain: '입력란에 넣기',
+  typingAfter: () => ' 님이 요청을 쓰는 중…',
+  andMore: count => ` 외 ${count}명`,
+
+  chat: '대화',
+  panel: '이력 · 대화',
+  openPanel: '요청 이력과 대화 열기',
+  closePanel: '요청 이력과 대화 닫기',
+  resizePanel: '요청 이력과 대화 너비',
+  rooms: '받는 사람',
+  room: { all: '모두에게', host: '주인에게만' },
+  roomHint: { all: '여기 있는 모두가 봅니다.', host: '주인과 나만 봅니다.' },
+  chatLabel: { all: '모두에게 보낼 글', host: '주인에게만 보낼 글' },
+  chatNote: '사람에게 보내는 글입니다. Claude 에게 가지 않습니다.',
+  chatLocked: '주인이 대화를 막아 두었습니다. 보기만 할 수 있습니다.',
+  chatEmpty: '아직 대화가 없습니다.',
+  chatSending: '보내는 중…',
+  chatFailed: '보내지 못함',
+  chatRefused: {
+    ...koRefused,
+    'not-allowed': '주인이 대화를 허용하지 않았습니다.',
+    'no-writer': '주인의 앱이 글을 받지 못했습니다. 잠시 후 다시 보내세요.',
+  },
+  unread: count => `새 글 ${count}개`,
+  newMessages: '새 글',
+  newChat: (name, text) => `새 대화, ${name}: ${text}`,
+
+  linkTitle: '이 주소를 열까요?',
+  linkWarning: '대화에 적힌 주소입니다. 아는 곳인지 확인하고 여세요.',
+  linkHost: host => `연결되는 곳: ${host}`,
+  linkOpen: '새 탭에서 열기',
+  cancel: '취소',
 };
 
 const en: GuestStrings = {
   stamp: {
-    connecting: 'Knock!', waiting: 'Zzz…', reconnecting: 'Snap!', token: 'Hello!',
+    connecting: 'Knock!', waiting: 'Zzz…', reconnecting: 'Snap!', token: 'Hello!', name: 'Who is it?',
     ended: 'The end', closing: 'Pause!', replaced: 'Swap!', slow: 'Phew…', busy: 'Crowded!', refused: 'Oops!', revoked: 'Oops!',
   },
   loadingTitle: 'Shared terminal',
@@ -209,6 +381,7 @@ const en: GuestStrings = {
     slow: 'The network was too slow to keep up with the screen, so the connection was closed. Try to reconnect.',
     refused: 'Could not connect. Check the link and the token.',
     busy: 'Cannot connect right now. This page tries again by itself in a moment.',
+    name: 'Enter a name to come in.',
   },
   lastUpdate: time => `Last screen: ${time}`,
   reconnect: 'Reconnect',
@@ -272,13 +445,82 @@ const en: GuestStrings = {
   automatic: 'auto',
   truncated: 'Cut',
   truncatedHint: 'A long request: only its beginning was sent here.',
-  tokenIntro: "You were invited to watch someone's terminal. You can only watch, not type.",
+  tokenIntro: "You were invited to watch someone's terminal. If the host allows it, you can also send requests.",
   tokenTitle: 'Enter your token',
   tokenHint: 'Paste the token from your invitation, or the whole link.',
   tokenLabel: 'Token',
   tokenSubmit: 'Connect',
   tokenInvalid: 'No token found. Paste it again exactly as you received it.',
   badLink: 'This link is not complete. Open it exactly as you received it.',
+
+  nameIntro: 'Several people use this invitation. Choose the name the others will see.',
+  nameTitle: 'Choose a name',
+  nameHint: 'It is marked as "self-chosen". If somebody has it already, a number is added.',
+  nameLabel: 'Name',
+  nameSubmit: 'Come in',
+  nameEmpty: 'Enter a name.',
+  nameTooLong: max => `A name can have up to ${max} characters.`,
+  nameRefused: 'You cannot come in with that name. Enter another one.',
+  commonMark: 'self-chosen',
+  commonHint: 'This person chose the name when coming in. Nobody has checked it.',
+
+  people: 'People here',
+  peopleNow: count => (count === 1 ? '1 person' : `${count} people`),
+  youMark: '(you)',
+
+  canRequest: 'Requests on',
+  requestLabel: 'Request for the agent',
+  requestPlaceholder: 'Write a request for the agent',
+  requestLocked: 'View only: the host has not allowed requests.',
+  notConnected: 'You can send again once this page is connected.',
+  send: 'Send',
+  sendAs: name => `Sent as ${name}`,
+  sendKeys: 'Enter sends · Shift+Enter new line',
+  charsLeft: count => (count === 1 ? '1 character left' : `${count} characters left`),
+  textCut: max => `Only ${max.toLocaleString('en')} characters fit. The rest was left out.`,
+  waitingNow: (count, max) => `Waiting ${count}/${max}`,
+  waitingFull: max => `${max} of your requests are waiting. You can send again when one is through.`,
+  myRequests: 'Requests you sent',
+  requestSending: 'Sending',
+  requestState: { queued: 'Waiting', sent: 'Sent', refused: 'Refused' },
+  refused: enRefused,
+  refusedUnknown: 'The reason is not known.',
+  lost: 'Not certain',
+  lostHint: 'The connection went away before the answer came.',
+  putBack: 'Edit again',
+  dismiss: 'Remove this line',
+  useAgain: 'Put in the box',
+  typingAfter: count => (count === 1 ? ' is writing a request…' : ' are writing a request…'),
+  andMore: count => ` and ${count} more`,
+
+  chat: 'Chat',
+  panel: 'Requests · chat',
+  openPanel: 'Open requests and chat',
+  closePanel: 'Close requests and chat',
+  resizePanel: 'Width of requests and chat',
+  rooms: 'To',
+  room: { all: 'Everyone', host: 'Host only' },
+  roomHint: { all: 'Everybody here sees it.', host: 'Only you and the host see it.' },
+  chatLabel: { all: 'Message to everyone', host: 'Message to the host only' },
+  chatNote: 'This goes to people. It never goes to Claude.',
+  chatLocked: 'The host has turned chat off for you. You can only read.',
+  chatEmpty: 'No messages yet.',
+  chatSending: 'Sending…',
+  chatFailed: 'Not sent',
+  chatRefused: {
+    ...enRefused,
+    'not-allowed': 'The host does not allow chat.',
+    'no-writer': "The host's app could not take the message. Send it again in a moment.",
+  },
+  unread: count => (count === 1 ? '1 new message' : `${count} new messages`),
+  newMessages: 'New messages',
+  newChat: (name, text) => `New message, ${name}: ${text}`,
+
+  linkTitle: 'Open this address?',
+  linkWarning: 'Somebody wrote it in the chat. Open it only if you know the place.',
+  linkHost: host => `It leads to: ${host}`,
+  linkOpen: 'Open in a new tab',
+  cancel: 'Cancel',
 };
 
 export type GuestLanguage = 'ko' | 'en';

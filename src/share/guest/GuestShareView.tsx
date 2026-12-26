@@ -1,5 +1,6 @@
-// What a guest sees of a shared terminal (stage 2: watching only). One module for the web page
-// (main.tsx) and, later, a tab in the app, so it must not import anything that needs Tauri.
+// What a guest sees of a shared terminal, with requests and chat as far as the host allows them. One
+// module for the web page (main.tsx) and, later, a tab in the app, so it must not import anything
+// that needs Tauri.
 
 import {
   useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
@@ -7,22 +8,31 @@ import {
 } from 'react';
 import 'xterm/css/xterm.css';
 import './guest.css';
-import type { HistoryItem, ServerMsg, Status } from '../protocol';
+import './collab.css';
+import { MAX_CHAT_CHARS, MAX_REQUEST_CHARS, type ChatRoom, type HistoryItem, type ServerMsg, type Status } from '../protocol';
 import { copyText, useColorTheme, useFullscreen, useStayAwake } from './browser';
+import { unreadIn } from './chat';
+import { ChatPanel } from './ChatPanel';
+import { NO_DRAFT, putIn, type Draft } from './draft';
 import { LARGEST_FONT, minFontFor, SMALLEST_FONT, stepFont, type Zoom } from './fit';
 import { createGuestTerminal, type GuestTerminal, type GuestTerminalLook, type GuestTerminalView } from './guestTerminal';
 import { historyTime } from './historyList';
-import { HistoryPanel } from './HistoryPanel';
+import { HistoryPanel, type PanelTab } from './HistoryPanel';
 import { guestKey } from './keys';
 import {
   DEFAULT_HISTORY, HEADER_SHRINKS_AFTER, historyOpenAtFirst, historyWidth, layoutFor, loadPrefs, maxHistory, MIN_HISTORY,
   roomAboveFor, savePrefs, type GuestPrefs,
 } from './layout';
+import { LinkDialog } from './LinkDialog';
 import { FontMenu, Menu, SettingsMenu } from './Menus';
+import { NameForm } from './NameForm';
+import { PeopleList } from './Names';
+import { RequestBox } from './RequestBox';
 import { Stamp } from './Stamp';
 import type { GuestStamp, GuestStrings } from './strings';
 import { parseTokenInput } from './token';
 import type { ShareState, ShareTransport } from './transport';
+import { useCollab } from './useCollab';
 
 export interface GuestShareViewProps {
   /** Opened when the view mounts, closed when it goes away. */
@@ -56,7 +66,7 @@ const stampOf = (state: ShareState): GuestStamp => {
 };
 const TONES: Record<GuestStamp, ComponentProps<typeof Stamp>['tone']> = {
   connecting: 'cyan', waiting: 'yellow', reconnecting: 'red', token: 'mint',
-  ended: 'pink', closing: 'yellow', replaced: 'pink', slow: 'red', busy: 'yellow', refused: 'red', revoked: 'red',
+  ended: 'pink', closing: 'yellow', replaced: 'pink', slow: 'red', busy: 'yellow', refused: 'red', revoked: 'red', name: 'mint',
 };
 
 function TokenForm({ strings, stamp, message, onToken }: {
@@ -98,6 +108,9 @@ function TokenForm({ strings, stamp, message, onToken }: {
 const LIVE_VIEW: GuestTerminalView = { font: 0, live: true };
 /** One press of an arrow key on the edge of the requests, in px. */
 const RESIZE_STEP = 24;
+/** One for each place: what is written in one never shows up in another. */
+type Drafts = Record<'request' | ChatRoom, Draft>;
+const NO_DRAFTS: Drafts = { request: NO_DRAFT, all: NO_DRAFT, host: NO_DRAFT };
 
 export function GuestShareView({ transport, strings, theme, onColorTheme }: GuestShareViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -109,6 +122,10 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const toggleRef = useRef<HTMLButtonElement>(null);
   const fontButtonRef = useRef<HTMLButtonElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const peopleButtonRef = useRef<HTMLButtonElement>(null);
+  const requestRef = useRef<HTMLTextAreaElement>(null);
+  const chatRef = useRef<HTMLTextAreaElement>(null);
+  const chatTabRef = useRef<HTMLButtonElement>(null);
   const terminalRef = useRef<GuestTerminal | null>(null);
   const themeRef = useRef(theme);
   themeRef.current = theme;
@@ -118,6 +135,15 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const [history, setHistory] = useState<HistoryItem[]>([]);
   /** When the picture last changed, taken when it stops being live. 0 = there is none. */
   const [lastUpdate, setLastUpdate] = useState(0);
+  const live = state.phase === 'live';
+  const collab = useCollab(transport, strings, hello, history, live);
+  const { receive, phaseChanged, readRoom, canRequest } = collab;
+  const [drafts, setDrafts] = useState(NO_DRAFTS);
+  const setDraft = (place: keyof Drafts, next: Draft) => setDrafts(old => ({ ...old, [place]: next }));
+  const [tab, setTab] = useState<PanelTab>('history');
+  const [room, setRoom] = useState<ChatRoom>('all');
+  /** An address of the chat that the reader is asked about. */
+  const [link, setLink] = useState<URL | null>(null);
 
   const [prefs, setPrefs] = useState(loadPrefs);
   const choose = useCallback((next: Partial<GuestPrefs>) => setPrefs(old => ({ ...old, ...next })), []);
@@ -125,7 +151,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const [view, setView] = useState<GuestTerminalView>(LIVE_VIEW);
   const zoomRef = useRef(zoom);
   const [sheet, setSheet] = useState(false);
-  const [menu, setMenu] = useState<'font' | 'settings' | null>(null);
+  const [menu, setMenu] = useState<'font' | 'settings' | 'people' | null>(null);
   const [selection, setSelection] = useState<'none' | 'some' | 'copied' | 'failed'>('none');
   const [size, setSize] = useState({ width: 0, height: 0 });
   const layout = layoutFor(size);
@@ -201,30 +227,41 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
     const close = transport.open({
       onState(next) {
         setState(next);
+        phaseChanged(next.phase);
         if (next.phase !== 'live') setStatus(null); // unknown until the next connection says it
-        if (next.phase === 'token') {
-          // No longer allowed to watch: do not leave anything behind the form.
+        if (next.phase === 'token' || next.phase === 'name') {
+          // Not allowed to watch (any more): do not leave anything behind the form.
           setHello(null);
           setHistory([]);
           setMenu(null);
+          setLink(null);
+          setDrafts(NO_DRAFTS);
+          setTab('history');
+          setRoom('all');
           lastScreen = 0;
           freshTerminal();
         }
         setLastUpdate(lastScreen);
       },
       onMessage(msg) {
-        if (msg.t === 'hello') setHello(msg);
-        else if (msg.t === 'status') setStatus(msg.status);
-        else if (msg.t === 'history') setHistory(msg.items);
-        else {
-          lastScreen = Date.now();
-          try {
-            terminalRef.current?.show(msg);
-          } catch {
-            // Too far behind, output is missing: start over from the screen as it is now.
-            freshTerminal();
-            transport.reconnect();
-          }
+        switch (msg.t) {
+          case 'status': setStatus(msg.status); break;
+          case 'history': setHistory(msg.items); break;
+          case 'snapshot': case 'out': case 'size':
+            lastScreen = Date.now();
+            try {
+              terminalRef.current?.show(msg);
+            } catch {
+              // Too far behind, output is missing: start over from the screen as it is now.
+              freshTerminal();
+              transport.reconnect();
+            }
+            break;
+          case 'hello':
+            setHello(msg);
+            receive(msg);
+            break;
+          default: receive(msg);
         }
       },
     });
@@ -233,7 +270,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
       terminalRef.current?.dispose();
       terminalRef.current = null;
     };
-  }, [transport, choose]);
+  }, [transport, choose, receive, phaseChanged]);
 
   useEffect(() => { terminalRef.current?.setLook(theme); }, [theme]);
 
@@ -243,8 +280,11 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
     terminalRef.current?.setZoom(next);
   };
   const showHistory = (open: boolean) => {
-    // What had the focus in there is gone then: the panel, its edge, on a phone on its side the bar.
-    const going = [panelRef.current, resizeRef.current, layout === 'short' ? toolsRef.current : null];
+    // What had the focus in there is gone then: the panel, its edge, on a phone on its side the bar
+    // and the request box.
+    const going = [
+      panelRef.current, resizeRef.current, ...(layout === 'short' ? [toolsRef.current, requestRef.current] : []),
+    ];
     const refocus = !open && going.some(el => el?.contains(document.activeElement));
     if (layout === 'wide') choose({ history: open });
     else setSheet(open);
@@ -255,7 +295,8 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
     toggleRef.current?.focus();
   };
   const closeMenu = (refocus: boolean) => {
-    if (refocus) (menu === 'font' ? fontButtonRef : settingsButtonRef).current?.focus();
+    const buttons = { font: fontButtonRef, settings: settingsButtonRef, people: peopleButtonRef };
+    if (refocus && menu) buttons[menu].current?.focus();
     setMenu(null);
   };
   const copySelection = async () => {
@@ -284,11 +325,11 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
     return () => document.removeEventListener('keydown', onKey);
   }, [sheetOpen]);
 
-  const asksToken = state.phase === 'token';
+  const asksToken = state.phase === 'token' || state.phase === 'name';
   const font = view.font || theme.fontSize;
   const pressRef = useRef<(event: KeyboardEvent) => void>(() => {});
   pressRef.current = event => {
-    const key = asksToken ? null : guestKey(event, rootRef.current);
+    const key = asksToken || link ? null : guestKey(event, rootRef.current);
     if (!key) return;
     event.preventDefault();
     switch (key) {
@@ -344,12 +385,63 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
     },
   };
 
+  // A server that never spoke of permissions has no chat: the page is then as it was without one.
+  const hasChat = collab.perm !== null;
+  const chatShown = hasChat && tab === 'chat';
+  const chatVisible = chatShown && historyOpen && !asksToken;
+  const { items: chatItems } = collab.chat;
+  useEffect(() => { if (chatVisible) readRoom(room); }, [chatVisible, room, chatItems, readRoom]);
+  const unread = (['all', 'host'] as const).reduce((n, name) => n + (chatVisible && name === room ? 0 : unreadIn(collab.chat, name)), 0);
+  // On a phone the chat covers the terminal: two fields under each other would be mixed up. On its
+  // side the box is in the panel, like everything else.
+  const askHidden = layout === 'short' ? !historyOpen || chatShown : sheetOpen && chatShown;
+
+  /** The last text that was put into the request box and not typed. */
+  const filledRef = useRef<string | null>(null);
+  const fillRef = useRef<(text: string) => void>(() => {});
+  fillRef.current = text => {
+    const next = putIn(drafts.request, text, MAX_REQUEST_CHARS, filledRef.current);
+    filledRef.current = next.text;
+    setDraft('request', next);
+    if (layout === 'tall') setSheet(false);
+    requestRef.current?.focus();
+  };
+  const fill = useCallback((text: string) => fillRef.current(text), []);
+  const sendRequest = () => {
+    if (collab.sendRequest(drafts.request.text.trimEnd())) setDraft('request', NO_DRAFT);
+  };
+  const sendChat = () => {
+    if (collab.sendChat(room, drafts[room].text.trimEnd())) setDraft(room, NO_DRAFT);
+  };
+
   const notice = noticeText(state, strings);
   const canReconnect = state.phase === 'ended' && ['replaced', 'slow', 'busy'].includes(state.reason);
-  const tab = hello?.tab || strings.tabFallback;
+  const tabName = hello?.tab || strings.tabFallback;
   const host = hello?.host || strings.hostFallback;
+  const access = canRequest ? strings.canRequest : strings.viewOnly;
   const fontMode = typeof zoom === 'number' ? 'own' : zoom;
+  const panelName = hasChat ? strings.panel : strings.history;
   const toggle = { ref: toggleRef, type: 'button', 'aria-expanded': historyOpen, 'aria-controls': historyId, onClick: () => showHistory(!historyOpen) } as const;
+  const unreadMark = unread > 0 && <span className="share-count" aria-label={strings.unread(unread)}>{unread}</span>;
+  const peopleButton = collab.people && (
+    <div className="share-pop">
+      <button
+        ref={peopleButtonRef} type="button" className="share-people-button" title={strings.people}
+        aria-label={`${strings.people}: ${strings.peopleNow(collab.people.length + 1)}`}
+        aria-expanded={menu === 'people'} aria-controls={menuId} onClick={() => setMenu(menu === 'people' ? null : 'people')}
+      >
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.200" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M10 2.500c4 0 4 6.500 0 6.500S6 2.500 10 2.500ZM3 17.500c0-7 14-7 14 0Z" />
+        </svg>
+        {collab.people.length + 1}
+      </button>
+      {menu === 'people' && (
+        <Menu id={menuId} label={strings.people} onClose={closeMenu}>
+          <PeopleList host={host} people={collab.people} you={collab.you} strings={strings} />
+        </Menu>
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -373,13 +465,16 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
           <span className="share-status" data-status={status?.state} role="status">
             {status && <span className="share-bubble" key={status.state}>{strings.status[status.state]}</span>}
           </span>
-          <h1 title={hello ? `${tab} · ${host}` : undefined}>
+          <h1 title={hello ? `${tabName} · ${host}` : undefined}>
             {hello
-              ? <><span className="share-tab">{tab}</span><span className="share-host"> · {host}</span></>
+              ? <><span className="share-tab">{tabName}</span><span className="share-host"> · {host}</span></>
               : strings.loadingTitle}
           </h1>
-          <span className="share-view-only">{strings.viewOnly}</span>
-          {layout === 'short' && <button {...toggle} aria-label={strings.more}>⋯</button>}
+          <span className="share-view-only" data-can={canRequest || undefined}>{access}</span>
+          {layout !== 'short' && peopleButton}
+          {layout === 'short' && (
+            <button {...toggle} aria-label={unread > 0 ? `${strings.more}, ${strings.unread(unread)}` : strings.more}>⋯{unreadMark}</button>
+          )}
         </header>
         <main className="share-main" aria-label={strings.loadingTitle}>
           {/* Focusable for the arrow keys, which only move the view (guestTerminal.ts). */}
@@ -411,10 +506,17 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
             )}
           </div>
         </main>
+        <RequestBox
+          key={asksToken ? 'outside' : 'inside'} // who comes in next starts with a box that was never open
+          strings={strings} hidden={askHidden} live={live} allowed={canRequest} me={collab.me} rows={collab.rows} writers={collab.writers}
+          draft={drafts.request} onDraft={next => setDraft('request', next)} onSend={sendRequest} fieldRef={requestRef}
+          onLeave={() => areaRef.current?.focus()} onWriting={on => transport.setTyping(on)}
+          onPutBack={row => { fill(row.text); collab.dismissRequest(row); }} onDismiss={row => collab.dismissRequest(row)}
+        />
         <div className="share-tools" ref={toolsRef} hidden={toolsHidden}>
           {layout !== 'short' && (
             <button {...toggle} className="share-history-toggle">
-              {strings.history} <span className="share-count">{history.length}</span>
+              {panelName} {hasChat ? unreadMark : <span className="share-count">{history.length}</span>}
             </button>
           )}
           <div className="share-font" role="group" aria-label={strings.fontSize}>
@@ -447,6 +549,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
               {fullscreen.on ? strings.fullscreenOff : strings.fullscreen}
             </button>
           )}
+          {layout === 'short' && peopleButton}
           <div className="share-pop">
             <button
               ref={settingsButtonRef} type="button" className="share-settings" aria-label={strings.settings} title={strings.settings}
@@ -472,19 +575,20 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
           <div className="share-rail">
             <button
               type="button" className="share-edge" aria-expanded={historyOpen} aria-controls={historyId}
-              aria-label={strings.history} // aria-expanded says the rest
-              title={`${historyOpen ? strings.closeHistory : strings.openHistory} (H)`}
+              aria-label={panelName} // aria-expanded says the rest
+              title={`${hasChat ? (historyOpen ? strings.closePanel : strings.openPanel) : historyOpen ? strings.closeHistory : strings.openHistory} (H)`}
               onClick={() => showHistory(!historyOpen)}
             >
               <svg viewBox="0 0 12 16" width="12" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                 <path d={historyOpen ? 'M3 2.500 9 8 3.300 13.500' : 'M9 2.500 3 8l5.700 5.500'} />
               </svg>
-              {!historyOpen && <span className="share-edge-name" aria-hidden="true">{strings.history}</span>}
+              {!historyOpen && <span className="share-edge-name" aria-hidden="true">{panelName}</span>}
             </button>
             {resizable && (
               <div
                 ref={resizeRef} className="share-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-controls={historyId}
-                aria-label={strings.resizeHistory} title={strings.resizeHistory} aria-valuenow={panelWidth} aria-valuemin={MIN_HISTORY}
+                aria-label={hasChat ? strings.resizePanel : strings.resizeHistory} title={hasChat ? strings.resizePanel : strings.resizeHistory}
+                aria-valuenow={panelWidth} aria-valuemin={MIN_HISTORY}
                 aria-valuemax={Math.min(maxHistory(size.width), 10_000)} {...edge}
               />
             )}
@@ -492,13 +596,31 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
         )}
         <HistoryPanel
           id={historyId} panelRef={panelRef} hidden={!historyOpen} items={history} strings={strings} layout={layout} width={panelWidth}
+          you={collab.you} onUse={canRequest ? fill : undefined}
           oldestFirst={prefs.oldestFirst === true} onOldestFirst={oldestFirst => choose({ oldestFirst })} onClose={closeHistory}
           // What the small header over the terminal leaves out.
           about={layout === 'short' && (
-            <p className="share-about">{hello ? `${tab} · ${host}` : strings.loadingTitle} · {strings.viewOnly}</p>
+            <p className="share-about">{hello ? `${tabName} · ${host}` : strings.loadingTitle} · {access}</p>
           )}
+          tab={tab} onTab={setTab} unread={unread} chatTabRef={chatTabRef}
+          chat={hasChat ? (
+            <ChatPanel
+              strings={strings} visible={chatVisible} live={live} allowed={collab.canChat} log={collab.chat} you={collab.you} me={collab.me}
+              room={room} onRoom={setRoom} draft={drafts[room]} onDraft={next => setDraft(room, next)} onSend={sendChat} fieldRef={chatRef}
+              onLeave={() => chatTabRef.current?.focus()} onLink={setLink}
+              onPutBack={message => {
+                setDraft(message.room, putIn(drafts[message.room], message.text, MAX_CHAT_CHARS, null));
+                collab.dismissChat(message.id);
+                chatRef.current?.focus();
+              }}
+              onDismiss={message => collab.dismissChat(message.id)}
+            />
+          ) : null}
         />
+        {/* The words are a new element every time, or the same ones twice would be read once. */}
+        <div className="share-spoken" aria-live="polite">{collab.spoken.text && <p key={collab.spoken.n}>{collab.spoken.text}</p>}</div>
       </div>
+      {link && <LinkDialog url={link} strings={strings} onClose={() => setLink(null)} />}
       {state.phase === 'token' && (
         <TokenForm
           strings={strings}
@@ -507,6 +629,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
           onToken={token => transport.submitToken(token)}
         />
       )}
+      {state.phase === 'name' && <NameForm strings={strings} refused={state.refused} onName={name => transport.submitName(name)} />}
     </div>
   );
 }

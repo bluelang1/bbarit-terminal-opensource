@@ -1,9 +1,24 @@
-// Messages between the share server and a guest who watches a shared terminal (stage 2 of
-// docs/superpowers/specs/2026-11-23-collab-ai-typing-design.md: view only). One sample of every
-// message is in protocolFixture.json; the Rust side is tested against the same samples.
+// Messages between the share server and a guest of a shared terminal (stage 3 of
+// docs/superpowers/specs/2026-11-23-collab-ai-typing-design.md: watching, requests and chat). One
+// sample of every message is in protocolFixture.json; the Rust side is tested against the same samples.
+//
+// request = text for the agent, typed into the host's terminal when the host allows it.
+// chat = text for people only; it never reaches a terminal.
 
 export type AgentState = 'working' | 'blocked' | 'done' | 'idle';
 export type Status = { state: AgentState; kind?: string };
+
+export type RequestState = 'queued' | 'sent' | 'refused';
+
+/**
+ * Why a request or a chat message was refused. `not-allowed`: the host does not allow it, or muted
+ * this guest. `blocked`: the agent waits for an approval. `typing`: the host kept typing.
+ * `no-writer`: the host's app could not take or type it. `cancelled`: the share paused or ended, or
+ * the host switched requests off, while it waited. `queue-full`: this guest has 3 waiting already.
+ */
+export type RefusedReason =
+  | 'not-allowed' | 'blocked' | 'typing' | 'no-writer' | 'cancelled' | 'queue-full' | 'no-agent'
+  | 'invalid' | 'too-long' | 'rate';
 
 export interface HistoryItem {
   id: string;
@@ -17,65 +32,163 @@ export interface HistoryItem {
   text: string;
   /** `text` is only the beginning of the request. */
   truncated?: boolean;
+  /** Participant id of the guest who sent it. */
+  from?: string;
+  /** The guest chose the name itself; nobody checked it. */
+  common?: true;
+  /** Only on requests of guests. */
+  status?: RequestState;
+  /** Only with `refused`, and only when this page knows the reason. */
+  reason?: RefusedReason;
+}
+
+/** A guest who is connected now. */
+export interface Person { id: string; name: string; common?: true }
+
+/** `all`: everybody in the share. `host`: only the host and the guest who gets this message. */
+export type ChatRoom = 'all' | 'host';
+
+export interface ChatItem {
+  id: string;
+  at: number;
+  room: ChatRoom;
+  /** The host's id is the word "host". */
+  from: { id: string; name: string; host?: true; common?: true };
+  text: string;
 }
 
 /**
  * `slow`: this guest could not keep up with the output. `busy`: it connected too often, or there
  * are too many guests; worth trying again in a minute. `closing`: the host paused or quit, and the
- * token stays valid.
+ * token stays valid. `name`: the token is for several guests and needs a name; it stays valid too.
  */
-export type EndReason = 'ended' | 'revoked' | 'replaced' | 'closing' | 'slow' | 'refused' | 'busy';
+export type EndReason = 'ended' | 'revoked' | 'replaced' | 'closing' | 'slow' | 'refused' | 'busy' | 'name';
 
 export type ServerMsg =
-  | { t: 'hello'; v: 1; guest: string; host: string; tab: string; cli: string }
+  /** `guest`: the name everybody sees, as the server made it. `you`: this guest's participant id. */
+  | { t: 'hello'; v: 2; guest: string; host: string; tab: string; cli: string; you: string; common?: true }
   | { t: 'snapshot'; cols: number; rows: number; decset: number[]; data: string }
   | { t: 'out'; data: string }
   | { t: 'size'; cols: number; rows: number }
   | { t: 'status'; status: Status | null }
   /** The whole list, not an addition to it. */
   | { t: 'history'; items: HistoryItem[] }
+  /** What this guest may send now. */
+  | { t: 'perm'; request: boolean; chat: boolean }
+  /** The guests connected now, this one included, the host not. */
+  | { t: 'people'; list: Person[] }
+  /** Who else writes a request now. */
+  | { t: 'typing'; ids: string[] }
+  /** The answer to one `request` or `chat` of this guest. `ref`: its id in `history` or in the chat. */
+  | { t: 'result'; id: string; ok: boolean; reason?: RefusedReason; ref?: string }
+  /** All messages this guest may see, oldest first. */
+  | { t: 'chats'; items: ChatItem[] }
+  | { t: 'chat'; item: ChatItem }
   | { t: 'end'; reason: EndReason };
 
-/** The only message a guest ever sends in stage 2. */
-export type ClientMsg = { t: 'auth'; v: 1; token: string };
+export type ClientMsg =
+  /** First and once. `guest`: a random key that makes the same browser the same person again. */
+  | { t: 'auth'; v: 2; token: string; guest?: string; name?: string }
+  | { t: 'request'; id: string; text: string }
+  | { t: 'chat'; id: string; room: ChatRoom; text: string }
+  | { t: 'typing'; on: boolean };
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+
+/** In characters (textLength), like everything the server counts. */
+export const MAX_REQUEST_CHARS = 4_000;
+export const MAX_CHAT_CHARS = 2_000;
+export const MAX_NAME_CHARS = 60;
+/** Requests of one guest that may wait at the same time. */
+export const MAX_WAITING = 3;
+/** Messages the server keeps for each room. */
+export const MAX_ROOM_CHATS = 200;
+
+/** As the server counts: an emoji is one character here, and two in `text.length`. */
+export const textLength = (text: string): number => Array.from(text).length;
 
 const AGENT_STATES: readonly string[] = ['working', 'blocked', 'done', 'idle'];
-const END_REASONS: readonly string[] = ['ended', 'revoked', 'replaced', 'closing', 'slow', 'refused', 'busy'];
+const END_REASONS: readonly string[] = ['ended', 'revoked', 'replaced', 'closing', 'slow', 'refused', 'busy', 'name'];
+const REQUEST_STATES: readonly string[] = ['queued', 'sent', 'refused'];
+const REFUSED_REASONS: readonly string[] = [
+  'not-allowed', 'blocked', 'typing', 'no-writer', 'cancelled', 'queue-full', 'no-agent', 'invalid', 'too-long', 'rate',
+];
 /** A larger grid is not a real terminal, and allocating it would hang the page. */
 const MAX_GRID = 2000;
 /** Largest time a Date can hold. */
 const MAX_DATE_MS = 8.64e15;
+const HOST_ID = 'host';
+const PARTICIPANT_ID = /^[A-Za-z0-9_-]{1,32}$/;
 
 type Fields = Record<string, unknown>;
 
 const isObject = (v: unknown): v is Fields => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isString = (v: unknown): v is string => typeof v === 'string';
+const isOptionalString = (v: unknown): v is string | undefined => v === undefined || isString(v);
 const isOptionalBoolean = (v: unknown): v is boolean | undefined => v === undefined || typeof v === 'boolean';
 const isGridSize = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= MAX_GRID;
 const isMode = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 0xffff;
+const isTime = (v: unknown): v is number => typeof v === 'number' && Math.abs(v) <= MAX_DATE_MS;
+/** Of a guest. A guest that carries the host's id would be shown as the host. */
+const isGuestId = (v: unknown): v is string => isString(v) && PARTICIPANT_ID.test(v) && v !== HOST_ID;
+
+/** Every element, or null when one of them is not right: a list with holes would tell a wrong story. */
+function parseList<T>(v: unknown, parse: (item: unknown) => T | null): T[] | null {
+  if (!Array.isArray(v)) return null;
+  const items = v.map(parse);
+  return items.every(item => item !== null) ? items as T[] : null;
+}
 
 function parseHistoryItem(v: unknown): HistoryItem | null {
   if (!isObject(v)) return null;
-  const { id, at, name, host, automatic, text, truncated } = v;
-  if (!isString(id) || !isString(name) || !isString(text)) return null;
-  if (typeof at !== 'number' || !(Math.abs(at) <= MAX_DATE_MS)) return null;
+  const { id, at, name, host, automatic, text, truncated, from, common, status, reason } = v;
+  if (!isString(id) || !isString(name) || !isString(text) || !isTime(at)) return null;
   if (typeof host !== 'boolean' || !isOptionalBoolean(automatic) || !isOptionalBoolean(truncated)) return null;
+  if ((from !== undefined && !isGuestId(from)) || !isOptionalBoolean(common)) return null;
+  if (!isOptionalString(status) || !isOptionalString(reason)) return null;
+  // A word of a newer server must not hide the whole list: the request is shown without it.
+  const known = status !== undefined && REQUEST_STATES.includes(status);
+  const why = status === 'refused' && reason !== undefined && REFUSED_REASONS.includes(reason);
   return {
     id, at, name, host, text,
     ...(automatic === undefined ? {} : { automatic }),
     ...(truncated === undefined ? {} : { truncated }),
+    ...(from === undefined ? {} : { from }),
+    ...(common ? { common } : {}),
+    ...(known ? { status: status as RequestState } : {}),
+    ...(why ? { reason: reason as RefusedReason } : {}),
+  };
+}
+
+function parsePerson(v: unknown): Person | null {
+  if (!isObject(v)) return null;
+  const { id, name, common } = v;
+  if (!isGuestId(id) || !isString(name) || !isOptionalBoolean(common)) return null;
+  return { id, name, ...(common ? { common } : {}) };
+}
+
+function parseChatItem(v: unknown): ChatItem | null {
+  if (!isObject(v) || !isObject(v.from)) return null;
+  const { id, at, room, text } = v;
+  if (!isString(id) || !isString(text) || !isTime(at) || (room !== 'all' && room !== 'host')) return null;
+  const { id: sender, name, host, common } = v.from;
+  if (!isString(name) || !isOptionalBoolean(host) || !isOptionalBoolean(common)) return null;
+  // The mark and the id of the host belong together.
+  if (host ? sender !== HOST_ID : !isGuestId(sender)) return null;
+  return {
+    id, at, room, text,
+    from: { id: sender as string, name, ...(host ? { host } : {}), ...(common ? { common } : {}) },
   };
 }
 
 function parseFields(m: Fields): ServerMsg | null {
   switch (m.t) {
     case 'hello': {
-      const { guest, host, tab, cli } = m;
+      const { guest, host, tab, cli, you, common } = m;
       if (m.v !== PROTOCOL_VERSION) return null;
       if (!isString(guest) || !isString(host) || !isString(tab) || !isString(cli)) return null;
-      return { t: 'hello', v: PROTOCOL_VERSION, guest, host, tab, cli };
+      if (!isGuestId(you) || !isOptionalBoolean(common)) return null;
+      return { t: 'hello', v: PROTOCOL_VERSION, guest, host, tab, cli, you, ...(common ? { common } : {}) };
     }
     case 'snapshot': {
       const { cols, rows, decset, data } = m;
@@ -91,15 +204,38 @@ function parseFields(m: Fields): ServerMsg | null {
       if (m.status === null) return { t: 'status', status: null };
       if (!isObject(m.status)) return null;
       const { state, kind } = m.status;
-      if (!isString(state) || (kind !== undefined && !isString(kind))) return null;
+      if (!isString(state) || !isOptionalString(kind)) return null;
       // A state this page does not know shows nothing; keeping the previous one would be wrong.
       if (!AGENT_STATES.includes(state)) return { t: 'status', status: null };
       return { t: 'status', status: { state: state as AgentState, ...(kind === undefined ? {} : { kind }) } };
     }
     case 'history': {
-      if (!Array.isArray(m.items)) return null;
-      const items = m.items.map(parseHistoryItem);
-      return items.every(item => item !== null) ? { t: 'history', items } : null;
+      const items = parseList(m.items, parseHistoryItem);
+      return items && { t: 'history', items };
+    }
+    case 'perm':
+      if (typeof m.request !== 'boolean' || typeof m.chat !== 'boolean') return null;
+      return { t: 'perm', request: m.request, chat: m.chat };
+    case 'people': {
+      const list = parseList(m.list, parsePerson);
+      return list && { t: 'people', list };
+    }
+    case 'typing':
+      return Array.isArray(m.ids) && m.ids.every(isGuestId) ? { t: 'typing', ids: [...m.ids] } : null;
+    case 'result': {
+      const { id, ok, reason, ref } = m;
+      if (!isString(id) || typeof ok !== 'boolean' || !isOptionalString(reason) || !isOptionalString(ref)) return null;
+      // Without the reason when it is a new word: what was sent must not wait for an answer forever.
+      const why = !ok && reason !== undefined && REFUSED_REASONS.includes(reason);
+      return { t: 'result', id, ok, ...(why ? { reason: reason as RefusedReason } : {}), ...(ref === undefined ? {} : { ref }) };
+    }
+    case 'chats': {
+      const items = parseList(m.items, parseChatItem);
+      return items && { t: 'chats', items };
+    }
+    case 'chat': {
+      const item = parseChatItem(m.item);
+      return item && { t: 'chat', item };
     }
     case 'end':
       return isString(m.reason) && END_REASONS.includes(m.reason) ? { t: 'end', reason: m.reason as EndReason } : null;

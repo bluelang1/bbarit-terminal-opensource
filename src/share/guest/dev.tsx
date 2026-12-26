@@ -4,6 +4,17 @@
 // ?cols=160&rows=45  size of the host's terminal     ?status=working|blocked|done|idle
 // ?history=40        number of requests              ?host=…&tab=…  names in the header
 // ?w=390&h=844       size of the page itself, to see a phone's layout in a desktop browser
+// ?state=name | name-refused   the form for the name
+//
+// Requests and chat. Without the first two the page is like with a server that knows neither.
+// ?requests=on|off   ?chat=on|off   what the host allows
+// ?mine=waiting,sent,refused,refused-now   requests of this guest, sent one after the other (a refused
+//                    one goes with the next: put it last; waiting,waiting,waiting fills the queue)
+// ?draft=3990        that many characters in the request box
+// ?typing=1|2|3      others who write a request    ?people=12  guests who are here
+// ?name=민수 (2)      this guest's name, self-chosen
+// ?chats=40          number of messages (0 = none)   ?unread=3  more that come after them
+// ?panel=chat|history|closed   ?room=host   what is open at first   ?link=1  asks about an address
 
 import { createRoot } from 'react-dom/client';
 import './page.css';
@@ -28,6 +39,8 @@ function wantedState(name: string | null): ShareState {
   switch (name) {
     case 'token': return { phase: 'token' };
     case 'refused': case 'revoked': return { phase: 'token', reason: name };
+    case 'name': return { phase: 'name' };
+    case 'name-refused': return { phase: 'name', refused: '희성' };
     case 'connecting': case 'waiting': case 'reconnecting': return { phase: name };
     case 'ended': case 'replaced': case 'closing': case 'slow': case 'busy': return { phase: 'ended', reason: name };
     default: return { phase: 'live' };
@@ -85,13 +98,86 @@ function requests(count: number) {
   return Array.from({ length: count }, (_, i) => ({
     id: `h${i}`, at: Date.now() - i * 900_000, name: i % 3 ? '희성' : '민수', host: i % 3 !== 0,
     automatic: i % 7 === 3, text: texts[i % 4], truncated: i % 11 === 1,
+    // Those of the guests, once requests are a thing.
+    ...(i % 3 || !params.has('requests') ? {} : [
+      { from: 'p1', status: 'sent' },
+      { from: 'p2', name: '지영', common: true, status: 'refused', reason: 'typing' },
+      { from: 'p2', name: '지영', common: true, status: 'queued' },
+    ][(i / 3) % 3]),
   }));
+}
+
+function messages(count: number) {
+  const texts = [
+    '잠시 뒤에 시작합니다', '네, 보고 있어요', '문서는 여기 있습니다: https://docs.example.com/guide?page=2 (3장부터 보세요)',
+    '로그인 테스트가 두 번 실패했는데 원인은 만료된 토큰이었습니다.\n다음 요청에서 같이 고칠게요.', `긴단어${'가나다라'.repeat(30)}`,
+  ];
+  const people = [{ id: 'host', name: params.get('host') ?? '희성', host: true }, { id: 'p1', name: '민수' }, { id: 'p2', name: '지영', common: true }];
+  return Array.from({ length: count }, (_, i) => {
+    const room = i % 4 === 3 ? 'host' : 'all';
+    return { id: `m${i}`, at: Date.now() - (count - i) * 60_000, room, from: people[room === 'host' ? (i >> 2) % 2 : i % 3], text: texts[i % 5] };
+  });
+}
+
+/** What a server would send about requests, chat and people. */
+function collabMessages(): unknown[] {
+  if (!params.has('requests') && !params.has('chat')) return [];
+  const { people, typing, chats } = fixture.server;
+  const name = params.get('name');
+  const names = ['지영', '아주 긴 이름을 스스로 적은 손님입니다', 'Alex', '서준', '하은'];
+  const others = Array.from({ length: Math.max(1, (numberParam('people') ?? 2) - 1) }, (_, i) => (
+    { id: `p${i + 2}`, name: `${names[i % 5]}${i < 5 ? '' : ` (${Math.floor(i / 5) + 1})`}`, ...(i % 2 ? {} : { common: true }) }
+  ));
+  const writers = numberParam('typing') ?? 0;
+  while (others.length < writers) others.push({ id: `p${others.length + 2}`, name: names[others.length % 5] });
+  const count = numberParam('chats');
+  return [
+    { t: 'perm', request: params.get('requests') === 'on', chat: params.get('chat') !== 'off' },
+    { ...people, list: [name ? { id: 'p1', name, common: true } : people.list[0], ...others] },
+    { ...typing, ids: others.slice(0, writers).map(({ id }) => id) },
+    count === undefined ? chats : { t: 'chats', items: messages(count) },
+  ];
+}
+
+/** Does by hand what a parameter asks for, once the page is there. */
+async function operate() {
+  const pause = () => new Promise(resolve => { setTimeout(resolve, 60); });
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector);
+  const write = (text: string) => {
+    const box = find('.share-ask textarea');
+    if (!(box instanceof HTMLTextAreaElement)) return;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, text);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  await pause();
+  const panel = params.get('panel');
+  const closed = () => !!find('.share-history')?.hidden;
+  if (panel === 'closed' && !closed()) find('.share-close')?.click();
+  if ((panel === 'chat' || panel === 'history') && closed()) find('.share-history-toggle, .share-header > button')?.click();
+  await pause();
+  if (panel === 'chat') find('[role=tab][aria-selected=false]')?.click();
+  await pause();
+  if (params.get('room') === 'host') find('.share-rooms button[aria-pressed=false]')?.click();
+  const texts = ['커버리지도 같이 봐줘', '에러 메시지는 한국어로 바꾸고 문서에도 적어줘. 그리고 스냅샷은 쓰지 마', 'README 도 고쳐줘', '커밋해줘'];
+  for (const [i] of (params.get('mine')?.split(',') ?? []).entries()) {
+    write(texts[i % 4]);
+    await pause();
+    find('.share-ask .share-send')?.click();
+    await pause();
+  }
+  const draft = numberParam('draft');
+  if (draft) write('가나다 '.repeat(draft).slice(0, draft));
+  await pause();
+  if (params.has('link')) find('.share-link')?.click();
 }
 
 function fakeTransport(): ShareTransport {
   let listener: ShareListener | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
-  const send = (value: unknown) => {
+  let items: ({ id: string } & Record<string, unknown>)[] = [];
+  let sent = 0;
+  const outcomes = params.get('mine')?.split(',') ?? [];
+  const send =(value: unknown) => {
     const msg = parseServerMsg(JSON.stringify(value));
     if (msg && msg.t !== 'end') listener?.onMessage(msg);
   };
@@ -99,9 +185,18 @@ function fakeTransport(): ShareTransport {
     clearInterval(timer);
     listener?.onState({ phase: 'live' });
     const { hello, snapshot, status, history } = fixture.server;
-    send({ ...hello, host: params.get('host') ?? hello.host, tab: params.get('tab') ?? hello.tab });
+    const name = params.get('name');
+    send({
+      ...hello, host: params.get('host') ?? hello.host, tab: params.get('tab') ?? hello.tab,
+      ...(name ? { guest: name, common: true } : {}),
+    });
     const count = numberParam('history');
-    send(count === undefined ? history : { t: 'history', items: requests(count) });
+    items = count === undefined ? history.items : requests(count);
+    send({ t: 'history', items });
+    collabMessages().forEach(send);
+    for (let i = 0; i < (numberParam('unread') ?? 0); i++) {
+      setTimeout(() => send({ t: 'chat', item: { ...fixture.server.chat.item, id: `u${i}`, at: Date.now(), room: i % 3 === 2 ? 'host' : 'all' } }), 200 + i * 50);
+    }
     if (params.has('status')) send({ ...status, status: { state: params.get('status') } });
 
     const output = params.get('output');
@@ -140,7 +235,37 @@ function fakeTransport(): ShareTransport {
       return () => { clearInterval(timer); listener = null; };
     },
     submitToken: live,
+    submitName: live,
     reconnect: live,
+    sendRequest(text) {
+      const id = `c${++sent}`;
+      const ref = `rq-${id}`;
+      const outcome = outcomes.shift() ?? 'sent';
+      const record = (more: object) => {
+        items = [{ id: ref, at: Date.now(), name: params.get('name') ?? '민수', host: false, text, from: 'p1', ...more }, ...items.filter(item => item.id !== ref)];
+        send({ t: 'history', items });
+      };
+      setTimeout(() => {
+        if (outcome === 'refused-now') {
+          send({ t: 'result', id, ok: false, reason: 'rate' });
+          return;
+        }
+        send({ t: 'result', id, ok: true, ref });
+        record({ status: 'queued' });
+        if (outcome === 'refused') record({ status: 'refused', reason: 'blocked' });
+        if (outcome === 'sent') setTimeout(() => record({ status: 'sent' }), 2_000);
+      }, 20);
+      return id;
+    },
+    sendChat(room, text) {
+      const id = `c${++sent}`;
+      setTimeout(() => {
+        send({ t: 'result', id, ok: true, ref: `own-${id}` });
+        send({ t: 'chat', item: { id: `own-${id}`, at: Date.now(), room, text, from: { id: 'p1', name: params.get('name') ?? '민수' } } });
+      }, 400);
+      return id;
+    },
+    setTyping() {},
   };
 }
 
@@ -157,3 +282,4 @@ createRoot(root).render(
     onColorTheme={applyPageTheme}
   />,
 );
+void operate();

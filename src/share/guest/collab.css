@@ -1,0 +1,349 @@
+/* Requests, chat and people on the guest page. Colours, shapes and places come from guest.css.
+   What other people wrote (names, requests, chat) wraps anywhere and is clipped by its own box, so
+   that it can neither cover nor push away anything of the page. */
+
+/* Never every textarea: xterm has a hidden one of its own. */
+.share-composer textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  max-height: 150px;
+  padding: 8px 10px;
+  border: 2.5px solid var(--share-ink);
+  border-radius: var(--share-round-2);
+  background: var(--share-paper);
+  color: inherit;
+  font: inherit;
+  font-size: 16px; /* below this iOS zooms the page in on focus */
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  resize: none;
+}
+.share-composer textarea::placeholder { color: inherit; opacity: 0.7; }
+.share-composer textarea:read-only { border-style: dashed; opacity: 0.75; }
+.share-guest :is(.share-composer textarea, .share-chats, .share-dialog a):focus-visible {
+  outline: 3px solid var(--share-focus);
+  outline-offset: 2px;
+}
+.share-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* ---------- names ---------- */
+.share-person { overflow-wrap: anywhere; }
+.share-name { unicode-bidi: isolate; }
+.share-common {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1.5px dashed currentColor;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 15px;
+  white-space: nowrap;
+}
+.share-people {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.share-people li {
+  padding: 7px 2px;
+  border-bottom: 2px dotted var(--share-ink);
+  font-weight: 600;
+}
+.share-people li:last-child { border-bottom: 0; }
+.share-header .share-pop { z-index: 5; position: relative; }
+.share-guest .share-people-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 9px;
+  font-variant-numeric: tabular-nums;
+}
+.share-header .share-menu,
+[data-layout="tall"] .share-header .share-menu {
+  top: calc(100% + 8px);
+  right: 0;
+  bottom: auto;
+  width: 260px;
+  transform-origin: 85% 0;
+}
+.share-view-only[data-can] { background: var(--share-mint); }
+
+/* ---------- the request box ---------- */
+.share-ask {
+  grid-area: ask;
+  box-sizing: border-box;
+  min-width: 0;
+  margin-top: 14px;
+  padding: 10px 12px 8px;
+  border: 3px solid var(--share-ink);
+  border-radius: var(--share-round);
+  background: var(--share-card);
+  box-shadow: 6px 6px 0 var(--share-shadow);
+}
+.share-ask[data-locked] { box-shadow: none; }
+.share-ask[data-locked]:not(:has(.share-composer)) {
+  padding: 5px 12px;
+  border-width: 2.5px;
+  border-style: dashed;
+  background: transparent;
+}
+.share-ask-note,
+.share-typing,
+.share-left {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.share-composer + .share-ask-note { margin-top: 5px; }
+.share-lock { margin-right: 6px; vertical-align: -2px; }
+.share-typing { margin-bottom: 6px; font-weight: 700; }
+.share-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0 12px;
+}
+.share-left { grid-column: 1 / -1; font-weight: 700; }
+.share-left:not(:empty) { margin-top: 5px; }
+.share-guest .share-send { padding: 0 16px; }
+.share-state {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border: 2px solid #111;
+  border-radius: var(--share-round-2);
+  background: var(--share-yellow);
+  color: #111;
+  font-size: 12px;
+  font-weight: 700;
+}
+.share-state[data-state="sent"], [data-state="sent"] > .share-state { background: var(--share-mint); }
+.share-state[data-state="refused"], :is([data-state="refused"], [data-state="lost"]) > .share-state { background: var(--share-red); }
+.share-own {
+  max-height: 132px;
+  margin: 0 0 8px;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  font-size: 13px;
+}
+.share-own li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+  padding: 2px 0;
+}
+.share-own-text {
+  flex: 1 1 0;
+  min-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.share-own-reason { flex-basis: 100%; font-weight: 700; }
+.share-guest :is(.share-own, .share-chats) button {
+  padding: 0 8px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-size: 13px;
+  text-decoration: underline 2px;
+  text-underline-offset: 3px;
+}
+.share-guest :is(.share-own, .share-chats) button:hover { border-color: #111; background: var(--share-yellow); color: #111; }
+.share-guest :is(.share-own, .share-chats) .share-dismiss { font-size: 18px; text-decoration: none; }
+
+[data-layout="tall"] .share-ask {
+  margin: 0;
+  padding: 7px 10px 5px;
+  border-width: 0 0 3px;
+  border-radius: 0;
+  box-shadow: none;
+}
+[data-layout="tall"] .share-ask[data-locked]:not(:has(.share-composer)) { padding: 5px 10px; border-width: 0 0 2.5px; }
+[data-layout="tall"] .share-own { max-height: 96px; }
+[data-layout="tall"] .share-ask textarea { max-height: 104px; }
+[data-layout="tall"] .share-send-keys, [data-layout="short"] .share-send-keys { display: none; }
+[data-layout="short"] .share-ask {
+  z-index: 2;
+  max-height: 170px;
+  margin: 0;
+  padding: 6px 10px calc(5px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  border-width: 3px 0 0 3px;
+  border-radius: 0;
+  box-shadow: none;
+}
+[data-layout="short"] .share-ask[data-locked]:not(:has(.share-composer)) { background: var(--share-card); }
+[data-layout="short"] .share-ask textarea, [data-layout="short"] .share-chat-foot textarea { max-height: 72px; }
+
+/* ---------- the panel with two tabs ---------- */
+.share-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.share-tabs { flex: 1; display: flex; gap: 6px; min-width: 0; }
+.share-guest .share-history-head .share-tabs button {
+  flex-shrink: 1;
+  min-width: 0;
+  padding: 0 9px;
+  overflow: hidden;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  text-overflow: ellipsis;
+}
+.share-guest .share-history-head .share-tabs button[aria-selected="true"] {
+  border-color: #111;
+  background: #fffdf6;
+  box-shadow: 2px 2px 0 #111;
+}
+.share-guest .share-header > button > .share-count { margin-left: 4px; }
+.share-request-head { flex-wrap: wrap; }
+.share-request[data-use] { cursor: pointer; }
+.share-guest .share-request .share-more + .share-more { margin-left: 4px; }
+.share-request .share-person { font-weight: 800; }
+
+/* ---------- chat ---------- */
+.share-rooms { padding: 12px 14px 10px 12px; }
+.share-guest .share-rooms button { overflow: hidden; text-overflow: ellipsis; }
+.share-chats {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.share-chat {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  align-self: flex-start;
+  max-width: 88%;
+  min-width: 0;
+  padding: 5px 11px 8px;
+  overflow: hidden;
+  border: 2.5px solid var(--share-ink);
+  border-radius: 4px 15px 13px 16px / 4px 13px 16px 14px;
+  background: var(--share-paper);
+}
+.share-chat[data-host] { background: var(--share-cyan); color: #111; --share-focus: #111; }
+.share-chat[data-own] {
+  align-self: flex-end;
+  border-radius: 15px 4px 16px 13px / 13px 4px 14px 16px;
+  background: var(--share-mint);
+  color: #111;
+  --share-focus: #111;
+}
+.share-chat[data-failed] { border-style: dashed; background: var(--share-red); }
+.share-chat-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.share-chat-head time { font-weight: 500; }
+.share-chat-text {
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* In the middle of a sentence: as high as the line, not as a button of the page. */
+.share-guest .share-chats .share-link {
+  display: inline;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  font-weight: 700;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.share-chat-foot {
+  position: relative;
+  padding: 9px 14px 9px 12px;
+  border-top: 3px dashed var(--share-ink);
+}
+.share-guest .share-new-below {
+  position: absolute;
+  right: 18px;
+  bottom: calc(100% + 10px);
+  background: var(--share-yellow);
+  color: #111;
+}
+.share-chat-foot textarea { max-height: 110px; }
+.share-chat-locked,
+.share-chat-note { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.share-chat-locked { font-weight: 700; }
+.share-composer + .share-chat-note { margin-top: 5px; }
+/* A phone on its side has no room for a list under the search: all of it moves. */
+[data-layout="short"] .share-pane:has(> .share-found) { overflow-y: auto; overscroll-behavior: contain; }
+[data-layout="short"] .share-pane:has(> .share-found) > ol { flex: none; overflow: visible; }
+[data-layout="short"] .share-rooms { padding: 6px 10px; }
+[data-layout="short"] .share-chat-foot { padding: 6px 10px calc(5px + env(safe-area-inset-bottom)); }
+
+/* ---------- opening an address ---------- */
+.share-dialog-back {
+  z-index: 10;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  padding: 14px;
+  overflow: auto;
+  background: rgba(17, 17, 17, 0.55);
+}
+.share-dialog {
+  box-sizing: border-box;
+  width: min(460px, 100%);
+  margin: auto;
+  padding: 16px 20px 20px;
+  border: 3px solid var(--share-ink);
+  border-radius: var(--share-round-big);
+  background: var(--share-card);
+  box-shadow: 9px 9px 0 #111;
+  animation: share-pop 200ms ease-out;
+}
+.share-dialog p { margin: 10px 0; overflow-wrap: anywhere; }
+.share-address {
+  max-height: 130px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 2.5px solid var(--share-ink);
+  border-radius: var(--share-round-2);
+  background: var(--share-paper);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 13px;
+  word-break: break-all;
+}
+.share-address-host { font-weight: 800; }
+.share-dialog-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
+.share-dialog-buttons a {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 2.5px solid var(--share-ink);
+  border-radius: var(--share-round);
+  background: var(--share-yellow);
+  box-shadow: 3px 3px 0 var(--share-shadow);
+  color: #111;
+  font-weight: 700;
+  text-decoration: none;
+}
