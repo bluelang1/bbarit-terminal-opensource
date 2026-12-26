@@ -153,6 +153,8 @@ export function createChatPollPacer(
           lastRead.delete(channel);
         } else {
           answeredAt.set(channel, now());
+          // Due again after CHAT_POLL_MS: waiting a longer `pollMs` once more could make a command too old.
+          lastRead.set(channel, lastCall - pollMs(channel) + CHAT_POLL_MS);
         }
         throw error;
       }

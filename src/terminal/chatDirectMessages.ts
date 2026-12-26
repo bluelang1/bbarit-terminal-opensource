@@ -26,8 +26,11 @@ import { CHAT_POLL_MS, type ChatCallError } from './chatPollPacer';
 const MAX_OPEN = 10;
 /** After this long without a command a DM is read only every IDLE_POLL_MS, until the next command. */
 const IDLE_AFTER_MS = 5 * 60_000;
-/** Below the 2 minutes too, with room for the other chats' turns. */
-const IDLE_POLL_MS = 60_000;
+/**
+ * The other chats' turns come on top. Simulated for Slack with 10 idle DMs, a command in one waits at
+ * most 32 s with 1 listed channel, 66 s with 20, 83 s with 30 and 99 s with 40; after 120 s it does not run.
+ */
+const IDLE_POLL_MS = 30_000;
 
 /** Between two openings: Discord refuses a bot that opens many DMs at once. */
 const OPEN_GAP_MS = 3000;
@@ -66,6 +69,8 @@ export function createDirectMessages(
   /** No opening before that, whoever it is for. */
   let nextOpeningAt = -Infinity;
   let token: string | null = null;
+  /** The last token that was not null: `nextOpeningAt` is that bot's. */
+  let lastBot: string | null = null;
   let session = 0;
 
   const forget = () => {
@@ -88,12 +93,19 @@ export function createDirectMessages(
   };
 
   return {
-    /** As in createChatCursors: the bot token in use, or null while remote control is off. A change forgets everything. */
+    /**
+     * As in createChatCursors: the bot token in use, or null while remote control is off. A change
+     * forgets everything, but the same bot still waits out its rate limit on opening.
+     */
     sync(next: string | null): void {
       if (next === token) return;
       token = next;
       session += 1;
       forget();
+      if (next !== null && next !== lastBot) {
+        lastBot = next;
+        nextOpeningAt = -Infinity;
+      }
     },
 
     /** The access rules with the open DMs, by the config as it is now: a person taken off the list has none. */

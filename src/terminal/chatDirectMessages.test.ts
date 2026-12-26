@@ -10,7 +10,7 @@ import { ja } from '../i18n/ja';
 import { ko } from '../i18n/ko';
 import { zh } from '../i18n/zh';
 import { isProtectedConfigPath, keepProtectedConfig } from './agentBoardStorage';
-import { DEFAULT_CHAT_ACCESS, chatMayCommand, chatSendTarget, createChatCursors, keepChatAccess, type ChatAccessConfig, type ChatService } from './chatAccess';
+import { DEFAULT_CHAT_ACCESS, MAX_COMMAND_AGE_MS, chatMayCommand, chatSendTarget, createChatCursors, keepChatAccess, type ChatAccessConfig, type ChatService } from './chatAccess';
 import { chatDirectMessages, createDirectMessages, currentChatAccess } from './chatDirectMessages';
 import { chatLimitToast, onChatLimitNotice, reportDirectMessageRefused, reportDirectMessagesOverCap, type ChatLimitNotice } from './chatLimitNotice';
 import { linkChatToTab } from './chatLinks';
@@ -237,11 +237,17 @@ describe('next to the channels, with the real pacer', () => {
     service === 'slack' ? `${kind === 'user' ? 'U' : 'D'}${String(i).padStart(7, '0')}` : `${kind === 'user' ? 2 : 3}${String(i).padStart(17, '0')}`
   );
 
-  /** Polls like App.tsx for `ms`, with one listed channel. `open` answers or throws; `talks`: did a command come with this read? */
+  /**
+   * Polls like App.tsx for `ms`, with one listed channel and `more` others. `open` answers or throws;
+   * `talks`: did a command come with this read? `fails`: does this read fail, without a rate limit?
+   */
   async function simulate(service: ChatService, people: number, ms: number, {
     open = (i: number): string => ids(service, 'dm', i),
     talks = (_channel: string, _at: number): boolean => false,
+    fails = (_channel: string, _at: number): boolean => false,
+    more = 0,
   } = {}) {
+    const others = Array.from({ length: more }, (_, i) => `C1${String(i).padStart(6, '0')}`);
     const users = Array.from({ length: people }, (_, i) => ids(service, 'user', i));
     const config = {
       ...DEFAULT_CHAT_ACCESS,
@@ -256,7 +262,7 @@ describe('next to the channels, with the real pacer', () => {
     const pacer = createChatPollPacer(service, () => clock, () => notices.push('late'), dms.pollMs);
     const began = clock;
     const calls: Array<[what: string, at: number]> = [];
-    const turns = () => [LISTED[service], ...dms.channels(config), ...dms.toOpen(config)];
+    const turns = () => [LISTED[service], ...others, ...dms.channels(config), ...dms.toOpen(config)];
     while (clock - began < ms) {
       for (const turn of pacer.turns(turns())) {
         const at = clock - began;
@@ -264,13 +270,17 @@ describe('next to the channels, with the real pacer', () => {
           calls.push(['open', at]);
           return open(users.indexOf(person));
         }))) continue;
-        await pacer.call(turn, async () => { calls.push([turn, at]); });
-        if (talks(turn, at)) dms.heard(turn);
+        const read = await pacer.call(turn, async () => {
+          if (fails(turn, at)) throw { kind: 'failed', message: 'timeout' };
+          calls.push([turn, at]);
+          return true;
+        }).catch(() => false);
+        if (read && talks(turn, at)) dms.heard(turn);
       }
       clock += Math.max(100, pacer.waitMs(turns()));
     }
     const times = (what: string) => calls.filter(([w]) => w === what).map(([, at]) => at);
-    /** The longest time between two reads of that channel, from `from` on. */
+    /** The longest time between two reads of that channel that worked, from `from` on: how old a command can get before it is read. */
     const longestGap = (channel: string, from = 0) => {
       const at = times(channel).filter((t) => t >= from);
       return Math.max(...at.slice(1).map((t, i) => t - at[i]), ms - at[at.length - 1]);
@@ -289,6 +299,17 @@ describe('next to the channels, with the real pacer', () => {
     const opens = ten.times('open');
     expect(Math.min(...opens.slice(1).map((t, i) => t - opens[i]))).toBeGreaterThanOrEqual(90_000);
     expect(notices).toEqual([]);
+  });
+
+  it('a limit on opening is the bot\'s: another token does not wait for it, the same one still does', async () => {
+    const dms = start();
+    await dms.open(dms.toOpen(on)[0], limit(10 * MIN));
+    dms.sync(null);
+    dms.sync('tok-of-t1');
+    expect(dms.toOpen(on)).toEqual([]);
+    dms.sync(null);
+    dms.sync('tok-of-t2');
+    expect(dms.toOpen(on)).toHaveLength(1);
   });
 
   it('Discord: a limit on the whole bot holds the channels too, but only as long as it says', async () => {
@@ -324,7 +345,22 @@ describe('next to the channels, with the real pacer', () => {
     expect(listedGap(MIN)).toBeLessThanOrEqual(20_000);
   });
 
-  it('after 5 minutes without a command a direct message is read once a minute, and a command brings it back', async () => {
+  it('an idle read that fails once is tried again after 3 s, so the command waiting there still runs', async () => {
+    const dm = ids('slack', 'dm', 0);
+    let failedAt = 0;
+    const { longestGap } = await simulate('slack', 1, 20 * MIN, {
+      fails: (channel, at) => { const now = channel === dm && at > 10 * MIN && !failedAt; if (now) failedAt = at; return now; },
+    });
+    expect(failedAt).toBeGreaterThan(0);
+    expect(longestGap(dm)).toBeLessThanOrEqual(35_000);
+  });
+
+  it('30 channels next to 10 idle direct messages: a command there is read at least 30 s before it is too old', async () => {
+    const dm = ids('slack', 'dm', 0);
+    const { longestGap } = await simulate('slack', 10, 40 * MIN, { more: 29 });
+    expect(longestGap(dm, 10 * MIN)).toBeLessThanOrEqual(MAX_COMMAND_AGE_MS - 30_000);  });
+
+  it('after 5 minutes without a command a direct message is read every 30 s, and a command brings it back', async () => {
     const dm = ids('slack', 'dm', 0);
     let talked = false;
     const { times, longestGap, listedGap } = await simulate('slack', 10, 30 * MIN, {
@@ -332,12 +368,12 @@ describe('next to the channels, with the real pacer', () => {
     });
     const between = (from: number, to: number) => times(dm).filter((t) => t >= from * MIN && t < to * MIN).length;
     expect(between(0, 5)).toBeGreaterThan(15);
-    expect(between(7, 14)).toBeLessThanOrEqual(8);
-    expect(between(7, 14)).toBeGreaterThanOrEqual(6);
+    expect(between(7, 14)).toBeLessThanOrEqual(15);
+    expect(between(7, 14)).toBeGreaterThanOrEqual(12);
     expect(between(17, 20)).toBeGreaterThan(30);
-    expect(between(23, 30)).toBeLessThanOrEqual(8);
+    expect(between(23, 30)).toBeLessThanOrEqual(15);
     // Far from the 2 minutes after which a command does not run any more.
-    expect(longestGap(dm)).toBeLessThanOrEqual(70_000);
+    expect(longestGap(dm)).toBeLessThanOrEqual(35_000);
     expect(listedGap(23 * MIN)).toBeLessThanOrEqual(7500);
     expect(notices).toEqual([]);
   });

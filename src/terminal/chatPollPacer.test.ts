@@ -212,6 +212,20 @@ it('a turn that is not used costs nothing, so a poller that restarts skips no ch
   expect([...pacer.turns(['a', 'b'])]).toEqual([]);
 });
 
+it('a channel that is read rarely is tried again every 3 s while its reads fail, no faster', async () => {
+  let clock = 0;
+  const pacer = createChatPollPacer('discord', () => clock, () => {}, () => 60_000);
+  const reads: number[] = [];
+  while (clock < 200_000) {
+    for (const channel of pacer.turns(['a'])) {
+      reads.push(clock);
+      await pacer.call(channel, async () => { if (clock >= 60_000 && clock < 69_000) throw { kind: 'failed', message: 'offline' }; }).catch(() => {});
+    }
+    clock += Math.max(100, pacer.waitMs(['a']));
+  }
+  expect(reads).toEqual([0, 60_000, 63_000, 66_000, 69_000, 129_000, 189_000]);
+});
+
 it('the wait is looked at again within 3 s, for a channel linked meanwhile', () => {
   const pacer = createChatPollPacer('discord', () => 0);
   expect(pacer.waitMs([])).toBe(3000);
