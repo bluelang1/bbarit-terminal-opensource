@@ -449,7 +449,7 @@ export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyW
     if (data.includes('\x03')) {
       g.held = [];
       g.cancelled = true;
-      g.clearedByHuman = !isBlocked(terminalId);
+      g.clearedByHuman = isCtrlCSure(terminalId);
       write(data);
       return;
     }
@@ -470,7 +470,7 @@ function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap, type
       const { key, uncertain } = submitKeyFor(terminalId);
       const blocked = isBlocked(terminalId);
       feedInputBox(terminalId, data, {
-        submitKey: uncertain && !blocked ? null : key, blocked, columns: host?.getColumns?.(terminalId),
+        submitKey: uncertain && !blocked ? null : key, blocked, isCtrlCSure: isCtrlCSure(terminalId), columns: host?.getColumns?.(terminalId),
       });
     }
     feedTerminalInput(terminalId, data, tap);
@@ -490,6 +490,14 @@ function resolveWriter(terminalId: string, opts: AutoInputOptions): PtyWriter | 
 
 function isBlocked(terminalId: string): boolean {
   return host?.getAgentState?.(terminalId) === 'blocked';
+}
+
+/**
+ * Does a Ctrl+C now empty the input box? Not when a dialog gets it, and in a Claude tab without a
+ * report nobody knows whether one is open: an old report is dropped after 10 minutes.
+ */
+function isCtrlCSure(terminalId: string): boolean {
+  return !isBlocked(terminalId) && !(submitKeyFor(terminalId).uncertain && !host?.isAgentRunning?.(terminalId));
 }
 
 /** The program in the terminal has asked for pastes between marks, so a paste is not read as keys. */

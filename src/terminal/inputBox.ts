@@ -100,6 +100,8 @@ export interface TypedInput {
   submitKey?: string | null;
   /** A dialog is open and gets the keys: none of them says that the box is empty. */
   blocked?: boolean;
+  /** false: a dialog may be open without a report of it. Then Ctrl+C proves nothing. */
+  isCtrlCSure?: boolean;
   /** The width of the terminal. Not known: Ctrl+U proves nothing. */
   columns?: number;
 }
@@ -109,7 +111,7 @@ export interface TypedInput {
  * brings back an old prompt). Known to empty it are the key that sends, Ctrl+C (measured once, in
  * Claude Code 2.1.358 with three lines) and, only for a text in one row, Ctrl+U.
  */
-export function feedInputBox(terminalId: string, data: string, { submitKey = '\r', blocked = false, columns }: TypedInput = {}): void {
+export function feedInputBox(terminalId: string, data: string, { submitKey = '\r', blocked = false, isCtrlCSure = true, columns }: TypedInput = {}): void {
   const box = boxOf(terminalId);
   let mayHold = box.mayHoldText;
   let emptied = false;
@@ -118,7 +120,9 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     if (data.startsWith(BRACKETED_PASTE_END, i)) { box.inPaste = false; i += BRACKETED_PASTE_END.length; continue; }
     const sends = submitKey !== null && data.startsWith(submitKey, i) && !box.afterBackslash;
     if (!box.inPaste && (sends || data[i] === '\x03' || data[i] === '\x15')) {
-      if (!blocked && (data[i] !== '\x15' || isEmptiedByCtrlU(terminalId, columns))) { mayHold = false; emptied = true; setEmptySize(box); }
+      // A dialog that is open unseen gets Ctrl+U as well.
+      const isEmptied = sends || (isCtrlCSure && (data[i] !== '\x15' || isEmptiedByCtrlU(terminalId, columns)));
+      if (!blocked && isEmptied) { mayHold = false; emptied = true; setEmptySize(box); }
       box.afterBackslash = false;
       i += sends ? submitKey.length : 1;
       // CRLF is one Enter.

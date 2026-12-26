@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inputBoxMayHoldText, leftoverOf, markInputBox, markLeftover } from '../../terminal/inputBox';
-import { resetInputGate, setInputGateHost } from '../../terminal/inputGate';
+import { resetInputGate, setInputGateHost, writeHumanInput } from '../../terminal/inputGate';
 import { CollabBar } from './CollabBar';
 import { setCollabHold } from './collabHold';
 import { createFakeShareApi, fakeShare } from './fakeShareApi';
@@ -97,5 +97,20 @@ describe('the bar of a tab whose line stands still', () => {
     await act(async () => { fireEvent.click(screen.getByText(s.holdClear)); await vi.advanceTimersByTimeAsync(10_000); });
     expect(bar()).toBeNull();
     expect(scope.className).toBe('');
+  });
+});
+
+describe('text of a guest that Clear could not take away for sure', () => {
+  it('can be said to be gone, and only then', async () => {
+    await setup();
+    act(() => { markLeftover('t1', '민수', 1, false); writeHumanInput('t1', '\x1b[D', () => {}); });
+    expect(screen.queryByText(s.holdBoxEmpty)).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByText(s.holdClear)); await vi.advanceTimersByTimeAsync(10_000); });
+    expect(leftoverOf('t1')).toBeDefined();
+    act(() => { fireEvent.click(screen.getByText(s.holdBoxEmpty)); });
+    expect([leftoverOf('t1'), inputBoxMayHoldText('t1'), screen.queryByRole('alert')]).toEqual([undefined, false, null]);
+    // Not offered for the next one before Clear was tried.
+    act(() => markLeftover('t1', '지영', 2, false));
+    expect(screen.queryByText(s.holdBoxEmpty)).toBeNull();
   });
 });

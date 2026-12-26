@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal, type ChatBindings } from './claudeSubmitKey';
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markLeftover } from './inputBox';
-import { resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from './inputGate';
+import { queueAutoInput, resetInputGate, setInputGateHost,setInputGateSubmitKeyResolver, writeHumanInput } from './inputGate';
 import type { AgentTabState } from './programStatus';
 
 const T = 'term-1';
@@ -40,6 +40,9 @@ describe('Enter of the host in a Claude tab', () => {
     markLeftover(T, 'Bob', 1);
     human('\r');
     expect(leftoverOf(T)?.name).toBe('Bob');
+    human('\x03');
+    expect([mayHold(), leftoverOf(T)?.name]).toEqual([true, 'Bob']);
+    state = 'idle'; running = true;
     human('\x03');
     expect([mayHold(), leftoverOf(T)]).toEqual([false, undefined]);
   });
@@ -92,6 +95,46 @@ describe('Enter of the host in a Claude tab', () => {
     human('\x03');
     running = false;
     human('ls', '\r');
+    expect(mayHold()).toBe(false);
+  });
+});
+
+describe('Ctrl+C of the host in a Claude tab', () => {
+  it('has emptied the box when Claude Code is known to run, whatever key sends', async () => {
+    await bind({ enter: 'chat:newline', 'ctrl+s': 'chat:submit' });
+    human('draft', '\x03');
+    expect(mayHold()).toBe(false);
+  });
+
+  it('proves nothing when it answers a dialog whose report was dropped as too old', () => {
+    human('draft');
+    state = undefined; running = false;
+    human('\x03');
+    state = 'idle'; running = true;
+    expect(mayHold()).toBe(true);
+    human('\x03');
+    expect(mayHold()).toBe(false);
+  });
+
+  it('leaves the text of a guest marked when nobody knows what it did while that was written', async () => {
+    vi.useFakeTimers();
+    const guest = async () => {
+      void queueAutoInput(T, 'hello', { source: 'collab', guestName: 'Bob', submitDelayMs: 200, quietMs: 0 });
+      await vi.advanceTimersByTimeAsync(100);
+      human('\x03');
+      await vi.advanceTimersByTimeAsync(500);
+    };
+    await guest();
+    expect(leftoverOf(T)).toBeUndefined();
+    state = undefined; running = false;
+    await guest();
+    expect(leftoverOf(T)?.name).toBe('Bob');
+    vi.useRealTimers();
+  });
+
+  it('counts as before at a shell', () => {
+    cliType = 'shell'; state = undefined; running = false;
+    human('ls', '\x03');
     expect(mayHold()).toBe(false);
   });
 });

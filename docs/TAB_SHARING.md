@@ -144,9 +144,10 @@ The bar below the terminal says when requests stand still and need you:
 | "The agent did not react to the last request" | The agent did not report any work within 10 seconds. Look at the tab, then press **Go on** to have the next request typed. |
 | "A request was refused: the app has no key that sends in this Claude Code" | In Claude Code's `keybindings.json` the text is sent with a key that the app cannot press. Bind `chat:submit` to `enter`, `shift+enter` or `cmd+enter`. |
 
-Enter counts as having sent your text only while Claude Code reports its status and Enter is its key for
-that. After a restart of the app it may not report any more. If the bar still speaks of your text then,
-press **The input box is empty**.
+Enter and Ctrl+C count only while Claude Code reports its status, and Enter only when it is its key for
+sending. After a restart of the app it may not report any more. If the bar still speaks of text in the box
+then, look at the box and press **The input box is empty**. For the text of a guest that button comes after
+**Clear**, when the message has stayed.
 
 **After the app was restarted, or its window was loaded again**, it cannot know whether a guest's text is
 left in the input box of a tab in which requests were on. So the bar says "Text from Guest is still in the
