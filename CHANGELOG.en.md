@@ -26,7 +26,7 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 ### Changed
 
 - The project tab of the prompt panel shows the project's name instead of its work folder's name, so it is clear which project the tab belongs to when the two differ.
-- While your own text may be in the input box of a Claude tab, automatic input (guests' requests, agent notes, scheduled runs and the like) waits instead of being added behind it. The bar below the terminal shows how much is waiting, and it is typed once you send your text or press "The input box is empty". When the app cannot know that the box is empty, for example after you edited or erased the text or sent a `/` command, you have to press the button. Remote messages and `term write` wait for up to 20 seconds and then report that nothing was sent.
+- While your own text may be in the input box of a Claude tab, automatic input (guests' requests, agent notes, scheduled runs and the like) waits instead of being added behind it. The bar below the terminal shows how much is waiting, and it is typed once you send your text or press "The input box is empty". When the app cannot know that the box is empty, for example after you moved the cursor to edit the text, dropped it with Ctrl+U or Ctrl+C, or sent a `/` command, you have to press the button. Remote messages and `term write` wait for up to 20 seconds and then report that nothing was sent.
 
 ### Fixed
 

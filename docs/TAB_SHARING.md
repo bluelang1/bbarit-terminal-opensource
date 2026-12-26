@@ -148,7 +148,7 @@ These end such a message, and nothing else does:
 
 - **You send the text, and Claude Code reports a prompt that is exactly the text the app knows to be in the
   box**, with nothing typed after it. Enter alone is no proof: it can also pick an entry of a menu. The app
-  does not know the text after you edited it (Backspace, an arrow key, Ctrl+U, Ctrl+C, a click into it),
+  does not know the text after you edited it (an arrow key, Ctrl+U, Ctrl+C, a click into it; Backspace at the end is fine),
   after a menu completed it, when you sent a second prompt before the first was reported, or when there was
   text before a restart. Some `/` commands are not reported, nor is anything by Claude Code that you started
   by hand in another kind of tab. In all these cases press the button.

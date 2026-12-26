@@ -144,8 +144,7 @@ describe('the report of a prompt', () => {
     ['more than the text', ['draft'], 'my draft'], ['less', ['my draft'], 'draft'], ['another one', ['draft'], '<task-notification>'],
     ['only the beginning', ['draft'], 'draft', true], ['a completed command', ['/rev'], '/review'],
     ['the same letters, after an arrow', ['draft', '\x1b[D'], 'draft'], ['the same after a click', ['draft', CLICK], 'draft'],
-    ['the same after Ctrl+U', ['draft', '\x15'], 'draft'], ['the same after Backspace', ['draftx', '\x7f'], 'draft'],
-    ['the same after a key that may send', ['draft', '\x1b[13;2u'], 'draft'],
+    ['the same after Ctrl+U', ['draft', '\x15'], 'draft'],    ['the same after a key that may send', ['draft', '\x1b[13;2u'], 'draft'],
   ] as [string, string[], string, boolean?][])('leaves it when it is %s', (_what, keys, prompt, truncated) => {
     human(...keys, '\r');
     report(prompt, truncated);
@@ -203,6 +202,52 @@ describe('the report of a prompt', () => {
     expect(mayHold()).toBe(true);
     report('go on');
     expect(mayHold()).toBe(false);
+  });
+});
+
+describe('Backspace', () => {
+  const B = '\x7f';
+
+  it('at the end of a known text keeps it known: the report of the corrected draft lets go what waited', async () => {
+    human(...'draxt', B, B, ...'ft');
+    void auto('note', { waitForBox: true });
+    await settle();
+    human('\r');
+    report('draxt');
+    expect(mayHold()).toBe(true);
+    report('draft');
+    expect(mayHold()).toBe(false);
+    written = '';
+    await settle();
+    expect(written).toBe('note\r');
+  });
+
+  it.each([
+    ['Hangul syllables', [...'안녕ㅎ', B, ...'하세요'], '안녕하세요'], ['the other key for it', ['ab', '\b', 'c'], 'ac'],
+    ['more of them than letters', ['ab', B, B, B, 'c'], 'c'], ['spaces', [' a b ', B, B, 'c'], 'a c'],
+    ['a line break', ['a', '\x1b\r', B, 'b'], 'ab'], ['a text behind a paste', ['\x1b[200~one\x1b[201~', 'x', B, 'y'], 'oney'],
+    ['its 2,000 last letters', ['a'.repeat(2_001), ...Array<string>(2_000).fill(B)], 'a'],
+  ])('is followed through %s', (_what, keys, prompt) => {
+    human(...keys, '\r');
+    report(prompt);
+    expect(mayHold()).toBe(false);
+  });
+
+  it.each([
+    ['a left arrow', ['draftx', '\x1b[D', B], 'draft'], ['a click', ['draftx', CLICK, B], 'draft'], ['Ctrl+U', ['draftx', '\x15', B], 'draft'],
+    ['a paste', ['\x1b[200~onex\x1b[201~', B], 'one'], ['a paste behind letters', ['a', '\x1b[200~bx\x1b[201~', B], 'ab'],
+    ['an accent of its own', ['cafe\u0301', B], 'cafe'], ['an emoji', ['a😀', B], 'a'], ['a joiner', ['a\u200d', B], 'a'], ['a variation selector', ['a\ufe0f', B], 'a'],
+    ['more letters than are followed', ['a'.repeat(2_002), ...Array<string>(2_001).fill(B)], 'a'], ['Option+Backspace', ['draft x', '\x1b\x7f'], 'draft'],
+  ])('is not followed after %s', (_what, keys, prompt) => {
+    human(...keys, '\r');
+    report(prompt);
+    expect(mayHold()).toBe(true);
+  });
+
+  it('counts as something that came after the Enter', () => {
+    human('draft', '\r', B);
+    report('draft');
+    expect(mayHold()).toBe(true);
   });
 });
 

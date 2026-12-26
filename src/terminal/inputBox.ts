@@ -32,7 +32,12 @@ interface Box {
    * of it (textDigest.ts). null: not known, and it stays so until one of the two things above.
    */
   typed: DigestRun | null;
-  /** Line breaks in it. */
+  /**
+   * `typed` before each of the last letters, for Backspace. null: not known what it takes away there.
+   * Emptied by a paste, which Claude Code may have folded into one piece.
+   */
+  back: (DigestRun | null)[];
+  /** Line breaks in it, or more. */
   breaks: number;
   /**
    * The key that sends was pressed behind this text, and Claude has not reported it yet. Only one: when
@@ -64,7 +69,7 @@ const leftovers = new Map<string, Leftover>();
 const listeners = new Set<() => void>();
 const notify = () => { listeners.forEach((fn) => fn()); };
 
-const emptyText = () => ({ typed: startDigest(), breaks: 0, sent: null, wasEmpty: false }) satisfies Partial<Box>;
+const emptyText = () => ({ typed: startDigest(), back: [], breaks: 0, sent: null, wasEmpty: false }) satisfies Partial<Box>;
 const boxOf = (terminalId: string): Box => {
   let box = boxes.get(terminalId);
   if (!box) {
@@ -76,14 +81,30 @@ const boxOf = (terminalId: string): Box => {
 /** A text as it is compared with what an agent has got. */
 export const comparableInput = (text: string) => text.normalize('NFC').replace(/\r\n?/g, '\n').trim();
 
-/** Something came into the box, or may have. null: what is in there now is not known. */
-const addText = (box: Box, text: string | null) => {
+// `typed` is a picture of the box, and may be a hopeful one: a mark ends by itself only when Claude's report
+// is exactly that picture, so a wrong one only means that the mark stays.
+/** How many letters Backspace is followed back. */
+const MAX_BACK = 2_000;
+/** Backspace takes these away together with what is before them: marks, joiners, halves of a letter. */
+const PART_OF_LETTER_RE = /[\p{M}\p{Cf}\p{Cs}\u0e33\u0eb3\u1100-\u11ff\ud7b0-\ud7fb\uff9e\uff9f]/u;
+
+/** Something came into the box, or may have. null: what is in there now is not known. `isKey`: one letter, typed. */
+const addText = (box: Box, text: string | null, isKey = false) => {
   if (box.sent) box.sent.touched = true;
-  if (text === null || /[\x00-\x09\x0b-\x1f\x7f]/.test(text)) box.typed = null;
-  else if (box.typed) {
-    box.typed = addToDigest(box.typed, text);
+  const before = box.typed;
+  if (text === null || /[\x00-\x09\x0b-\x1f\x7f]/.test(text)) { box.typed = null; box.back = []; } else if (before && text) {
+    box.typed = addToDigest(before, text);
     box.breaks += text.split('\n').length - 1;
+    if (!isKey) box.back = [];
+    else if (box.back.push(PART_OF_LETTER_RE.test(text) ? null : before) > MAX_BACK) box.back.shift();
   }
+};
+const takeLetter = (box: Box) => {
+  // In an empty box it does nothing.
+  const before = box.back.length === 0 && box.typed?.length === 0 ? box.typed : box.back.pop();
+  if (!before) { addText(box, null); return; }
+  addText(box, '');
+  box.typed = before;
 };
 const setMayHold = (terminalId: string, mayHoldText: boolean) => {
   // Also when it is marked already: another window may have saved since that it is empty.
@@ -156,7 +177,9 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     // What answers a dialog is not in the box, but it did come after the last Enter.
     if (blocked) addText(box, '');
     // Nothing is kept of keys while no agent reports: they may be for a program that asks for a password.
-    else addText(box, needsReport && submitKey !== null && !(isEnterEscaped && key === '\n') ? key : null);
+    else if (!needsReport || submitKey === null || (isEnterEscaped && key === '\n')) addText(box, null);
+    else if (!box.inPaste && (key === '\x7f' || key === '\b')) takeLetter(box);
+    else addText(box, key, !box.inPaste);
   }
   if (emptied && !mayHold) setEmpty(terminalId);
   else { if (emptied) { couldType.delete(terminalId); endLeftover(terminalId); } setMayHold(terminalId, mayHold); }
@@ -170,6 +193,7 @@ export function noteEnter(terminalId: string, isApps = false): void {
   const digest = box.sent ? undefined : digestOf(box.typed);
   box.sent = digest ? { digest, touched: false, isApps } : null;
   box.typed = digest ? startDigest() : null;
+  box.back = [];
   box.breaks = 0;
 }
 
