@@ -14,7 +14,7 @@ const tauri = vi.hoisted(() => {
     typed: [] as string[],
     listeners: new Map<string, (e: { payload: unknown }) => void>(),
     /** The answer of `terminal_shell_in_front`. */
-    shellInFront: (async () => null) as () => Promise<boolean | null>,
+    shellInFront: (async () => false) as () => Promise<boolean | null>,
   };
 });
 
@@ -71,7 +71,8 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
   vi.spyOn(console, 'log').mockImplementation(() => {});
   tauri.typed.length = 0;
-  tauri.shellInFront = async () => null;
+  tauri.shellInFront = async () => false;
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' });
   vi.mocked(invoke).mockClear();
   id = `edit-in-editor-${++n}`;
   host = document.createElement('div');
@@ -219,11 +220,12 @@ describe('Edit input in editor button', () => {
       expect(tauri.typed).toEqual(['요']);
     });
 
-    it.each<[string, () => Promise<boolean | null>]>([
-      ['a program', async () => false],
-      ['a system that cannot look (Windows)', async () => null],
-    ])('%s: Ctrl+G once, no notice', async (_who, answer) => {
+    it.each<[string, string, () => Promise<boolean | null>]>([
+      ['a program', 'MacIntel', async () => false],
+      ['a system that cannot look (Windows)', 'Win32', async () => null],
+    ])('%s: Ctrl+G once, no notice', async (_who, platform, answer) => {
       await atShellPromptAfterLs();
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: platform });
       tauri.shellInFront = answer;
       await act(async () => { button()!.click(); });
       await until(() => expect(tauri.typed).toContain('\x07'));
@@ -237,6 +239,7 @@ describe('Edit input in editor button', () => {
 
     it.each<[string, () => Promise<boolean | null>]>([
       ['an error', async () => { throw new Error('no such command'); }],
+      ['a failed look on macOS (null)', async () => null],
       ['no answer within 400 ms, then a program', () => new Promise((resolve) => { setTimeout(() => resolve(false), 600); })],
       ['no answer within 400 ms, then the shell', () => new Promise((resolve) => { setTimeout(() => resolve(true), 600); })],
     ])('%s: nothing is typed, a notice says so, and the button stays', async (_who, answer) => {
@@ -269,9 +272,21 @@ describe('Edit input in editor button', () => {
       expect(notices).toHaveLength(notes);
       if (shell) return; // the button is gone
       tauri.shellInFront = async () => false;
+      await settle(); // past the double-click window
       await act(async () => { button()!.click(); });
       await settle();
       expect(tauri.typed).toEqual(['\x07', '\x07']);
+    });
+
+    it('a double click with an instant answer sends one Ctrl+G', async () => {
+      await atShellPromptAfterLs();
+      tauri.shellInFront = async () => false;
+      await act(async () => { button()!.click(); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+      await act(async () => { button()!.click(); });
+      await settle();
+      expect(asked()).toHaveLength(1);
+      expect(tauri.typed).toEqual(['\x07']);
     });
 
     it('the other strip buttons do not ask', async () => {

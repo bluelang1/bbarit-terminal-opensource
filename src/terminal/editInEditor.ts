@@ -26,19 +26,26 @@ export const TERMINAL_NOTICE_EVENT = 'octo-terminal-notice';
 
 /** How long a click waits for the answer who is in front. */
 export const SHELL_LOOK_MS = 400;
+/** A second click within this time is the second half of a double click. */
+export const EDIT_IN_EDITOR_REPEAT_MS = 500;
 
 /**
  * Who has the foreground of the tab's terminal (share/foreground.rs).
  * - shell: the tab's own shell, so no agent is there to take the key.
- * - other: a program, or a system that cannot look (Windows answers null).
- * - unchecked: an error, or no answer in time. It may be the shell, so the key must not be sent.
+ * - other: a program, or Windows, which cannot look (always answers null).
+ * - unchecked: an error, no answer in time, or null on a system that can look (the lookup
+ *   failed). It may be the shell, so the key must not be sent.
  */
 export type InFront = 'shell' | 'other' | 'unchecked';
+
+function isWindows(): boolean {
+  try { return navigator.platform.toUpperCase().includes('WIN'); } catch { return false; }
+}
 
 export function lookInFront(terminalId: string): Promise<InFront> {
   return Promise.race([
     invoke<boolean | null>('terminal_shell_in_front', { terminalId }).then(
-      (shell): InFront => (shell === true ? 'shell' : 'other'),
+      (shell): InFront => (shell === true ? 'shell' : shell === false || isWindows() ? 'other' : 'unchecked'),
       (): InFront => 'unchecked',
     ),
     new Promise<InFront>((resolve) => { setTimeout(() => resolve('unchecked'), SHELL_LOOK_MS); }),

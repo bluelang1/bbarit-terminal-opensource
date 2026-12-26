@@ -75,7 +75,8 @@ import { AGENT_INSTALL_COMMAND } from './config/endpoints';
 import { Delete, Eraser, ListX, SquarePen } from 'lucide-react';
 import { withShortcut } from './shortcutLabel';
 import {
-  EDIT_IN_EDITOR_SHORTCUT, TERMINAL_NOTICE_EVENT, canEditInputInEditor, lookInFront, sendEditInEditor,
+  EDIT_IN_EDITOR_REPEAT_MS, EDIT_IN_EDITOR_SHORTCUT, TERMINAL_NOTICE_EVENT, canEditInputInEditor, lookInFront,
+  sendEditInEditor,
 } from './terminal/editInEditor';
 import * as LucideIcons from 'lucide-react';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
@@ -6784,8 +6785,13 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   // The button may show while the shell prompt is in front (after any command that followed the
   // agent's quit), and there zsh takes ^G as send-break: look first, so that a typed line is not lost.
   const lookPendingRef = useRef(false);
+  const lastEditClickRef = useRef(0);
   const editInputInEditor = async () => {
-    if (lookPendingRef.current) return; // a double click is one click
+    // A double click is one click: the answer comes in milliseconds, so the pending flag alone
+    // would let the second click of a pair through.
+    const now = Date.now();
+    if (lookPendingRef.current || now - lastEditClickRef.current < EDIT_IN_EDITOR_REPEAT_MS) return;
+    lastEditClickRef.current = now;
     lookPendingRef.current = true;
     const inFront = await lookInFront(terminalId); // never rejects
     lookPendingRef.current = false;
