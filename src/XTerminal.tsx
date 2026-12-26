@@ -42,6 +42,7 @@ import {
 import { decodeOsc52Payload } from './terminal/osc52';
 import { createSelectionCopyState, type SelectionCopyState } from './terminal/selectionCopy';
 import { writePasteChunked } from './terminal/pasteChunks';
+import { markInputBox } from './terminal/inputBox';
 import { disposeInputGate, noteHumanInput, setInputGateHost, writeHumanInput, type LineTap } from './terminal/inputGate';
 import {
   agentProgramRunning,
@@ -4778,6 +4779,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           const ticks = takeWheelTicks(e, cellH, t.rows || 24);
           const scrollLines = Math.abs(ticks);
           const arrowKey = ticks < 0 ? '\x1b[A' : '\x1b[B'; // Up / Down arrow
+          // For the program these are keys of the person: Up may bring back an old prompt.
+          if (scrollLines > 0) { markInputBox(terminalId); noteHumanInput(terminalId); }
           for (let i = 0; i < scrollLines; i++) {
             invoke('write_to_pty', { terminalId, data: arrowKey }).catch(() => {});
           }
