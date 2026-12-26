@@ -64,7 +64,7 @@ fn usable(mut shares: Vec<Share>) -> Vec<Share> {
     for share in &mut shares {
         share.invites.retain(|i| i.revoked_at.is_none());
     }
-    shares.retain(|s| !s.invites.is_empty());
+    shares.retain(|s| !s.invites.is_empty() || s.common.is_some());
     shares
 }
 

@@ -630,12 +630,18 @@ async fn join(link: &str, token: &str) -> Client {
 
 /// The way cloudflared does it: a connection to our port that names the link's own host.
 async fn join_at(port: u16, link: &str, token: &str) -> Client {
+    join_with(port, link, json!({ "t": "auth", "v": 2, "token": token })).await
+}
+
+#[path = "host_talk_tests.rs"]
+mod talk;
+
+async fn join_with(port: u16, link: &str, auth: Value) -> Client {
     let address = format!("ws://{}/ws", link.split_once("://").unwrap().1);
     let mut request = address.into_client_request().unwrap();
     request.headers_mut().insert("Origin", origin(link).parse().unwrap());
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut client = tokio_tungstenite::client_async(request, tcp).await.unwrap().0;
-    let auth = json!({ "t": "auth", "v": 2, "token": token });
     client.send(Frame::text(auth.to_string())).await.unwrap();
     client
 }

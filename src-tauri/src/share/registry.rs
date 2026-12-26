@@ -957,6 +957,9 @@ fn trim_history(mut items: Vec<HistoryItem>) -> Vec<HistoryItem> {
     for item in &mut items {
         cut_chars(&mut item.id, MAX_WORD_CHARS);
         cut_chars(&mut item.name, MAX_NAME_CHARS);
+        if let Some(from) = &mut item.from {
+            cut_chars(from, MAX_WORD_CHARS);
+        }
         if cut_chars(&mut item.text, MAX_HISTORY_TEXT_CHARS) {
             item.truncated = Some(true);
         }

@@ -1,11 +1,13 @@
 //! What the app's own windows can ask for, and how sharing is tied into the app.
 //!
-//! Only `share_invite_create` and `share_invite_secret` answer with a token. The `share-state`
-//! and `share-notice` events go to every window of the app that listens, popped-out terminals
-//! included, and never hold one. A web page in the browser panel cannot listen: Tauri lets
-//! a remote page do so only through a capability with a `remote` entry, and there is none.
+//! Only `share_invite_create`, `share_invite_secret`, `share_common_create` and
+//! `share_common_secret` answer with a token. The events go to every window of the app that
+//! listens, popped-out terminals included, and never hold one; `share-request` goes to the main
+//! window only. A web page in the browser panel cannot listen: Tauri lets a remote page do so
+//! only through a capability with a `remote` entry, and there is none.
 
 use super::assets::GuestPage;
+use super::host::host_talk::{CommonInvitation, Gate};
 use super::host::{
     CustomTlsCheck, ErrorCode, HostView, Invitation, NewGuest, News, Parts, PausedBy, Resume, Resumed, Secret, ShareError,
     ShareHost,
@@ -13,13 +15,15 @@ use super::host::{
 use super::foreground::TabShells;
 use super::install::{self, InstallPlan};
 use super::network::{private_addresses, PrivateAddress};
-use super::registry::{Reach, Registry, MAX_NAME_CHARS};
+use super::registry::{Reach, Registry, COMMON_MAX, MAX_NAME_CHARS};
 use super::source::PtyScreens;
 use super::store::KvStore;
+use super::talk::HostChatItem;
 use super::tls::{Certificates, CustomTls, PrivateTls};
 use super::tunnel::{Launcher, Look, TunnelCheck};
-use super::{HistoryItem, Status};
+use super::{HistoryItem, RefusedReason, RequestState, Status};
 use crate::pty_backend::PtySelection;
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -194,6 +198,150 @@ pub fn share_set_host_name(host: Host<'_>, name: String) -> Result<(), ShareErro
     Ok(())
 }
 
+/// Refused unless the share is live. Off refuses every request that waits.
+#[tauri::command(async)]
+pub fn share_allow_requests(host: Host<'_>, share_id: String, on: bool) -> Result<(), ShareError> {
+    host.allow_requests(&id(share_id, "shareId")?, on)
+}
+
+#[tauri::command(async)]
+pub fn share_allow_chat(host: Host<'_>, share_id: String, on: bool) -> Result<(), ShareError> {
+    host.allow_chat(&id(share_id, "shareId")?, on)
+}
+
+#[tauri::command(async)]
+pub fn share_participant_mute(
+    host: Host<'_>,
+    share_id: String,
+    participant_id: String,
+    muted: bool,
+) -> Result<(), ShareError> {
+    host.mute(&id(share_id, "shareId")?, &id(participant_id, "participantId")?, muted)
+}
+
+#[tauri::command]
+pub async fn share_participant_kick(
+    host: Host<'_>,
+    share_id: String,
+    participant_id: String,
+) -> Result<(), ShareError> {
+    host.kick(&id(share_id, "shareId")?, &id(participant_id, "participantId")?).await
+}
+
+/// Again: a new token. The one before stops working and its guests are cut.
+#[tauri::command]
+pub async fn share_common_create(
+    host: Host<'_>,
+    terminal_id: String,
+    tab_name: String,
+    cli_type: String,
+    reach: String,
+    max: Option<i64>,
+    private_address: Option<String>,
+    private_tls: Option<String>,
+    share_id: Option<String>,
+) -> Result<CommonInvitation, ShareError> {
+    let new = NewGuest {
+        terminal_id: id(terminal_id, "terminalId")?,
+        tab_name: name(&tab_name, MAX_TAB_NAME_CHARS),
+        cli_type: cli(cli_type)?,
+        // They choose their own.
+        guest_name: String::new(),
+        reach: wanted_reach(&reach, private_address.as_deref(), private_tls.as_deref())?,
+        only_into: share_id.map(|share_id| id(share_id, "shareId")).transpose()?,
+    };
+    host.create_common(new, max.map(common_max).transpose()?).await
+}
+
+#[tauri::command(async)]
+pub fn share_common_secret(host: Host<'_>, share_id: String) -> Result<Option<Secret>, ShareError> {
+    host.common_secret(&id(share_id, "shareId")?)
+}
+
+#[tauri::command]
+pub async fn share_common_set_max(host: Host<'_>, share_id: String, max: i64) -> Result<(), ShareError> {
+    host.set_common_max(&id(share_id, "shareId")?, common_max(max)?).await
+}
+
+#[tauri::command]
+pub async fn share_common_off(host: Host<'_>, share_id: String) -> Result<(), ShareError> {
+    host.end_common(&id(share_id, "shareId")?).await
+}
+
+/// False: too late, the guest was told already that nobody typed it. It must be dropped then.
+#[tauri::command(async)]
+pub fn share_request_ack(
+    host: Host<'_>,
+    request_id: String,
+    accepted: bool,
+    reason: Option<String>,
+) -> Result<bool, ShareError> {
+    let refused = refusal(accepted, reason)?;
+    Ok(host.answer_request(&id(request_id, "requestId")?, refused))
+}
+
+/// The guest learns how it ended from the history the window publishes.
+#[tauri::command(async)]
+pub fn share_request_done(
+    host: Host<'_>,
+    request_id: String,
+    status: String,
+    reason: Option<String>,
+) -> Result<(), ShareError> {
+    let sent = match status.as_str() {
+        "sent" => true,
+        "refused" => false,
+        _ => return Err(invalid("status is not sent or refused")),
+    };
+    refusal(sent, reason)?;
+    host.request_done(&id(request_id, "requestId")?);
+    Ok(())
+}
+
+/// Asked right before a guest's text is typed.
+#[tauri::command]
+pub async fn share_request_gate(host: Host<'_>, share_id: String) -> Result<Gate, ShareError> {
+    Ok(host.request_gate(&id(share_id, "shareId")?).await)
+}
+
+#[tauri::command(async)]
+pub fn share_chat_send(
+    host: Host<'_>,
+    share_id: String,
+    room: String,
+    participant_id: Option<String>,
+    text: String,
+) -> Result<HostChatItem, ShareError> {
+    let to = addressee(&room, participant_id)?;
+    host.chat(&id(share_id, "shareId")?, to.as_deref(), &text)
+}
+
+#[tauri::command(async)]
+pub fn share_chat_list(host: Host<'_>, share_id: String) -> Result<Vec<HostChatItem>, ShareError> {
+    host.chats(&id(share_id, "shareId")?)
+}
+
+fn common_max(max: i64) -> Result<usize, ShareError> {
+    let max = usize::try_from(max).ok().filter(|max| COMMON_MAX.contains(max));
+    max.ok_or_else(|| invalid("max is not from 2 to 50"))
+}
+
+/// `None` when it was accepted. A refusal without a reason: nobody types it.
+fn refusal(accepted: bool, reason: Option<String>) -> Result<Option<RefusedReason>, ShareError> {
+    let reason = reason.map(|word| RefusedReason::deserialize(serde_json::Value::from(word)));
+    let reason = reason.transpose().map_err(|_| invalid("there is no such reason"))?;
+    Ok((!accepted).then(|| reason.unwrap_or(RefusedReason::NoWriter)))
+}
+
+/// A message for one guest must never go to all of them, so nothing is guessed.
+fn addressee(room: &str, participant_id: Option<String>) -> Result<Option<String>, ShareError> {
+    match (room, participant_id) {
+        ("all", None) => Ok(None),
+        ("direct", Some(participant)) => id(participant, "participantId").map(Some),
+        _ => Err(invalid("room is not all, or direct with a participantId")),
+    }
+}
+
 /// `quick`: for looking again and again. It does not ask the login shell.
 #[tauri::command]
 pub async fn share_tunnel_check(host: Host<'_>, quick: Option<bool>) -> Result<TunnelCheck, ShareError> {
@@ -298,8 +446,23 @@ struct Published {
     terminal_id: String,
     #[serde(default, deserialize_with = "given")]
     status: Option<Option<Status>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_items")]
     history: Option<Vec<HistoryItem>>,
+}
+
+/// An item whose status or reason we do not know is left out, and so is one with a reason that
+/// was not refused: guests must not read it wrong. Any other fault refuses the whole list.
+fn known_items<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Vec<HistoryItem>>, D::Error> {
+    let Some(items) = Option::<Vec<serde_json::Value>>::deserialize(value)? else {
+        return Ok(None);
+    };
+    let known = items.into_iter().filter(|item| {
+        let (status, reason) = (&item["status"], &item["reason"]);
+        let status_known = !status.is_string() || RequestState::deserialize(status).is_ok();
+        let reason_known = !reason.is_string() || (RefusedReason::deserialize(reason).is_ok() && status == "refused");
+        status_known && reason_known
+    });
+    known.map(HistoryItem::deserialize).collect::<Result<_, _>>().map(Some).map_err(D::Error::custom)
 }
 
 impl Published {
@@ -364,6 +527,65 @@ mod tests {
             for prefix in ["share_", "'share.", "\"share."] {
                 assert!(!text.contains(prefix), "{file} has {prefix}");
             }
+        }
+    }
+
+    #[test]
+    fn every_command_is_registered() {
+        let main = include_str!("../main.rs");
+        let commands = include_str!("commands.rs").lines().filter_map(|line| {
+            let line = line.strip_prefix("pub async fn ").or_else(|| line.strip_prefix("pub fn "))?;
+            line.starts_with("share_").then(|| line.split('(').next().unwrap())
+        });
+        let missing: Vec<_> = commands.filter(|c| !main.contains(&format!("share::commands::{c},"))).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn answers_and_rooms_are_named_and_nothing_is_guessed() {
+        let some = |word: &str| Some(word.to_string());
+        assert_eq!(refusal(true, None).unwrap(), None);
+        assert_eq!(refusal(false, None).unwrap(), Some(RefusedReason::NoWriter));
+        assert_eq!(refusal(false, some("queue-full")).unwrap(), Some(RefusedReason::QueueFull));
+        for accepted in [true, false] {
+            assert_eq!(refusal(accepted, some("because")).unwrap_err().code, ErrorCode::Invalid);
+        }
+
+        assert_eq!(addressee("all", None).unwrap(), None);
+        assert_eq!(addressee("direct", some("p1")).unwrap(), some("p1"));
+        for (room, to) in [("all", some("p1")), ("direct", None), ("direct", some("")), ("", None), ("host", some("p1"))] {
+            assert_eq!(addressee(room, to).unwrap_err().code, ErrorCode::Invalid, "{room}");
+        }
+
+        assert_eq!((common_max(2).unwrap(), common_max(50).unwrap()), (2, 50));
+        for bad in [i64::MIN, -1, 0, 1, 51, i64::MAX] {
+            assert_eq!(common_max(bad).unwrap_err().code, ErrorCode::Invalid);
+        }
+    }
+
+    #[test]
+    fn a_history_item_we_cannot_read_right_is_not_passed_on() {
+        let item = |id: &str, more: serde_json::Value| {
+            let mut item = json!({ "id": id, "at": 1, "name": "Mina", "host": false, "text": "run it" });
+            item.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            item
+        };
+        let parse = |items: Vec<serde_json::Value>| Published::parse(&json!({ "terminalId": "t1", "history": items }));
+        let news = parse(vec![
+            item("old", json!({})),
+            item("queued", json!({ "status": "queued", "from": "p1", "common": true })),
+            item("refused", json!({ "status": "refused", "reason": "queue-full" })),
+            item("x1", json!({ "status": "lost" })),
+            item("x2", json!({ "status": "refused", "reason": "because" })),
+            item("x3", json!({ "status": "sent", "reason": "queue-full" })),
+            item("x4", json!({ "reason": "queue-full" })),
+        ]);
+        let ids: Vec<_> = news.unwrap().history.unwrap().into_iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["old", "queued", "refused"]);
+        for bad in [json!({ "status": 1 }), json!({ "from": 1 }), json!({ "at": "now" })] {
+            let error = parse(vec![item("bad", bad)]).err().unwrap();
+            assert_eq!(error.code, ErrorCode::Invalid);
+            assert!(!error.message.contains("run it"));
         }
     }
 
