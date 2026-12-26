@@ -61,7 +61,15 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
     return waiting.includes('all') ? 'all' : waiting[0] ?? 'all';
   });
   const rooms = roomsOf(share, items, s);
-  const { key: room, person, isGone } = rooms.find((r) => r.key === picked) ?? rooms[0];
+  const known = rooms.find((r) => r.key === picked);
+  // Somebody who was removed without a word between them is in no list any more. The room stays, and
+  // is closed: what the host types next is not for everybody.
+  const [lastName, setLastName] = useState('');
+  const name = known?.isGone ? '' : known?.label ?? lastName;
+  if (name !== lastName) setLastName(name);
+  const current: Room = known ?? { key: picked, label: fill(s.chatLeft, { name: name || s.guestFallback }), isGone: true };
+  if (!known) rooms.push(current);
+  const { key: room, person, isGone } = current;
   useEffect(() => chat.look(shareId, room), [chat, shareId, room]);
   const elsewhere = unreadOf(news) - (unread[room] ?? 0);
 

@@ -82,7 +82,13 @@ function createChatStore(store: ShareStore): ChatStore {
       if (!unread[room]) news.push(room);
       unread[room] = (unread[room] ?? 0) + 1;
     }
-    set(shareId, { items: lastOfEachRoom([...old, ...fresh].sort((a, b) => a.at - b.at)), unread, failed: false });
+    // In the order they came, not by the clock, which can be set back. A list has the order of the
+    // server; what it does not have is older than it, or came after it was made.
+    const listed = new Set(items.map((item) => item.id));
+    const shared = old.map((item) => listed.has(item.id)).lastIndexOf(true);
+    const end = shared >= 0 ? shared + 1 : isNew ? old.length : 0;
+    const older = old.slice(0, end).filter((item) => !listed.has(item.id));
+    set(shareId, { items: lastOfEachRoom([...older, ...items, ...old.slice(end)]), unread, failed: false });
     news.forEach((room) => newsListeners.forEach((fn) => fn({ shareId, room })));
   };
 
@@ -160,7 +166,7 @@ function createChatStore(store: ShareStore): ChatStore {
     },
     async send(args) {
       const item = toChatItem(await api.chatSend(args));
-      if (item) add(args.shareId, [item], false);
+      if (item) add(args.shareId, [item], true);
     },
     reload: (shareId) => load(shareId, false),
     drafts,

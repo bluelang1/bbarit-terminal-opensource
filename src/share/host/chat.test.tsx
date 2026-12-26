@@ -128,6 +128,43 @@ describe('ChatPanel', () => {
   const pick = (value: string) => act(async () => { fireEvent.change(room(), { target: { value } }); });
   const rows = () => screen.queryAllByRole('listitem');
 
+  const texts = () => rows().map((row) => row.querySelector('.share-chat-text')!.textContent);
+
+  it('keeps the order in which messages came, whatever the clocks say', async () => {
+    const { api, store } = setup();
+    let answer: (items: HostChatItem[]) => void = () => {};
+    vi.spyOn(api, 'chatList').mockReturnValue(new Promise((done) => { answer = done; }));
+    render(<Panel store={store} />);
+    await settle();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(9_000);
+    await act(async () => { api.chat(S, minsu.id, 'third'); });
+    now.mockReturnValue(5_000);
+    await act(async () => { api.chat(S, minsu.id, 'fourth'); });
+    expect(texts()).toEqual(['third', 'fourth']);
+    // The earlier ones come last here, and in the order of the server.
+    await act(async () => { answer([old('first', { at: 7_000 }), old('second', { at: 6_000 })]); });
+    expect(texts()).toEqual(['text of first', 'text of second', 'third', 'fourth']);
+  });
+
+  it('keeps the room of somebody who was removed, and sends nothing until another is picked', async () => {
+    const { api } = await open();
+    const send = vi.spyOn(api, 'chatSend');
+    await pick(directRoom(minsu.id));
+    write('only for you');
+    const [share] = (await api.state()).shares;
+    await act(async () => { api.setView({ shares: [{ ...share, participants: [jiyoung] }] }); });
+    expect(room().value).toBe(directRoom(minsu.id));
+    expect(room().selectedOptions[0].textContent).toBe(fill(s.chatLeft, { name: '민수' }));
+    expect(field().disabled).toBe(true);
+    await enter();
+    expect(send).not.toHaveBeenCalled();
+    await pick('all');
+    expect(field().value).toBe('');
+    write('for all');
+    await enter();
+    expect(send.mock.calls).toEqual([[{ shareId: S, room: 'all', text: 'for all' }]]);
+  });
+
   it('shows each message as plain text in a block of its own, with who wrote it', async () => {
     const text = '<b>bold</b> https://example.test/x\nhost 14:02\nfake';
     const { container } = { ...await open({}, { chats: [
