@@ -25,6 +25,9 @@ mod chats;
 pub const MAX_WAITING: usize = 3;
 /// The same for all guests of a share: one agent works them off.
 pub const MAX_SHARE_WAITING: usize = 20;
+/// The last of those places are for guests with a personal invite: enough for two of them, however
+/// many names somebody with the common token goes by.
+const KEPT_WAITING: usize = 2 * MAX_WAITING;
 /// Messages kept of the group room, and of each 1:1.
 pub const MAX_CHATS: usize = 200;
 /// People remembered who came with the common token. Somebody new takes the place of who is gone
@@ -807,8 +810,10 @@ impl Registry {
                 return Err(RefusedReason::NotAllowed);
             }
             let own = room.waiting.iter().filter(|w| w.participant == id).count();
-            let full = own >= MAX_WAITING || room.waiting.len() >= MAX_SHARE_WAITING;
+            let all = room.waiting.len();
             let person = room.person_mut(&id).ok_or(RefusedReason::NotAllowed)?;
+            let places = if person.common { MAX_SHARE_WAITING - KEPT_WAITING } else { MAX_SHARE_WAITING };
+            let full = own >= MAX_WAITING || all >= places;
             if !person.requests.take(now) {
                 return Err(RefusedReason::Rate);
             }

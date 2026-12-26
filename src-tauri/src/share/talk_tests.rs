@@ -540,16 +540,23 @@ fn chat_can_be_switched_off_and_a_guest_muted() {
 
     // One agent has twenty requests to work off, whoever they are from.
     desk.registry.allow_requests(&desk.share_id, true).unwrap();
-    let others: Vec<_> = (2..9).map(|n| desk.join(n, "Guest")).collect();
+    // The last places are for those with an invite. Mina has one already.
+    let ask = |guest: &Guest, id: &str| desk.registry.request_at(guest.connection, id, "x", start);
+    let others: Vec<_> = (2..7).map(|n| desk.join(n, "Guest")).collect();
     let mut full = desk.join(9, "Guest");
-    others.iter().flat_map(|guest| [guest; 3]).take(19).for_each(|guest| {
-        desk.registry.request_at(guest.connection, "r1", "x", start);
-    });
-    desk.registry.request_at(full.connection, "r1", "x", start);
+    others.iter().flat_map(|guest| [guest; 3]).take(13).for_each(|guest| ask(guest, "r1"));
+    ask(&full, "r1");
     assert_eq!(answers(&mut full), [no("r1", RefusedReason::QueueFull)]);
+    let mut nari = desk.invited("Nari");
+    [&mina, &mina, &sora, &sora, &sora, &nari].map(|guest| ask(guest, "r5"));
+    assert!(answers(&mut nari).is_empty());
+    ask(&nari, "r6");
+    assert_eq!(answers(&mut nari), [no("r6", RefusedReason::QueueFull)]);
     desk.registry.request_done(&asked[2]);
-    desk.registry.request_at(full.connection, "r2", "x", start);
-    assert!(answers(&mut full).is_empty());
+    ask(&full, "r2");
+    ask(&nari, "r7");
+    assert_eq!(answers(&mut full), [no("r2", RefusedReason::QueueFull)]);
+    assert!(answers(&mut nari).is_empty());
     assert_eq!(desk.registry.mute(&desk.share_id, "nobody", true), Err(TalkError::NoParticipant));
 
     desk.registry.allow_chat(&desk.share_id, false).unwrap();
