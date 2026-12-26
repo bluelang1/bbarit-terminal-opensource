@@ -55,6 +55,14 @@ case "$norm" in
   ' <bbarit'*) exit 0 ;;
 esac
 
+# A request from a guest of a shared tab starts with "[guest <name>]", or "[guest]" when nothing of
+# the name is left (typedLine in src/share/host/collabText.ts); the word is in the app's language
+# (share.host.guestWord in src/i18n/share.ts). Guests do not make this tab a lead.
+guest_ko=$(printf '\354\206\220\353\213\230')
+case "$norm" in
+  ' [guest '*|' [guest]'*|" [$guest_ko "*|" [$guest_ko]"*) exit 0 ;;
+esac
+
 phrases=$(curl -s -f --connect-timeout 0.3 -m 0.7 --noproxy '*' "http://127.0.0.1:${BBARIT_BRIDGE_PORT}/api/agent-lead" 2>/dev/null) || exit 0
 [ -n "$phrases" ] || exit 0
 

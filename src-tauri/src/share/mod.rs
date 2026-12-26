@@ -181,8 +181,8 @@ pub enum EndReason {
     Closing,
     /// The guest could not keep up with the output.
     Slow,
-    /// This invite connected too often, or there are too many guests. Worth trying again in a
-    /// minute; the token stays valid.
+    /// This invite connected too often, or there are too many guests, or the common invite takes
+    /// nobody new until the host opens it again. Worth trying again later; the token stays valid.
     Busy,
     /// No valid token.
     Refused,

@@ -25,6 +25,9 @@ mod chats;
 pub const MAX_WAITING: usize = 3;
 /// The same for all guests of a share: one agent works them off.
 pub const MAX_SHARE_WAITING: usize = 20;
+/// The last of those places are for guests with a personal invite: enough for two of them, however
+/// many names somebody with the common token goes by.
+const KEPT_WAITING: usize = 2 * MAX_WAITING;
 /// Messages kept of the group room, and of each 1:1.
 pub const MAX_CHATS: usize = 200;
 /// People remembered who came with the common token. Somebody new takes the place of who is gone
@@ -604,6 +607,16 @@ impl Registry {
         self.take_back(entry, live, Whose::Common, TakenBack::Off, Some(RefusedReason::NotAllowed));
     }
 
+    /// The common token lets in other people than before. The host said yes to everyone when it was
+    /// those, so from now on only personal guests may ask, until the host says it again.
+    pub(super) fn others_may_come(&self, entry: &mut Entry, live: &BTreeMap<u64, Live>) {
+        entry.room.stops += 1;
+        if let Some(now) = entry.room.requests.as_mut().filter(|now| now.from == RequestsFrom::All) {
+            now.from = RequestsFrom::Personal;
+            self.only_invited(entry, live);
+        }
+    }
+
     /// The first half of allowing requests: the app has to look what is in front of the tab, and
     /// passes the answer on to [`Registry::allow_requests_of`]. `None` when nothing is left to do,
     /// because fewer guests than now may ask: no look may stand in the way of that. Either way the
@@ -684,14 +697,15 @@ impl Registry {
     }
 
     /// Blocks everything this guest sends, chat and requests, and takes back what waits. With the
-    /// common token he could come back as somebody else, so that takes nobody new from then on.
+    /// common token, which a personal guest may have too, he could come back as somebody else. So
+    /// that takes nobody new from then on, also after he is unblocked, until the host opens it.
     pub fn mute(&self, share_id: &str, participant: &str, muted: bool) -> Result<(), TalkError> {
         self.change(share_id, |entry, live| {
             let person = entry.room.person_mut(participant).ok_or(TalkError::NoParticipant)?;
             person.muted = muted;
             if muted {
                 person.typing_until = None;
-                if let Some(token) = entry.share.common.as_mut().filter(|_| person.common) {
+                if let Some(token) = &mut entry.share.common {
                     token.open = false;
                 }
                 let reason = Some(RefusedReason::NotAllowed);
@@ -796,8 +810,10 @@ impl Registry {
                 return Err(RefusedReason::NotAllowed);
             }
             let own = room.waiting.iter().filter(|w| w.participant == id).count();
-            let full = own >= MAX_WAITING || room.waiting.len() >= MAX_SHARE_WAITING;
+            let all = room.waiting.len();
             let person = room.person_mut(&id).ok_or(RefusedReason::NotAllowed)?;
+            let places = if person.common { MAX_SHARE_WAITING - KEPT_WAITING } else { MAX_SHARE_WAITING };
+            let full = own >= MAX_WAITING || all >= places;
             if !person.requests.take(now) {
                 return Err(RefusedReason::Rate);
             }
