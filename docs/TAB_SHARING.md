@@ -146,17 +146,20 @@ The bar below the terminal says when requests stand still and need you:
 
 These end such a message, and nothing else does:
 
-- **You send the text, and Claude Code reports that it got the prompt.** The app waits 2 seconds for that
-  while Claude Code is free, and longer while it works. Enter alone is no proof: it can also pick an entry
-  of a menu. Claude Code that you started by hand in another kind of tab does not report its prompts.
+- **You send the text, and Claude Code reports a prompt that is exactly the text the app knows to be in the
+  box**, with nothing typed after it. Enter alone is no proof: it can also pick an entry of a menu. The app
+  does not know the text after you edited it (Backspace, an arrow key, Ctrl+U, Ctrl+C, a click into it),
+  after a menu completed it, when you sent a second prompt before the first was reported, or when there was
+  text before a restart. Some `/` commands are not reported, nor is anything by Claude Code that you started
+  by hand in another kind of tab. In all these cases press the button.
 - **You press The input box is empty.** The button is always beside **Clear**.
-- **You press Clear, and the app knows all of the text, the width of the terminal and where the cursor is.**
-  It does not after a restart, after an arrow key, Esc or Ctrl+C, or after a click into the text. Then
-  **Clear** still presses Ctrl+U, but the message stays until you say that the box is empty. While Claude
-  Code does not report its status, **Clear** presses nothing, because a question may be open. **Clear** is
-  only for the text of a guest.
 - **The terminal is closed or gets a new shell.**
 - In a tab of another agent that does not report its status: you press Enter.
+
+**Clear** does not end it: the app cannot see whether the box is empty, so look at it and press **The input
+box is empty**. While Claude Code does not report its status, **Clear** presses nothing, because a question
+may be open. The same bar, with a count, is there in a tab that is not shared when other automatic input
+(agent notes, scheduled jobs) waits behind your text.
 
 Ctrl+C and Ctrl+U in the tab do not end it. Ctrl+C may only stop the agent, and Ctrl+U removes one row and
 leaves shell mode (`!`) on. So after you gave up a draft with Ctrl+C, a waiting request needs one more

@@ -481,6 +481,8 @@ describe('waiting for an echo', () => {
     const t = tab('Working…\r\n', { agent: true });
     t.hidden('also run lint'); t.send('\r');
     dropLastCommand(T);
+    // jsdom tells of a change in localStorage (inputBox.ts) with a timer of 0 ms. The first look is at 400.
+    vi.advanceTimersByTime(0);
     expect(vi.getTimerCount()).toBe(0);
     t.out('› also run lint\r\n'); t.wait();
     expect(t.all()).toEqual([]);

@@ -45,7 +45,7 @@ import { CustomFontPicker } from './components/CustomFontPicker';
 import { looksLikePlainShellPrompt, looksLikeCompiling } from './terminal/agentReadiness';
 import { lastCommandOf, subscribeLastCommands, lastCommandsVersion } from './terminal/lastCommand';
 import { equalizeLayoutRatios } from './terminal/terminalLayoutEqualize';
-import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, queueAutoInput, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, setInputGateTailReader, type AutoInputResult } from './terminal/inputGate';
+import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, queueAutoInput, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, setInputGateTailReader, waitingInputChanged, type AutoInputResult } from './terminal/inputGate';
 import { claudeSubmitKey, claudeSubmitSpec, refreshClaudeSubmitKey, submitKeyForTerminal, type ClaudeKeybindings } from './terminal/claudeSubmitKey';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { resolveTerminalClickPath } from './terminal/openTerminalPath';
@@ -6743,23 +6743,33 @@ Office project scaffold created by BBARIT Terminal.
   const flushAgentNotes = async (parentId: string): Promise<void> => {
     // Agent team off: queued notes are dropped quietly (child tabs stay as they are).
     if (!agentTeamEnabled(getConfigSnapshot().agents)) { dropParent(agentNoteQueueRef.current, parentId); return; }
-    if (agentNoteFlushingRef.current.has(parentId)) return;
+    // The new one waits behind those that are being sent: the notice counts it.
+    if (agentNoteFlushingRef.current.has(parentId)) { waitingInputChanged(); return; }
     if (!canDeliverToParent(getTerminalAgentState(parentId))) return;
     agentNoteFlushingRef.current.add(parentId);
     let again = false;
+    const isTeamOn = () => agentTeamEnabled(getConfigSnapshot().agents);
     try {
       // Turned off mid-flush: the rest of this batch (already out of the queue) is dropped.
-      const res = await flushNotes(agentNoteQueueRef.current, parentId, teamGatedNoteSend(() => agentTeamEnabled(getConfigSnapshot().agents), async (note) => {
+      const res = await flushNotes(agentNoteQueueRef.current, parentId, teamGatedNoteSend(isTeamOn, async (note, left) => {
         const parent = findTerminalAnywhere(parentId);
         if (!parent) return { ok: false, reason: 'disposed' };
         // A stopped child gets no queued notes from its own children (they would restart it).
-        if (agentLinksRef.current.get(parentId)?.stopped) return { ok: false, reason: 'disposed' };
+        const isStopped = () => !!agentLinksRef.current.get(parentId)?.stopped;
+        if (isStopped()) return { ok: false, reason: 'disposed' };
+        // It may wait for hours behind a draft. If the agent has quit meanwhile, a shell would run it.
+        const wasRunning = isTerminalAgentRunning(parentId);
+        const isUseless = () => !isTeamOn() || isStopped() || (wasRunning && !isTerminalAgentRunning(parentId));
         const r = await queueAutoInput(parentId, note, {
           source: 'agent',
           submit: true,
           submitDelayMs: gateSubmitDelayFor(parent.cliType),
           fallbackWrite: agentPtyFallbackWrite(parentId),
+          waitForBox: true,
+          waitingCount: () => left + (agentNoteQueueRef.current.get(parentId)?.length ?? 0),
+          stillWanted: () => !isUseless(),
         });
+        if (!r.ok && r.reason === 'cancelled' && isUseless()) return { ok: false, reason: 'disposed' };
         // Pasted, then blocked before Enter: flushNotes must not paste it again.
         return r.ok ? { ok: true } : { ok: false, reason: r.unsent ? 'blocked-unsent' : r.reason };
       }));
