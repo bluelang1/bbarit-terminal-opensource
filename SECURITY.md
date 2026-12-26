@@ -13,6 +13,13 @@ The invoke bridge refuses a few things even to local clients (`src-tauri/src/bri
 
 Discord and Slack remote control runs only messages from a listed person in a listed channel (`src/terminal/chatAccess.ts`), and, like Telegram remote control, never one that is more than two minutes old, such as those that arrive together after sleep, an offline time, or a late permission to read the channel's history.
 
+Discord and Slack can also receive the screen of a tab ("mirroring", `src/terminal/chatMirrorLinks.ts`). It is off for every channel until the user adds the channel's id to `agent.discordMirrorChannels` or `agent.slackMirrorChannels` in `~/.config/octo/config.json` while the app is closed (there is no settings screen yet, and agents cannot change these lists through the app's config tools). The integration must also be on, the channel must be on its allowed list, and it must be linked to that tab.
+
+- **What leaves the computer then:** the visible screen of the linked tab (full-screen programs too) each time it changes, the commands submitted in it, and the project and tab names. Everyone who can read the channel sees it, and the service keeps it.
+- **What is hidden:** the values of a few known names such as `OPENAI_API_KEY=` and keys that start with `sk-`. Any other secret that is visible on the screen is sent as it is. Text that the terminal does not show, such as a password typed at a prompt, is not sent.
+- **What is not sent:** saved output that is replayed after a restart, and tabs that have not started. The channel gets the whole screen, with whatever is still on it from before, at the first new output.
+- A program on this computer can link another tab to a listed channel, because links live in the project list. Add a channel only if any of your tabs may be shown there.
+
 None of this is a boundary against a hostile program running as the same user. The bridge also writes files and runs shell commands, and any such program can edit `~/.config/octo/config.json` or read `~/.config/octo/.env` directly.
 
 The webview has a Content Security Policy (`src-tauri/tauri.conf.json`). It is deliberately loose: inline and eval scripts stay allowed because the app and its `srcdoc` previews need them, and `https:` script/style sources stay allowed because generated design HTML commonly loads CDN scripts and web fonts, and `srcdoc` frames inherit the parent policy. What it does block is plain-`http:` and `data:` scripts, plugins (`object-src`), and `<base>` hijacking. Tightening it further means serving previews from the local design server instead of `srcdoc`.
