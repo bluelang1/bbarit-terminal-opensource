@@ -52,6 +52,12 @@ export interface AutoInputOptions {
    * it waited in the queue, e.g. the soft budget note after a new assignment).
    */
   stillWanted?: () => boolean;
+  /**
+   * Asked after the submit delay and before every Enter press (the owed one after a dialog, too),
+   * ahead of the gate's own checks. False, or a failure: Enter is not pressed, the text stays in
+   * the input box and the result is 'cancelled'. Human keys are held meanwhile, so answer soon.
+   */
+  beforeSubmit?: () => boolean | Promise<boolean>;
 }
 
 export type AutoInputResult =
@@ -425,6 +431,15 @@ function isBlocked(terminalId: string): boolean {
   return host?.getAgentState?.(terminalId) === 'blocked';
 }
 
+/** The program in the terminal has asked for pastes between marks, so a paste is not read as keys. */
+export function isBracketedPasteOn(terminalId: string): boolean {
+  return !!host?.isBracketedPaste?.(terminalId);
+}
+
+async function maySubmit(ask: NonNullable<AutoInputOptions['beforeSubmit']>): Promise<boolean> {
+  try { return await ask(); } catch { return false; }
+}
+
 /** force, or the limit-dialog Esc exception (a lone Esc, no submit). */
 function mayWriteWhileBlocked(text: string, opts: AutoInputOptions): boolean {
   if (opts.force) return true;
@@ -500,7 +515,7 @@ async function runAutoInput(
       if (!submit || isKeyInput(text) || isCommandToken(text)) {
         write(text);
       } else {
-        const bracketed = !!host?.isBracketedPaste?.(terminalId);
+        const bracketed = isBracketedPasteOn(terminalId);
         const body = bracketed ? stripBracketedPasteEnd(text).replace(/\r?\n/g, '\r') : text;
         const w = write;
         await writePasteChunked((data) => w(data), body, bracketed, clock.sleep);
@@ -513,6 +528,8 @@ async function runAutoInput(
       const spec = opts.submitKey !== undefined ? toSpec(opts.submitKey) : submitKeyFor(terminalId, text);
       for (let i = 0; i < (spec.presses ?? 1); i++) {
         if (i > 0) await clock.sleep(SUBMIT_REPEAT_GAP_MS);
+        // First: what follows must see the state after this wait.
+        if (opts.beforeSubmit && !await maySubmit(opts.beforeSubmit)) return { ok: false, reason: 'cancelled' };
         if (g.cancelled) return { ok: false, reason: 'cancelled' };
         // The paste and the submit delay take over a second: a permission dialog that opened
         // meanwhile would take this Enter as its answer. Not forced: stop before each press.
@@ -611,7 +628,9 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
   g.cancelled = false;
   try {
     while (rec.presses > 0) {
+      const allowed = !rec.opts.beforeSubmit || await maySubmit(rec.opts.beforeSubmit);
       if (g.pending !== rec) return 'stopped';
+      if (!allowed) { dropPending(g, 'cancelled'); return 'stopped'; }
       if (g.cancelled) { dropPending(g, 'cancelled'); return 'stopped'; }
       if (isBlocked(terminalId) || host?.isReplaying?.(terminalId)) return 'blocked';
       const ended = agentEndedWhy(terminalId);

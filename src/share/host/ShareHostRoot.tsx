@@ -108,7 +108,9 @@ export function ShareHostRoot(props: ShareHostRootProps) {
   useEffect(() => startAgentQuitPause(store), [store]);
 
   const canType = !!props.typing;
-  useEffect(() => (canType ? startCollabQueue(store, () => latest.current.typing!) : undefined), [store, canType]);
+  useEffect(() => (canType
+    ? startCollabQueue(store, () => ({ ...latest.current.typing!, guestWord: latest.current.s.guestWord }))
+    : undefined), [store, canType]);
 
   // Once for each time something is shared: closing the window on macOS only hides it.
   const anyLive = useAnyLiveShare(store);

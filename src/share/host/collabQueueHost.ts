@@ -6,7 +6,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
 import { agentPresenceHere } from '../../terminal/agentPresence';
 import { looksLikePlainShellPrompt } from '../../terminal/agentReadiness';
-import { isHumanTyping, pendingUnsentText, queueAutoInput } from '../../terminal/inputGate';
+import { isBracketedPasteOn, isHumanTyping, pendingUnsentText, queueAutoInput } from '../../terminal/inputGate';
+import { hasPendingInput } from '../../terminal/lastCommand';
 import type { AgentTabState } from '../../terminal/programStatus';
 import { addRequest, lastPromptReportAt, updateRequest } from '../../terminal/requestHistory';
 import { createCollabQueue } from './collabQueue';
@@ -17,7 +18,7 @@ export interface CollabTyping {
   /** The last rows as plain text. */
   readTail(terminalId: string): Promise<string>;
   agentState(terminalId: string): AgentTabState | undefined;
-  /** Right before something is typed, for example to learn which key sends it. */
+  /** Before something is typed, for example to learn which key sends it. */
   prepare(terminalId: string): Promise<void>;
 }
 
@@ -28,7 +29,7 @@ export function isMainWindow(): boolean {
 }
 
 /** Returns the function that stops it; what still waits is refused then. */
-export function startCollabQueue(store: ShareStore, typing: () => CollabTyping, inMain = isMainWindow): () => void {
+export function startCollabQueue(store: ShareStore, typing: () => CollabTyping & { guestWord: string }, inMain = isMainWindow): () => void {
   if (!inMain()) return () => {};
 
   // Claude reports each prompt it takes. For other agents a new round of work has to do.
@@ -54,11 +55,12 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping, 
     atShellPrompt: async (id) => looksLikePlainShellPrompt(await typing().readTail(id)),
     hasUnsent: (id) => pendingUnsentText(id) !== null,
     lastSubmitAt: (id) => Math.max(lastPromptReportAt(id), workStartedAt.get(id) ?? 0),
-    type: async (id, text, stillWanted) => {
-      await typing().prepare(id).catch(() => {});
-      // Without a wait in the gate: a request that waits for the host is looked at anew each time.
-      return queueAutoInput(id, text, { source: 'collab', submit: true, maxWaitMs: 0, stillWanted });
-    },
+    hasDraft: hasPendingInput,
+    takesPastes: isBracketedPasteOn,
+    guestWord: () => typing().guestWord,
+    prepare: (id) => typing().prepare(id).catch(() => {}),
+    // Without a wait in the gate: a request that waits for the host is looked at anew each time.
+    type: (id, text, questions) => queueAutoInput(id, text, { source: 'collab', submit: true, maxWaitMs: 0, ...questions }),
     record: addRequest,
     update: updateRequest,
     now: () => Date.now(),

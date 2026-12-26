@@ -215,9 +215,12 @@ export function addRequest(entry: SharedRequest): void {
 const MAX_UNREPORTED = 20;
 const comparable = (text: string) => text.normalize('NFC').replace(/\r\n?/g, '\n').trim();
 
-/** What became of a guest's request. Nothing happens when the entry, or the whole tab, is gone. */
+/**
+ * What became of a guest's request. Nothing happens when the entry, or the whole tab, is gone.
+ * `typed`: what the agent got, when that is not just the guest's text. Claude will report that.
+ */
 export function updateRequest(
-  terminalId: string, id: string, change: Pick<SharedRequest, 'status' | 'refusedReason'>,
+  terminalId: string, id: string, change: Pick<SharedRequest, 'status' | 'refusedReason'>, typed?: string,
 ): void {
   const h = histories.get(terminalId);
   const old = h?.entries.find((r) => r.id === id);
@@ -225,7 +228,7 @@ export function updateRequest(
   h.entries = h.entries.map((r) => (r === old ? { ...old, ...change } : r));
   h.dirty = true;
   if (change.status === 'sent' && old.author.kind === 'guest' && old.kind === 'prompt') {
-    h.unreported = [...h.unreported, { id, text: comparable(old.text) }].slice(-MAX_UNREPORTED);
+    h.unreported = [...h.unreported, { id, text: comparable(typed ?? old.text) }].slice(-MAX_UNREPORTED);
   }
   sync(terminalId);
   notify();

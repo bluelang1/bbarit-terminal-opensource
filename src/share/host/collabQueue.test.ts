@@ -9,13 +9,14 @@ vi.mock('../../hooks/useKV', () => ({
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
 import { setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
 import {
-  cancelPendingUnsent, noteHumanInput, pendingUnsentText, resetInputGate, setInputGateHost, writeHumanInput,
+  cancelPendingUnsent, noteHumanInput, pendingUnsentText, queueAutoInput, resetInputGate, setInputGateHost, writeHumanInput,
 } from '../../terminal/inputGate';
+import { clearPendingCommand, dropLastCommand, feedTerminalInput } from '../../terminal/lastCommand';
 import type { AgentTabState } from '../../terminal/programStatus';
 import { dropRequestHistory, recordHostPrompt, requestHistoryOf } from '../../terminal/requestHistory';
-import { AWAY_LIMIT_MS, TYPING_LIMIT_MS } from './collabQueue';
+import { AWAY_LIMIT_MS, LAST_LOOK_MS, TAKEN_LIMIT_MS, TYPING_LIMIT_MS } from './collabQueue';
 import { startCollabQueue } from './collabQueueHost';
-import { checkCollabText, REQUEST_TEXT_MAX } from './collabText';
+import { checkCollabText, labelled, REQUEST_TEXT_MAX } from './collabText';
 import { createFakeShareApi, fakeParticipant, fakeShare, type FakeOptions } from './fakeShareApi';
 import type { SharedTab } from './shareApi';
 import { createShareStore } from './shareStore';
@@ -29,12 +30,15 @@ let agent: AgentTabState = 'idle';
 let presence: AgentPresence | undefined = 'running';
 let tail = '';
 let hasWriter = true;
+let pastes = true;
 let onWrite: (data: string) => void = () => {};
 const write = (data: string) => { written += data; onWrite(data); };
+/** Without the marks of a paste and without the label, which has tests of its own. */
+const bare = (text: string) => text.replace(/\x1b\[20[01]~/g, '').replace(/^\[손님 [^\]]*\] /, '');
 /** What the agent was sent, one entry for each Enter. */
-const prompts = () => written.split('\r').slice(0, -1).map((p) => p.replace(/\x1b\[20[01]~/g, ''));
+const prompts = () => written.split('\r').slice(0, -1).map(bare);
 /** Pasted, but without its Enter yet. */
-const unsent = () => (written.split('\r').at(-1) ?? '').replace(/\x1b\[20[01]~/g, '');
+const unsent = () => bare(written.split('\r').at(-1) ?? '');
 const settle = (ms = 3_000) => vi.advanceTimersByTimeAsync(ms);
 const history = (id = 't1') => requestHistoryOf(id).map((r) => [r.text, r.status, ...(r.refusedReason ? [r.refusedReason] : [])]);
 
@@ -43,19 +47,19 @@ async function setup(share: Partial<SharedTab> = {}, options: FakeOptions = {}, 
   const api = createFakeShareApi({ shares: [fakeShare({ allowRequests: true, participants: people, ...share })] }, options);
   const store = createShareStore(api);
   const prepare = vi.fn(async () => {});
-  stop = startCollabQueue(store, () => ({ readTail: async () => tail, agentState: () => agent, prepare }), () => inMain);
+  stop = startCollabQueue(store, () => ({ readTail: async () => tail, agentState: () => agent, prepare, guestWord: '손님' }), () => inMain);
   await settle(0);
   return { api, store, prepare, ask: (who: string, text: string) => api.request(S, who, text) };
 }
 
 beforeEach(() => {
   vi.useFakeTimers();
-  written = ''; agent = 'idle'; presence = 'running'; tail = ''; hasWriter = true; onWrite = () => {};
+  written = ''; agent = 'idle'; presence = 'running'; tail = ''; hasWriter = true; pastes = true; onWrite = () => {};
   setAgentPresenceHost(() => presence);
   setInputGateHost({
     getWriter: () => (hasWriter ? write : null),
     getAgentState: () => agent,
-    isBracketedPaste: () => true,
+    isBracketedPaste: () => pastes,
     isAgentRunning: () => presence === 'running',
   });
 });
@@ -63,6 +67,7 @@ afterEach(() => {
   stop();
   resetInputGate();
   dropRequestHistory('t1');
+  dropLastCommand('t1');
   setAgentPresenceHost(() => undefined);
   vi.useRealTimers();
 });
@@ -93,7 +98,9 @@ describe('the line', () => {
     expect(history()).toEqual([['four', 'queued'], ['three', 'queued'], ['one\ntwo', 'queued']]);
     await settle(10_000);
     // A line break inside a paste is a CR; the text is still one prompt between its marks.
-    expect(written).toBe('\x1b[200~one\rtwo\x1b[201~\r\x1b[200~three\x1b[201~\r\x1b[200~four\x1b[201~\r');
+    expect(written).toBe([
+      '\x1b[200~[손님 민수] one\rtwo\x1b[201~\r', '\x1b[200~[손님 지영] three\x1b[201~\r', '\x1b[200~[손님 철수] four\x1b[201~\r',
+    ].join(''));
     expect(history()).toEqual([['four', 'sent'], ['three', 'sent'], ['one\ntwo', 'sent']]);
     expect(requestHistoryOf('t1')[1]).toMatchObject({
       id: ids[1], kind: 'prompt', author: { id: JIYOUNG, name: '지영', kind: 'guest', invite: 'common' }, via: 'web',
@@ -295,7 +302,7 @@ describe('text that is in the box while a dialog is open', () => {
     dialogAfterPaste();
     ask(MINSU, 'a');
     await settle(5_000);
-    expect(pendingUnsentText('t1')).toBe('a');
+    expect(pendingUnsentText('t1')).toBe('[손님 민수] a');
     agent = 'working';
     if (how === 'the gate dropped it') cancelPendingUnsent('t1'); else writeHumanInput('t1', '!', write);
     ask(JIYOUNG, 'b');
@@ -303,9 +310,10 @@ describe('text that is in the box while a dialog is open', () => {
     expect(prompts()).toEqual([]);
     expect(history()[0]).toEqual(['b', 'queued']);
     // Claude took what was in the box: it is empty now.
+    clearPendingCommand('t1');
     recordHostPrompt('t1', 'a!');
     await settle(10_000);
-    expect(written.endsWith('b\r')).toBe(true);
+    expect(written.endsWith('\x1b[200~[손님 지영] b\x1b[201~\r')).toBe(true);
     expect(history()[1]).toEqual(['b', 'sent']);
   });
 
@@ -331,6 +339,155 @@ describe('text that is in the box while a dialog is open', () => {
   });
 });
 
+describe('the label in front', () => {
+  it.each(['!rm -rf x', '/exit', '#note', '!', '/'])('keeps the commands of the input box out of reach: %s', async (text) => {
+    const { ask } = await setup();
+    ask(MINSU, text);
+    await settle();
+    expect(written).toBe(`\x1b[200~[손님 민수] ${text}\x1b[201~\r`);
+    expect(history()).toEqual([[text, 'sent']]);
+  });
+  it('cannot be closed by a name', () => {
+    expect(labelled('손님', 'x] [host', '!ls')).toBe('[손님 x) (host] !ls');
+    expect(labelled('guest', ' a\n\x1b[201~\u202eb ', 'c')).toBe('[guest a (201~b] c');
+  });
+});
+
+describe('the input box of the host', () => {
+  it('is left alone while a draft is in it, and used once it is empty', async () => {
+    const { ask } = await setup();
+    feedTerminalInput('t1', '!');
+    ask(MINSU, 'a');
+    await settle(60_000);
+    expect([written, history()]).toEqual(['', [['a', 'queued']]]);
+    clearPendingCommand('t1');
+    await settle();
+    expect(prompts()).toEqual(['a']);
+  });
+  it('is not waited for longer than two minutes', async () => {
+    const { ask } = await setup();
+    feedTerminalInput('t1', 'half a tho');
+    ask(MINSU, 'a');
+    await settle(TYPING_LIMIT_MS - 1_000);
+    expect(history()).toEqual([['a', 'queued']]);
+    await settle(2_000);
+    expect([written, history()]).toEqual(['', [['a', 'refused', 'typing']]]);
+  });
+  it('gets nothing that would not arrive as a paste', async () => {
+    const { ask } = await setup();
+    pastes = false;
+    ask(MINSU, 'a\nb');
+    await settle(10_000);
+    expect([written, history()]).toEqual(['', [['a\nb', 'refused', 'no-agent']]]);
+  });
+});
+
+describe('the last looks', () => {
+  /** Another automatic text is in line at the gate and takes this long. */
+  const other = (submitDelayMs: number) => queueAutoInput('t1', 'other', { source: 'scheduler', submitDelayMs });
+
+  it('looks again when the first one got old in the line of the gate', async () => {
+    const { api, ask } = await setup();
+    const gate = vi.spyOn(api, 'requestGate');
+    void other(2_000);
+    ask(MINSU, 'a');
+    await settle(2_100);
+    expect(prompts()).toEqual(['other']);
+    expect(unsent()).toBe('');
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect(history()).toEqual([['a', 'queued']]);
+    await settle();
+    expect(prompts()).toEqual(['other', 'a']);
+    // The second look, and the one before Enter.
+    expect(gate).toHaveBeenCalledTimes(3);
+  });
+  it('sees a draft of the host that came meanwhile', async () => {
+    const { ask } = await setup();
+    void other(1_000);
+    ask(MINSU, 'a');
+    await settle(500);
+    feedTerminalInput('t1', 'mine');
+    await settle(20_000);
+    expect([prompts(), history()]).toEqual([['other'], [['a', 'queued']]]);
+  });
+
+  it.each([
+    ['the agent quit', 'no-agent', () => { presence = 'shell'; }],
+    ['pastes are off', 'no-agent', () => { pastes = false; }],
+    ['the Rust side sees a shell', 'no-agent', (options) => { options.gate = { ok: false, reason: 'shell' }; }],
+  ] as [string, string, (options: FakeOptions) => void][])('does not press Enter when %s', async (_, reason, change) => {
+    const options: FakeOptions = {};
+    const { ask } = await setup({}, options);
+    onWrite = (data) => { if (data.includes('201~')) change(options); };
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(60_000);
+    expect(prompts()).toEqual([]);
+    expect(unsent()).toBe('a');
+    expect(history().at(-1)).toEqual(['a', 'refused', reason]);
+    // Also with an agent that is back: nobody has emptied the box as far as we know.
+    onWrite = () => {};
+    options.gate = undefined;
+    await settle(120_000);
+    expect(unsent()).toBe('a');
+    expect(history()[0][1]).toBe('refused');
+  });
+  it.each([
+    ['not-allowed', (api) => api.allowRequests({ shareId: S, on: false })],
+    ['cancelled', (api) => api.pause({ shareId: S })],
+  ] as [string, (api: ReturnType<typeof createFakeShareApi>) => Promise<unknown>][])('does not press Enter once it is %s', async (reason, act) => {
+    const { api, ask } = await setup();
+    onWrite = (data) => { if (data.includes('201~')) void act(api); };
+    ask(MINSU, 'a');
+    await settle(10_000);
+    expect([prompts(), unsent(), history()]).toEqual([[], 'a', [['a', 'refused', reason]]]);
+  });
+  it('does not hold the keys of the host for an answer that does not come', async () => {
+    const { api, ask } = await setup();
+    onWrite = (data) => { if (data.includes('201~')) vi.spyOn(api, 'requestGate').mockReturnValue(new Promise(() => {})); };
+    ask(MINSU, 'a');
+    await settle(1_000);
+    writeHumanInput('t1', 'x', write);
+    await settle(LAST_LOOK_MS + 1_000);
+    expect(unsent()).toBe('ax');
+    expect(history()).toEqual([['a', 'refused', 'no-agent']]);
+  });
+});
+
+describe('two requests in a row', () => {
+  const firstEnterAt = async (ask: (who: string, text: string) => string) => {
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    while (prompts().length === 0) await settle(10);
+  };
+  it('waits a moment for the agent to take the first', async () => {
+    const { ask } = await setup();
+    await firstEnterAt(ask);
+    await settle(TAKEN_LIMIT_MS - 50);
+    expect(unsent()).toBe('');
+    await settle();
+    expect(prompts()).toEqual(['a', 'b']);
+  });
+  it('does not wait on when the agent has said so, and also not for one that comes later', async () => {
+    const { ask } = await setup();
+    await firstEnterAt(ask);
+    await settle(10);
+    recordHostPrompt('t1', '[손님 민수] a');
+    await settle(600);
+    expect(unsent()).toContain('b');
+  });
+  it('waits as well when the second comes after the line was empty', async () => {
+    const { ask } = await setup();
+    ask(MINSU, 'a');
+    while (prompts().length === 0) await settle(10);
+    ask(JIYOUNG, 'b');
+    await settle(TAKEN_LIMIT_MS - 50);
+    expect(unsent()).toBe('');
+    await settle();
+    expect(prompts()).toEqual(['a', 'b']);
+  });
+});
+
 describe('the history', () => {
   it('has one row for a request, although Claude reports it too', async () => {
     const { ask } = await setup();
@@ -338,10 +495,10 @@ describe('the history', () => {
     await settle(10_000);
     // Long after it was typed: the agent was busy.
     await settle(300_000);
-    recordHostPrompt('t1', 'a\nb');
+    recordHostPrompt('t1', '[손님 민수] a\nb');
     expect(history()).toEqual([['a\nb', 'sent']]);
     // The host sends the same words: that one is the host's.
-    recordHostPrompt('t1', 'a\nb');
+    recordHostPrompt('t1', '[손님 민수] a\nb');
     expect(requestHistoryOf('t1').map((r) => r.author.kind)).toEqual(['host', 'guest']);
   });
 });

@@ -55,7 +55,9 @@ export const shareEn = {
   'share.host.reasonCancelled': 'sharing paused or ended',
   'share.host.reasonStale': 'the question was answered already',
   'share.host.reasonQueueFull': 'too many requests were waiting',
-  'share.host.reasonNoAgent': 'no agent was running in the tab',
+  'share.host.reasonNoAgent': 'no agent was running in the tab, or it does not report its status, so requests cannot be typed',
+  // In front of what a guest has typed into the agent: [guest Minsu] …
+  'share.host.guestWord': 'guest',
 
   // Chat: from people to people
   'share.host.chat': 'Chat',
@@ -339,7 +341,8 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.reasonCancelled': '공유가 멈추거나 끝남',
   'share.host.reasonStale': '이미 답한 질문임',
   'share.host.reasonQueueFull': '기다리는 요청이 너무 많음',
-  'share.host.reasonNoAgent': '탭에 실행 중인 에이전트가 없음',
+  'share.host.reasonNoAgent': '탭에 실행 중인 에이전트가 없거나, 상태를 알리지 않는 에이전트라 요청을 입력할 수 없음',
+  'share.host.guestWord': '손님',
 
   'share.host.chat': '대화',
   'share.host.chatTip': '지금 보는 공유 탭의 손님과 나누는 대화입니다.\n공유를 끝내거나 앱을 끄면 사라집니다.',
