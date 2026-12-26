@@ -779,4 +779,25 @@ mod tests {
             assert!(allowed(&json!({}), service).is_empty());
         }
     }
+
+    #[test]
+    fn direct_messages_are_not_open_to_the_bridge() {
+        // The app itself may answer there (src/terminal/chatDirectMessages.ts); the switch adds nothing here.
+        let config = json!({ "agent": {
+            "discordEnabled": true,
+            "discordDirectMessages": true,
+            "discordAllowedChannels": [{ "channelId": "100000000000000001", "commands": true, "allowedUserIds": ["200000000000000001"] }],
+            "slackEnabled": true,
+            "slackDirectMessages": true,
+            "slackAllowedChannels": [{ "channelId": "C0000001", "commands": true, "allowedUserIds": ["U0000001"] }],
+        } });
+        assert!(chat_send_allowed(&config, ChatService::Discord, "100000000000000001"));
+        assert!(!chat_send_allowed(&config, ChatService::Discord, "300000000000000001"));
+        assert!(!chat_send_allowed(&config, ChatService::Slack, "D0000001"));
+        assert!(!chat_send_allowed(&config, ChatService::Slack, "U0000001"));
+        assert!(!include_str!("browser_bridge.rs").contains("_open_direct_message"));
+        for path in ["agent.discordDirectMessages", "agent.slackDirectMessages"] {
+            assert!(protected_paths().iter().any(|p| p == path), "{path}");
+        }
+    }
 }

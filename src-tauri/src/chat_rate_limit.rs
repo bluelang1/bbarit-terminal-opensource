@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 const DEFAULT_RETRY_AFTER_MS: u64 = 30_000;
 const MAX_RETRY_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
 
+/// Discord: "You are opening direct messages too fast".
+const DISCORD_OPENING_TOO_FAST: u64 = 40003;
+
 /// One message (all its parts together) waits at most this long, and is retried at most this often.
 const SEND_MAX_WAIT_MS: u64 = 10_000;
 const SEND_MAX_RETRIES: u32 = 3;
@@ -40,6 +43,12 @@ pub enum ChatError {
     Busy {
         message: String,
     },
+    /// The service said no, and would say so again: no permission, no such channel, a wrong token.
+    Refused {
+        /// Discord: the number in the answer, such as `50007`. Slack: the `error`, such as `missing_scope`.
+        code: String,
+        message: String,
+    },
     Failed {
         message: String,
     },
@@ -54,7 +63,10 @@ impl From<String> for ChatError {
 impl std::fmt::Display for ChatError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ChatError::RateLimited { message, .. } | ChatError::Busy { message } | ChatError::Failed { message } => f.write_str(message),
+            ChatError::RateLimited { message, .. }
+            | ChatError::Busy { message }
+            | ChatError::Refused { message, .. }
+            | ChatError::Failed { message } => f.write_str(message),
         }
     }
 }
@@ -78,12 +90,21 @@ pub fn check_answer(
     let json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let discord = matches!(service, ChatService::Discord);
     let limited = status == StatusCode::TOO_MANY_REQUESTS
+        || (discord && json["code"] == DISCORD_OPENING_TOO_FAST)
         || (!discord && matches!(json["error"].as_str(), Some("ratelimited" | "rate_limited")));
     if !limited {
         if status.is_success() {
             return Ok(());
         }
-        return Err(format!("{prefix}{}", crate::format_http_error(status, body)).into());
+        let message = format!("{prefix}{}", crate::format_http_error(status, body));
+        return Err(match json["code"].as_u64() {
+            // Without a code it is not Discord's own answer (a proxy, the servers in front of it).
+            Some(code) if discord && status.is_client_error() => ChatError::Refused {
+                code: if code == 0 { status.as_u16().to_string() } else { code.to_string() },
+                message,
+            },
+            _ => ChatError::Failed { message },
+        });
     }
 
     let in_body = if discord { json["retry_after"].as_f64().and_then(seconds_to_ms) } else { None };
@@ -97,6 +118,19 @@ pub fn check_answer(
         global,
         message: format!("{service:?} rate limit reached: try again in {} s.", retry_after_ms.div_ceil(1000)),
     })
+}
+
+/// The error for a Slack answer that says `ok: false`.
+pub fn slack_error(prefix: &str, body: &Value) -> ChatError {
+    let code = body["error"].as_str().unwrap_or("unknown");
+    let message = format!("{prefix}{code}");
+    match code {
+        // Slack's own trouble, or an answer without a reason: the same call can work later.
+        "unknown" | "internal_error" | "fatal_error" | "service_unavailable" | "request_timeout" | "team_added_to_org" => {
+            ChatError::Failed { message }
+        }
+        _ => ChatError::Refused { code: code.to_string(), message },
+    }
 }
 
 /// The body of a successful answer.
@@ -308,6 +342,30 @@ mod tests {
             answer(ChatService::Discord, 403, &[("retry-after", "5")], "no access"),
             Err(ChatError::Failed { message: "call failed: HTTP 403: no access".into() })
         );
+    }
+
+    #[test]
+    fn a_refusal_has_the_code_the_service_gave() {
+        let code = |result: Result<(), ChatError>| match result {
+            Err(ChatError::Refused { code, .. }) => Some(code),
+            _ => None,
+        };
+        let discord = |status: u16, body: &str| answer(ChatService::Discord, status, &[], body);
+        assert_eq!(code(discord(403, r#"{"message":"Cannot send messages to this user","code":50007}"#)).as_deref(), Some("50007"));
+        assert_eq!(code(discord(401, r#"{"message":"401: Unauthorized","code":0}"#)).as_deref(), Some("401"));
+        // Not final: Discord is in trouble, or it was not Discord that answered.
+        for (status, body) in [(500, r#"{"message":"x","code":0}"#), (403, "<html>blocked</html>"), (502, "")] {
+            assert!(matches!(discord(status, body), Err(ChatError::Failed { .. })), "{status}");
+        }
+        assert_eq!(limit(ChatService::Discord, 400, &[], r#"{"message":"too fast","code":40003}"#), (DEFAULT_RETRY_AFTER_MS, false));
+
+        let slack = |error: &str| slack_error("Slack API error: ", &json!({ "ok": false, "error": error }));
+        assert_eq!(
+            serde_json::to_value(slack("missing_scope")).unwrap(),
+            json!({ "kind": "refused", "code": "missing_scope", "message": "Slack API error: missing_scope" })
+        );
+        assert!(matches!(slack("internal_error"), ChatError::Failed { .. }));
+        assert_eq!(slack_error("x: ", &json!({})), ChatError::Failed { message: "x: unknown".into() });
     }
 
     #[test]
