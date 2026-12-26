@@ -86,7 +86,7 @@ import { useTranslation } from './i18n';
 import 'xterm/css/xterm.css';
 import { enqueueDiscordCommand, enqueueDiscordOutput } from './terminal/discordMirror';
 import { enqueueSlackCommand, enqueueSlackOutput } from './terminal/slackMirror';
-import { clearRemoteTimers, mirrorScreenText, redactSecrets, setTerminalStatesGetter } from './terminal/remoteMirror';
+import { clearRemoteTimers, mirrorScreenText, readTerminalScreen, redactSecrets, setTerminalStatesGetter } from './terminal/remoteMirror';
 import { type GridSize } from './terminal/ptySize';
 import { createResizeSequencer, waitForQuietWrites, browserTimers, type ResizeJob, type ResizeSequencer } from './terminal/resizeSequencer';
 import { clearPendingCommand, dropLastCommand, noteAgentStatus, setLastCommandHost, setLastCommandMode } from './terminal/lastCommand';
@@ -1011,21 +1011,6 @@ const telegramSendBestEffort = (text: string, botToken: string | undefined, chat
   const chat = (chatId || '').trim();
   if (!chat) return; // 1:1 mapping: only mirror when a chat is explicitly linked.
   invoke('telegram_send_message_with_token', { botToken: token, chatId: chat, text: t }).catch(() => {});
-};
-
-/**
- * Read the current visible screen content from xterm.js buffer.
- * This preserves cursor-moved UIs (menus, prompts) far better than raw chunk mirroring.
- */
-const readTerminalScreen = (term: Terminal): string => {
-  const buf = term.buffer.active;
-  const baseY = buf.baseY;
-  const lines: string[] = [];
-  for (let i = 0; i < term.rows; i++) {
-    const line = buf.getLine(baseY + i);
-    lines.push(line ? line.translateToString(true) : '');
-  }
-  return lines.join('\n');
 };
 
 const flushTelegramScreen = (terminalId: string) => {

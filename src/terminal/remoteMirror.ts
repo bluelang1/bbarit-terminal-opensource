@@ -57,12 +57,20 @@ export const redactSecrets = (text: string) => {
     'TELEGRAM_CHAT_ID',
     'DISCORD_BOT_TOKEN',
     'DISCORD_TOKEN',
+    'SLACK_BOT_TOKEN',
+    'SLACK_TOKEN',
+    'SLACK_APP_TOKEN',
+    'GITHUB_TOKEN',
+    'GH_TOKEN',
   ];
   for (const k of keys) {
     const re = new RegExp(`(${k}\\s*=\\s*)("[^"]*"|'[^']*'|[^\\s]+)`, 'gi');
     out = out.replace(re, `$1***`);
   }
   out = out.replace(/sk-[A-Za-z0-9_-]{10,}/g, 'sk-***');
+  // Slack, GitHub, and whatever an Authorization header carries.
+  out = out.replace(/\b(xox[a-z]-|xapp-|gh[pousr]_)[A-Za-z0-9-]{6,}/g, '$1***');
+  out = out.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1***');
   return out;
 };
 
@@ -76,13 +84,33 @@ export const mirrorScreenText = (screen: string, maxChars = Infinity): string =>
   return text.length > maxChars ? text.slice(-maxChars) : text;
 };
 
-export const readTerminalScreen =(term: Terminal): string => {
+/**
+ * The visible screen. This preserves cursor-moved UIs (menus, prompts) far better than raw chunks.
+ * A line that wraps is searched for secrets as a whole, with the part that scrolled off the top:
+ * row by row, only the piece next to its name would be hidden. Lines that a full-screen program
+ * breaks by itself cannot be told apart from separate ones.
+ */
+export const readTerminalScreen = (term: Terminal): string => {
   const buf = term.buffer.active;
-  const baseY = buf.baseY;
+  const row = (y: number, trim: boolean) => buf.getLine(y)?.translateToString(trim) ?? '';
+  const wrapped = (y: number) => !!buf.getLine(y)?.isWrapped;
+  const end = buf.baseY + term.rows;
   const lines: string[] = [];
-  for (let i = 0; i < term.rows; i++) {
-    const line = buf.getLine(baseY + i);
-    lines.push(line ? line.translateToString(true) : '');
+  for (let y = buf.baseY, last = y; y < end; y = last + 1) {
+    let first = y;
+    while (first > 0 && wrapped(first)) first--;
+    last = y;
+    while (last + 1 < end && wrapped(last + 1)) last++;
+    const rows: string[] = [];
+    for (let i = y; i <= last; i++) rows.push(row(i, true));
+    if (first < last) {
+      let whole = '';
+      for (let i = first; i <= last; i++) whole += row(i, i === last);
+      const hidden = redactSecrets(whole);
+      // At most as much of it as the screen shows.
+      if (hidden !== whole) rows.splice(0, rows.length, hidden.slice(-term.cols * rows.length));
+    }
+    lines.push(...rows);
   }
   return lines.join('\n');
 };
