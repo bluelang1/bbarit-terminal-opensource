@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CHAT_ACCESS, chatSendTarget, createChatCursors, type ChatAccessConfig } from './chatAccess';
-import { chatLinksFromSaved, chatLinksToSave, type ChatLinks } from './chatLinks';
+import { chatLinksFromSaved, chatLinksToSave, linkChatToTab, oneTabPerChat, tabsByChat, type ChatLinks } from './chatLinks';
 import { telegramCommandUpdates, telegramMirrorTarget } from './telegramAccess';
 
 const DISCORD = '100000000000000001';
@@ -46,8 +46,85 @@ describe('chat links over a restart', () => {
   });
 });
 
-describe('a restored link grants nothing', () => {
-  const links = restart(LINKS);
+type Tab = ChatLinks & { id: string };
+interface TestProject { id: string; terminals: Tab[] }
+
+/** What a restart does to the project list: the steps of saveProjects and loadProjects that touch links. */
+const restartProjects = (projects: TestProject[]): TestProject[] => {
+  const saved = JSON.parse(JSON.stringify(
+    projects.map((p) => ({ id: p.id, terminals: p.terminals.map((t) => ({ id: t.id, ...chatLinksToSave(t) })) })),
+  )) as TestProject[];
+  return oneTabPerChat(saved.map((p) => ({ id: p.id, terminals: p.terminals.map((t) => ({ id: t.id, ...chatLinksFromSaved(t) })) })));
+};
+
+describe.each([
+  ['telegramChatId', '1234567890', '-1001234567890'],
+  ['discordChannelId', DISCORD, '100000000000000002'],
+  ['slackChannelId', 'C0TESTCHAN', 'C0OTHERCHAN'],
+] as const)('one tab per chat: %s', (key, chat, other) => {
+  /** What a chat command does: add a tab to a project, then link the chat to it. */
+  const openLinked = (projects: TestProject[], projectId: string, tabId: string, id: string = chat): TestProject[] => (
+    linkChatToTab(projects.map((p) => (p.id !== projectId ? p : { ...p, terminals: [...p.terminals, { id: tabId }] })), key, id, tabId)
+  );
+  const linkedTo = (projects: TestProject[], id: string = chat) => tabsByChat(projects, key).get(id)?.terminal.id;
+  const linkOf = (projects: TestProject[], tabId: string) => projects.flatMap((p) => p.terminals).find((t) => t.id === tabId)?.[key] || '';
+  const start: TestProject[] = [{ id: 'p1', terminals: [{ id: 'x' }] }, { id: 'p2', terminals: [{ id: 'y' }] }];
+
+  it('link tab A, restart, link tab B: commands go to B and A has no link', () => {
+    let projects = restartProjects(openLinked(start, 'p1', 'A'));
+    expect(linkedTo(projects)).toBe('A');
+    projects = openLinked(projects, 'p2', 'B');
+    expect(linkedTo(projects)).toBe('B');
+    expect(linkOf(projects, 'A')).toBe('');
+    projects = restartProjects(projects);
+    expect(linkedTo(projects)).toBe('B');
+    expect(linkOf(projects, 'A')).toBe('');
+  });
+
+  it('does the same within one session, in another project and in the same one', () => {
+    for (const projectId of ['p1', 'p2']) {
+      const projects = openLinked(openLinked(start, 'p1', 'A'), projectId, 'B');
+      expect(linkedTo(projects)).toBe('B');
+      expect(linkOf(projects, 'A')).toBe('');
+    }
+  });
+
+  it('leaves other chats, other services and untouched projects alone', () => {
+    const before = openLinked(openLinked(start, 'p1', 'A', other), 'p1', 'C').map((p) => (
+      { ...p, terminals: p.terminals.map((t) => (t.id === 'C' ? { ...LINKS, ...t } : t)) }
+    ));
+    const idle = { id: 'p3', terminals: [{ id: 'z' }] };
+    const after = openLinked([...before, idle], 'p2', 'B');
+    expect(linkedTo(after, other)).toBe('A');
+    expect(after[0].terminals.find((t) => t.id === 'C')).toEqual({ ...LINKS, id: 'C', [key]: '' });
+    expect(after[2]).toBe(idle);
+  });
+
+  it('an empty id unlinks that tab only, and a tab that is gone changes nothing', () => {
+    const projects = openLinked(openLinked(start, 'p1', 'A', other), 'p2', 'B');
+    const unlinked = linkChatToTab(projects, key, ' ', 'B');
+    expect(linkOf(unlinked, 'B')).toBe('');
+    expect(linkedTo(unlinked, other)).toBe('A');
+    expect(linkChatToTab(projects, key, chat, 'gone')).toBe(projects);
+  });
+
+  it('saved data with two linked tabs: the first in list order keeps the link, as commands went there', () => {
+    const two: TestProject[] = [
+      { id: 'p1', terminals: [{ id: 'x' }, { id: 'A', [key]: chat }, { id: 'C', [key]: other }] },
+      { id: 'p2', terminals: [{ id: 'B', [key]: chat }] },
+    ];
+    expect(linkedTo(two)).toBe('A');
+    const loaded = restartProjects(two);
+    expect(linkedTo(loaded)).toBe('A');
+    expect(linkOf(loaded, 'B')).toBe('');
+    expect(linkedTo(loaded, other)).toBe('C');
+  });
+});
+
+// The allow lists, not the link, decide. This guards that rule (telegramAccess.ts, chatAccess.ts); it
+// says nothing about whether App.tsx saves and restores a link, which the 'App.tsx' tests below do.
+describe('the access rule: a link to a chat that is not allowed grants nothing', () => {
+  const links = LINKS;
 
   it('Telegram: a chat that is not allowed (any more) sends no command and gets no text', () => {
     const update = { chat_id: Number(links.telegramChatId), from_id: 1234567890, chat_type: 'private' };
@@ -132,6 +209,31 @@ describe('App.tsx', () => {
     expect(spread).toBeGreaterThan(0);
     expect(load.indexOf('...chatLinksFromSaved(p),')).toBeGreaterThan(spread);
     expect(load).not.toMatch(FIELD);
+  });
+
+  it('keeps one tab per chat on load', () => {
+    expect(between('async function loadProjects(', '// FileIcon, FileTreeContextMenu')).toContain('projects: oneTabPerChat(projects),');
+  });
+
+  it('every place that links a tab to a chat takes the link from the other tabs', () => {
+    expect(between('const saveTelegramLink = useCallback(', 'const captureProjectReorderRects'))
+      .toContain("linkChatToTab(prev, 'telegramChatId', chatId, telegramLinkTarget.terminalId)");
+    // One per service: Telegram and Discord `/project`, and Slack's createSlackLinkedTerminal.
+    for (const [key, id] of [['telegramChatId', 'chatId'], ['discordChannelId', 'channelId'], ['slackChannelId', 'channelId']]) {
+      expect(app).toContain(`'${key}', ${id}, newTerm.id)`);
+    }
+    // No tab gets a link in any other way: what is left only clears one (/disconnect).
+    expect(app).not.toMatch(/\.(telegramChatId|discordChannelId|slackChannelId) = /);
+    expect(app).not.toMatch(/\.\.\.t, (telegramChatId|discordChannelId|slackChannelId): (?!'')/);
+  });
+
+  it.each([
+    ['Discord', '// Discord remote control (polling)', '// Slack remote control (polling)'],
+    ['Slack', '// Slack remote control (polling)', 'type UpdateAvailable = '],
+  ])('%s: a key or a command first shows the linked tab, which starts one that has not started yet', (_name, from, to) => {
+    const sends = between(from, to).split('void queueAutoInput(binding.terminal.id, ');
+    expect(sends).toHaveLength(5); // Ctrl+C, Esc, Enter, a command
+    for (const before of sends.slice(0, -1)) expect(before.slice(-300)).toContain('showLinkedTab(binding);');
   });
 
   it('a new tab starts without a link', () => {
