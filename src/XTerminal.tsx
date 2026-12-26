@@ -6783,8 +6783,12 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   };
   // The button may show while the shell prompt is in front (after any command that followed the
   // agent's quit), and there zsh takes ^G as send-break: look first, so that a typed line is not lost.
+  const lookPendingRef = useRef(false);
   const editInputInEditor = async () => {
-    const inFront = await lookInFront(terminalId);
+    if (lookPendingRef.current) return; // a double click is one click
+    lookPendingRef.current = true;
+    const inFront = await lookInFront(terminalId); // never rejects
+    lookPendingRef.current = false;
     if (inFront === 'other') {
       void sendEditInEditor(terminalId);
       return;

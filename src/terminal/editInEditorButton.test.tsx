@@ -253,6 +253,27 @@ describe('Edit input in editor button', () => {
       expect(button()).toBeDefined();
     });
 
+    it.each<[string, boolean, string[], number]>([
+      ['a program', false, ['\x07'], 0],
+      ['the shell', true, [], 1],
+    ])('%s: clicks while the answer is pending are ignored, a later one is not', async (_who, shell, typed, notes) => {
+      await atShellPromptAfterLs();
+      const answers: ((shell: boolean) => void)[] = [];
+      tauri.shellInFront = () => new Promise((resolve) => { answers.push(resolve); });
+      await act(async () => { button()!.click(); button()!.click(); });
+      await act(async () => { button()!.click(); });
+      await act(async () => { answers.forEach((answer) => answer(shell)); });
+      await settle();
+      expect(asked()).toHaveLength(1);
+      expect(tauri.typed).toEqual(typed);
+      expect(notices).toHaveLength(notes);
+      if (shell) return; // the button is gone
+      tauri.shellInFront = async () => false;
+      await act(async () => { button()!.click(); });
+      await settle();
+      expect(tauri.typed).toEqual(['\x07', '\x07']);
+    });
+
     it('the other strip buttons do not ask', async () => {
       await open('claude');
       const others = [...host.querySelectorAll<HTMLButtonElement>('[data-terminal-gutter] button')].filter((b) => b !== button());
