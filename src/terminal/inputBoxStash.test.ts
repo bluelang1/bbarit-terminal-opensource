@@ -80,6 +80,39 @@ describe('a draft that was put away with Ctrl+S', () => {
     expect(inputBoxMayHoldText(T)).toBe(true);
   });
 
+  it('is still away after an Enter that only picked an entry of a menu: only a report proves that a prompt was sent', async () => {
+    human('d', 'r', 'a', 'f', 't', STASH);
+    confirmInputBoxEmpty(T);
+    human('/', 'm', '\r');
+    expect(inputBoxMayHoldText(T)).toBe(true);
+    confirmInputBoxEmpty(T);
+    human('h', 'i', '\r');
+    promptReported(T, { text: 'hi' });
+    expect([inputBoxMayHoldText(T), knownTextOf(T)]).toEqual([true, null]);
+    await guestIsHeld();
+  });
+
+  it('is still away after the late report of a prompt from before it', () => {
+    human('a', '\r', 'd', STASH);
+    confirmInputBoxEmpty(T);
+    promptReported(T, { text: 'a' });
+    confirmInputBoxEmpty(T);
+    human('/', '\r');
+    confirmInputBoxEmpty(T);
+    human('h', 'i', '\r');
+    promptReported(T, { text: 'hi' });
+    expect(inputBoxMayHoldText(T)).toBe(true);
+  });
+
+  it('is back when the button was pressed between the Enter and the report', () => {
+    human('d', STASH);
+    confirmInputBoxEmpty(T);
+    human('h', 'i', '\r');
+    confirmInputBoxEmpty(T);
+    promptReported(T, { text: 'hi' });
+    expect(inputBoxMayHoldText(T)).toBe(true);
+  });
+
   it('comes back with another Ctrl+S in the empty box', () => {
     human('d', STASH);
     confirmInputBoxEmpty(T);

@@ -4,7 +4,7 @@
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
   automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, dropInputBox, feedInputBox,
-  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalHere, knownTextOf, leftoverOf, markInputBox, markLeftover, noteEnter, noteMouseReport,
+  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalHere, knownTextOf, leftoverOf, markLeftover, noteEnter, noteEnterElsewhere, noteMouseReport,
   resetInputBoxes, setTerminalIsHere,
 } from './inputBox';
 import { feedTerminalInput } from './lastCommand';
@@ -531,7 +531,7 @@ export const noteMouse = noteMouseReport;
  */
 function noteOwnEnter(terminalId: string, isUncertain = false): void {
   if (isReportNeeded(terminalId)) {
-    if (!isTerminalHere(terminalId)) { markInputBox(terminalId); return; }
+    if (!isTerminalHere(terminalId)) { noteEnterElsewhere(terminalId); return; }
     noteEnter(terminalId, true);
     if (isUncertain) automaticTextStays(terminalId, false);
   }
