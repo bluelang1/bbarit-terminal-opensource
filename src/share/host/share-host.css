@@ -355,10 +355,12 @@
 /* One block for each message: whatever the text looks like, it cannot pass for another one. */
 .share-chat-item { flex: none; border: 1px solid color-mix(in srgb, var(--text-color) 30%, transparent); }
 .share-chat-item[data-own='true'] { border-color: color-mix(in srgb, var(--accent-color) 70%, transparent); }
+/* Wraps: in a narrow panel the mark of a self-chosen name goes below the name, and neither is cut. */
 .share-chat-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px 6px;
   padding: 2px 8px;
   background: color-mix(in srgb, var(--text-color) 12%, transparent);
   font-size: 11px;
