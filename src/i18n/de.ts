@@ -3044,6 +3044,7 @@ export const de: Record<TranslationKey, string> = {
   'terminal.pathCopy': "Pfad kopieren",
   'terminal.inputHold.waiting': "Automatische Eingabe wartet ({count}): Im Eingabefeld steht möglicherweise Ihr eigener Text. Ist es leer, drücken Sie die Schaltfläche, dann wird sie eingegeben",
   'terminal.inputHold.isEmpty': "Das Eingabefeld ist leer",
+  'terminal.inputHold.poppedOut': "Dieser Tab war in einem eigenen Fenster geöffnet, daher kann die App nicht mehr selbst erkennen, ob das Feld leer ist. Nur diese Schaltfläche bestätigt es",
   'terminal.historyResend.title': "Der Prompt wurde nicht gesendet",
   'terminal.historyResend.textInBox': "Im Eingabefeld dieses Tabs steht Text, der nicht gesendet wurde. Senden oder löschen Sie ihn und klicken Sie dann erneut auf den Prompt",
   'terminal.historyResend.notNow': "Dieser Tab kann gerade keinen Prompt annehmen. Sehen Sie im Tab nach und klicken Sie dann erneut auf den Prompt",

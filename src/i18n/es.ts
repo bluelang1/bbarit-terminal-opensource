@@ -3044,6 +3044,7 @@ export const es: Record<TranslationKey, string> = {
   'terminal.pathCopy': "Copiar ruta",
   'terminal.inputHold.waiting': "Hay entrada automática en espera ({count}): puede haber texto tuyo en el cuadro de entrada. Si está vacío, pulsa el botón y se escribirá",
   'terminal.inputHold.isEmpty': "El cuadro de entrada está vacío",
+  'terminal.inputHold.poppedOut': "Esta pestaña se abrió en su propia ventana, así que la app ya no puede saber por sí misma si el cuadro está vacío. Solo este botón lo confirma",
   'terminal.historyResend.title': "No se ha enviado el prompt",
   'terminal.historyResend.textInBox': "En el cuadro de entrada de esta pestaña hay texto sin enviar. Envíalo o bórralo y vuelve a hacer clic en el prompt",
   'terminal.historyResend.notNow': "Esta pestaña no puede recibir un prompt ahora. Revisa la pestaña y vuelve a hacer clic en el prompt",

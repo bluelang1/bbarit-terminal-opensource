@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getTranslation, type Locale } from '../../i18n';
 import { queueButtonInput } from '../../terminal/buttonInput';
-import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, subscribeInputBox } from '../../terminal/inputBox';
+import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, subscribeInputBox, wasPoppedOut } from '../../terminal/inputBox';
 import { subscribeWaitingInput, waitingInputCount } from '../../terminal/inputGate';
 import { collabHoldOf, setCollabHold, subscribeCollabHold } from './collabHold';
 import { fill, shownName, useShareStrings } from './strings';
@@ -30,10 +30,13 @@ export function CollabHoldNotice({ terminalId, language }: NoticeProps) {
   const hold = useSyncExternalStore(subscribeCollabHold, () => collabHoldOf(terminalId));
   const waiting = useWaiting(terminalId);
   const [clearing, setClearing] = useState(false);
-  const notice = (text: string, button: string, onClick: () => void, disabled = false) => (
+  const holdText = (key: 'waiting' | 'isEmpty' | 'poppedOut') => getTranslation(language as Locale, `terminal.inputHold.${key}`);
+  /** Sending the text ends the mark elsewhere, but not in such a tab. */
+  const onlyButton = useSyncExternalStore(subscribeInputBox, () => wasPoppedOut(terminalId)) ? holdText('poppedOut') : undefined;
+  const notice = (text: string, button: string, onClick: () => void, { disabled = false, hint }: { disabled?: boolean; hint?: string } = {}) => (
     <>
-      <span className="share-bar-label share-host-bad" role="alert" title={text}>{text}</span>
-      <button type="button" onClick={onClick} disabled={disabled}>{button}</button>
+      <span className="share-bar-label share-host-bad" role="alert" title={hint ? `${text}\n${hint}` : text}>{text}</span>
+      <button type="button" onClick={onClick} disabled={disabled} title={hint}>{button}</button>
     </>
   );
   const onEmpty = () => confirmInputBoxEmpty(terminalId);
@@ -45,17 +48,14 @@ export function CollabHoldNotice({ terminalId, language }: NoticeProps) {
     const clear = notice(fill(s.holdLeftover, { name }), s.holdClear, () => {
       setClearing(true);
       void queueButtonInput(terminalId, '\x15', { submit: false }).finally(() => setClearing(false));
-    }, clearing);
+    }, { disabled: clearing });
     // Always there, and never off: only the host, who sees the box, can say it, also after Clear.
-    return <>{clear}<button type="button" onClick={onEmpty}>{s.holdBoxEmpty}</button></>;
+    return <>{clear}<button type="button" onClick={onEmpty} title={onlyButton}>{s.holdBoxEmpty}</button></>;
   }
   if (hold?.kind === 'noReaction') return notice(s.holdNoReaction, s.holdGoOn, hold.goOn);
   if (hold?.kind === 'noSubmitKey') return notice(s.holdNoSubmitKey, s.holdSeen, () => setCollabHold(terminalId, null));
-  if (hold?.kind === 'box' && boxInUse) return notice(s.holdBox, s.holdBoxEmpty, onEmpty);
-  if (waiting > 0) {
-    const text = (key: 'waiting' | 'isEmpty') => getTranslation(language as Locale, `terminal.inputHold.${key}`);
-    return notice(fill(text('waiting'), { count: waiting }), text('isEmpty'), onEmpty);
-  }
+  if (hold?.kind === 'box' && boxInUse) return notice(s.holdBox, s.holdBoxEmpty, onEmpty, { hint: onlyButton });
+  if (waiting > 0) return notice(fill(holdText('waiting'), { count: waiting }), holdText('isEmpty'), onEmpty, { hint: onlyButton });
   return null;
 }
 

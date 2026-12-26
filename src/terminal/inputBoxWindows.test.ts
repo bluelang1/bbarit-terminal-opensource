@@ -9,8 +9,9 @@ let written = '';
 const write = (data: string) => { written += data; };
 const settle = (ms = 5_000) => vi.advanceTimersByTimeAsync(ms);
 
-async function openWindow() {
+async function openWindow(isMain: boolean) {
   vi.resetModules();
+  vi.doMock('../mainWindow', () => ({ isMainWindow: () => isMain }));
   let onStorage: (e: { key: string; newValue: string | null }) => void = () => {};
   const add = vi.spyOn(window, 'addEventListener').mockImplementation((type: string, listener: unknown) => {
     if (type === 'storage') onStorage = listener as typeof onStorage;
@@ -69,28 +70,32 @@ const report = (text: string, isApps = false) => {
   changedBy(shown);
   news();
 };
-/** The terminal is shown in the other window from now on. */
-const move = () => {
-  news();
+/** The other window has the terminal from now on, and has not attached it yet. */
+const handOver = () => {
   [shown, other] = [other, shown];
   shown.isShown = true; other.isShown = false;
-  shown.box.attachInputBox(T);
-  changedBy(shown);
-  news();
 };
+const attach = () => { shown.box.attachInputBox(T); changedBy(shown); news(); };
+/** From the main window into one of its own, as XTerminal.releaseTerminalRuntime does it. */
+const popOut = () => { news(); shown.box.notePoppedOut(T); changedBy(shown); handOver(); attach(); };
+const bringBack = () => { news(); handOver(); attach(); };
+/** The host says so in the window that shows the terminal. */
+const pressButton = (win = shown) => { win.box.confirmInputBoxEmpty(T); changedBy(win); news(); };
 
 beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
   written = '';
-  shown = await openWindow();
-  other = await openWindow();
+  shown = await openWindow(true);
+  other = await openWindow(false);
   shown.isShown = true;
   shown.box.confirmInputBoxEmpty(T);
   other.box.confirmInputBoxEmpty(T);
   saved = KEYS.map((key) => localStorage.getItem(key));
 });
-afterEach(() => { shown.gate.resetInputGate(); other.gate.resetInputGate(); localStorage.clear(); vi.useRealTimers(); });
+afterEach(() => {
+  shown.gate.resetInputGate(); other.gate.resetInputGate(); localStorage.clear(); vi.doUnmock('../mainWindow'); vi.useRealTimers();
+});
 
 const sendNote = async (opts: Partial<AutoInputOptions> = {}) => {
   const sent = other.auto('note', opts);
@@ -101,7 +106,121 @@ const sendNote = async (opts: Partial<AutoInputOptions> = {}) => {
   expect((await sent).ok).toBe(true);
 };
 
+describe('in a tab that was once in a window of its own, no report ends the mark', () => {
+  const guestIsHeld = async () => {
+    const before = written;
+    const guest = shown.guest();
+    await settle();
+    expect([await guest, written]).toEqual([{ ok: false, reason: 'typing' }, before]);
+  };
+
+  it.each([['had heard of the draft', true], ['had not heard of it', false]])(
+    'one from before the move, that comes between Bring Back and the attach; the main window %s', async (_what, hears) => {
+      shown.human('h', 'i', '\r');
+      popOut();
+      shown.human('d', 'r', 'a', 'f', 't');
+      if (hears) news();
+      handOver();
+      shown.box.promptReported(T, { text: 'hi' });
+      expect([shown.knows()[0], localStorage.getItem(KEYS[0])]).toEqual([true, null]);
+      attach();
+      expect([shown.knows()[0], other.knows()[0]]).toEqual([true, true]);
+      await guestIsHeld();
+    },
+  );
+
+  it('one that comes while it is there, for what was sent there', async () => {
+    popOut();
+    shown.human('h', 'i', '\r');
+    news();
+    report('hi');
+    expect([shown.knows()[0], other.knows()[0], localStorage.getItem(KEYS[0])]).toEqual([true, true, null]);
+    // What the host has sent does not hold the app's own input: only a guest waits for the button.
+    expect(shown.box.knownTextOf(T)).toBeNull();
+    shown.human('o', 'k');
+    expect(shown.box.knownTextOf(T)).toBe('mixed');
+    await guestIsHeld();
+  });
+
+  it('one that comes after Bring Back, for what was sent in the main window', async () => {
+    popOut();
+    bringBack();
+    shown.human('h', 'i', '\r');
+    report('hi');
+    expect([shown.knows()[0], other.knows()[0]]).toEqual([true, true]);
+    await guestIsHeld();
+  });
+
+  it('one that comes after the app was started again', async () => {
+    popOut();
+    bringBack();
+    shown.gate.resetInputGate(); other.gate.resetInputGate();
+    shown = await openWindow(true);
+    shown.isShown = true;
+    attach();
+    shown.human('h', 'i', '\r');
+    shown.box.promptReported(T, { text: 'hi' });
+    expect(shown.knows()[0]).toBe(true);
+  });
+
+  it('nor does an Enter while the window does not know yet which agent runs there', () => {
+    popOut();
+    shown.human('d', 'r', 'a', 'f', 't');
+    news();
+    handOver();
+    shown.box.feedInputBox(T, '\r');
+    expect([shown.knows()[0], localStorage.getItem(KEYS[0])]).toEqual([true, null]);
+  });
+
+  it.each(['the window of its own', 'the main window'])('the button does, pressed in %s, before and after Bring Back', (where) => {
+    popOut();
+    const pressed = where === 'the main window' ? other : shown;
+    for (const next of [bringBack, () => {}]) {
+      shown.human('h', 'i');
+      news();
+      expect([shown.knows()[0], other.knows()[0]]).toEqual([true, true]);
+      pressButton(pressed);
+      expect([shown.knows(), other.knows()]).toEqual([[false, null], [false, null]]);
+      next();
+    }
+  });
+
+  it('but in a tab that never was, it does', () => {
+    shown.human('h', 'i', '\r');
+    expect(shown.knows()[0]).toBe(true);
+    shown.box.promptReported(T, { text: 'hi' });
+    expect([shown.knows(), shown.box.wasPoppedOut(T)]).toEqual([[false, null], false]);
+  });
+
+  it.each([['a new shell', true], ['closing the tab', false]])('%s ends that', (_what, isNewShell) => {
+    popOut();
+    bringBack();
+    expect([shown.box.wasPoppedOut(T), localStorage.getItem(`octo-input-box-popped-out:${T}`)]).toEqual([true, '1']);
+    shown.box.dropInputBox(T, isNewShell);
+    expect([shown.box.wasPoppedOut(T), localStorage.getItem(`octo-input-box-popped-out:${T}`)]).toEqual([false, null]);
+    shown.human('h', 'i', '\r');
+    shown.box.promptReported(T, { text: 'hi' });
+    expect(shown.knows()[0]).toBe(false);
+  });
+
+  it('a new shell in the window of its own empties the box, but the tab is still there', () => {
+    popOut();
+    shown.human('h', 'i');
+    shown.box.dropInputBox(T, true);
+    expect([shown.knows()[0], shown.box.wasPoppedOut(T)]).toEqual([false, true]);
+  });
+
+  it('also when nothing can be saved', () => {
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
+    popOut();
+    set.mockRestore();
+    expect([shown.box.wasPoppedOut(T), other.box.wasPoppedOut(T)]).toEqual([true, true]);
+  });
+});
+
 describe('input of a window that does not show the terminal', () => {
+  beforeEach(popOut);
+
   it.each([['a letter', 'h', 'mixed'], ['an arrow', '\x1b[A', null]] as const)(
     'its report does not end the mark for what the host typed since: %s', async (_what, key, known) => {
       await sendNote();
@@ -109,7 +228,7 @@ describe('input of a window that does not show the terminal', () => {
       report('note', true);
       news();
       expect([shown.knows(), other.knows()]).toEqual([[true, known], [true, known]]);
-      move();
+      bringBack();
       const guest = shown.guest();
       await settle();
       expect([await guest, written]).toEqual([{ ok: false, reason: 'typing' }, `note\r${key}`]);
@@ -122,7 +241,7 @@ describe('input of a window that does not show the terminal', () => {
     expect([shown.knows(), other.knows(), localStorage.getItem(KEYS[0])]).toEqual([[true, null], [true, null], null]);
   });
 
-  it('leaves the picture of the keys: the draft after it holds the next one, and its report ends all', async () => {
+  it('leaves the picture of the keys: the draft after it holds the next one until it is sent', async () => {
     await sendNote();
     report('note', true);
     shown.human('h', 'i');
@@ -132,7 +251,7 @@ describe('input of a window that does not show the terminal', () => {
     expect(written).toBe('note\rhi');
     shown.human('\r');
     report('hi');
-    expect([shown.knows(), other.knows()]).toEqual([[false, null], [false, null]]);
+    expect([shown.knows(), other.knows()]).toEqual([[true, null], [true, null]]);
     await settle();
     expect([(await next).ok, written]).toEqual([true, 'note\rhi\rnext\r']);
   });
@@ -170,6 +289,7 @@ describe('input of a window that does not show the terminal', () => {
 });
 
 it('the button ends the mark from either window', async () => {
+  popOut();
   for (const win of [other, shown]) {
     await sendNote();
     expect([shown.knows()[0], other.knows()[0]]).toEqual([true, true]);
@@ -182,7 +302,7 @@ it('the button ends the mark from either window', async () => {
 
 it('a late report of a prompt from before the move ends nothing', async () => {
   shown.human('h', 'i', '\r');
-  move();
+  popOut();
   shown.human('\x1b[A');
   report('hi');
   expect([shown.knows()[0], other.knows()[0]]).toEqual([true, true]);

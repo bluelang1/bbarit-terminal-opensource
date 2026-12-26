@@ -5,8 +5,9 @@
 // - text of a guest whose Enter was refused (`leftover`). Whoever writes next would send it along,
 //   so the input gate keeps every automatic writer waiting, clicks too.
 // In a Claude tab the app never concludes from keys that the box is empty. Two things end the marks:
-// Claude's report of a prompt that is exactly the text known to be in the box (`promptReported`), only in
-// the window that has the terminal, and the host, who sees the box (`confirmInputBoxEmpty`).
+// Claude's report of a prompt that is exactly the text known to be in the box (`promptReported`), and the
+// host, who sees the box (`confirmInputBoxEmpty`). In a tab that was ever in a window of its own only the
+// host does (`wasPoppedOut`).
 // docs/AGENT_INPUT_GATE.md
 // Fed by the input gate with what people type (writeHumanInput) and with what it writes itself. This is
 // not hasPendingInput of lastCommand.ts: that one guesses a command and forgets it on agent status.
@@ -81,7 +82,7 @@ const notify = () => { listeners.forEach((fn) => fn()); };
 /**
  * Does this window have the terminal, so that the keys of the host come here? A tab can be in a window of
  * its own while the main window writes into it. The one without it does not see the keys, so there no
- * report and no Enter of its own ends a mark: it sets marks, and takes over what the other one says.
+ * Enter of its own ends a mark: it sets marks, and takes over what the other one says.
  */
 let isHere: (terminalId: string) => boolean = () => false;
 /** The input gate knows it. */
@@ -172,7 +173,7 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     if (data.startsWith(BRACKETED_PASTE_START, i)) { box.inPaste = true; i += BRACKETED_PASTE_START.length; continue; }
     if (data.startsWith(BRACKETED_PASTE_END, i)) { box.inPaste = false; i += BRACKETED_PASTE_END.length; continue; }
     if (!box.inPaste && submitKey !== null && data.startsWith(submitKey, i) && !box.afterBackslash) {
-      if (!blocked && needsReport) noteEnter(terminalId);
+      if (!blocked && (needsReport || wasPoppedOut(terminalId))) noteEnter(terminalId);
       else if (!blocked) { mayHold = false; emptied = true; Object.assign(box, emptyText()); }
       i += submitKey.length;
       // CRLF is one Enter.
@@ -234,13 +235,13 @@ export interface ReportedPrompt {
 /**
  * Claude Code has got a prompt in this terminal. When it is exactly the text that was in the box at the
  * last Enter, that text is gone, and the box is empty if nothing came after it. Any other prompt says
- * nothing: Claude Code also starts by itself, and an Enter can take an entry of a menu. Nor does it in a
- * window that does not have the terminal: something may have been typed behind that text since.
+ * nothing: Claude Code also starts by itself, and an Enter can take an entry of a menu. In a tab that was
+ * once in a window of its own no prompt does (`wasPoppedOut`).
  */
 export function promptReported(terminalId: string, { text, truncated = false, isApps = false }: ReportedPrompt): void {
   const box = boxes.get(terminalId);
+  if (wasPoppedOut(terminalId)) { if (box) box.sent = null; return; }
   if (!box?.sent) return;
-  if (!isHere(terminalId)) { box.sent = null; return; }
   if (truncated || (isApps && !box.sent.isApps) || !isDigestOf(comparableInput(text), box.sent.digest)) return;
   if (box.sent.touched || box.sent.outside !== writtenOutside(terminalId)) box.sent = null; else setEmpty(terminalId);
 }
@@ -440,6 +441,24 @@ const OUTSIDE_KEY = 'octo-input-box-outside:';
 const writtenOutside = (terminalId: string) => saved(OUTSIDE_KEY + terminalId);
 
 /**
+ * Tabs that were in a window of their own, now or once. While a tab moves, neither window sees all that is
+ * typed, so nothing that a window can see proves that the box is empty: there only the host's button ends
+ * the marks. It ends when the tab is closed or gets a new shell. In memory, too, for when nothing can be saved.
+ */
+const POPPED_OUT_KEY = 'octo-input-box-popped-out:';
+const poppedOut = new Set<string>();
+export const wasPoppedOut = (terminalId: string): boolean => poppedOut.has(terminalId) || saved(POPPED_OUT_KEY + terminalId) !== null;
+
+/** Before this window gives the terminal to one of its own, and when that one has attached it. */
+export function notePoppedOut(terminalId: string): void {
+  poppedOut.add(terminalId);
+  if (saved(POPPED_OUT_KEY + terminalId) === null) save(POPPED_OUT_KEY + terminalId, '1');
+  const box = boxes.get(terminalId);
+  if (box) box.sent = null;
+  notify();
+}
+
+/**
  * Takes over what is saved about a box in which something was typed that this window did not see. That
  * decides, not the news about it, which may be older than what was written since. `isNews`: another window
  * wrote there, and all that the host types comes here. So the picture goes on with the keys. It lacks the
@@ -462,6 +481,7 @@ function takeOverSaved(terminalId: string, isNews = false): void {
 
 /** Attached again, after a restart of the app or from another window: nobody here saw what was typed. */
 export function attachInputBox(terminalId: string): void {
+  if (!isMainWindow()) notePoppedOut(terminalId);
   boxOf(terminalId).sent = null;
   takeOverSaved(terminalId);
   if (!inputBoxMayHoldText(terminalId)) return;
@@ -505,6 +525,8 @@ export function dropInputBox(terminalId: string, isNewShell = false): void {
   setEmpty(terminalId);
   boxes.delete(terminalId);
   save(OUTSIDE_KEY + terminalId, null);
+  // A new shell in the window of its own: the tab has still to come back from there.
+  if (!isNewShell || isMainWindow()) { poppedOut.delete(terminalId); save(POPPED_OUT_KEY + terminalId, null); }
   if (!isNewShell) saveEmpty(terminalId, false);
 }
 
@@ -515,6 +537,7 @@ export const inputBoxForTests = (terminalId: string): Readonly<Box> => boxOf(ter
 export function resetInputBoxes(): void {
   boxes.clear();
   leftovers.clear();
+  poppedOut.clear();
 }
 
 export function subscribeInputBox(fn: () => void): () => void {

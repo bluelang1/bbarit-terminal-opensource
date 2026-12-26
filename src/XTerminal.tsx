@@ -43,6 +43,7 @@ import { decodeOsc52Payload } from './terminal/osc52';
 import { createSelectionCopyState, type SelectionCopyState } from './terminal/selectionCopy';
 import { writePasteChunked } from './terminal/pasteChunks';
 import { markInputBox } from './terminal/inputBox';
+import { notePoppedOut } from './terminal/inputBox';
 import { disposeInputGate, noteHumanInput, noteMouse, setInputGateHost, writeHumanInput, type LineTap } from './terminal/inputGate';
 import {
   agentProgramRunning,
@@ -1390,7 +1391,10 @@ export { _disposeTerminal as disposeTerminal };
 // channel is single-consumer, so the main window must fully let go while a
 // popout window owns the stream; re-attach goes through the restored-PTY path
 // which replays the backend output buffer.
-export const releaseTerminalRuntime = (terminalId: string) => disposeTerminalRuntime(terminalId, false);
+export const releaseTerminalRuntime = (terminalId: string) => {
+  notePoppedOut(terminalId); // first: from now on this window does not see what is typed there
+  disposeTerminalRuntime(terminalId, false);
+};
 
 // Stable empty default for extraFlags. A `= []` default param creates a NEW array on
 // every render, and extraFlags is in the main setup-effect's dependency list — so the

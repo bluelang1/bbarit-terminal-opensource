@@ -3101,6 +3101,7 @@ export const en = {
   // The bar under a terminal whose automatic input waits (src/share/host/CollabHoldNotice.tsx).
   'terminal.inputHold.waiting': "Automatic input is waiting ({count}): your own text may be in the input box. If the box is empty, press the button and it is typed",
   'terminal.inputHold.isEmpty': "The input box is empty",
+  'terminal.inputHold.poppedOut': "This tab was opened in its own window, so the app can no longer tell by itself that the box is empty. Only this button says so",
   'terminal.historyResend.title': "The prompt was not sent",
   'terminal.historyResend.textInBox': "There is text in the input box of this tab that was not sent. Send or delete it, then click the prompt again",
   'terminal.historyResend.notNow': "This tab cannot take a prompt right now. Look at the tab, then click the prompt again",

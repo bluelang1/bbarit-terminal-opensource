@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTranslation, LOCALE_LABELS, type Locale } from '../../i18n';
-import { inputBoxMayHoldText, leftoverOf, markInputBox, markLeftover } from '../../terminal/inputBox';
+import { dropInputBox, inputBoxMayHoldText, leftoverOf, markInputBox, markLeftover, notePoppedOut } from '../../terminal/inputBox';
 import { queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../../terminal/inputGate';
 import { CollabBar } from './CollabBar';
 import { setCollabHold } from './collabHold';
@@ -92,6 +92,18 @@ describe('the bar of a tab whose line stands still', () => {
     act(() => { fireEvent.click(screen.getByText(s.holdSeen)); });
     expect(screen.queryByRole('alert')).toBeNull();
   });
+});
+
+it('says in a tab that was in a window of its own that only the button ends it', async () => {
+  const hint = (locale: Locale) => getTranslation(locale, 'terminal.inputHold.poppedOut');
+  await setup();
+  act(() => { markInputBox('t1'); setCollabHold('t1', { kind: 'box' }); });
+  expect([screen.getByRole('alert').title, button(s.holdBoxEmpty).title]).toEqual([s.holdBox, '']);
+  act(() => notePoppedOut('t1'));
+  expect([screen.getByRole('alert').title, button(s.holdBoxEmpty).title]).toEqual([`${s.holdBox}\n${hint('ko')}`, hint('ko')]);
+  act(() => dropInputBox('t1'));
+  const hints = (Object.keys(LOCALE_LABELS) as Locale[]).map(hint);
+  expect([new Set(hints).size, hints.includes('terminal.inputHold.poppedOut')]).toEqual([8, false]);
 });
 
 describe('a tab that is not shared', () => {
