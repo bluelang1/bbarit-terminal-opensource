@@ -30,6 +30,7 @@ import {
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from '../i18n';
 import { focusOutsideEditor } from './editorKeyScope';
+import { withEditorDraft } from './editorDraft';
 import { isOwnSavedData, useEditorSave, useEditorSource, useEditorView, writeEditorFile } from './editorSave';
 import './PdfEditor.css';
 
@@ -267,21 +268,30 @@ interface Snapshot {
   pages: PageSlot[];
 }
 
-export function PdfEditor({ filePath, pdfData: openData, style, onSaved, onModifiedChange }: PdfEditorProps) {
+interface PdfDraft {
+  /** Data URL of the file `pages` and `annotations` belong to. */
+  source: string;
+  pages: PageSlot[];
+  annotations: Annotation[];
+}
+
+const base64Of = (dataUrl: string) => dataUrl.replace(/^data:[^;]+;base64,/, '');
+
+function PdfEditorView({ filePath, pdfData: openData, style, onSaved, onModifiedChange, draft }: PdfEditorProps & { draft?: PdfDraft }) {
   const { t } = useTranslation();
   // The file `pages` and `annotations` belong to.
-  const [pdfData, keepSource, restartFrom] = useEditorSource(openData);
+  const [pdfData, keepSource, restartFrom] = useEditorSource(openData, draft?.source);
   const [originalCount, setOriginalCount] = useState(0);
-  const [pages, setPages] = useState<PageSlot[]>([]);
+  const [pages, setPages] = useState<PageSlot[]>(draft?.pages ?? []);
   const [currentPage, setCurrentPage] = useState(1); // 1-based slot position
   const [pageInputValue, setPageInputValue] = useState('1');
   const [zoom, setZoom] = useState(1);
   const [tool, setTool] = useState<ToolMode>('select');
   const [penColor, setPenColor] = useState('#e02424');
   const [penWidth, setPenWidth] = useState(2);
-  const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [annotations, setAnnotations] = useState<Annotation[]>(draft?.annotations ?? []);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [modified, setModified] = useState(false);
+  const [modified, setModified] = useState(!!draft);
   const [saveBusy, setSaveBusy] = useState(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; msg: string } | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -320,10 +330,11 @@ export function PdfEditor({ filePath, pdfData: openData, style, onSaved, onModif
 
   // What this editor last wrote to its own file. `pdfData` stays the old file until the app
   // hands the new one over, so the next save starts from here. Any other new content wins.
-  const savedDataRef = useRef<string | null>(null);
+  // A draft counts as such a save: its pages match its source and are not to be read from it.
+  const savedDataRef = useRef<string | null>(draft ? base64Of(draft.source) : null);
   // What was last written to `filePath`, also when the pages still belong to an older source
   // (edited during that save, or another view of the file saved). Null: nothing since `pdfData`.
-  const fileDataRef = useRef<string | null>(null);
+  const fileDataRef = useRef<string | null>(draft ? base64Of(openData) : null);
   useEffect(() => {
     if (isOwnSavedData(pdfData, savedDataRef.current)) return;
     savedDataRef.current = null;
@@ -334,7 +345,13 @@ export function PdfEditor({ filePath, pdfData: openData, style, onSaved, onModif
     keepSource(saved);
   }, [keepSource]);
   const { written, loaded, isStale } = useEditorView({
-    filePath, content: openData, modified, keep: keepDocument, onSaved, onModifiedChange,
+    filePath, content: openData, modified, keep: keepDocument, onSaved, onModifiedChange, draft,
+    markSaved: () => setModified(false),
+    snapshot: (): PdfDraft | null => (pagesRef.current.length ? {
+      source: savedDataRef.current ? `data:application/pdf;base64,${savedDataRef.current}` : pdfData,
+      pages: pagesRef.current,
+      annotations: annotationsRef.current,
+    } : null),
   });
 
   // Shape / highlight drag-create state
@@ -1548,4 +1565,5 @@ function SignaturePad({ color, onApply, onCancel }: { color: string; onApply: (d
   );
 }
 
+export const PdfEditor = withEditorDraft<PdfEditorProps, PdfDraft>(PdfEditorView);
 export default PdfEditor;

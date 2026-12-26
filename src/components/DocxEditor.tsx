@@ -62,6 +62,7 @@ import {
   type DocxQualityReport,
 } from './docxDesign';
 import { focusOutsideEditor } from './editorKeyScope';
+import { withEditorDraft } from './editorDraft';
 import { afterSaves, useEditorSave, useEditorSource, useEditorView, writeEditorFile } from './editorSave';
 import './DocxEditor.css';
 
@@ -108,13 +109,41 @@ interface DocxFindState {
   total: number;
 }
 
-export function DocxEditor({ filePath, docData: openData, style, onSaved, onModifiedChange }: DocxEditorProps) {
+interface DocxDraft {
+  html: string;
+  pageSetup: DocxPageSetup;
+  /** Blob URLs of the images in `html`. */
+  images: string[];
+}
+
+/** A save still running or waiting reads the images of the document. */
+function releaseDocxImages(filePath: string, urls: string[]): void {
+  if (!urls.length) return;
+  afterSaves(filePath, () => {
+    for (const url of urls) {
+      URL.revokeObjectURL(url);
+      docxImageStore.delete(url);
+    }
+  });
+}
+
+function removeFindMarks(el: HTMLElement): void {
+  el.querySelectorAll('mark.dx-find-hit').forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+    parent.removeChild(mark);
+  });
+  el.normalize();
+}
+
+function DocxEditorView({ filePath, docData: openData, style, onSaved, onModifiedChange, draft }: DocxEditorProps & { draft?: DocxDraft }) {
   const [docData, keepSource] = useEditorSource(openData);
   const { t } = useTranslation();
-  const [htmlContent, setHtmlContent] = useState<string>('');
-  const [loading, setLoading] = useState(true);
+  const [htmlContent, setHtmlContent] = useState<string>(draft?.html ?? '');
+  const [loading, setLoading] = useState(!draft);
   const [loadError, setLoadError] = useState(false);
-  const [modified, setModified] = useState(false);
+  const [modified, setModified] = useState(!!draft);
   const [fontSizePt, setFontSizePt] = useState('11');
   const [fontFamily, setFontFamily] = useState('');
   const [pageView, setPageView] = useState(true);
@@ -171,14 +200,37 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
   useEffect(() => () => { if (toastTimerRef.current) clearTimeout(toastTimerRef.current); }, []);
 
   // Notify the parent whenever the dirty state flips.
-  const { written, loaded, isStale } = useEditorView({
-    filePath, content: openData, modified, keep: keepSource, onSaved, onModifiedChange,
+  const [pageSetup, setPageSetup] = useState<DocxPageSetup>(draft?.pageSetup ?? DEFAULT_PAGE_SETUP);
+  const blobUrlsRef = useRef<string[]>(draft?.images ?? []);
+  // Whether the document is in the page: `htmlContent` gets there in an effect.
+  const contentSetRef = useRef(false);
+  const { written, loaded, isStale, isLeft } = useEditorView({
+    filePath, content: openData, modified, keep: keepSource, onSaved, onModifiedChange, draft,
+    markSaved: () => setModified(false),
+    snapshot: (leaving): DocxDraft | null => {
+      const el = contentRef.current;
+      // The blank page of a file that could not be read must never be saved over it.
+      if (loadError) return null;
+      if (!el || loading || !contentSetRef.current) return draft ?? null;
+      if (leaving) removeFindMarks(el);
+      return { html: el.innerHTML, pageSetup, images: blobUrlsRef.current };
+    },
+    disposeDraft: (left) => releaseDocxImages(filePath, (left as DocxDraft).images),
   });
 
   // Load and convert DOCX to HTML on mount or when docData changes
-  const blobUrlsRef = useRef<string[]>([]);
+  // The content the draft is shown in place of; it is not to be loaded.
+  const draftOverRef = useRef(draft ? docData : null);
   useEffect(() => {
     let cancelled = false;
+    const releaseImages = () => {
+      if (isLeft()) return; // they belong to the draft now
+      const urls = blobUrlsRef.current;
+      blobUrlsRef.current = [];
+      releaseDocxImages(filePath, urls);
+    };
+    if (draftOverRef.current === docData) return releaseImages;
+    draftOverRef.current = null;
     const loadDoc = async () => {
       setLoading(true);
       if (!cancelled) setLoadError(false);
@@ -261,16 +313,7 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
     loadDoc();
     return () => {
       cancelled = true;
-      const urls = blobUrlsRef.current;
-      blobUrlsRef.current = [];
-      if (!urls.length) return;
-      // A save still running or waiting reads the images of the document.
-      afterSaves(filePath, () => {
-        for (const url of urls) {
-          URL.revokeObjectURL(url);
-          docxImageStore.delete(url);
-        }
-      });
+      releaseImages();
     };
   }, [docData]);
 
@@ -279,6 +322,7 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
   useEffect(() => {
     if (contentRef.current && !loading) {
       contentRef.current.innerHTML = htmlContent || '<p></p>';
+      contentSetRef.current = true;
       loaded();
     }
   }, [htmlContent, loading, loaded]);
@@ -389,7 +433,6 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
   // ── Word 크롬: 색상 팔레트 팝오버 · 서식 복사 · 줄 간격 · 페이지 설정 ──
   const [colorMenu, setColorMenu] = useState<null | 'text' | 'highlight'>(null);
   const [lineSpacingMenu, setLineSpacingMenu] = useState(false);
-  const [pageSetup, setPageSetup] = useState<DocxPageSetup>(DEFAULT_PAGE_SETUP);
   const pageSetupRef = useRef(pageSetup);
   useEffect(() => { pageSetupRef.current = pageSetup; }, [pageSetup]);
   interface PainterSnapshot {
@@ -582,14 +625,7 @@ export function DocxEditor({ filePath, docData: openData, style, onSaved, onModi
   // document HTML is never left polluted.
   const clearFindHighlights = useCallback(() => {
     const el = contentRef.current ?? leftContentRef.current;
-    if (!el) return;
-    el.querySelectorAll('mark.dx-find-hit').forEach((mark) => {
-      const parent = mark.parentNode;
-      if (!parent) return;
-      while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
-      parent.removeChild(mark);
-    });
-    el.normalize();
+    if (el) removeFindMarks(el);
   }, []);
 
   const focusFindMatch = useCallback((index: number) => {
@@ -2102,4 +2138,5 @@ function getAlignment(el: Element, AlignmentType: any): any {
   return AlignmentType.LEFT;
 }
 
+export const DocxEditor = withEditorDraft<DocxEditorProps, DocxDraft>(DocxEditorView);
 export default DocxEditor;

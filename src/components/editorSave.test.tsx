@@ -1,4 +1,6 @@
-import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Fragment, StrictMode, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
@@ -20,19 +22,13 @@ vi.mock('react-pdf', () => ({
   Page: () => null,
 }));
 
-// Vitest resolves mammoth's Node build, which takes the file as `buffer`.
-vi.mock('mammoth', async (importActual) => {
-  const actual = await importActual<typeof import('mammoth')>();
-  const lib = (actual as { default?: typeof actual }).default ?? actual;
-  return {
-    ...lib,
-    convertToHtml: (input: { arrayBuffer: ArrayBuffer }, options: object) =>
-      lib.convertToHtml({ buffer: Buffer.from(new Uint8Array(input.arrayBuffer)) }, options),
-  };
-});
+const ask = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: async () => null, ask }));
 
+import { useEditorFileClose } from '../hooks/useEditorFileClose';
 import { KeybindingManager } from '../keybindings/KeybindingManager';
 import { DocxEditor } from './DocxEditor';
+import { heldDrafts, releaseEditorDrafts, renameOpenFiles, useEditorDrafts } from './editorDraft';
 import { registerSelfSavingEditor, runFileSaveShortcut, saveActiveFile } from './editorKeyScope';
 import { activeSaveQueues, createSaveQueue, withSavedData, WRITE_TIMEOUT_MS } from './editorSave';
 import { PdfEditor } from './PdfEditor';
@@ -131,7 +127,8 @@ beforeEach(() => {
   km.register('file.save', () => runFileSaveShortcut({ kind: editor.kind, path: `/w/a.${editor.kind}` }, () => {}));
   km.attach();
 });
-afterEach(() => { km.destroy(); cleanup(); });
+// `cleanup` unmounts editors with unsaved edits; the next test opens the same path as a new file.
+afterEach(() => { km.destroy(); cleanup(); releaseEditorDrafts([]); });
 
 /** The app's side: `handOver` gives the editor its saved content back, as a reload would. */
 function Host({ handOver, start }: { handOver: boolean; start: string }) {
@@ -251,13 +248,29 @@ describe.each(editors)('content handed back to the $kind editor', (which) => {
   // Word asks before it rewrites a file that had content when it was opened.
   beforeEach(() => { vi.spyOn(window, 'confirm').mockReturnValue(true); });
 
-  it('does not bring the old file back when the tab is left with a newer edit pending', async () => {
+  it('does not bring the old file back when the tab is left during a save and nothing else is unsaved', async () => {
     await open(which, true);
     await edit(1);
-    let release = () => {};
-    gate = new Promise((resolve) => { release = resolve; });
+    const release = await saveAndHold();
+    act(() => showTab(false));
+    release();
+    await settle(1);
+    expect(heldDrafts()).toBe(0);
+    act(() => showTab(true));
+    await ready();
+    await act(async () => { await pause(500); });
+    expect(modified).toBe(false);
     act(() => key());
-    await act(async () => { await vi.waitFor(() => expect(running).toBe(1), { timeout: 4000 }); });
+    await settle(2);
+    expect(await editsOnDisk()).toEqual([1, 1]);
+  });
+
+  // The second write used to hold one edit: the pending one was lost when the tab was left. Now it
+  // is still there and marked, and the user who saves again wants both.
+  it('neither brings the old file back nor loses the edit when the tab is left with a newer edit pending', async () => {
+    await open(which, true);
+    await edit(1);
+    const release = await saveAndHold();
     await edit(2);
     release();
     await settle(1);
@@ -265,9 +278,12 @@ describe.each(editors)('content handed back to the $kind editor', (which) => {
     act(() => showTab(true));
     await ready();
     await act(async () => { await pause(500); });
+    expect(modified).toBe(true);
+    expect(await editsOnDisk()).toEqual([1]);
     act(() => key());
     await settle(2);
-    expect(await editsOnDisk()).toEqual([1, 1]);
+    expect(await editsOnDisk()).toEqual([1, 2]);
+    expect(modified).toBe(false);
   });
 
   it('stays modified when edited during a save, and the next save has everything', async () => {
@@ -559,6 +575,366 @@ describe.each(editors)('one $kind file in two views', (which) => {
     expect([...new Set(await editsOnDisk())]).toEqual([1]);
     expect(activeSaveQueues()).toBe(0);
   });
+});
+
+/** The app: open files with one mark each, the editors of the shown panes, closing with "Close Without Saving". */
+interface AppFile { path: string; name: string; content: string; mime: string; modified: boolean }
+let app: {
+  show: (...panes: string[]) => void;
+  close: () => void;
+  change: (next: (file: AppFile) => AppFile) => void;
+  rename: (from: string, to: string) => void;
+  reopen: (content: string) => void;
+  file: () => AppFile | undefined;
+};
+function App({ start }: { start: string }) {
+  const path = `/w/a.${editor.kind}`;
+  const [files, setFiles] = useState<AppFile[]>(() => [
+    { path, name: 'a', content: start, mime: 'application/x', modified: false },
+    { path: '/w/b.txt', name: 'b', content: '', mime: '', modified: false },
+  ]);
+  const [active, setActive] = useState<string | null>(path);
+  const [panes, setPanes] = useState(['main']);
+  const filesRef = useRef(files);
+  const activeRef = useRef(active);
+  useEffect(() => { filesRef.current = files; }, [files]);
+  useEditorDrafts(files);
+  useEffect(() => { activeRef.current = active; }, [active]);
+  const { requestCloseFile } = useEditorFileClose({
+    openFilesRef: filesRef, activeFilePathRef: activeRef, setOpenFiles: setFiles, setActiveFilePath: setActive,
+  });
+  useEffect(() => {
+    app = {
+      show: (...next) => setPanes(next),
+      close: () => requestCloseFile(path),
+      change: (next) => setFiles((prev) => prev.map((f) => (f.name === 'a' ? next(f) : f))),
+      rename: (from, to) => setFiles(renameOpenFiles((p) => (p === from ? to : p), () => 'a')),
+      reopen: (content) => {
+        setFiles((prev) => [...prev, { path, name: 'a', content, mime: 'application/x', modified: false }]);
+        setActive(path);
+      },
+      file: () => filesRef.current.find((f) => f.name === 'a'),
+    };
+  }, [path, requestCloseFile]);
+  const file = files.find((f) => f.name === 'a');
+  return <>{panes.map((pane) => (
+    <section key={pane} id={pane}>{file && <Fragment key={file.path}>{editor.view(file.content, {
+      filePath: file.path,
+      style: style as never,
+      onSaved: (p, saved) => setFiles((prev) => prev.map((f) => (f.path === p ? withSavedData(f, saved!) : f))),
+      onModifiedChange: (m) => setFiles((prev) => (prev.some((f) => f.path === file.path && f.modified !== m)
+        ? prev.map((f) => (f.path === file.path ? { ...f, modified: m } : f)) : prev)),
+    })}</Fragment>}</section>
+  ))}</>;
+}
+
+describe.each(editors)('unsaved edits of a $kind file that is not shown', { timeout: 20_000 }, (which) => {
+  beforeEach(() => { vi.spyOn(window, 'confirm').mockReturnValue(true); });
+  const settled = () => act(async () => { await pause(400); });
+  const openApp = async (strict = false) => {
+    editor = which;
+    let start = '';
+    if (which === pdf) {
+      const doc = await PDFDocument.create();
+      doc.addPage([200, 200]);
+      start = `data:application/pdf;base64,${await doc.saveAsBase64()}`;
+    }
+    render(strict ? <StrictMode><App start={start} /></StrictMode> : <App start={start} />);
+    await ready();
+    await settled();
+  };
+  const show = async (...panes: string[]) => {
+    act(() => app.show(...panes));
+    if (panes.length) await ready();
+    await settled();
+  };
+  const saveIn = (id: string) => act(() => {
+    document.querySelector<HTMLElement>(`#${id} ${which.toolbar}`)!.focus();
+    key();
+  });
+
+  it.each([false, true])('are there again, marked, and are saved then (strict mode: %s)', async (strict) => {
+    await openApp(strict);
+    await edit(1);
+    await show();
+    expect(app.file()!.modified).toBe(true);
+    expect(written).toEqual([]);
+    await show('main');
+    expect(app.file()!.modified).toBe(true);
+    await show();
+    await show('main');
+    act(() => key());
+    await settle(1);
+    expect(await editsOnDisk()).toEqual([1]);
+    expect(app.file()!.modified).toBe(false);
+    await show();
+    expect(heldDrafts()).toBe(0);
+    await show('main');
+    expect(app.file()!.modified).toBe(false);
+    act(() => key());
+    await settle(2);
+    expect(await editsOnDisk()).toEqual([1, 1]);
+  });
+
+  it('are gone once the file was closed without saving', async () => {
+    await openApp();
+    const start = app.file()!.content;
+    await edit(1);
+    await show();
+    expect(heldDrafts()).toBe(1);
+    ask.mockClear();
+    ask.mockResolvedValueOnce(false); // "Cancel": nothing is lost
+    act(() => app.close());
+    await settled();
+    expect(app.file()!.modified).toBe(true);
+    expect(heldDrafts()).toBe(1);
+    act(() => app.close());
+    await settled();
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(app.file()).toBeUndefined();
+    expect(heldDrafts()).toBe(0);
+    act(() => app.reopen(start));
+    await show('main');
+    expect(app.file()!.modified).toBe(false);
+    await edit(1);
+    act(() => app.close()); // closed while it is shown
+    await settled();
+    expect(heldDrafts()).toBe(0);
+    act(() => app.reopen(start));
+    await ready();
+    await settled();
+    expect(app.file()!.modified).toBe(false);
+    act(() => key());
+    await settle(1);
+    expect(await editsOnDisk()).toEqual([0]);
+  });
+
+  it('survive a change of the file on disk', async () => {
+    await openApp();
+    act(() => key());
+    await settle(1);
+    await edit(1);
+    act(() => key());
+    await settle(2);
+    await edit(2);
+    await show();
+    act(() => app.change((f) => ({ ...f, content: `data:application/x;base64,${written[0].data}` })));
+    await show('main');
+    expect(app.file()!.modified).toBe(true);
+    act(() => key());
+    await settle(3);
+    expect(await editsOnDisk()).toEqual([0, 1, 2]);
+    expect(app.file()!.modified).toBe(false);
+  });
+
+  it('leave a file without any alone', async () => {
+    await openApp();
+    await show();
+    expect(heldDrafts()).toBe(0);
+    expect(app.file()!.modified).toBe(false);
+    await show('main');
+    expect(app.file()!.modified).toBe(false);
+    act(() => key());
+    await settle(1);
+    expect(await editsOnDisk()).toEqual([0]);
+  });
+
+  it('move to another pane, and to the pane that already shows the file', async () => {
+    await openApp();
+    await edit(1);
+    await show('left'); // the old view goes in the same moment as the new one comes
+    expect(app.file()!.modified).toBe(true);
+    await show('left', 'right');
+    await show('right');
+    expect(app.file()!.modified).toBe(true);
+    expect(heldDrafts()).toBe(0);
+    act(() => key());
+    await settle(1);
+    expect(await editsOnDisk()).toEqual([1]);
+    expect(app.file()!.modified).toBe(false);
+  });
+
+  it('move with the file when it is renamed, on screen or not', async () => {
+    await openApp();
+    await edit(1);
+    const rename = (from: string, to: string) => act(() => app.rename(from, to));
+    await show();
+    rename(`/w/a.${which.kind}`, `/w/b.${which.kind}`);
+    await show('main');
+    expect(app.file()).toMatchObject({ path: `/w/b.${which.kind}`, modified: true });
+    rename(`/w/b.${which.kind}`, `/w/new.${which.kind}`);
+    await ready();
+    await settled();
+    expect(app.file()).toMatchObject({ path: `/w/new.${which.kind}`, modified: true });
+    expect(heldDrafts()).toBe(0);
+    saveIn('main');
+    await settle(1);
+    expect(written.map((w) => w.path)).toEqual([`/w/new.${which.kind}`]);
+    expect(await editsOnDisk()).toEqual([1]);
+  });
+
+  it('are released when a save that was running writes them', async () => {
+    await openApp();
+    await edit(1);
+    const release = await saveAndHold();
+    await show();
+    expect(app.file()!.modified).toBe(true);
+    release();
+    await settle(1);
+    expect(app.file()!.modified).toBe(false);
+    expect(heldDrafts()).toBe(0);
+    await show('main');
+    expect(app.file()!.modified).toBe(false);
+  });
+
+  it('are saved, not left over, when the file is shown again before a running save ends', async () => {
+    await openApp();
+    await edit(1);
+    const release = await saveAndHold();
+    await show();
+    await show('main');
+    expect(app.file()!.modified).toBe(true);
+    release();
+    await settle(1);
+    await settled();
+    expect(app.file()!.modified).toBe(false);
+    act(() => key());
+    await settle(2);
+    expect(await editsOnDisk()).toEqual([1, 1]);
+  });
+
+  it('stay unsaved when another pane writes the file', async () => {
+    await openApp();
+    await edit(1);
+    await show('main', 'other');
+    await show('main', 'other');
+    saveIn('other');
+    await settle(1);
+    await settled();
+    expect(app.file()!.modified).toBe(true);
+    await show();
+    await show('main');
+    expect(app.file()!.modified).toBe(true);
+    act(() => key());
+    await settle(2);
+    expect(await editsOnDisk()).toEqual([0, 1]);
+  });
+});
+
+describe('a tab left in the middle of something', { timeout: 20_000 }, () => {
+  const start = async (which: Editor, strict = false, content = '') => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    editor = which;
+    render(strict ? <StrictMode><App start={content} /></StrictMode> : <App start={content} />);
+    await ready();
+    await act(async () => { await pause(400); });
+  };
+  const leave = () => act(async () => { app.show(); await pause(50); });
+  const back = async () => {
+    act(() => app.show('main'));
+    await ready();
+    await act(async () => { await pause(400); });
+  };
+
+  it.each([false, true])('keeps the text being typed into an Excel cell (while a save runs: %s)', async (saving) => {
+    await start(xlsx);
+    const cell = () => [...document.querySelectorAll('td')].find((td) => !td.textContent)!;
+    await act(async () => { fireEvent.mouseDown(cell()); fireEvent.doubleClick(cell()); await pause(30); });
+    await leave();
+    expect(heldDrafts()).toBe(0); // opened, but nothing typed
+    expect(app.file()!.modified).toBe(false);
+    await back();
+    let release = () => {};
+    if (saving) {
+      await edit(1);
+      release = await saveAndHold();
+    }
+    await act(async () => { fireEvent.mouseDown(cell()); fireEvent.doubleClick(cell()); await pause(30); });
+    await act(async () => { fireEvent.change(document.activeElement!, { target: { value: 'hello' } }); await pause(30); });
+    await leave();
+    release();
+    if (saving) await settle(1);
+    expect(app.file()!.modified).toBe(true);
+    await back();
+    expect(document.body.textContent).toContain('hello');
+    expect(app.file()!.modified).toBe(true);
+    const before = written.length;
+    act(() => key());
+    await settle(before + 1);
+    const files = (await JSZip.loadAsync(written.at(-1)!.data, { base64: true })).files;
+    const sheets = await Promise.all(Object.keys(files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).map((n) => files[n].async('string')));
+    expect(sheets.join()).toContain('hello');
+    expect(app.file()!.modified).toBe(false);
+  });
+
+  it.each([false, true])('keeps the images of a Word file (strict mode: %s)', async (strict) => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const live = new Set<string>();
+    let made = 0;
+    Object.assign(URL, {
+      createObjectURL: () => { made += 1; live.add(`blob:${made}`); return `blob:${made}`; },
+      revokeObjectURL: (url: string) => { live.delete(url); },
+    });
+    const src = () => document.querySelector('[contenteditable="true"] img')!.getAttribute('src')!;
+    await start(editors[3], strict);
+    await act(async () => { bridge('docx', 'setHtml', { html: `<p>EDIT <img src="${png}" width="10" height="10"></p>` }); await pause(20); });
+    act(() => key());
+    await settle(1);
+    await leave();
+    await back(); // read from the file: the image is a blob URL now
+    expect(live).toContain(src());
+    await act(async () => {
+      const text = document.querySelector<HTMLElement>('[contenteditable="true"]')!;
+      text.insertAdjacentHTML('beforeend', '<p><mark class="dx-find-hit">EDIT</mark></p>');
+      fireEvent.input(text);
+      await pause(20);
+    });
+    await leave();
+    expect(live.size).toBe(1);
+    await back();
+    expect(live).toContain(src());
+    expect(document.querySelector('mark.dx-find-hit')).toBeNull();
+    act(() => key());
+    await settle(2);
+    expect(await editsOnDisk()).toEqual([1, 2]);
+    expect(await Promise.all(written.map((w) => entries(w.data, /^word\/media\/.+/)))).toEqual([1, 1]);
+    await edit(3);
+    await leave();
+    act(() => app.close());
+    await act(async () => { await pause(100); });
+    expect(heldDrafts()).toBe(0);
+    expect(live.size).toBe(0); // nothing leaks once the draft is dropped
+  });
+
+  it('never makes a draft of the blank page of a Word file that could not be read', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await start(editors[3], false, `data:application/x;base64,${btoa('this is no Word file')}`);
+    await edit(1);
+    act(() => key());
+    await leave();
+    expect(heldDrafts()).toBe(0);
+    await back();
+    expect(app.file()!.modified).toBe(false);
+    act(() => key());
+    await act(async () => { await pause(300); });
+    expect(written).toEqual([]);
+    report.mockRestore();
+  });
+});
+
+it('the open files and the drafts of a renamed folder get the same new paths', () => {
+  const files = [{ path: '/w/old/a.docx', name: 'a.docx' }, { path: '/w/b.docx', name: 'b.docx' }];
+  const next = renameOpenFiles<typeof files[number]>((p) => p.replace('/w/old/', '/w/new/'), (p) => p.split('/').pop()!)(files);
+  expect(next).toEqual([{ path: '/w/new/a.docx', name: 'a.docx' }, files[1]]);
+  expect(next[1]).toBe(files[1]);
+});
+
+it('the app releases and moves drafts', () => {
+  const source = readFileSync(join(process.cwd(), 'src/App.tsx'), 'utf8');
+  expect(source).toContain('useEditorDrafts(openFiles);');
+  // Every place that gives open files new paths takes the drafts along.
+  expect(source.match(/setOpenFiles\(renameOpenFiles\(/g)).toHaveLength(4);
+  expect(source).not.toMatch(/\.\.\.f, path: /);
 });
 
 it('a write that never ends is reported as failed, and the waiting save is written', async () => {
