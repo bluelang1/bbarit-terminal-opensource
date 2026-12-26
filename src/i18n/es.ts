@@ -3019,6 +3019,7 @@ export const es: Record<TranslationKey, string> = {
   // i18n batch: misc2
   'terminal.editInEditor': "Editar la entrada en el editor",
   'terminal.editInEditorAtShell': "Esta pestaña está en el prompt del shell, así que no hay ninguna entrada que abrir en un editor.",
+  'terminal.editInEditorUnchecked': "No se pudo comprobar qué se está ejecutando en esta pestaña, así que no se envió nada.",
   'terminal.clearInput': "Borrar entrada",
   'terminal.clearInputAll': 'Borrar toda la entrada (todas las líneas)',
   'terminal.searchPlaceholder': "Buscar...",

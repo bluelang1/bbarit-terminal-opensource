@@ -3019,6 +3019,7 @@ export const fr: Record<TranslationKey, string> = {
   // i18n batch: misc2
   'terminal.editInEditor': "Modifier la saisie dans l'éditeur",
   'terminal.editInEditorAtShell': "Cet onglet affiche l'invite du shell, il n'y a donc aucune saisie à ouvrir dans un éditeur.",
+  'terminal.editInEditorUnchecked': "Impossible de vérifier ce qui s'exécute dans cet onglet, rien n'a donc été envoyé.",
   'terminal.clearInput': "Effacer la saisie",
   'terminal.clearInputAll': 'Effacer toute la saisie (toutes les lignes)',
   'terminal.searchPlaceholder': "Rechercher...",

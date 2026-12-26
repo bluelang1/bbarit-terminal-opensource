@@ -221,9 +221,7 @@ describe('Edit input in editor button', () => {
 
     it.each<[string, () => Promise<boolean | null>]>([
       ['a program', async () => false],
-      ['unknown', async () => null],
-      ['an error', async () => { throw new Error('no such command'); }],
-      ['no answer within 400 ms, then the shell', () => new Promise((resolve) => { setTimeout(() => resolve(true), 600); })],
+      ['a system that cannot look (Windows)', async () => null],
     ])('%s: Ctrl+G once, no notice', async (_who, answer) => {
       await atShellPromptAfterLs();
       tauri.shellInFront = answer;
@@ -234,6 +232,24 @@ describe('Edit input in editor button', () => {
       expect(asked()).toHaveLength(1);
       expect(tauri.typed).toEqual(['\x07']);
       expect(notices).toEqual([]);
+      expect(button()).toBeDefined();
+    });
+
+    it.each<[string, () => Promise<boolean | null>]>([
+      ['an error', async () => { throw new Error('no such command'); }],
+      ['no answer within 400 ms, then a program', () => new Promise((resolve) => { setTimeout(() => resolve(false), 600); })],
+      ['no answer within 400 ms, then the shell', () => new Promise((resolve) => { setTimeout(() => resolve(true), 600); })],
+    ])('%s: nothing is typed, a notice says so, and the button stays', async (_who, answer) => {
+      await atShellPromptAfterLs();
+      tauri.shellInFront = answer;
+      await act(async () => { button()!.click(); });
+      await until(() => expect(notices).toHaveLength(1));
+      await settle();
+      await settle();
+      expect(asked()).toHaveLength(1);
+      expect(tauri.typed).toEqual([]);
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatch(/nothing was sent|아무것도 보내지 않았습니다/);
       expect(button()).toBeDefined();
     });
 

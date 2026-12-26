@@ -3019,6 +3019,7 @@ export const ja: Record<TranslationKey, string> = {
   // i18n batch: misc2
   'terminal.editInEditor': "入力をエディタで編集",
   'terminal.editInEditorAtShell': "このタブは現在シェルのプロンプトのため、エディタで開く入力がありません。",
+  'terminal.editInEditorUnchecked': "このタブで何が実行中か確認できなかったため、何も送信しませんでした。",
   'terminal.clearInput': "入力をクリア",
   'terminal.clearInputAll': '入力をすべてクリア(全行)',
   'terminal.searchPlaceholder': "検索...",

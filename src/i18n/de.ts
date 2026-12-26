@@ -3019,6 +3019,7 @@ export const de: Record<TranslationKey, string> = {
   // i18n batch: misc2
   'terminal.editInEditor': "Eingabe im Editor bearbeiten",
   'terminal.editInEditorAtShell': "Dieser Tab zeigt eine Shell-Eingabeaufforderung, daher gibt es keine Eingabe, die im Editor geöffnet werden kann.",
+  'terminal.editInEditorUnchecked': "Es konnte nicht geprüft werden, was in diesem Tab läuft, daher wurde nichts gesendet.",
   'terminal.clearInput': "Eingabe löschen",
   'terminal.clearInputAll': 'Gesamte Eingabe löschen (alle Zeilen)',
   'terminal.searchPlaceholder': "Suchen...",

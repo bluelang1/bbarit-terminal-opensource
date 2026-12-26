@@ -75,7 +75,7 @@ import { AGENT_INSTALL_COMMAND } from './config/endpoints';
 import { Delete, Eraser, ListX, SquarePen } from 'lucide-react';
 import { withShortcut } from './shortcutLabel';
 import {
-  EDIT_IN_EDITOR_SHORTCUT, TERMINAL_NOTICE_EVENT, canEditInputInEditor, isShellInFront, sendEditInEditor,
+  EDIT_IN_EDITOR_SHORTCUT, TERMINAL_NOTICE_EVENT, canEditInputInEditor, lookInFront, sendEditInEditor,
 } from './terminal/editInEditor';
 import * as LucideIcons from 'lucide-react';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
@@ -6784,12 +6784,14 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   // The button may show while the shell prompt is in front (after any command that followed the
   // agent's quit), and there zsh takes ^G as send-break: look first, so that a typed line is not lost.
   const editInputInEditor = async () => {
-    if (!await isShellInFront(terminalId)) {
+    const inFront = await lookInFront(terminalId);
+    if (inFront === 'other') {
       void sendEditInEditor(terminalId);
       return;
     }
-    if (noteShellInFront(terminalStates.get(terminalId))) reportShellCommand(terminalId);
-    window.dispatchEvent(new CustomEvent(TERMINAL_NOTICE_EVENT, { detail: t('terminal.editInEditorAtShell') }));
+    if (inFront === 'shell' && noteShellInFront(terminalStates.get(terminalId))) reportShellCommand(terminalId);
+    const detail = t(inFront === 'shell' ? 'terminal.editInEditorAtShell' : 'terminal.editInEditorUnchecked');
+    window.dispatchEvent(new CustomEvent(TERMINAL_NOTICE_EVENT, { detail }));
   };
   // Acts on this pane's terminal, not the active one; goes through the button input gate.
   const renderColumnQuickCommand = (cmd: QuickCommand) => {

@@ -2,7 +2,6 @@
 // agent open its current prompt in $VISUAL / $EDITOR.
 import { invoke } from '@tauri-apps/api/core';
 import { queueButtonInput } from './buttonInput';
-import { orNullAfter } from './linkMenu';
 
 export const EDIT_IN_EDITOR_KEY = '\x07';
 /** Control on macOS too, not Cmd. */
@@ -19,23 +18,31 @@ export function canEditInputInEditor(cliType: string | undefined): boolean {
   return cliType !== undefined && CTRL_G_CLIS.has(cliType);
 }
 
-/** Sent on `window` with the message as `detail`; App.tsx shows it as a toast. */
+/**
+ * Sent on `window` with the message as `detail`; App.tsx shows it as a toast, a popped-out window
+ * with TerminalNoticeToast.
+ */
 export const TERMINAL_NOTICE_EVENT = 'octo-terminal-notice';
 
 /** How long a click waits for the answer who is in front. */
 export const SHELL_LOOK_MS = 400;
 
 /**
- * The tab's own shell is in the foreground of its terminal (share/foreground.rs), so no agent is
- * there to take the key. False also when nobody can tell: on Windows, outside Tauri, after an error
- * or without an answer in time.
+ * Who has the foreground of the tab's terminal (share/foreground.rs).
+ * - shell: the tab's own shell, so no agent is there to take the key.
+ * - other: a program, or a system that cannot look (Windows answers null).
+ * - unchecked: an error, or no answer in time. It may be the shell, so the key must not be sent.
  */
-export async function isShellInFront(terminalId: string): Promise<boolean> {
-  try {
-    return await orNullAfter(invoke<boolean | null>('terminal_shell_in_front', { terminalId }), SHELL_LOOK_MS) === true;
-  } catch {
-    return false;
-  }
+export type InFront = 'shell' | 'other' | 'unchecked';
+
+export function lookInFront(terminalId: string): Promise<InFront> {
+  return Promise.race([
+    invoke<boolean | null>('terminal_shell_in_front', { terminalId }).then(
+      (shell): InFront => (shell === true ? 'shell' : 'other'),
+      (): InFront => 'unchecked',
+    ),
+    new Promise<InFront>((resolve) => { setTimeout(() => resolve('unchecked'), SHELL_LOOK_MS); }),
+  ]);
 }
 
 /** One raw byte, no Enter. The gate sends control keys unwrapped, like a key press. */

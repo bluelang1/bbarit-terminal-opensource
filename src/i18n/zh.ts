@@ -3019,6 +3019,7 @@ export const zh: Record<TranslationKey, string> = {
   // i18n batch: misc2
   'terminal.editInEditor': "在编辑器中编辑输入",
   'terminal.editInEditorAtShell': "此标签页当前处于 shell 提示符，没有可在编辑器中打开的输入。",
+  'terminal.editInEditorUnchecked': "无法确认此标签页中正在运行什么，因此未发送任何内容。",
   'terminal.clearInput': "清除输入",
   'terminal.clearInputAll': '清除全部输入(所有行)',
   'terminal.searchPlaceholder': "搜索...",
