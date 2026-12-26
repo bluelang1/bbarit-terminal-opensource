@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import {
+  beginSave, dropOutdatedDraft, editorViews, enterView, fileWritten, forgetView, hasUnsavedEdits, isOutdated, leaveDraft,
+  releaseSavedDraft, showsUntouchedDraftOf, startFromFile, type EditorView,
+} from './editorDraft';
 import { registerSelfSavingEditor } from './editorKeyScope';
 
 export const WRITE_TIMEOUT_MS = 60_000;
@@ -101,20 +105,7 @@ export function useEditorSave<A extends unknown[], R>(
   return queuedSave;
 }
 
-/** One mounted editor. The same file can be shown by several (split panes). */
-interface EditorView {
-  path: string;
-  content: string;
-  modified: boolean;
-  /** Another view wrote the file, and this one has not loaded that content yet. */
-  stale: boolean;
-  /** The app is about to hand `savedBase64` over; this view is not to load it. */
-  keep: (savedBase64: string) => void;
-}
-const editorViews = new Set<EditorView>();
-const modifiedInAnyView = (path: string) => [...editorViews].some((view) => view.path === path && view.modified);
-
-interface EditorViewOptions {
+interface EditorViewOptions extends Pick<EditorView, 'draft' | 'pending' | 'snapshot' | 'markSaved' | 'disposeDraft'> {
   filePath: string;
   /** What the app hands to the editor. */
   content: string;
@@ -126,38 +117,70 @@ interface EditorViewOptions {
 
 /**
  * Keeps the views of one file apart. The app has one content and one modified mark per file, so
- * - the mark is set while any view has unsaved edits, and
+ * - the mark is set while any view, or a draft (editorDraft.ts), has unsaved edits, and
  * - when one view saves, a view with unsaved edits keeps what it shows; the others load the
- *   saved content and must not save (`isStale`) before they called `loaded`.
+ *   saved content and must not save (`startSave`) before they called `loaded`.
  * `written` is to be called after every successful write, in place of `onSaved`.
+ * A view that goes away with unsaved edits leaves its `snapshot` as the draft of the file, unless
+ * another view saved other edits meanwhile. `disposeDraft` must be defined outside the component.
  */
-export function useEditorView({ filePath, content, modified, keep, onSaved, onModifiedChange }: EditorViewOptions) {
+export function useEditorView({
+  filePath, content, modified, keep, onSaved, onModifiedChange, draft, pending, snapshot, markSaved, disposeDraft,
+}: EditorViewOptions) {
   const viewRef = useRef<EditorView>({ path: filePath, content, modified, stale: false, keep });
   useLayoutEffect(() => {
     Object.assign(viewRef.current, { path: filePath, content, modified, keep });
   }, [filePath, content, modified, keep]);
   useLayoutEffect(() => {
+    Object.assign(viewRef.current, { draft, pending, snapshot, markSaved, disposeDraft, onModifiedChange });
+  });
+  useLayoutEffect(() => {
     const view = viewRef.current;
-    editorViews.add(view);
-    return () => { editorViews.delete(view); };
+    enterView(view);
+    return () => {
+      const { path, onModifiedChange: mark } = view;
+      const saving = saveQueues.has(path);
+      editorViews.delete(view);
+      leaveDraft(view, path, saving);
+      // Whether the running saves write these edits after all shows when they are done.
+      if (saving && isOutdated(view)) {
+        afterSaves(path, () => { if (dropOutdatedDraft(path)) mark?.(hasUnsavedEdits(path)); });
+      }
+      forgetView(view);
+    };
   }, []);
 
-  useEffect(() => { onModifiedChange?.(modifiedInAnyView(filePath)); }, [filePath, modified, onModifiedChange]);
+  useEffect(() => { onModifiedChange?.(hasUnsavedEdits(filePath)); }, [filePath, modified, onModifiedChange]);
 
   const written = useCallback((targetPath: string, savedBase64: string, stillModified: boolean) => {
     const self = viewRef.current;
+    // In practice only an Excel file is ever "unchanged": Word, PowerPoint and PDF files differ
+    // between two saves of the same document. That errs on the safe side: such a save counts as new content, so
+    // older edits of other views do not come back over it, and the user is told.
+    fileWritten(self, targetPath, isOwnSavedData(self.content, savedBase64), stillModified);
     self.modified = stillModified;
+    if (!stillModified && targetPath === self.path) releaseSavedDraft(self);
     for (const view of editorViews) {
       if (view === self || view.path !== targetPath) continue;
-      if (view.modified) view.keep(savedBase64);
-      else if (!isOwnSavedData(view.content, savedBase64)) view.stale = true;
+      if (view.modified) {
+        view.keep?.(savedBase64);
+        // Shown again while this save was running: what was written is all this view has.
+        if (!stillModified && showsUntouchedDraftOf(view, self)) {
+          view.modified = false;
+          view.markSaved?.();
+        }
+      } else if (!isOwnSavedData(view.content, savedBase64)) view.stale = true;
     }
     onSaved?.(targetPath, savedBase64);
-    if (stillModified || modifiedInAnyView(filePath)) onModifiedChange?.(true);
+    if (stillModified || hasUnsavedEdits(filePath)) onModifiedChange?.(true);
   }, [filePath, onSaved, onModifiedChange]);
-  const loaded = useCallback(() => { viewRef.current.stale = false; }, []);
-  const isStale = useCallback(() => viewRef.current.stale, []);
-  return { written, loaded, isStale };
+  /** The view shows the content of the file, not a draft. */
+  const loaded = useCallback(() => { startFromFile(viewRef.current); }, []);
+  /** To be called once when a save begins; false: this view must not write the file. */
+  const startSave = useCallback(() => beginSave(viewRef.current), []);
+  /** Whether the document of this view went into a draft, which now owns what belongs to it. */
+  const isLeft = useCallback(() => !!viewRef.current.left, []);
+  return { written, loaded, startSave, isLeft };
 }
 
 /** Whether a data URL handed to an editor is what that editor itself wrote last. */
@@ -187,14 +210,14 @@ export function withSavedData<T extends { content: string; mime?: string; sizeBy
  * The content an editor builds its document from. After `keep(saved)` the app handing `saved`
  * back does not replace it: the document on screen already is that content, perhaps with newer
  * edits, and is not to be loaded again. Any other new content replaces it. `restart(saved)`
- * makes the saved content the source after all.
+ * makes the saved content the source after all. `initialSource`: what a draft belongs to.
  */
-export function useEditorSource(content: string): [
+export function useEditorSource(content: string, initialSource = content): [
   source: string,
   keep: (savedBase64: string) => void,
   restart: (savedBase64: string) => void,
 ] {
-  const [state, setState] = useState({ content, source: content, saved: null as string | null });
+  const [state, setState] = useState({ content, source: initialSource, saved: null as string | null });
   if (state.content !== content) {
     // Once other content replaced the document, the saved content is no longer on screen.
     setState(isOwnSavedData(content, state.saved) ? { ...state, content } : { content, source: content, saved: null });

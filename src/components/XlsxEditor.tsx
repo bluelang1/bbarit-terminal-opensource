@@ -24,6 +24,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { WorkSheet } from 'xlsx';
 import { useTranslation } from '../i18n';
 import { focusOutsideEditor } from './editorKeyScope';
+import { withEditorDraft } from './editorDraft';
 import { isOwnSavedData, useEditorSave, useEditorView, writeEditorFile } from './editorSave';
 import './XlsxEditor.css';
 
@@ -5378,15 +5379,15 @@ async function writeXlsxToBase64(sheets: SheetData[]): Promise<string> {
 
 // ─── Component ──────────────────────────────────────────────────────
 
-export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChange }: XlsxEditorProps) {
+function XlsxEditorView({ filePath, xlsxData, style, onSaved, onModifiedChange, draft }: XlsxEditorProps & { draft?: HistoryEntry }) {
   const { t } = useTranslation();
   // UI copy is standardized to English across all three editors.
   const L = useCallback((_ko: string, en: string) => en, []);
-  const [sheets, setSheets] = useState<SheetData[]>([]);
-  const [activeSheetIdx, setActiveSheetIdx] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [sheets, setSheets] = useState<SheetData[]>(draft?.sheets ?? []);
+  const [activeSheetIdx, setActiveSheetIdx] = useState(draft?.activeSheetIdx ?? 0);
+  const [loading, setLoading] = useState(!draft);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [modified, setModified] = useState(false);
+  const [modified, setModified] = useState(!!draft);
   const [saveToast, setSaveToast] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [activeRibbonTab, setActiveRibbonTab] = useState<XlsxRibbonTab>('Home');
 
@@ -5445,7 +5446,7 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
   const [refDraft, setRefDraft] = useState<string | null>(null);
 
   // Undo/redo
-  const undoStack = useRef<HistoryEntry[]>([]);
+  const undoStack = useRef<HistoryEntry[]>(draft ? [draft] : []);
   const redoStack = useRef<HistoryEntry[]>([]);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -5531,9 +5532,23 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
   const savedDataRef = useRef<string | null>(null);
   const keepWorkbook = useCallback((saved: string) => { savedDataRef.current = saved; }, []);
   // Also keeps the parent (EditorPanel) in sync with the dirty state.
-  const { written, loaded, isStale } = useEditorView({
-    filePath, content: xlsxData, modified, keep: keepWorkbook, onSaved, onModifiedChange,
+  const cellInEdit = editingCell === null ? undefined : activeSheet?.cells[editingCell];
+  const { written, loaded, startSave } = useEditorView({
+    filePath, content: xlsxData, modified, keep: keepWorkbook, onSaved, onModifiedChange, draft,
+    markSaved: () => setModified(false),
+    // Text being typed into a cell, which is committed only when the cell is left.
+    pending: editingCell !== null && editValue !== (cellInEdit?.formula || cellInEdit?.value || ''),
+    snapshot: (leaving): HistoryEntry | null => {
+      if (!sheetsRef.current.length) return null;
+      // Also for a save still running: it did not write this text.
+      if (leaving && editingCell !== null) {
+        sheetsRef.current = applyPendingEdit(sheetsRef.current, activeSheetIdx, editingCell, editValue);
+      }
+      return { sheets: sheetsRef.current, activeSheetIdx };
+    },
   });
+  // The content the draft is shown in place of; it is not to be loaded.
+  const draftOverRef = useRef(draft ? xlsxData : null);
 
   useEffect(() => {
     return () => {
@@ -5544,6 +5559,8 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
   // ─── Load XLSX ──────────────────────────────────────────────────
 
   useEffect(() => {
+    if (draftOverRef.current === xlsxData) return;
+    draftOverRef.current = null;
     if (isOwnSavedData(xlsxData, savedDataRef.current)) return;
     savedDataRef.current = null; // other content: what was saved is no longer on screen
     let cancelled = false;
@@ -5608,6 +5625,7 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
     suppressHistory.current = true;
     setSheets(prev.sheets);
     setActiveSheetIdx(prev.activeSheetIdx);
+    setModified(true); // the file may have been saved since
     suppressHistory.current = false;
     setCanUndo(undoStack.current.length > 1);
     setCanRedo(true);
@@ -5620,6 +5638,7 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
     suppressHistory.current = true;
     setSheets(next.sheets);
     setActiveSheetIdx(next.activeSheetIdx);
+    setModified(true);
     suppressHistory.current = false;
     setCanUndo(true);
     setCanRedo(redoStack.current.length > 0);
@@ -7191,7 +7210,7 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
   const saveNow = useCallback(async (saveAs?: boolean): Promise<boolean> => {
     // Guard against overwriting the original file when the workbook never
     // loaded — its cells are empty and saving would destroy the source.
-    if (loadError || !sheetsRef.current.length || isStale()) {
+    if (loadError || !sheetsRef.current.length || !startSave()) {
       lastSaveErrorRef.current = `workbook ${loadError ? 'failed to load' : 'is not loaded yet'}; refusing to save`;
       showSaveToast('error', t('editor.saveFailedNotLoaded'));
       return false;
@@ -7240,7 +7259,7 @@ export function XlsxEditor({ filePath, xlsxData, style, onSaved, onModifiedChang
       showSaveToast('error', 'Save failed');
       return false;
     }
-  }, [loadError, editingCell, editValue, activeSheetIdx, pushHistory, filePath, written, isStale, showSaveToast, t]);
+  }, [loadError, editingCell, editValue, activeSheetIdx, pushHistory, filePath, written, startSave, showSaveToast, t]);
   const handleSave = useEditorSave(filePath, editorRootRef, saveNow);
 
   // ─── Editor control bridge (terminal agent → cell-level control) ──
@@ -9203,4 +9222,5 @@ function FilterDropdown({ values, colIdx: _colIdx, sheet: _sheet, onApply, onClo
   );
 }
 
+export const XlsxEditor = withEditorDraft<XlsxEditorProps, HistoryEntry>(XlsxEditorView);
 export default XlsxEditor;

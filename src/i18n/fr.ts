@@ -243,6 +243,7 @@ export const fr: Record<TranslationKey, string> = {
   'editor.saveComplete': 'Enregistré',
   'editor.saveFailed': 'Échec de l\'enregistrement',
   'editor.saveFailedNotLoaded': 'Échec de l\'enregistrement : le fichier n\'a pas été chargé',
+  'editor.otherViewEditsDropped': 'Ce fichier a été modifié dans deux vues. Seules les modifications non enregistrées de l\'une ont été conservées ; celles de l\'autre ont été abandonnées.',
   'editor.fileSave': 'Enregistrer le fichier (Cmd+S)',
   'editor.loading': 'Chargement...',
   'editor.loadingEditor': 'Chargement de l\'éditeur...',

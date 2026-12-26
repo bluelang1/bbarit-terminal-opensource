@@ -163,6 +163,7 @@ import { useSkills } from './skills/useSkills';
 import { useFileWatcher } from './hooks/useFileWatcher';
 import { useEditorFileClose } from './hooks/useEditorFileClose';
 import { runFileSaveShortcut, saveActiveFile } from './components/editorKeyScope';
+import { renameOpenFiles, useDroppedDraftNotice, useEditorDrafts } from './components/editorDraft';
 import { withSavedData } from './components/editorSave';
 import type { Skill } from './skills/types';
 import type { McpServerConfig, ShellType } from './config/schema';
@@ -7202,6 +7203,7 @@ Office project scaffold created by BBARIT Terminal.
   useEffect(() => {
     openFilesRef.current = openFiles;
   }, [openFiles]);
+  useEditorDrafts(openFiles);
   useEffect(() => {
     if (!tabLimitNotice) return;
     const t = window.setTimeout(() => setTabLimitNotice(null), 2600);
@@ -13567,6 +13569,13 @@ Office project scaffold created by BBARIT Terminal.
     },
   ), [showTabLimitToast, t, locale]);
 
+  useDroppedDraftNotice(useCallback((path: string, why: 'saved' | 'edited') => showTabLimitToast(why === 'edited'
+    ? `${basenameFsPath(path)}: ${t('editor.otherViewEditsDropped')}`
+    : locale === 'ko'
+      ? `${basenameFsPath(path)}: 같은 파일을 다른 화면에서 저장해, 닫힌 화면에서 저장하지 않은 내용은 버렸습니다.`
+      : `${basenameFsPath(path)}: saved from another view, so unsaved edits in the view you left were dropped.`),
+  [showTabLimitToast, basenameFsPath, t, locale]));
+
   // Keybindings (Default / VSCode / IntelliJ presets)
   useEffect(() => {
     const isMac = (() => {
@@ -14289,14 +14298,9 @@ Office project scaffold created by BBARIT Terminal.
       if (normalizeFsPath(from) !== normalizeFsPath(to)) pushFileUndo({ type: 'rename', items: [{ from, to }] });
       const entry = selectedFileEntry;
       setSelectedFileEntry({ name: newName, path: to, is_dir: entry?.is_dir || false });
-      setOpenFiles((prev) => prev.map((f) => {
-        if (f.path === from) return { ...f, path: to, name: basenameFsPath(to) || f.name };
-        if (entry?.is_dir) {
-          const np = replaceFsPathPrefix(f.path, from, to);
-          if (np !== f.path) return { ...f, path: np, name: basenameFsPath(np) || f.name };
-        }
-        return f;
-      }));
+      setOpenFiles(renameOpenFiles(
+        (p) => (p === from ? to : entry?.is_dir ? replaceFsPathPrefix(p, from, to) : p), basenameFsPath,
+      ));
       if (activeFilePath === from) setActiveFilePath(to);
       else if (selectedFileEntry?.is_dir && activeFilePath) {
         const np = replaceFsPathPrefix(activeFilePath, from, to);
@@ -14635,12 +14639,7 @@ Office project scaffold created by BBARIT Terminal.
       await invoke('rename_path', { from: fromPath, to: dest });
       pushFileUndo({ type: 'move', items: [{ from: fromPath, to: dest }] });
       // Update open files paths
-      setOpenFiles(prev => prev.map(f => {
-        if (f.path === fromPath) return { ...f, path: dest, name: basenameFsPath(dest) || f.name };
-        const np = replaceFsPathPrefix(f.path, fromPath, dest);
-        if (np !== f.path) return { ...f, path: np, name: basenameFsPath(np) || f.name };
-        return f;
-      }));
+      setOpenFiles(renameOpenFiles((p) => (p === fromPath ? dest : replaceFsPathPrefix(p, fromPath, dest)), basenameFsPath));
       if (activeFilePath === fromPath) setActiveFilePath(dest);
       else if (activeFilePath) {
         const np = replaceFsPathPrefix(activeFilePath, fromPath, dest);
@@ -14666,12 +14665,7 @@ Office project scaffold created by BBARIT Terminal.
       try {
         await invoke('rename_path', { from: to, to: from });
         restoredAny = true;
-        setOpenFiles(prev => prev.map(f => {
-          if (f.path === to) return { ...f, path: from, name: basenameFsPath(from) || f.name };
-          const np = replaceFsPathPrefix(f.path, to, from);
-          if (np !== f.path) return { ...f, path: np, name: basenameFsPath(np) || f.name };
-          return f;
-        }));
+        setOpenFiles(renameOpenFiles((p) => (p === to ? from : replaceFsPathPrefix(p, to, from)), basenameFsPath));
         if (activeFilePath === to) setActiveFilePath(from);
         else if (activeFilePath) {
           const np = replaceFsPathPrefix(activeFilePath, to, from);
@@ -14697,12 +14691,7 @@ Office project scaffold created by BBARIT Terminal.
     if (normalizeFsPath(fromPath) === normalizeFsPath(dest)) return;
     try {
       await invoke('rename_path', { from: fromPath, to: dest });
-      setOpenFiles((prev) => prev.map((f) => {
-        if (f.path === fromPath) return { ...f, path: dest, name: basenameFsPath(dest) || f.name };
-        const np = replaceFsPathPrefix(f.path, fromPath, dest);
-        if (np !== f.path) return { ...f, path: np, name: basenameFsPath(np) || f.name };
-        return f;
-      }));
+      setOpenFiles(renameOpenFiles((p) => (p === fromPath ? dest : replaceFsPathPrefix(p, fromPath, dest)), basenameFsPath));
       if (activeFilePath === fromPath) setActiveFilePath(dest);
       else if (activeFilePath) {
         const np = replaceFsPathPrefix(activeFilePath, fromPath, dest);

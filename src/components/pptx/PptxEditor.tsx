@@ -84,6 +84,7 @@ import {
 import { renderSlideElement, renderThumbElement } from './SlideElements';
 import { PropertiesPanel } from './PropertiesPanel';
 import { focusOutsideEditor } from '../editorKeyScope';
+import { withEditorDraft } from '../editorDraft';
 import { isOwnSavedData, useEditorSave, useEditorView, writeEditorFile } from '../editorSave';
 import './PptxEditor.css';
 
@@ -146,13 +147,19 @@ const SlideThumbPreview = React.memo(function SlideThumbPreview({ slide, aspectR
 
 // ─── Component ───────────────────────────────────────────────
 
-export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChange }: PptxEditorProps) {
+interface PptxDraft {
+  slides: Slide[];
+  slideSize: SlideSize;
+  sourceGuarded: boolean;
+}
+
+function PptxEditorView({ filePath, pptxData, style, onSaved, onModifiedChange, draft }: PptxEditorProps & { draft?: PptxDraft }) {
   const { t } = useTranslation();
   // UI copy is standardized to English across all three editors.
   const L = useCallback((_ko: string, en: string) => en, []);
   const SLIDE_PRESETS = useMemo(() => getSlidePresets(t), [t]);
-  const [slides, setSlides] = useState<Slide[]>([createBlankSlide()]);
-  const [slideSize, setSlideSize] = useState<SlideSize>({ ...DEFAULT_SLIDE_SIZE });
+  const [slides, setSlides] = useState<Slide[]>(draft?.slides ?? [createBlankSlide()]);
+  const [slideSize, setSlideSize] = useState<SlideSize>(draft?.slideSize ?? { ...DEFAULT_SLIDE_SIZE });
   const [currentSlideIdx, setCurrentSlideIdx] = useState(0);
   const [selectedElementIds, setSelectedElementIds] = useState<string[]>([]);
   // Single-selection compatibility layer: null whenever 0 or 2+ elements are
@@ -178,10 +185,10 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
   const [presentationStartedAt, setPresentationStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
   const [saving, setSaving] = useState(false);
-  const [modified, setModified] = useState(false);
+  const [modified, setModified] = useState(!!draft);
   // Set when the parser flags content it can't round-trip (parseError or
   // unsupported graphics/animations) so save never overwrites the original.
-  const [sourceGuarded, setSourceGuarded] = useState(false);
+  const [sourceGuarded, setSourceGuarded] = useState(draft?.sourceGuarded ?? false);
   const [saveToast, setSaveToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [presetIdx, setPresetIdx] = useState(0);
@@ -190,7 +197,7 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
   const [designPresetPackId, setDesignPresetPackId] = useState(PPTX_DESIGN_PRESET_PACKS[0].id);
   const [workbenchMode, setWorkbenchMode] = useState<WorkbenchMode>('design');
   const [activeRibbonTab, setActiveRibbonTab] = useState<PptxRibbonTab>('Home');
-  const [markdownDraft, setMarkdownDraft] = useState(() => exportSlidesToSlidevMarkdown([createBlankSlide()]));
+  const [markdownDraft, setMarkdownDraft] = useState(() => exportSlidesToSlidevMarkdown(slides));
   const [markdownStatus, setMarkdownStatus] = useState('');
   const [designerStatus, setDesignerStatus] = useState('');
   const [rehearsalStatus, setRehearsalStatus] = useState('');
@@ -212,11 +219,12 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
   const marqueeRef = useRef<{ startX: number; startY: number; additive: boolean; base: string[] } | null>(null);
   // Tracks the last-committed clean deck so "modified" can be derived without
   // instrumenting every mutation; set on load and on successful save.
-  const cleanSlidesRef = useRef<Slide[]>(slides);
-  const lastModifiedRef = useRef(false);
-  const parsedDataRef = useRef<string | null>(null);
+  // A draft is no clean deck, and `pptxData` is not to be parsed over it.
+  const cleanSlidesRef = useRef<Slide[]>(draft ? [] : slides);
+  const lastModifiedRef = useRef(!!draft);
+  const parsedDataRef = useRef<string | null>(draft ? pptxData : null);
   const savedDataRef = useRef<string | null>(null); // what this editor last wrote to its own file
-  const deckParsedRef = useRef(false);
+  const deckParsedRef = useRef(!!draft);
   const undoGuardRef = useRef<{ key: string; time: number } | null>(null);
   const saveToastTimerRef = useRef<number | null>(null);
   const slideRef = useRef<HTMLDivElement>(null);
@@ -286,8 +294,17 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
     cleanSlidesRef.current = [];
   }, []);
   // Also tells the parent whether there are unsaved edits.
-  const { written, loaded, isStale } = useEditorView({
-    filePath, content: pptxData, modified, keep: keepDeck, onSaved, onModifiedChange,
+  const { written, loaded, startSave } = useEditorView({
+    filePath, content: pptxData, modified, keep: keepDeck, onSaved, onModifiedChange, draft,
+    markSaved: () => {
+      cleanSlidesRef.current = slidesRef.current;
+      lastModifiedRef.current = false;
+      setModified(false);
+    },
+    // Until the deck is parsed there is only a blank slide, which must not take its place.
+    snapshot: (): PptxDraft | null => (
+      pptxData && !deckParsedRef.current ? null : { slides: slidesRef.current, slideSize, sourceGuarded }
+    ),
   });
 
   // Derive "modified" from whether the deck reference diverged from the last
@@ -1845,7 +1862,7 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
   // actually happened instead of assuming it always did.
   const saveNow = useCallback(async (saveAs?: boolean): Promise<string | false> => {
     // Until the deck is parsed the editor holds one blank slide; it must not replace the file.
-    if ((!saveAs && pptxData && !deckParsedRef.current) || isStale()) {
+    if ((!saveAs && pptxData && !deckParsedRef.current) || !startSave()) {
       showSaveToast('error', t('editor.saveFailedNotLoaded'));
       return false;
     }
@@ -1881,7 +1898,7 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
     } finally {
       setSaving(false);
     }
-  }, [slides, slideSize, filePath, written, isStale, markSaved, showSaveToast, sourceGuarded, pptxData, t]);
+  }, [slides, slideSize, filePath, written, startSave, markSaved, showSaveToast, sourceGuarded, pptxData, t]);
   const handleSave = useEditorSave(filePath, editorRootRef, saveNow);
 
   useEffect(() => () => {
@@ -3224,4 +3241,5 @@ export function PptxEditor({ filePath, pptxData, style, onSaved, onModifiedChang
   );
 }
 
+export const PptxEditor = withEditorDraft<PptxEditorProps, PptxDraft>(PptxEditorView);
 export default PptxEditor;

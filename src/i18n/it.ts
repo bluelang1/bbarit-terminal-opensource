@@ -243,6 +243,7 @@ export const it: Record<TranslationKey, string> = {
   'editor.saveComplete': 'Salvato',
   'editor.saveFailed': 'Salvataggio fallito',
   'editor.saveFailedNotLoaded': 'Salvataggio fallito: il file non è stato caricato',
+  'editor.otherViewEditsDropped': 'Questo file è stato modificato in due viste. Sono state mantenute solo le modifiche non salvate di una vista; quelle dell\'altra sono state scartate.',
   'editor.fileSave': 'Salva file (Cmd+S)',
   'editor.loading': 'Caricamento...',
   'editor.loadingEditor': 'Caricamento editor...',

@@ -243,6 +243,7 @@ export const de: Record<TranslationKey, string> = {
   'editor.saveComplete': 'Gespeichert',
   'editor.saveFailed': 'Speichern fehlgeschlagen',
   'editor.saveFailedNotLoaded': 'Speichern fehlgeschlagen: Die Datei wurde nicht geladen',
+  'editor.otherViewEditsDropped': 'Diese Datei wurde in zwei Ansichten bearbeitet. Nur die nicht gespeicherten Änderungen einer Ansicht wurden behalten, die der anderen wurden verworfen.',
   'editor.fileSave': 'Datei speichern (Cmd+S)',
   'editor.loading': 'Laden...',
   'editor.loadingEditor': 'Editor wird geladen...',
