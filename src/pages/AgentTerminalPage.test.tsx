@@ -76,6 +76,8 @@ describe('a Claude tab in a window of its own', () => {
     const page = await open('claude');
     markLeftover(T, 'Bob', 1);
     const report = (terminalId: string) => tauri.listeners.get('claude-prompt-reported')?.({ payload: { terminalId, prompt: 'hello' } });
+    // Only the report of exactly the text that is known to be in the box counts.
+    writeHumanInput(T, 'hello', () => {});
     writeHumanInput(T, '\x1b[13;2u', () => {});
     report('other');
     expect(leftoverOf(T)?.name).toBe('Bob');
