@@ -28,6 +28,8 @@ export interface ScheduledJob {
   terminalId?: string;
   /** The remote secretary made this job, switched it on or started it (secretaryJobs.ts). */
   bySecretary?: boolean;
+  /** The same, by a tab that somebody else gave work (terminal/foreignWork.ts). */
+  fromMarked?: boolean;
 }
 
 const STORAGE_KEY = 'octo-scheduler-jobs-v1';

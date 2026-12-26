@@ -1,14 +1,18 @@
 // The places that tell automatic approval who works in a tab.
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { AgentLink } from './agentRelay';
-import { setAgentPresenceHost } from './agentPresence';
-import { autoApproveRefusal, dropAutoApproveTab, noteForeignWork, setAutoApproveTerminals, setChatDrivenTabs } from './autoApproveHost';
+import { AGENT_GONE_EVENT, setAgentPresenceHost, type AgentPresence } from './agentPresence';
+import type { AgentLink, PendingNotes } from './agentRelay';
+import { queueAutoInput } from './appInput';
+import {
+  autoApproveRefusal, dropAutoApproveTab, noteAgentSession, noteAutoApproveStatus, noteForeignWork, setAutoApproveTerminals,
+  setChatDrivenTabs, startAutoApprove,
+} from './autoApproveHost';
 import { liveAgentStatus, reportsClaude } from './autoApproveTerminal';
 import { resetInputGate, setInputGateHost } from './inputGate';
 import { applyProgramStatusReport, createProgramStatusStore, parseProgramStatus, type ProgramStatusReport } from './programStatus';
 import { hasRecentAnswer } from './recentAnswer';
-import { addRelayChild, sendRelayText } from './relayWork';
+import { addRelayChild, enqueueChildNote, sendChildNote, sendRelayText } from './relayWork';
 
 const written: [string, string | null][] = [];
 
@@ -109,7 +113,91 @@ describe('the writes of a chat in App.tsx', () => {
     expect(app).toMatch(/const showLinkedTab = [^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*noteForeignWork\(terminal\.id, 'chat'\);/);
   });
 
-  it('a forced `term write` counts as an answer', () => {
-    expect(app).toMatch(/if \(request\?\.force === true\) noteAnswer\(terminalId\);\n\s*const result = await queueAutoInput\(terminalId, text, \{\n\s*source: 'ctl'/);
+  it('every forced write counts as an answer, as App has the gate only through appInput.ts', () => {
+    expect(app).toMatch(/import \{ queueAutoInput \} from '\.\/terminal\/appInput';/);
+    expect(app).not.toMatch(/import \{[^}]*\bqueueAutoInput\b[^}]*\} from '\.\/terminal\/inputGate'/);
+  });
+
+  it('text, jobs, notes and briefs from another tab go through the functions that pass the mark on', () => {
+    expect(app).toMatch(/noteRelayWork\(callerTab\(request\), terminalId\);\n\s*const result = await queueAutoInput\(terminalId, text, \{\n\s*source: 'ctl'/);
+    expect(app).toMatch(/scheduleOrigin\(!!fromSecretary, callerTab\(request\)\)/);
+    expect(app).toMatch(/typeJob\(job, terminalId, \{ source: 'scheduler'/);
+    expect(app).toMatch(/sendChildNote\(parentId, note, \{/);
+    expect(app).toMatch(/enqueueChildNote\(agentNoteQueueRef\.current, link, note\)/);
+    expect(app).toMatch(/await sendRelayText\(parentId, terminalId, text, \{/);
+    expect(app).toMatch(/noteTabSession\(terminal\.id, terminal\.claudeSessionId\)/);
+    expect(app).toMatch(/gatewayUiHandlerRef\.current\(request \|\| \{\}, true\)/);
+  });
+
+  it('bbarit-ctl says from which tab a job comes', () => {
+    const ctl = readFileSync('scripts/bbarit-ctl.mjs', 'utf8');
+    for (const cmd of ["'schedule.add', command: args.join(' ')", "'schedule.toggle', jobId: args[0], enabled: true", "'schedule.run', jobId: args[0]"]) {
+      expect(ctl).toContain(`{ cmd: ${cmd}, ...by }`);
+    }
+  });
+});
+
+describe('a forced write of the app', () => {
+  it('counts as an answer, and another one does not', async () => {
+    await queueAutoInput('child', 'a', { source: 'kanban', submit: false });
+    expect(hasRecentAnswer('child')).toBe(false);
+    await queueAutoInput('child', 'a', { source: 'kanban', submit: false, force: true });
+    expect(hasRecentAnswer('child')).toBe(true);
+  });
+});
+
+describe('a relay child from its start to the end of its lead', () => {
+  it('stays refused: marked, then the first prompt of its shell, then Claude Code', () => {
+    let presence: AgentPresence | undefined;
+    setAgentPresenceHost(() => presence);
+    const stop = startAutoApprove();
+    setChatDrivenTabs([]);
+    noteForeignWork('parent', 'guests');
+    addRelayChild(new Map(), { childId: 'child', parentId: 'parent', createdAt: 1, lastNotifiedTurn: -1 });
+    presence = 'shell';
+    window.dispatchEvent(new CustomEvent(AGENT_GONE_EVENT, { detail: { terminalId: 'child' } }));
+    presence = 'running';
+    noteAgentSession({ terminalId: 'child', sessionId: 'new', source: 'startup' });
+    noteAutoApproveStatus({ terminalId: 'child', state: 'idle' });
+    dropAutoApproveTab('parent');
+    expect(autoApproveRefusal('child')).toBe('relay');
+    // It quit after it had run: a new conversation is free of it.
+    window.dispatchEvent(new CustomEvent(AGENT_GONE_EVENT, { detail: { terminalId: 'child' } }));
+    noteAgentSession({ terminalId: 'child', sessionId: 'newer', source: 'startup' });
+    expect(autoApproveRefusal('child')).toBeNull();
+    stop();
+  });
+});
+
+describe('work without a caller', () => {
+  it('counts as from a marked tab while there is one anywhere', async () => {
+    await sendRelayText(undefined, 'child', 'a', { source: 'agent', submit: false });
+    noteForeignWork('parent', 'chat');
+    await sendRelayText(undefined, 'child', 'b', { source: 'agent', submit: false });
+    expect(written).toEqual([['child', null], ['child', 'relay']]);
+  });
+});
+
+describe('the note of a child', () => {
+  const link: AgentLink = { childId: 'child', parentId: 'parent', createdAt: 1, lastNotifiedTurn: -1 };
+  const send = async (before: () => void) => {
+    const queue: PendingNotes = new Map();
+    before();
+    enqueueChildNote(queue, link, 'its last lines');
+    expect(queue.get('parent')).toEqual(['its last lines']);
+    // Closed by the time the parent can take the note.
+    dropAutoApproveTab('child');
+    expect(autoApproveRefusal('parent')).toBeNull();
+    await sendChildNote('parent', 'its last lines', { source: 'agent', submit: false });
+  };
+
+  it('marks the parent before it is written when the child has a mark', async () => {
+    await send(() => noteForeignWork('child', 'guests'));
+    expect(written).toEqual([['parent', 'relay']]);
+  });
+
+  it('marks nothing when the child has none', async () => {
+    await send(() => {});
+    expect(written).toEqual([['parent', null]]);
   });
 });

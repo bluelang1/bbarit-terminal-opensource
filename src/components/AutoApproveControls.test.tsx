@@ -210,6 +210,24 @@ describe('automatic approval in the app', () => {
     expect(tabButton()!.dataset.autoApprove).toBe('follow');
   });
 
+  it('asks again when more work came while the dialog was open', async () => {
+    await open('claude');
+    await status('state=idle');
+    await act(async () => { noteForeignWork(id, 'chat'); });
+    tauri.ask.mockImplementationOnce(async () => { noteForeignWork(id, 'guests'); return true; });
+    await click(tabButton());
+    await until(() => expect(tauri.ask).toHaveBeenCalledTimes(2));
+    await later(30);
+    expect(tabButton()!.dataset.autoApprove).toBe('refused');
+    expect(autoApprove.tab(id).choice).toBe('off');
+    // Somebody can type into it now: nothing left to ask.
+    tauri.ask.mockImplementationOnce(async () => { setChatDrivenTabs([id]); return true; });
+    await click(tabButton());
+    await later(30);
+    expect(tauri.ask).toHaveBeenCalledTimes(3);
+    expect(tabButton()!.dataset.autoApprove).toBe('refused');
+  });
+
   it('leaves a dialog in which the user has just clicked', async () => {
     await open('claude');
     await status('state=working');

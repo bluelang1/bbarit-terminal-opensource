@@ -5,7 +5,8 @@ import { Shield, ShieldCheck, ShieldOff } from 'lucide-react';
 import { useTranslation } from '../i18n';
 import { isMainWindow } from '../mainWindow';
 import { nextChoice } from '../terminal/autoApprove';
-import { allowAgain, autoApprove, useAutoApproveTab } from '../terminal/autoApproveHost';
+import * as autoApproveHost from '../terminal/autoApproveHost';
+import { autoApprove, useAutoApproveTab } from '../terminal/autoApproveHost';
 import type { ForeignReason } from '../terminal/foreignWork';
 import { isInteractiveAgentTerminal } from '../terminal/terminalSubmit';
 import { isUserClick } from './userClick';
@@ -64,11 +65,16 @@ export function AutoApproveMark({ terminalId }: { terminalId: string }) {
 /** Somebody else gave the tab work, and nobody but the user can do so now: the user decides. */
 async function askToAllowAgain(terminalId: string, reason: ForeignReason, t: ReturnType<typeof useTranslation>['t']) {
   const { ask } = await import('@tauri-apps/plugin-dialog');
-  const isAllowed = await ask(`${t(`autoApprove.gave.${reason}`)}\n\n${t('autoApprove.allow.text')}`, {
-    title: 'BBARIT Terminal', kind: 'warning', okLabel: t('autoApprove.allow.yes'), cancelLabel: t('autoApprove.allow.no'),
-  });
-  if (isAllowed) allowAgain(terminalId);
-  else autoApprove.setChoice(terminalId, 'off');
+  // Asked again when more work came while the dialog was open: the answer was not about that.
+  for (let revision = -1; revision !== autoApproveHost.workRevision(terminalId);) {
+    revision = autoApproveHost.workRevision(terminalId);
+    const isAllowed = await ask(`${t(`autoApprove.gave.${reason}`)}\n\n${t('autoApprove.allow.text')}`, {
+      title: 'BBARIT Terminal', kind: 'warning', okLabel: t('autoApprove.allow.yes'), cancelLabel: t('autoApprove.allow.no'),
+    });
+    if (!isAllowed) { autoApprove.setChoice(terminalId, 'off'); return; }
+    // Somebody can give it work right now: refused in any case.
+    if (autoApproveHost.allowAgain(terminalId, revision) || !autoApproveHost.isOnlyMarked(terminalId)) return;
+  }
 }
 
 /**

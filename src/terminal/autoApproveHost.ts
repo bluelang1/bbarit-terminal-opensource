@@ -43,6 +43,7 @@ const foreignWork = createForeignWork({
   // A popped-out window has an older copy.
   save: (value) => { try { if (isMainWindow()) localStorage.setItem(FOREIGN_WORK_KEY, value); } catch { /* kept in memory */ } },
   sessionOf: (id) => sessionLookup(id),
+  isRunning: (id) => agentPresenceHere(id) === 'running',
   changed: () => autoApprove.changed(),
 });
 
@@ -100,10 +101,21 @@ export const noteSecretaryTyped = (terminalId: string): void => foreignWork.note
 /** Forgets the tabs that are not among these. */
 export const keepForeignWork = foreignWork.keepOnly;
 
-/** Before a tab gives another one work (`agent run`, `agent send`). */
-export function noteRelayWork(from: string, to: string): void {
-  if (foreignReason(from, followed)) foreignWork.note(to, 'relay');
+/**
+ * What this tab writes counts as from somebody else. A command that does not say which tab it comes
+ * from may come from any: it counts as long as one tab has the mark.
+ */
+export const isFromForeignWork = (from: string | undefined): boolean => (
+  from ? foreignReason(from, followed) !== null : foreignWork.hasAny()
+);
+
+/** Before a tab gives another one work: `agent run` and `send`, `term write`, a note to its parent. */
+export function noteRelayWork(from: string | undefined, to: string): void {
+  if (isFromForeignWork(from)) foreignWork.note(to, 'relay');
 }
+
+/** The app starts this conversation in a new tab. */
+export const noteTabSession = foreignWork.began;
 
 /** From the SessionStart hook of Claude Code (claudeSessionReport.ts). */
 export function noteAgentSession(report: Partial<ClaudeSessionReport> | null | undefined): void {
@@ -117,10 +129,18 @@ export function isOnlyMarked(terminalId: string, shares: Shares = followed): boo
   return foreignWork.reasonOf(terminalId) !== null && !drivenBy(terminalId, shares) && !isBelowForeignWork(terminalId, shares);
 }
 
-/** Only after the user has confirmed it. Changes nothing while somebody can still type into the tab. */
-export function allowAgain(terminalId: string): void {
+/** For `allowAgain`: what the user is asked about. */
+export const workRevision = foreignWork.revisionOf;
+
+/**
+ * Only after the user has confirmed it, for the work up to `revision`: false when more came meanwhile.
+ * Changes nothing while somebody can still type into the tab.
+ */
+export function allowAgain(terminalId: string, revision = foreignWork.revisionOf(terminalId)): boolean {
+  if (foreignWork.revisionOf(terminalId) !== revision) return false;
   foreignWork.clear(terminalId);
   markDrivenTabs();
+  return true;
 }
 
 export function autoApproveRefusal(terminalId: string, shares: Shares = followed, sharesCount = isTauri()): AutoApproveRefusal | null {
@@ -162,7 +182,9 @@ export function dropAutoApproveTab(terminalId: string): void {
 
 /** From XTerminal, for every OSC 7501 report. A popped-out terminal has no switch and gets no answers. */
 export function noteAutoApproveStatus(report: AutoApproveReport): void {
-  if (isMainWindow()) autoApprove.noteStatus(report);
+  if (!isMainWindow()) return;
+  if (!report.replaying && agentPresenceHere(report.terminalId) === 'running') foreignWork.agentSeen(report.terminalId);
+  autoApprove.noteStatus(report);
 }
 
 /** Follows who may drive the tabs. Returns the function that stops it and switches everything off. */

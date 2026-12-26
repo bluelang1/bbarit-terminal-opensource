@@ -1,20 +1,37 @@
-// Work that one tab gives another over the agent relay: automatic approval has to know when it comes
-// from a tab that somebody else gave work (foreignWork.ts). Not the notes about a child's state that
-// the app types into the parent: no other person wrote those, and nobody asks for work in them.
-import type { AgentLink } from './agentRelay';
-import { noteRelayWork } from './autoApproveHost';
-import { queueAutoInput, type AutoInputOptions, type AutoInputResult } from './inputGate';
-import { noteAnswer } from './recentAnswer';
+// Work that one tab gives another: automatic approval has to know when it comes from a tab that
+// somebody else gave work (foreignWork.ts). That includes the notes about a child's state that the
+// app types into the parent: they have the last lines of the child's output in them, and the parent
+// goes to work on them.
+import { enqueueNote, type AgentLink, type PendingNotes } from './agentRelay';
+import { queueAutoInput } from './appInput';
+import { isFromForeignWork, noteForeignWork, noteRelayWork } from './autoApproveHost';
+import type { AutoInputOptions, AutoInputResult } from './inputGate';
 
-/** `agent run`. Without a parent it was started from outside of the app's tabs. */
+/** `agent run`. Without a parent nobody knows where it was started from. */
 export function addRelayChild(links: Map<string, AgentLink>, link: AgentLink): void {
   links.set(link.childId, link);
-  if (link.parentId) noteRelayWork(link.parentId, link.childId);
+  noteRelayWork(link.parentId || undefined, link.childId);
 }
 
-/** `agent send`. The mark is there before the text. */
+/** `agent send`, and the first message of `agent run`. The mark is there before the text. */
 export function sendRelayText(caller: string | undefined, terminalId: string, text: string, opts: AutoInputOptions): Promise<AutoInputResult> {
-  if (caller) noteRelayWork(caller, terminalId);
-  if (opts.force) noteAnswer(terminalId);
+  noteRelayWork(caller, terminalId);
   return queueAutoInput(terminalId, text, opts);
+}
+
+/** Notes of marked children that wait. The child can be closed before its parent takes one. */
+const foreignNotes = new Set<string>();
+const keyOf = (parentId: string, note: string) => `${parentId}\n${note}`;
+
+export function enqueueChildNote(queue: PendingNotes, { childId, parentId }: Pick<AgentLink, 'childId' | 'parentId'>, note: string): void {
+  if (isFromForeignWork(childId)) foreignNotes.add(keyOf(parentId, note));
+  enqueueNote(queue, parentId, note);
+}
+
+export async function sendChildNote(parentId: string, note: string, opts: AutoInputOptions): Promise<AutoInputResult> {
+  const key = keyOf(parentId, note);
+  if (foreignNotes.has(key)) noteForeignWork(parentId, 'relay');
+  const result = await queueAutoInput(parentId, note, opts);
+  if (result.ok) foreignNotes.delete(key);
+  return result;
 }

@@ -3,12 +3,59 @@ import { createForeignWork } from './foreignWork';
 
 const T = 't1';
 
-function setup(saved: string | null = null, sessionOf: (id: string) => string | undefined = () => undefined) {
+function setup(saved: string | null = null, sessionOf: (id: string) => string | undefined = () => undefined, isRunning = true) {
   const store = { value: saved };
   const changed = vi.fn();
-  const work = createForeignWork({ load: () => store.value, save: (v) => { store.value = v; }, sessionOf, changed });
+  const work = createForeignWork({ load: () => store.value, save: (v) => { store.value = v; }, sessionOf, isRunning: () => isRunning, changed });
   return { work, store, changed };
 }
+
+describe('a tab that is marked before its agent starts', () => {
+  it('keeps the mark through its first shell prompt and the start of the agent', () => {
+    const { work } = setup(null, () => undefined, false);
+    work.note(T, 'relay');
+    work.agentGone(T);
+    work.session(T, 's1', 'startup');
+    expect(work.reasonOf(T)).toBe('relay');
+    // The conversation has the work now.
+    work.session('t2', 's1', 'resume');
+    expect(work.reasonOf('t2')).toBe('relay');
+  });
+
+  it('loses it as others do once the agent was there and quit', () => {
+    const { work } = setup(null, () => undefined, false);
+    work.note(T, 'relay');
+    work.agentGone(T);
+    work.agentSeen(T);
+    work.session(T, 's1', 'startup');
+    expect(work.reasonOf(T)).toBe('relay');
+    work.agentGone(T);
+    work.session(T, 's2', 'startup');
+    expect(work.reasonOf(T)).toBeNull();
+  });
+
+  it('has the conversation it was made for marked from the first moment', () => {
+    const { work } = setup(null, () => undefined, false);
+    work.began(T, 'S1');
+    work.note(T, 'relay');
+    work.drop(T);
+    work.session('t2', 's1', 'resume');
+    expect(work.reasonOf('t2')).toBe('relay');
+  });
+});
+
+it('counts each piece of work, so that a new one is told from an old one', () => {
+  const { work } = setup();
+  expect(work.hasAny()).toBe(false);
+  work.note(T, 'chat');
+  const before = work.revisionOf(T);
+  expect(work.revisionOf(T)).toBe(before);
+  work.note(T, 'chat');
+  expect(work.revisionOf(T)).not.toBe(before);
+  expect(work.hasAny()).toBe(true);
+  work.clear(T);
+  expect(work.hasAny()).toBe(false);
+});
 
 describe('the mark of a tab that somebody else gave work', () => {
   it('is set once, keeps its first reason and tells later', async () => {

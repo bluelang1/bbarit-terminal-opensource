@@ -45,7 +45,11 @@ import { CustomFontPicker } from './components/CustomFontPicker';
 import { looksLikePlainShellPrompt, looksLikeCompiling } from './terminal/agentReadiness';
 import { lastCommandOf, subscribeLastCommands, lastCommandsVersion } from './terminal/lastCommand';
 import { equalizeLayoutRatios } from './terminal/terminalLayoutEqualize';
-import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, queueAutoInput, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, setInputGateTailReader, type AutoInputResult } from './terminal/inputGate';
+import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, setInputGateTailReader, type AutoInputResult } from './terminal/inputGate';
+import { queueAutoInput } from './terminal/appInput';
+import { scheduleOrigin, typeJob, writeSchedule } from './scheduler/scheduleCtl';
+import { noteForeignWork, noteRelayWork, noteTabSession } from './terminal/autoApproveHost';
+import { addRelayChild, enqueueChildNote, sendChildNote, sendRelayText } from './terminal/relayWork';
 import { claudeSubmitKey, claudeSubmitSpec, refreshClaudeSubmitKey, submitKeyForTerminal, type ClaudeKeybindings } from './terminal/claudeSubmitKey';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { resolveTerminalClickPath } from './terminal/openTerminalPath';
@@ -247,9 +251,6 @@ import { ShareHostRoot } from './share/host/ShareHostRoot';
 import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
 import { SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
-import { noteForeignWork, noteSecretaryTyped } from './terminal/autoApproveHost';
-import { noteAnswer } from './terminal/recentAnswer';
-import { addRelayChild, sendRelayText } from './terminal/relayWork';
 import { useAutoApproveHost } from './terminal/useAutoApproveHost';
 import { AutoApprovals } from './components/AutoApprovalList';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
@@ -5271,11 +5272,9 @@ Office project scaffold created by BBARIT Terminal.
       : project?.activeTerminalId || '';
     const write = terminalWritersRef.current[terminalId];
     if (!write) return { ok: false, error: 'no live terminal to run the command in' };
-    // Before the text: what the agent then asks for is not approved automatically.
-    if (job.bySecretary) noteSecretaryTyped(terminalId);
     // 게이트에 맡긴다(사람 입력 대기·blocked 거부). 결과는 비동기라 거부는 콘솔에만 남긴다.
     const cliType = projectsRef.current.flatMap((p) => p.terminals).find((t) => t.id === terminalId)?.cliType;
-    void queueAutoInput(terminalId, job.command, { source: 'scheduler', submit: true, submitDelayMs: gateSubmitDelayFor(cliType) }).then(async (res) => {
+    void typeJob(job, terminalId, { source: 'scheduler', submit: true, submitDelayMs: gateSubmitDelayFor(cliType) }).then(async (res) => {
       if (res.ok) return;
       console.warn('[scheduler] not sent:', job.command, res.reason, res.unsent ? '(pending)' : '');
       const notify = async (title: string, body: string) => {
@@ -6761,7 +6760,7 @@ Office project scaffold created by BBARIT Terminal.
         if (!parent) return { ok: false, reason: 'disposed' };
         // A stopped child gets no queued notes from its own children (they would restart it).
         if (agentLinksRef.current.get(parentId)?.stopped) return { ok: false, reason: 'disposed' };
-        const r = await queueAutoInput(parentId, note, {
+        const r = await sendChildNote(parentId, note, {
           source: 'agent',
           submit: true,
           submitDelayMs: gateSubmitDelayFor(parent.cliType),
@@ -6805,7 +6804,7 @@ Office project scaffold created by BBARIT Terminal.
       tail,
       branch: link.branch,
     });
-    enqueueNote(agentNoteQueueRef.current, link.parentId, note);
+    enqueueChildNote(agentNoteQueueRef.current, link, note);
     await flushAgentNotes(link.parentId);
   };
   agentBudgetDepsRef.current = {
@@ -6991,7 +6990,7 @@ Office project scaffold created by BBARIT Terminal.
       inject: async (text) => {
         // Stopped before the prompt was typed: do not start it.
         if (agentLinksRef.current.get(terminalId)?.stopped) return { ok: false, reason: 'stopped' };
-        const r = await queueAutoInput(terminalId, text, {
+        const r = await sendRelayText(parentId, terminalId, text, {
           source: 'agent',
           submit: true,
           force: false,
@@ -8305,7 +8304,11 @@ Office project scaffold created by BBARIT Terminal.
   // `fromSecretary`: over the gateway. bbarit-ctl, a local program, comes here without it.
   const gatewayUiHandlerRef = useRef<(request: any, fromSecretary?: boolean) => Promise<any>>(async () => ({ ok: false, error: 'gateway ui not ready' }));
   gatewayUiHandlerRef.current = async (request: any, fromSecretary = false) => {
-    const bySecretary = fromSecretary ? { bySecretary: true } : {};
+    /** The tab a command says it was run in. An unknown one counts as none. */
+    const callerTab = (r: any): string | undefined => {
+      const id = String(r?.caller || '').trim();
+      return id && findTerminalAnywhere(id) ? id : undefined;
+    };
     // Resolve a note reference (absolute path, file name, title, or alias) to its path
     const resolveNotePathForBus = async (input: string): Promise<string | null> => {
       const raw = input.trim();
@@ -8618,8 +8621,7 @@ Office project scaffold created by BBARIT Terminal.
         // 자동 입력 게이트: 사람이 치는 중이면 기다리고, 에이전트가 승인 대기(blocked)면
         // force 없이는 거부한다. Enter 는 게이트가 본문과 따로 보낸다.
         const targetTerminal = projects.flatMap((p) => p.terminals).find((tt) => tt.id === terminalId);
-        // It may answer an open dialog, so automatic approval must not press as well.
-        if (request?.force === true) noteAnswer(terminalId);
+        noteRelayWork(callerTab(request), terminalId);
         const result = await queueAutoInput(terminalId, text, {
           source: 'ctl',
           submit: request?.submit !== false,
@@ -9318,46 +9320,10 @@ Office project scaffold created by BBARIT Terminal.
             lastRun: j.lastRun ?? null,
           })),
         };
-      case 'schedule.add': {
-        // 자연어 한 줄(when+command 혼합) 또는 when/command 분리 입력 둘 다 받는다.
-        const when = String(request?.when || '').trim();
-        const commandArg = String(request?.command || '').trim();
-        const text = when ? `${when} ${commandArg}`.trim() : commandArg;
-        if (!text) return { ok: false, error: 'command required (e.g. "매일 9시에 npm run build")' };
-        const parsed = parseNaturalSchedule(text);
-        if (!parsed) return { ok: false, error: `no time expression found in: ${text} — try "매일 9시에 …", "10분마다 …", "30분 뒤에 …", "내일 14:30에 …"` };
-        const command = parsed.command || commandArg;
-        if (!command) return { ok: false, error: 'could not extract the command part' };
-        const terminalId = request?.terminalId ? String(request.terminalId) : undefined;
-        const job = { ...createSchedulerJob(command, parsed.schedule, text, terminalId), ...bySecretary };
-        setSchedulerJobs((prev) => [...prev, job]);
-        return { ok: true, jobId: job.id, command, schedule: describeSchedule(job.schedule), nextRun: new Date(job.nextRun).toISOString() };
-      }
-      case 'schedule.delete': {
-        const jobId = String(request?.jobId || '').trim();
-        if (!schedulerJobs.some((j) => j.id === jobId)) return { ok: false, error: `job not found: ${jobId}` };
-        setSchedulerJobs((prev) => prev.filter((j) => j.id !== jobId));
-        return { ok: true, jobId };
-      }
-      case 'schedule.toggle': {
-        const jobId = String(request?.jobId || '').trim();
-        const target = schedulerJobs.find((j) => j.id === jobId);
-        if (!target) return { ok: false, error: `job not found: ${jobId}` };
-        const enabled = request?.enabled != null ? request.enabled !== false : !target.enabled;
-        setSchedulerJobs((prev) => prev.map((j) => j.id === jobId
-          ? { ...j, enabled, nextRun: enabled ? computeNextRun(j.schedule) : j.nextRun, ...(enabled ? bySecretary : {}) }
-          : j));
-        return { ok: true, jobId, enabled };
-      }
-      case 'schedule.run': {
-        const jobId = String(request?.jobId || '').trim();
-        const target = schedulerJobs.find((j) => j.id === jobId);
-        if (!target) return { ok: false, error: `job not found: ${jobId}` };
-        const res = runSchedulerJob({ ...target, ...bySecretary });
-        if (!res.ok) return { ok: false, error: res.error };
-        setSchedulerJobs((prev) => prev.map((j) => j.id === jobId ? { ...j, lastRun: new Date().toISOString(), ...bySecretary } : j));
-        return { ok: true, jobId, command: target.command };
-      }
+      case 'schedule.add': case 'schedule.delete': case 'schedule.toggle': case 'schedule.run':
+        return writeSchedule(cmd, request, scheduleOrigin(!!fromSecretary, callerTab(request)), {
+          jobs: schedulerJobs, setJobs: setSchedulerJobs, run: runSchedulerJob,
+        });
       case 'schedule.panel': {
         setShowSchedulerPanel(true);
         return { ok: true };
@@ -15995,6 +15961,8 @@ Office project scaffold created by BBARIT Terminal.
     // A dedicated Claude session: the tab launches `claude --session-id <uuid>` and
     // later `--resume <uuid>`, so it never shares a conversation with other tabs.
     Object.assign(terminal, dedicatedClaudeSessionFields(freshClaude, newClaudeSessionId));
+    // `agent run` marks the tab before it is rendered, and its conversation with it.
+    if (terminal.claudeSessionId) noteTabSession(terminal.id, terminal.claudeSessionId);
     // Relay child: remember its session so a plain Claude tab in this folder never
     // `--continue`s it, even after the child closes or the app restarts.
     if (options?.relayChild && terminal.claudeSessionId) void recordClaudeChildSession(terminal.claudeSessionId, claudeChildSessionsIo);
