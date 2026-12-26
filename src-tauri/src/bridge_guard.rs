@@ -313,7 +313,7 @@ pub async fn telegram_send(text: String, reply_markup_json: Option<String>) -> R
 
 // ── discord_send_message, slack_send_message ──
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChatService {
     Discord,
     Slack,

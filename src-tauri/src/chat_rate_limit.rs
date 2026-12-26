@@ -5,7 +5,10 @@ use crate::bridge_guard::ChatService;
 use reqwest::{header::HeaderMap, StatusCode};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::future::Future;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Used when a 429 does not say how long to wait. Longer than a send waits, so that one gives up.
 const DEFAULT_RETRY_AFTER_MS: u64 = 30_000;
@@ -14,6 +17,11 @@ const MAX_RETRY_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
 /// One message (all its parts together) waits at most this long, and is retried at most this often.
 const SEND_MAX_WAIT_MS: u64 = 10_000;
 const SEND_MAX_RETRIES: u32 = 3;
+
+/// Messages that may wait for the one being sent to the same channel.
+const QUEUE_MAX_WAITING: usize = 5;
+/// Waiting in the queue and for retries, together.
+const TOTAL_MAX_WAIT_MS: u64 = 15_000;
 
 /// Why a Discord or Slack call failed. The frontend gets it as `{ kind, … }` (`ChatCallError`,
 /// src/terminal/chatPollPacer.ts), so nobody has to read the wait out of a text.
@@ -24,6 +32,10 @@ pub enum ChatError {
         retry_after_ms: u64,
         /// Discord: the limit is on the whole bot, not on this channel.
         global: bool,
+        message: String,
+    },
+    /// Not sent: the messages before it to the same channel take too long.
+    Busy {
         message: String,
     },
     Failed {
@@ -40,7 +52,7 @@ impl From<String> for ChatError {
 impl std::fmt::Display for ChatError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ChatError::RateLimited { message, .. } | ChatError::Failed { message } => f.write_str(message),
+            ChatError::RateLimited { message, .. } | ChatError::Busy { message } | ChatError::Failed { message } => f.write_str(message),
         }
     }
 }
@@ -108,10 +120,99 @@ pub fn discord_used_up_ms(headers: &HeaderMap) -> Option<u64> {
     header_ms(headers, "x-ratelimit-reset-after")
 }
 
+/// The time, so that tests can bring their own.
+trait Clock {
+    fn now_ms(&self) -> u64;
+    fn sleep(&self, ms: u64) -> impl Future<Output = ()> + Send;
+}
+
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_ms(&self) -> u64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_millis() as u64
+    }
+    fn sleep(&self, ms: u64) -> impl Future<Output = ()> + Send {
+        tokio::time::sleep(Duration::from_millis(ms))
+    }
+}
+
+type QueueKey = (ChatService, String);
+
+/// One queue per channel: the lock its messages take in turn (tokio's is first come, first served)
+/// and how many are in it, the one being sent included. A queue nobody is in is removed.
+#[derive(Default)]
+struct SendQueues(Mutex<HashMap<QueueKey, (Arc<tokio::sync::Mutex<()>>, usize)>>);
+
+/// A place in a queue; dropping it gives the place back.
+struct Place<'a> {
+    queues: &'a SendQueues,
+    key: QueueKey,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let mut queues = self.queues.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, count)) = queues.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                queues.remove(&self.key);
+            }
+        }
+    }
+}
+
+fn busy(service: ChatService) -> ChatError {
+    ChatError::Busy { message: format!("Not sent: too many {service:?} messages are waiting for this channel.") }
+}
+
+impl SendQueues {
+    fn enter(&self, service: ChatService, channel: &str) -> Result<Place<'_>, ChatError> {
+        let key = (service, channel.to_string());
+        let mut queues = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (turn, count) = queues.entry(key.clone()).or_default();
+        if *count > QUEUE_MAX_WAITING {
+            return Err(busy(service));
+        }
+        *count += 1;
+        Ok(Place { queues: self, key, turn: turn.clone() })
+    }
+
+    async fn send<S, SF>(&self, service: ChatService, channel: &str, parts: Vec<String>, send: S, clock: &impl Clock) -> Result<(), ChatError>
+    where
+        S: Fn(String) -> SF,
+        SF: Future<Output = Result<(), ChatError>>,
+    {
+        let entered = clock.now_ms();
+        let place = self.enter(service, channel)?;
+        let _turn = tokio::select! {
+            biased;
+            turn = place.turn.lock() => turn,
+            () = clock.sleep(TOTAL_MAX_WAIT_MS) => return Err(busy(service)),
+        };
+        let left = TOTAL_MAX_WAIT_MS.saturating_sub(clock.now_ms() - entered);
+        send_parts(parts, send, |ms| clock.sleep(ms), left.min(SEND_MAX_WAIT_MS)).await
+    }
+}
+
+/// Send one message, cut into `parts`, after the messages to the same channel that came before it: a
+/// screen that is sent again after a rate limit must not land below a newer one. Fails instead of
+/// waiting behind more than QUEUE_MAX_WAITING others, or longer than TOTAL_MAX_WAIT_MS.
+pub async fn send_in_order<S, SF>(service: ChatService, channel: &str, parts: Vec<String>, send: S) -> Result<(), ChatError>
+where
+    S: Fn(String) -> SF,
+    SF: Future<Output = Result<(), ChatError>>,
+{
+    static QUEUES: OnceLock<SendQueues> = OnceLock::new();
+    QUEUES.get_or_init(SendQueues::default).send(service, channel, parts, send, &SystemClock).await
+}
+
 /// Send the parts of one message in order. A rate-limited part is sent again after the time the
-/// service asked for, within SEND_MAX_WAIT_MS and SEND_MAX_RETRIES for the whole message; if it asks
+/// service asked for, within `max_wait_ms` and SEND_MAX_RETRIES for the whole message; if it asks
 /// for more, the send fails at once. Any other error is not retried.
-pub async fn send_parts<S, SF, W, WF>(parts: Vec<String>, send: S, sleep_ms: W) -> Result<(), ChatError>
+async fn send_parts<S, SF, W, WF>(parts: Vec<String>, send: S, sleep_ms: W, max_wait_ms: u64) -> Result<(), ChatError>
 where
     S: Fn(String) -> SF,
     SF: Future<Output = Result<(), ChatError>>,
@@ -119,7 +220,7 @@ where
     WF: Future<Output = ()>,
 {
     let total = parts.len();
-    let mut wait_left = SEND_MAX_WAIT_MS;
+    let mut wait_left = max_wait_ms;
     let mut retries_left = SEND_MAX_RETRIES;
     for (sent, part) in parts.into_iter().enumerate() {
         loop {
@@ -147,8 +248,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::executor::LocalPool;
+    use futures::task::LocalSpawnExt;
     use serde_json::json;
     use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::task::{Poll, Waker};
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         pairs.iter().map(|(k, v)| (reqwest::header::HeaderName::from_static(k), v.parse().unwrap())).collect()
@@ -241,6 +346,7 @@ mod tests {
                 waits.borrow_mut().push(ms);
                 std::future::ready(())
             },
+            SEND_MAX_WAIT_MS,
         ));
         (result, posted.into_inner(), waits.into_inner())
     }
@@ -277,5 +383,159 @@ mod tests {
         let failed = ChatError::Failed { message: "HTTP 403".into() };
         let (result, posted, waits) = send(&["a", "b"], vec![Err(failed.clone())]);
         assert_eq!((result, posted.len(), waits.len()), (Err(failed), 1, 0));
+    }
+
+    // ── The queue, on a clock that only moves when every send is waiting for it ──
+
+    #[derive(Clone, Default)]
+    struct FakeClock(Arc<Mutex<(u64, Vec<(u64, Waker)>)>>);
+
+    impl Clock for FakeClock {
+        fn now_ms(&self) -> u64 {
+            self.0.lock().unwrap().0
+        }
+        fn sleep(&self, ms: u64) -> impl Future<Output = ()> + Send {
+            let clock = self.clone();
+            let until = self.now_ms() + ms;
+            std::future::poll_fn(move |cx| {
+                let mut state = clock.0.lock().unwrap();
+                if state.0 >= until {
+                    return Poll::Ready(());
+                }
+                state.1.push((until, cx.waker().clone()));
+                Poll::Pending
+            })
+        }
+    }
+
+    impl FakeClock {
+        /// To the next time somebody sleeps until; false when nobody does.
+        fn advance(&self) -> bool {
+            let mut state = self.0.lock().unwrap();
+            let Some(next) = state.1.iter().map(|(at, _)| *at).min() else { return false };
+            state.0 = state.0.max(next);
+            for (_, waker) in state.1.extract_if(.., |(at, _)| *at <= next) {
+                waker.wake();
+            }
+            true
+        }
+    }
+
+    struct Message {
+        at: u64,
+        channel: &'static str,
+        text: &'static str,
+        /// How long each try takes and how it ends; after these, at once and Ok.
+        tries: Vec<(u64, Result<(), ChatError>)>,
+    }
+
+    fn message(at: u64, channel: &'static str, text: &'static str, tries: Vec<(u64, Result<(), ChatError>)>) -> Message {
+        Message { at, channel, text, tries }
+    }
+
+    /// Each post as (time, text), and each result as (time, text, result).
+    type Posts = Vec<(u64, &'static str)>;
+    type Results = Vec<(u64, &'static str, Result<(), ChatError>)>;
+
+    fn run_queue(messages: Vec<Message>) -> (Posts, Results) {
+        let clock = FakeClock::default();
+        let queues = Rc::new(SendQueues::default());
+        let posts = Rc::new(RefCell::new(Vec::new()));
+        let results = Rc::new(RefCell::new(Vec::new()));
+        let mut pool = LocalPool::new();
+        for Message { at, channel, text, tries } in messages {
+            let (clock, queues, posts, results) = (clock.clone(), queues.clone(), posts.clone(), results.clone());
+            let tries = Rc::new(RefCell::new(tries.into_iter()));
+            pool.spawner()
+                .spawn_local(async move {
+                    clock.sleep(at).await;
+                    let post = |_part: String| {
+                        posts.borrow_mut().push((clock.now_ms(), text));
+                        let (takes, result) = tries.borrow_mut().next().unwrap_or((0, Ok(())));
+                        let sleep = clock.sleep(takes);
+                        async move {
+                            sleep.await;
+                            result
+                        }
+                    };
+                    let result = queues.send(ChatService::Slack, channel, vec![text.to_string()], post, &clock).await;
+                    results.borrow_mut().push((clock.now_ms(), text, result));
+                })
+                .unwrap();
+        }
+        loop {
+            pool.run_until_stalled();
+            if !clock.advance() {
+                break;
+            }
+        }
+        assert!(queues.0.lock().unwrap().is_empty(), "a queue nobody uses is removed");
+        (posts.take(), results.take())
+    }
+
+    #[test]
+    fn a_retried_message_never_lands_after_a_newer_one() {
+        let (posts, results) = run_queue(vec![
+            message(0, "C0000001", "older screen", vec![(100, limited(5_000))]),
+            message(1_000, "C0000001", "newer screen", vec![]),
+            message(2_000, "C0000001", "newest screen", vec![]),
+            message(1_000, "C0000002", "another channel", vec![]),
+        ]);
+        assert_eq!(
+            posts,
+            [(0, "older screen"), (1_000, "another channel"), (5_100, "older screen"), (5_100, "newer screen"), (5_100, "newest screen")]
+        );
+        assert!(results.iter().all(|(_, _, r)| r.is_ok()));
+    }
+
+    #[test]
+    fn a_long_queue_refuses_the_next_message() {
+        let texts = ["1", "2", "3", "4", "5", "6", "7"];
+        let mut messages: Vec<Message> = texts.iter().map(|t| message(10, "C0000001", t, vec![])).collect();
+        messages.insert(0, message(0, "C0000001", "0", vec![(5_000, Ok(()))]));
+        let (posts, results) = run_queue(messages);
+        let refused: Vec<_> = results.iter().filter(|(_, _, r)| matches!(r, Err(ChatError::Busy { .. }))).map(|(at, t, _)| (*at, *t)).collect();
+        assert_eq!(refused, [(10, "6"), (10, "7")]);
+        assert_eq!(posts.iter().map(|(_, t)| *t).collect::<Vec<_>>(), ["0", "1", "2", "3", "4", "5"]);
+    }
+
+    #[test]
+    fn a_message_waits_15_s_at_most_queue_and_retries_together() {
+        let (posts, results) = run_queue(vec![
+            message(0, "C0000001", "slow", vec![(60_000, Ok(()))]),
+            message(1_000, "C0000001", "waiting", vec![]),
+            message(50_000, "C0000001", "later", vec![]),
+        ]);
+        assert_eq!(posts, [(0, "slow"), (60_000, "later")]);
+        assert_eq!((results[0].0, results[0].1), (16_000, "waiting"));
+        assert!(matches!(results[0].2, Err(ChatError::Busy { .. })));
+
+        for (retry_after_ms, sent) in [(6_000, true), (6_001, false)] {
+            let (_, results) = run_queue(vec![
+                message(0, "C0000001", "slow", vec![(9_000, Ok(()))]),
+                message(0, "C0000001", "limited", vec![(0, limited(retry_after_ms))]),
+            ]);
+            assert_eq!(results[1].2.is_ok(), sent, "9 s in the queue, then told to wait {retry_after_ms} ms");
+        }
+    }
+
+    #[test]
+    fn a_full_queue_is_a_kind_of_its_own() {
+        let e = serde_json::to_value(busy(ChatService::Slack)).unwrap();
+        assert_eq!(e, json!({ "kind": "busy", "message": "Not sent: too many Slack messages are waiting for this channel." }));
+    }
+
+    /// The commands need a network, so this reads their source.
+    #[test]
+    fn both_send_commands_go_through_the_queue() {
+        let main = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).unwrap();
+        for (command, call) in [
+            ("async fn discord_send_message(", "send_in_order(ChatService::Discord, &channel, chunks, post).await\n}"),
+            ("async fn slack_send_message(", "send_in_order(ChatService::Slack, &ch, chunks, post).await\n}"),
+        ] {
+            let body = main.split(command).nth(1).unwrap().split("\n}").next().unwrap().to_string() + "\n}";
+            assert!(body.contains(call), "{command}");
+            assert_eq!(body.matches(".send()").count(), 1, "{command}");
+        }
     }
 }

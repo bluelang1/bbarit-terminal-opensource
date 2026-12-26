@@ -1819,7 +1819,7 @@ async fn telegram_verify_bot_token_any(bot_token: String) -> Result<TelegramVeri
 // ── Discord ──
 
 use bridge_guard::ChatService;
-use chat_rate_limit::{answer_body, discord_used_up_ms, send_parts, ChatError};
+use chat_rate_limit::{answer_body, discord_used_up_ms, send_in_order, ChatError};
 
 const DISCORD_API_BASE_URL: &str = "https://discord.com/api/v10";
 
@@ -1896,7 +1896,7 @@ async fn discord_send_message(
             Ok(())
         }
     };
-    send_parts(chunks, post, |ms| tokio::time::sleep(Duration::from_millis(ms))).await
+    send_in_order(ChatService::Discord, &channel, chunks, post).await
 }
 
 #[tauri::command]
@@ -1939,16 +1939,21 @@ async fn discord_get_messages(
         .await
         .map_err(|e| e.to_string())?;
 
-    let read_again_after_ms = discord_used_up_ms(res.headers());
+    let headers = res.headers().clone();
     let body = answer_body(ChatService::Discord, "Discord getMessages failed: ", res).await?;
-    let body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    discord_messages_output(&headers, &body, after_message_id.unwrap_or_default())
+}
+
+/// What `discord_get_messages` returns for a successful answer.
+fn discord_messages_output(headers: &reqwest::header::HeaderMap, body: &str, after: String) -> Result<DiscordGetMessagesOutput, ChatError> {
+    let body: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let arr = body
         .as_array()
         .ok_or_else(|| "Discord: expected array response".to_string())?;
 
     Ok(DiscordGetMessagesOutput {
-        read_again_after_ms,
-        ..parse_discord_messages(arr, after_message_id.unwrap_or_default())
+        read_again_after_ms: discord_used_up_ms(headers),
+        ..parse_discord_messages(arr, after)
     })
 }
 
@@ -2169,7 +2174,7 @@ async fn slack_send_message(
             Ok(())
         }
     };
-    send_parts(chunks, post, |ms| tokio::time::sleep(Duration::from_millis(ms))).await
+    send_in_order(ChatService::Slack, &ch, chunks, post).await
 }
 
 /// The JSON of a Slack answer that says `ok`. The prefixes start the error text of an HTTP error and
@@ -2299,7 +2304,7 @@ fn parse_slack_history(
 
 #[cfg(test)]
 mod chat_messages_tests {
-    use super::{discord_message_body, parse_discord_messages, parse_slack_history, slack_incoming_text, slack_message_body};
+    use super::{discord_message_body, discord_messages_output, parse_discord_messages, parse_slack_history, slack_incoming_text, slack_message_body};
     use serde_json::{json, Value};
 
     #[test]
@@ -2367,6 +2372,22 @@ mod chat_messages_tests {
         let texts: Vec<&str> = out.messages.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(texts, ["old", "ls"]);
         assert_eq!(parse_discord_messages(&[], "5".into()).last_message_id, "5");
+    }
+
+    #[test]
+    fn discord_get_messages_passes_on_when_to_read_again() {
+        let read = |remaining: &str| {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert("x-ratelimit-remaining", remaining.parse().unwrap());
+            headers.insert("x-ratelimit-reset-after", "4.25".parse().unwrap());
+            let body = r#"[{ "id": "1000000000000000001", "type": 0, "content": "ls", "author": { "id": "200000000000000001" } }]"#;
+            serde_json::to_value(discord_messages_output(&headers, body, String::new()).unwrap()).unwrap()
+        };
+        assert_eq!(read("0")["read_again_after_ms"], 4250);
+        assert_eq!(read("0")["messages"][0]["content"], "ls");
+        assert_eq!(read("0")["last_message_id"], "1000000000000000001");
+        assert_eq!(read("3").get("read_again_after_ms"), None);
+        assert!(discord_messages_output(&Default::default(), "{}", String::new()).is_err());
     }
 
     #[test]
