@@ -5,6 +5,7 @@
 //   so the input gate keeps every automatic writer waiting.
 // Fed by the input gate with what people type (writeHumanInput), not with automatic input. This is
 // not hasPendingInput of lastCommand.ts: that one guesses a command and forgets it on agent status.
+import { isMainWindow } from '../mainWindow';
 import { PTY_REPLAYED_EVENT } from './agentPresence';
 import { BRACKETED_PASTE_END, BRACKETED_PASTE_START } from './pasteChunks';
 
@@ -67,7 +68,7 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     i += escape ? escape[0].length : 1;
   }
   setMayHold(terminalId, mayHold);
-  if (emptied) endLeftover(terminalId);
+  if (emptied) { couldType.delete(terminalId); endLeftover(terminalId); }
 }
 
 export const inputBoxMayHoldText = (terminalId: string): boolean => boxes.get(terminalId)?.mayHoldText ?? false;
@@ -84,21 +85,83 @@ export function confirmInputBoxEmpty(terminalId: string): void {
 export const leftoverOf = (terminalId: string): Leftover | undefined => leftovers.get(terminalId);
 
 export function markLeftover(terminalId: string, name: string, at: number): void {
-  leftovers.set(terminalId, { from: 'collab', name, at });
+  const leftover: Leftover = { from: 'collab', name, at };
+  leftovers.set(terminalId, leftover);
+  save(leftoverKey(terminalId), JSON.stringify(leftover));
   notify();
 }
 
 export function endLeftover(terminalId: string): void {
+  save(leftoverKey(terminalId), null);
   if (leftovers.delete(terminalId)) notify();
+}
+
+// ── What outlives this page: the PTY holder keeps the terminal, and the text in its input box, when
+// the app is started again. localStorage, because it is written before the next line runs: the
+// database would not have it yet when the app dies right after the text was typed.
+const LEFTOVER_KEY = 'octo-guest-text-left:';
+const GUESTS_TYPE_KEY = 'octo-guests-may-type';
+const leftoverKey = (terminalId: string) => LEFTOVER_KEY + terminalId;
+
+function save(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value);
+  } catch { /* full or not there: what is in memory still counts */ }
+}
+const saved = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
+
+/** Whatever is saved means that there is text; what cannot be read is only who wrote it. */
+function savedLeftover(terminalId: string): Leftover | undefined {
+  const raw = saved(leftoverKey(terminalId));
+  if (raw === null) return undefined;
+  let name: unknown;
+  let at: unknown;
+  try { ({ name, at } = JSON.parse(raw) as Record<string, unknown>); } catch { /* damaged */ }
+  return { from: 'collab', name: typeof name === 'string' ? name : '', at: typeof at === 'number' ? at : Date.now() };
+}
+
+/** Before the text of a guest is written: from now on it is in the box if this page goes away. */
+export function guestTextComes(terminalId: string, name: string, at: number): void {
+  save(leftoverKey(terminalId), JSON.stringify({ from: 'collab', name, at } satisfies Leftover));
+}
+
+/** It was sent, or the box went away with it. */
+export function guestTextGone(terminalId: string): void {
+  if (!leftovers.has(terminalId)) save(leftoverKey(terminalId), null);
+}
+
+/**
+ * Terminals whose guests could type when the last page went away. When one of them is attached
+ * again and nothing is saved about its box, that is no proof that nothing is in there.
+ */
+const couldType = new Set<string>();
+try {
+  const ids: unknown = JSON.parse(saved(GUESTS_TYPE_KEY) ?? '[]');
+  if (Array.isArray(ids)) ids.forEach((id) => { if (typeof id === 'string') couldType.add(id); });
+} catch { /* damaged */ }
+
+/** All terminals whose guests may send requests now. Only the main window knows, and types them. */
+export function setGuestsMayType(terminalIds: readonly string[]): void {
+  save(GUESTS_TYPE_KEY, terminalIds.length > 0 ? JSON.stringify(terminalIds) : null);
+}
+
+/** Attached again, after a restart of the app or from another window: nobody here saw what was typed. */
+export function attachInputBox(terminalId: string): void {
+  markInputBox(terminalId);
+  const isUnknown = couldType.delete(terminalId) && isMainWindow();
+  if (leftovers.has(terminalId)) return;
+  const leftover = savedLeftover(terminalId);
+  if (leftover) { leftovers.set(terminalId, leftover); notify(); } else if (isUnknown) markLeftover(terminalId, '', Date.now());
 }
 
 /** The terminal was closed. */
 export function dropInputBox(terminalId: string): void {
   boxes.delete(terminalId);
+  couldType.delete(terminalId);
   endLeftover(terminalId);
 }
 
-/** For tests. */
+/** For tests. What is saved stays. */
 export function resetInputBoxes(): void {
   boxes.clear();
   leftovers.clear();
@@ -109,11 +172,10 @@ export function subscribeInputBox(fn: () => void): () => void {
   return () => { listeners.delete(fn); };
 }
 
-// Attached again, after a restart of the app or from another window: nobody here saw what was typed.
 if (typeof window !== 'undefined') {
   const onAttached = (e: Event) => {
     const { terminalId } = (e as CustomEvent<{ terminalId?: string } | undefined>).detail ?? {};
-    if (terminalId) markInputBox(terminalId);
+    if (terminalId) attachInputBox(terminalId);
   };
   window.addEventListener('octo-pty-recovered', onAttached);
   window.addEventListener(PTY_REPLAYED_EVENT, onAttached);

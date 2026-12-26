@@ -1,6 +1,7 @@
 // Reattach to terminals that outlived the previous app run in the PTY holder
 // (docs/PTY_HOLDER_DAEMON.md 3.5). App.tsx loads the list once before restoring
 // projects; XTerminal asks it whether to attach instead of creating a shell.
+import { attachInputBox } from './inputBox';
 
 export interface PtyModes {
   decset: number[];
@@ -80,6 +81,8 @@ export function setPtyRecovery(next: PtyRecovery): void {
   current = { ...next, recovered: [...next.recovered] };
   byId = new Map(next.recovered.map((e) => [e.id, e]));
   handled.clear();
+  // Before anything can be typed there: a guest's text may be in the input box since the last run.
+  for (const e of next.recovered) if (!e.exited) attachInputBox(e.id);
 }
 
 export function getPtyRecovery(): PtyRecovery {

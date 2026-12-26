@@ -2,7 +2,9 @@
 // 터미널 PTY 에 쓰는 글자는 모두 여기를 거친다. 터미널마다 하나의 직렬 큐, 사람이 조용할
 // 때까지 대기, bracketed paste, Enter 는 따로, OSC 7501 blocked 면 거부.
 // 설계: docs/AGENT_INPUT_GATE.md
-import { dropInputBox, endLeftover, feedInputBox, leftoverOf, markInputBox, markLeftover, resetInputBoxes } from './inputBox';
+import {
+  dropInputBox, endLeftover, feedInputBox, guestTextComes, guestTextGone, leftoverOf, markInputBox, markLeftover, resetInputBoxes,
+} from './inputBox';
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
 import { terminalSubmitDelayMs } from './terminalSubmit';
@@ -535,6 +537,7 @@ async function runAutoInput(
   /** Text of a guest is in the box, or on its way there, and nobody owes its Enter. */
   let unsent = opts.guestName !== undefined;
   g.clearedByHuman = false;
+  if (opts.guestName !== undefined) guestTextComes(terminalId, opts.guestName, clock.now());
   try {
     // 4. 본문. submit:false(write-raw)는 바이트 그대로 — 안의 \r 은 예전처럼 제출된다.
     if (!submit) noteAutomaticInput(terminalId, text, opts.source);
@@ -589,6 +592,8 @@ async function runAutoInput(
   } finally {
     // Before the held keys, which may send or clear it.
     if (unsent && !g.clearedByHuman) markLeftover(terminalId, opts.guestName ?? '', clock.now());
+    // Not while its Enter is owed: the record of that tells when it is over.
+    else if (opts.guestName !== undefined && !g.pending) guestTextGone(terminalId);
     // 6. 보류한 사람 키를 순서대로(쓰기 함수가 던져도)
     g.writing = false;
     g.cancelled = false;
@@ -611,8 +616,9 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
     settle: (o) => {
       // The text of a guest stays in the box, unless the box went away with the agent or the tab.
       const { guestName } = fields.opts;
-      if (guestName !== undefined && o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed') {
-        markLeftover(terminalId, guestName, clock.now());
+      if (guestName !== undefined) {
+        if (o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed') markLeftover(terminalId, guestName, clock.now());
+        else guestTextGone(terminalId);
       }
       settle(o);
     },

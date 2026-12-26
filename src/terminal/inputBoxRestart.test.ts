@@ -1,0 +1,169 @@
+// Text of a guest that was not sent, after the page or the app was started again while the terminal
+// ran on: whoever writes there next must still be kept out. `restart` loads the modules anew.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const WINDOW = vi.hoisted(() => ({ label: 'main' }));
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: async () => undefined }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => WINDOW }));
+
+const T = 'term-1';
+let written = '';
+let state: 'idle' | 'blocked' = 'idle';
+let box: typeof import('./inputBox');
+let gate: typeof import('./inputGate');
+let recovery: typeof import('./ptyRecovery');
+
+const write = (data: string) => { written += data; };
+const settle = (ms = 5_000) => vi.advanceTimersByTimeAsync(ms);
+async function restart() {
+  vi.resetModules();
+  box = await import('./inputBox');
+  gate = await import('./inputGate');
+  recovery = await import('./ptyRecovery');
+  written = '';
+  gate.setInputGateHost({ getWriter: () => write, getAgentState: () => state, isBracketedPaste: () => false, isAgentRunning: () => true });
+}
+const recovered = () => window.dispatchEvent(new CustomEvent('octo-pty-recovered', { detail: { terminalId: T } }));
+const guest = (beforeSubmit: () => boolean | Promise<boolean> = () => false) =>
+  gate.queueAutoInput(T, 'secret words', { source: 'collab', guestName: 'Bob', submitDelayMs: 200, maxWaitMs: 0, beforeSubmit });
+/** What another automatic writer gets into the terminal. */
+const note = async () => {
+  const result = gate.queueAutoInput(T, 'note', { source: 'scheduler' });
+  await settle(gate.MAX_WAIT_MS + 1_000);
+  return result;
+};
+const TYPING = { ok: false, reason: 'typing' };
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  localStorage.clear();
+  state = 'idle';
+  WINDOW.label = 'main';
+  await restart();
+});
+afterEach(() => { gate.resetInputGate(); localStorage.clear(); vi.useRealTimers(); });
+
+describe('text of a guest that was left in the box', () => {
+  it('keeps the next writer out after a restart, until the host has sent or cleared it', async () => {
+    void guest();
+    await settle(500);
+    expect(written).toBe('secret words');
+    await restart();
+    recovered();
+    expect(box.leftoverOf(T)).toMatchObject({ from: 'collab', name: 'Bob' });
+    expect(await note()).toEqual(TYPING);
+    expect(written).toBe('');
+    gate.writeHumanInput(T, '\r', write);
+    expect((await note()).ok).toBe(true);
+    // And it does not come back.
+    await restart();
+    recovered();
+    expect((await note()).ok).toBe(true);
+  });
+
+  it('is known as soon as the list of terminals that ran on is, before they are drawn', async () => {
+    void guest();
+    await settle(500);
+    await restart();
+    recovery.setPtyRecovery({ kind: 'holder', recovered: [{ handle: 1, id: T, exited: false, dropped_bytes: 0 }] });
+    expect(await note()).toEqual(TYPING);
+  });
+
+  it('is known when the app went away before the gate could mark it', async () => {
+    void guest(() => new Promise(() => {}));
+    await settle(300);
+    expect(written).toBe('secret words');
+    await restart();
+    recovered();
+    expect(await note()).toEqual(TYPING);
+  });
+
+  it('is known when the app went away while the Enter was owed', async () => {
+    void guest(() => true);
+    await settle(100);
+    state = 'blocked';
+    await settle(500);
+    expect(gate.pendingUnsentText(T)).toBe('secret words');
+    await restart();
+    state = 'idle';
+    recovered();
+    expect(await note()).toEqual(TYPING);
+  });
+
+  it.each([['at once', 'idle'], ['after a dialog', 'blocked']] as const)('is not there after a restart when it was sent %s', async (_when, during) => {
+    void guest(() => true);
+    await settle(100);
+    state = during;
+    await settle(500);
+    state = 'idle';
+    await settle();
+    expect(written).toBe('secret words\r');
+    await restart();
+    recovered();
+    expect(box.leftoverOf(T)).toBeUndefined();
+  });
+
+  it('is saved as a fact, without a word of the text', async () => {
+    void guest();
+    await settle(500);
+    const saved = JSON.stringify({ ...localStorage });
+    expect(saved).toContain(T);
+    expect(saved).not.toContain('secret');
+  });
+
+  it('is forgotten with the terminal, and a damaged record still counts', async () => {
+    void guest();
+    await settle(500);
+    const [key] = Object.keys(localStorage);
+    gate.disposeInputGate(T);
+    expect(Object.keys(localStorage)).toEqual([]);
+    localStorage.setItem(key, '{"name":');
+    await restart();
+    recovered();
+    expect(box.leftoverOf(T)).toMatchObject({ from: 'collab', name: '' });
+  });
+});
+
+describe('a terminal in which guests could type when the app went away', () => {
+  it('counts as one with text of a guest in it, once', async () => {
+    box.setGuestsMayType([T, 'other']);
+    await restart();
+    // The news about the shares may come before the terminal is attached.
+    box.setGuestsMayType([]);
+    recovered();
+    expect(box.leftoverOf(T)).toMatchObject({ from: 'collab', name: '' });
+    expect(await note()).toEqual(TYPING);
+    gate.writeHumanInput(T, '\x15', write);
+    recovered();
+    expect(box.leftoverOf(T)).toBeUndefined();
+    expect((await note()).ok).toBe(true);
+    await restart();
+    recovered();
+    expect(box.leftoverOf(T)).toBeUndefined();
+  });
+
+  it('does not when requests were switched off before, nor when they are on only since then', async () => {
+    box.setGuestsMayType([T]);
+    box.setGuestsMayType([]);
+    await restart();
+    box.setGuestsMayType([T]);
+    recovered();
+    expect(box.leftoverOf(T)).toBeUndefined();
+  });
+
+  it('does not in another window, while the one that types is still there', async () => {
+    box.setGuestsMayType([T]);
+    WINDOW.label = 'term-popout';
+    await restart();
+    recovered();
+    expect(box.leftoverOf(T)).toBeUndefined();
+  });
+
+  it('does not when the host has emptied the box since', async () => {
+    box.setGuestsMayType([T]);
+    await restart();
+    gate.writeHumanInput(T, 'x\r', write);
+    recovered();
+    expect(box.leftoverOf(T)).toBeUndefined();
+  });
+});

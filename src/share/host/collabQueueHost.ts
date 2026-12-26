@@ -1,12 +1,11 @@
 // Connects the line of guests' requests (collabQueue.ts) to the app: the share server, the input
 // gate, the request history and the state of the terminals. The main window alone runs it: it has
 // the request history and gets the `share-request` events.
-import { isTauri } from '@tauri-apps/api/core';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { isMainWindow } from '../../mainWindow';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
 import { agentPresenceHere } from '../../terminal/agentPresence';
 import { looksLikePlainShellPrompt } from '../../terminal/agentReadiness';
-import { inputBoxMayHoldText, leftoverOf } from '../../terminal/inputBox';
+import { inputBoxMayHoldText, leftoverOf, setGuestsMayType } from '../../terminal/inputBox';
 import { cancelPendingUnsent, isBracketedPasteOn, isHumanTyping, pendingUnsentText, queueAutoInput } from '../../terminal/inputGate';
 import type { AgentTabState } from '../../terminal/programStatus';
 import { addRequest, noteGuestLine, updateRequest } from '../../terminal/requestHistory';
@@ -21,12 +20,6 @@ export interface CollabTyping {
   agentState(terminalId: string): AgentTabState | undefined;
   /** Before something is typed, for example to learn which key sends it. */
   prepare(terminalId: string): Promise<void>;
-}
-
-/** By the label of the window, like ConfigContext does. */
-export function isMainWindow(): boolean {
-  if (!isTauri()) return true;
-  try { return getCurrentWindow().label === 'main'; } catch { return false; }
 }
 
 /** Returns the function that stops it; what still waits is refused then. */
@@ -64,11 +57,16 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     if (d?.terminalId && !d.replaying) queue.onAgentState(d.terminalId, d.state);
   };
   window.addEventListener(AGENT_STATUS_EVENT, onStatus);
-  const listening = [store.api.onRequest(queue.onRequest), store.api.onWithdrawn(queue.onWithdrawn)];
+  // Kept for the next start of the app, in case it goes away while a guest's text is in a box.
+  const noteWhoTypes = () => setGuestsMayType(store.getSnapshot().shares.filter((share) => share.allowRequests).map((share) => share.terminalId));
+  const unsubscribe = store.subscribe(noteWhoTypes);
+  noteWhoTypes();
+  const listening =[store.api.onRequest(queue.onRequest), store.api.onWithdrawn(queue.onWithdrawn)];
   listening.forEach((l) => { l.catch(() => { console.error('[Share] listening for requests failed'); }); });
 
   return () => {
     window.removeEventListener(AGENT_STATUS_EVENT, onStatus);
+    unsubscribe();
     listening.forEach((l) => { l.then((unlisten) => unlisten()).catch(() => {}); });
     queue.stop();
   };
