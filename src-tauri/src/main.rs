@@ -2089,6 +2089,15 @@ struct SlackVerifyOutput {
     team: String,
 }
 
+/// The body of a Slack message. Slack reads `<…>` as a mention (`<!channel>`, `<@U…>`) or a link with
+/// its own label, and the text can be terminal output, so `&`, `<` and `>` are escaped. This is the
+/// only place that does it: callers pass plain text. It runs on a chunk already cut to size, so no
+/// entity is cut in half, and even a chunk of only `&` stays far below Slack's limit.
+fn slack_message_body(channel: &str, text: &str) -> serde_json::Value {
+    let text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    serde_json::json!({ "channel": channel, "text": text })
+}
+
 #[tauri::command]
 async fn slack_send_message(
     bot_token: String,
@@ -2127,10 +2136,7 @@ async fn slack_send_message(
             .post(url)
             .header("Authorization", format!("Bearer {}", token))
             .header("Content-Type", "application/json; charset=utf-8")
-            .json(&serde_json::json!({
-                "channel": ch,
-                "text": chunk,
-            }))
+            .json(&slack_message_body(&ch, &chunk))
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -2293,7 +2299,7 @@ fn parse_slack_history(
 
 #[cfg(test)]
 mod chat_messages_tests {
-    use super::{discord_message_body, parse_discord_messages, parse_slack_history};
+    use super::{discord_message_body, parse_discord_messages, parse_slack_history, slack_message_body};
     use serde_json::{json, Value};
 
     fn slack(messages: Value, oldest: &str) -> Value {
@@ -2354,6 +2360,19 @@ mod chat_messages_tests {
                 "allowed_mentions": { "parse": [] }
             })
         );
+    }
+
+    #[test]
+    fn slack_text_is_sent_as_plain_characters() {
+        let sent = |text: &str| slack_message_body("C0000001", text)["text"].as_str().unwrap().to_string();
+        assert_eq!(sent("<!channel> <@U0000001>"), "&lt;!channel&gt; &lt;@U0000001&gt;");
+        assert_eq!(sent("<https://example.com|your bank>"), "&lt;https://example.com|your bank&gt;");
+        // `&` first, so the entities made here are not escaped again, and one in the text stays visible.
+        assert_eq!(sent("a && b < c"), "a &amp;&amp; b &lt; c");
+        assert_eq!(sent("&lt;"), "&amp;lt;");
+        // The formatting the app's own replies use is untouched.
+        assert_eq!(sent("- `/octo status`: *linked*\nhttps://example.com"), "- `/octo status`: *linked*\nhttps://example.com");
+        assert_eq!(slack_message_body("C0000001", "ls"), json!({ "channel": "C0000001", "text": "ls" }));
     }
 }
 

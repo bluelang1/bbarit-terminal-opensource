@@ -41,23 +41,11 @@ export async function fetchSlackMessages(token: string, channel: string, limit =
   }
 }
 
-/** Send Slack message */
+/** Send Slack message. Through the host command, which escapes the text for Slack. */
 export async function sendSlackMessage(token: string, channel: string, text: string): Promise<boolean> {
   try {
-    const resp = await invoke<HttpResponseOutput>('http_request', {
-      input: {
-        method: 'POST',
-        url: 'https://slack.com/api/chat.postMessage',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ channel, text }),
-      },
-    });
-    if (!resp) return false;
-    const data = JSON.parse(resp.body);
-    return data.ok === true;
+    await invoke('slack_send_message', { botToken: token, channel, text });
+    return true;
   } catch {
     return false;
   }
