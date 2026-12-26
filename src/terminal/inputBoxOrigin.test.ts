@@ -181,6 +181,23 @@ describe('what the app writes itself', () => {
     expect([await enter, written]).toEqual([TYPING, 'half\rhalfx']);
   });
 
+  it.each([...UNKNOWN, ['the stop key of the app', () => { void raw(ESC, { force: true }); }]] as [string, () => void][])(
+    'text and its Enter in two steps go out when nothing was known of the box, and a guest still waits: %s', async (_what, act) => {
+      act();
+      await settle();
+      written = '';
+      void raw('ls');
+      await settle();
+      const next = note();
+      const refused = guest();
+      await settle();
+      expect([await refused, written]).toEqual([TYPING, 'ls']);
+      void raw('\r');
+      await settle(10_000);
+      expect([(await next).ok, written, mayHold()]).toEqual([true, 'ls\rnote\r', true]);
+    },
+  );
+
   it.each([['text and its Enter', {}, 'word'], ['raw bytes', { submit: false }, 'word\r']] as [string, Partial<AutoInputOptions>, string][])(
     'an Enter that may not send keeps the mark until the report: %s', async (_what, opts, text) => {
       // Claude Code may run without a report, and take it as a line break.

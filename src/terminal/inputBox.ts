@@ -288,6 +288,8 @@ export const confirmInputBoxEmpty = (terminalId: string): void => { setEmpty(ter
 /** Automatic input comes into the box. */
 export function automaticTextComes(terminalId: string, text: string): void {
   const box = boxOf(terminalId);
+  // Whose text it is when it stays (`automaticTextStays`) depends on what was known before.
+  if (knownTextOf(terminalId) === 'mixed') box.left = 'mixed';
   addText(box, text.replace(/\r\n?/g, '\n'));
   // If the app goes away before the Enter, the text is still there after the restart.
   if (isSavedEmpty(terminalId)) { Object.assign(box, { wasEmpty: true, outside: writtenOutside(terminalId) }); saveEmpty(terminalId, false); }
@@ -310,10 +312,13 @@ export function automaticTextGone(terminalId: string, isSent = true): void {
   else saveEmpty(terminalId, true);
 }
 
-/** It is still there, and nobody will press its Enter. `isKnown` false: it only may be. */
+/**
+ * It is still there, and nobody will press its Enter. `isKnown` false: it only may be. In a box of which
+ * nothing was known it counts as the app's: its own Enter may follow. The mark still holds a guest.
+ */
 export function automaticTextStays(terminalId: string, isKnown = true): void {
   const box = boxOf(terminalId);
-  if (isKnown) box.left = box.mayHoldText && box.left !== 'app' ? 'mixed' : 'app';
+  if (isKnown) box.left ??= 'app';
   setMayHold(terminalId, true);
 }
 
