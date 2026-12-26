@@ -405,6 +405,14 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_who_was_let_in_may_send_more_but_only_whole_messages() {
+        let mut watch = FrameWatch { admitted: true, ..FrameWatch::default() };
+        let whole = [HEAD.to_vec(), frame(0x81, 100), frame(0x81, 3), frame(0x81, 300)].concat();
+        assert!(!watch.unwanted(&whole));
+        assert!(watch.unwanted(&[0x01]));
+    }
+
+    #[test]
     fn a_second_or_unfinished_data_frame_is_seen_from_its_first_byte() {
         assert!(unwanted(&[frame(0x81, 100), frame(0x81, 3)]));
         assert!(unwanted(&[frame(0x81, 300), frame(0x8a, 0), frame(0x82, 3)]));

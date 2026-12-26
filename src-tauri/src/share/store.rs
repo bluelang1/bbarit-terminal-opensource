@@ -128,6 +128,33 @@ mod tests {
     }
 
     #[test]
+    fn the_common_token_is_saved_as_a_hash_and_costs_no_invite() {
+        let registry = Registry::new();
+        invite(&registry, "t1");
+        let new =
+            NewShare { terminal_id: "t1", tab_name: "api", cli_type: "claude", guest_name: "", reach: Reach::Tunnel };
+        let (_, token) = registry.create_common(new, Some(5)).unwrap();
+        let text = encode(registry.stored(), None, Vec::new());
+        assert!(!text.contains(token.expose()) && !text.contains("bbg_"));
+        let saved = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+        assert_eq!(saved["shares"][0]["common"]["max"], 5);
+        let back = decode(&text).remove(0);
+        assert!(back.common.is_some() && back.invites.len() == 1);
+
+        // An older version saved neither, and what cannot be read counts as not there.
+        let mut older = saved.clone();
+        let share = older["shares"][0].as_object_mut().unwrap();
+        share.remove("common");
+        share.remove("kicked");
+        let mut odd = saved;
+        odd["shares"][0]["common"] = "x".into();
+        for text in [older.to_string(), odd.to_string()] {
+            let back = decode(&text).remove(0);
+            assert!(back.common.is_none() && back.invites.len() == 1, "{text}");
+        }
+    }
+
+    #[test]
     fn the_reach_is_saved_and_never_read_as_a_wider_one() {
         let registry = Registry::new();
         invite(&registry, "t1");
