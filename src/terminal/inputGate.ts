@@ -548,10 +548,17 @@ async function runAutoInput(
   // request ended: `merged` if it submitted, else `human`); one aimed at the dialog leaves it.
   // Others wait until the gate submitted or dropped it, so they are never pasted after it. So does
   // a click when the text is a guest's: `beforeSubmit` has to be asked before that is sent.
+  // A request that is not wanted any more (the dialog it was for is closed) takes over nothing.
   const pg = gateFor(terminalId);
+  let takenAt = 0;
   if (pg.pending) {
     if (opts.force && pg.pending.opts.guestName === undefined) {
-      if (!isBlocked(terminalId)) { takeover.rec = pg.pending; pg.pending = null; }
+      if (!isBlocked(terminalId)) {
+        if (opts.stillWanted && !opts.stillWanted()) return { ok: false, reason: 'cancelled' };
+        takeover.rec = pg.pending;
+        pg.pending = null;
+        takenAt = clock.now();
+      }
     } else if (opts.force ? !isBlocked(terminalId) : !mayWriteWhileBlocked(text, opts)) {
       const waitStart = clock.now();
       while (pg.pending) {
@@ -583,7 +590,16 @@ async function runAutoInput(
   // The limit-dialog Esc only makes sense while the dialog is still open: if the person closed
   // it or picked an option meanwhile, the Esc would land in their prompt.
   if (opts.closeLimitDialog && !opts.force && !isBlocked(terminalId)) return { ok: false, reason: 'not-blocked' };
-  if (opts.stillWanted && !opts.stillWanted()) return { ok: false, reason: 'cancelled' };
+  if (opts.stillWanted && !opts.stillWanted()) {
+    // Nothing was written: the owed Enter goes back to the gate, unless the person typed after the text.
+    const { rec } = takeover;
+    if (rec && !pg.pending && pg.lastHumanAt < takenAt) {
+      takeover.rec = null;
+      pg.pending = rec;
+      void watchPending(terminalId, pg, rec);
+    }
+    return { ok: false, reason: 'cancelled' };
+  }
 
   const waitedMs = clock.now() - startedAt;
   const g = gateFor(terminalId);

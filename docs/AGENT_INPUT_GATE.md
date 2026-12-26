@@ -328,7 +328,9 @@ Ctrl+U 로는 글이 한 줄에 다 들어갈 때만 끝난다. 공유가 끝난
     끝난다. 다시 붙여넣는 재시도는 어디에도 없다.
   - 보기용: `pendingUnsentText(terminalId)`. 다시 보내는 데 쓰지 않는다.
 - `stillWanted?: () => boolean`: 조용해진 뒤 본문을 쓰기 직전에 한 번 묻는다. false 면 쓰지 않고
-  `cancelled`. 에이전트 예산이 새 할당이 온 뒤 대기열에 남은 옛 노트를 버리는 데 쓴다.
+  `cancelled`. 에이전트 예산이 새 할당이 온 뒤 대기열에 남은 옛 노트를 버리는 데 쓴다. forced 요청이 눌러야 할
+  Enter 의 기록을 넘겨받을 때는 그 전에도 묻고, false 면 기록을 그대로 둔다. 넘겨받은 뒤 조용해지기를 기다리다
+  false 가 되면 기록을 돌려준다(그 사이 사람이 친 키가 있으면 `human`).
 - `AutoInputOptions.submitDelayMs` 추가. 기본은 설계대로 `max(200, terminalSubmitDelayMs(text))`
   (에이전트 TUI). ctl `terminal.write`, 스케줄러, Telegram/Discord/Slack 은 대상이 일반 셸
   (`!isInteractiveAgentTerminal(cliType)`)이면 200 ms 를 넘긴다.

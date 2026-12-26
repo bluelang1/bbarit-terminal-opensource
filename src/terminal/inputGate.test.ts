@@ -833,3 +833,67 @@ describe('beforeSubmit', () => {
     expect(t.writes[1].at - t.writes[0].at).toBeLessThanOrEqual(210);
   });
 });
+
+describe('a forced key for a dialog that is answered while the key waits in line', () => {
+  /** A note whose Enter is owed, a click that keeps the gate busy, and the key behind that. */
+  const setup = async (stillWanted: (state: AgentTabState | undefined) => boolean) => {
+    const { env, text } = fakeTerminal({ state: 'idle' });
+    const note = queueAutoInput(T, 'note', { source: 'agent', submitDelayMs: 200 });
+    await vi.advanceTimersByTimeAsync(100);
+    env.state = 'blocked';
+    await vi.advanceTimersByTimeAsync(200);
+    const owed = await note;
+    const outcomes: UnsentOutcome[] = [];
+    followUnsent(owed, (o) => { outcomes.push(o); });
+    expect(pendingUnsentText(T)).toBe('note');
+    void queueAutoInput(T, 'y', { source: 'button', force: true, quietMs: 0, submitDelayMs: 1_000 });
+    const key = queueAutoInput(T, '\r', { source: 'other', force: true, submit: false, quietMs: 0, stillWanted: () => stillWanted(env.state) });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(text()).toBe('notey');
+    env.state = 'idle';
+    return { key, outcomes, text };
+  };
+
+  it('leaves the owed Enter to the gate when it is not wanted any more', async () => {
+    const { key, outcomes, text } = await setup((state) => state === 'blocked');
+    await vi.advanceTimersByTimeAsync(701);
+    expect(await key).toEqual({ ok: false, reason: 'cancelled' });
+    expect([text(), pendingUnsentText(T), outcomes]).toEqual(['notey\r', 'note', []]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect([text(), outcomes]).toEqual(['notey\r\r', [{ outcome: 'sent' }]]);
+  });
+
+  it('takes it over when it is still wanted', async () => {
+    const { key, outcomes, text } = await setup(() => true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await key).ok).toBe(true);
+    expect([text(), outcomes]).toEqual(['notey\r\r', [{ outcome: 'merged' }]]);
+  });
+
+  it.each([
+    ['gives the owed Enter back when it stops being wanted while it waits for quiet', false],
+    ['but not when the person typed after the text meanwhile', true],
+  ])('%s', async (_name, typesOn) => {
+    const { env, text } = fakeTerminal({ state: 'idle' });
+    const note = queueAutoInput(T, 'note', { source: 'agent', submitDelayMs: 200 });
+    await vi.advanceTimersByTimeAsync(100);
+    env.state = 'blocked';
+    await vi.advanceTimersByTimeAsync(200);
+    const outcomes: UnsentOutcome[] = [];
+    followUnsent(await note, (o) => { outcomes.push(o); });
+    // Typed into the dialog, which is closed by that.
+    writeHumanInput(T, '1', () => {});
+    env.state = 'idle';
+    await vi.advanceTimersByTimeAsync(10);
+    let wanted = true;
+    const key = queueAutoInput(T, '\r', { source: 'other', force: true, submit: false, quietMs: 1_000, stillWanted: () => wanted });
+    await vi.advanceTimersByTimeAsync(500);
+    if (typesOn) writeHumanInput(T, 'x', () => {});
+    wanted = false;
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(await key).toEqual({ ok: false, reason: 'cancelled' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect([text(), outcomes]).toEqual(typesOn
+      ? ['note', [{ outcome: 'dropped', why: 'human' }]] : ['note\r', [{ outcome: 'sent' }]]);
+  });
+});
