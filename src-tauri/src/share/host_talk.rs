@@ -87,6 +87,17 @@ impl ShareHost {
         Ok(())
     }
 
+    /// Whether people we do not know get in. It closes by itself when somebody is thrown out.
+    pub async fn set_common_open(&self, share_id: &str, open: bool) -> Result<(), ShareError> {
+        self.loaded().await?;
+        self.share(share_id)?;
+        if !self.registry.set_common_open(share_id, open) {
+            return Err(common_off());
+        }
+        self.save().await;
+        Ok(())
+    }
+
     /// Without a personal invite the share ends too, see [`Self::revoke`].
     pub async fn end_common(self: &Arc<Self>, share_id: &str) -> Result<(), ShareError> {
         self.loaded().await?;

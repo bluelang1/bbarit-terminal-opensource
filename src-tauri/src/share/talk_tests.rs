@@ -1,5 +1,53 @@
-use super::super::registry::{hash, Caller, Guest, GuestRef, NewShare, Reach, Refused, Way};
+use super::super::registry::{hash, Caller, Guest, NewShare, Reach, Refused, Way};
 use super::*;
+
+#[test]
+fn after_somebody_was_thrown_out_the_common_token_takes_nobody_new() {
+    let desk = desk();
+    let (juno, _sora) = (desk.join(1, "Juno"), desk.join(2, "Sora"));
+    let open = |desk: &Desk| desk.view().common.unwrap().open;
+    let join = |desk: &Desk, n| desk.join_as(Some(&key(n)), Some("New")).err();
+    assert!(open(&desk));
+    desk.registry.kick(&desk.share_id, &juno.who.participant_id).unwrap();
+    assert!(!open(&desk));
+    assert_eq!([1, 2, 3].map(|n| join(&desk, n)), [Some(Refused::Token), None, Some(Refused::Token)]);
+    assert_eq!(desk.join_as(None, Some("New")).err(), Some(Refused::Token), "nobody knows who that is");
+    desk.invited("Mina");
+
+    // Still so after a restart of the app. An earlier build did not save it.
+    let saved = serde_json::to_string(&desk.registry.stored()).unwrap();
+    let older = saved.replace(",\"open\":false", "");
+    assert_ne!(older, saved);
+    for (saved, expected) in [(saved, false), (older, true)] {
+        let later = Registry::new();
+        later.load(serde_json::from_str(&saved).unwrap());
+        assert_eq!(later.states()[0].common.as_ref().unwrap().open, expected);
+    }
+
+    assert!(desk.registry.set_common_open(&desk.share_id, true) && open(&desk));
+    assert_eq!([1, 3].map(|n| join(&desk, n)), [Some(Refused::Token), None], "who was thrown out stays out");
+    assert!(desk.registry.set_common_open(&desk.share_id, false) && !open(&desk));
+    desk.registry.create_common(new_share("t1", ""), None).unwrap();
+    assert!(open(&desk), "a new token starts open");
+    desk.registry.end_common(&desk.share_id);
+    assert!(!desk.registry.set_common_open(&desk.share_id, true));
+
+    // A revoke does the same when the guest's page is known, wherever else that page is in.
+    let desk = self::desk();
+    let never_came = desk.registry.create(new_share("t1", "Never")).unwrap();
+    desk.registry.revoke(&desk.share_id, &never_came.invite_id);
+    assert!(open(&desk));
+    let invite = desk.registry.create(new_share("t1", "Mina")).unwrap();
+    let caller = Caller { token: invite.token.expose(), guest: Some(&key(5)), name: None };
+    let mina = desk.registry.admit(&desk.share_id, caller, Way::Local).unwrap();
+    let (same_page, sora) = (desk.join(5, "Somebody"), desk.join(6, "Sora"));
+    assert!(desk.registry.revoke(&desk.share_id, &invite.invite_id));
+    let ends = [&mina, &same_page, &sora].map(|guest| *guest.killed.borrow());
+    assert_eq!(ends, [Some(EndReason::Revoked), Some(EndReason::Revoked), None]);
+    assert_eq!((open(&desk), desk.view().participants.len()), (false, 1));
+    desk.registry.set_common_open(&desk.share_id, true);
+    assert_eq!(join(&desk, 5), Some(Refused::Token));
+}
 
 fn new_share<'a>(terminal_id: &'a str, guest_name: &'a str) -> NewShare<'a> {
     NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name, reach: Reach::Local }

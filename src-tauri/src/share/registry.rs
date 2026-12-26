@@ -74,6 +74,14 @@ pub struct Common {
     pub max: usize,
     /// Milliseconds since the epoch.
     pub created_at: i64,
+    /// False since somebody was thrown out: only people we know get in, until the host opens it
+    /// again. Missing in what earlier builds saved.
+    #[serde(default = "yes")]
+    pub open: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl std::fmt::Debug for Common {
@@ -379,8 +387,10 @@ pub struct ShareView {
 pub struct CommonView {
     pub created_at: i64,
     pub max: usize,
-    /// Connections, which is what `max` limits.
+    /// People, which is what `max` limits.
     pub connected: usize,
+    /// False: nobody new gets in, see [`Common::open`].
+    pub open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -426,7 +436,7 @@ impl Entry {
         live: &BTreeMap<u64, Live>,
         now: Instant,
     ) -> Result<&mut Participant, Refused> {
-        let max = self.share.common.as_ref().map_or(0, |c| c.max);
+        let (max, open) = self.share.common.as_ref().map_or((0, false), |c| (c.max, c.open));
         if caller.guest.is_some_and(|key| !is_guest_key(key)) {
             return Err(Refused::Token);
         }
@@ -436,6 +446,9 @@ impl Entry {
             return Err(Refused::Token);
         }
         let known = self.room.people.iter().position(|p| p.common && p.key.is_some() && p.key == key);
+        if known.is_none() && !open {
+            return Err(Refused::Token);
+        }
         // His own connection is the one that this one takes the place of.
         let own = known.map(|at| self.room.people[at].id.as_str());
         let other = |l: &&Live| l.counts_as_common(&self.share.share_id) && Some(l.participant.as_str()) != own;
@@ -579,9 +592,9 @@ impl Registry {
         let inner = self.lock();
         let connected = |id: &str| inner.live.values().any(|l| l.participant == id);
         let common = |e: &Entry| {
-            let Common { max, created_at, .. } = *e.share.common.as_ref()?;
+            let Common { max, created_at, open, .. } = *e.share.common.as_ref()?;
             let connected = inner.live.values().filter(|l| l.counts_as_common(&e.share.share_id)).count();
-            Some(CommonView { created_at, max, connected })
+            Some(CommonView { created_at, max, connected, open })
         };
         let view = |e: &Entry| ShareView {
             allow_requests: e.room.requests.is_some(),
@@ -657,12 +670,25 @@ impl Registry {
         let share_id = entry.share.share_id.clone();
         let before = entry.share.common.as_ref().map(|c| c.max);
         let max = max.or(before).unwrap_or(COMMON_MAX_DEFAULT).clamp(*COMMON_MAX.start(), *COMMON_MAX.end());
-        entry.share.common = Some(Common { token_hash: hash(token.expose()), max, created_at: now_ms() });
+        // Whoever was thrown out does not have this one.
+        entry.share.common = Some(Common { token_hash: hash(token.expose()), max, created_at: now_ms(), open: true });
         entry.common_token = Some(token.clone());
         self.cut_common(&mut inner, &share_id);
         self.refresh(&mut inner, &share_id);
         self.emit(ShareEvent::Changed);
         Ok((share_id, token))
+    }
+
+    /// Whether the common token lets in people we do not know, see [`Common::open`]. False when
+    /// there is no common token.
+    pub fn set_common_open(&self, share_id: &str, open: bool) -> bool {
+        let mut inner = self.lock();
+        let Some(common) = inner.shares.get_mut(share_id).and_then(|e| e.share.common.as_mut()) else {
+            return false;
+        };
+        common.open = open;
+        self.emit(ShareEvent::Changed);
+        true
     }
 
     /// The tab's share, ready for one more invite; a new one when there is none yet.
@@ -825,11 +851,9 @@ impl Registry {
             return false;
         };
         invite.revoked_at = Some(now_ms());
-        self.take_back(entry, live, Whose::Of(invite_id), TakenBack::Removed, None);
-        entry.room.forget(invite_id);
+        self.throw_out(entry, live, invite_id);
         let last = entry.is_useless();
         inner.tokens.remove(invite_id);
-        inner.live.values().filter(|l| l.participant == invite_id).for_each(|l| cut(l, EndReason::Revoked));
         if last {
             self.end_locked(&mut inner, share_id);
         } else {

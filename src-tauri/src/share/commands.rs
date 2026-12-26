@@ -517,8 +517,16 @@ fn name(text: &str, max: usize) -> String {
     clean.trim().chars().take(max).collect::<String>().trim_end().to_string()
 }
 
+/// After a kick only people who were there before get in with the common token. `open: true` lets
+/// new ones in again, and so does a new token.
+#[tauri::command]
+pub async fn share_common_open(host: Host<'_>, share_id: String, open: bool) -> Result<(), ShareError> {
+    host.set_common_open(&id(share_id, "shareId")?, open).await
+}
+
+/// Of a guest or the host, so without what makes two names look the same.
 fn some_name(text: &str) -> Result<String, ShareError> {
-    let name = name(text, MAX_NAME_CHARS);
+    let name = name(&super::words::without_hidden(text), MAX_NAME_CHARS);
     if name.is_empty() {
         return Err(invalid("the name is empty"));
     }

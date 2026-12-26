@@ -396,27 +396,32 @@ impl Room {
     /// [`MAX_NAME_CHARS`] long. Everybody waits for this, so no key is made twice.
     fn free_name(&self, wanted: &str, taken: &[String], except: Option<&str>) -> (String, String) {
         let others = self.people.iter().filter(|p| Some(p.id.as_str()) != except).map(|p| &p.name_key);
-        let used: HashSet<&String> = others.chain(taken).collect();
+        // Compared, not hashed: that would read all of every long key.
+        let used: Vec<&String> = others.chain(taken).collect();
         let key = name_key(wanted);
-        if !used.contains(&key) {
+        if !used.contains(&&key) {
             return (wanted.to_string(), key);
         }
-        let (mut n, mut length, mut base, mut base_key) = (1, 0, String::new(), String::new());
+        let (mut n, mut length, mut base, mut numbers) = (1, 0, String::new(), HashSet::<usize>::new());
         loop {
             n += 1;
             let suffix = format!(" ({n})");
             if suffix.len() != length {
                 length = suffix.len();
                 base = wanted.chars().take(MAX_NAME_CHARS - length).collect::<String>().trim_end().to_string();
-                base_key = name_key(&base);
+                let key = name_key(&base);
+                let number = |used: &&String| {
+                    used.strip_prefix(key.as_str())?.strip_prefix(" (")?.strip_suffix(')')?.parse().ok()
+                };
+                numbers = used.iter().filter_map(number).collect();
             }
-            if used.contains(&format!("{base_key}{suffix}")) {
+            if numbers.contains(&n) {
                 continue;
             }
-            // The two keys are the same as far as we know, and this one counts.
+            // The numbers only save work. This is what counts.
             let name = format!("{base}{suffix}");
             let key = name_key(&name);
-            if !used.contains(&key) {
+            if !used.contains(&&key) {
                 return (name, key);
             }
         }
@@ -714,13 +719,32 @@ impl Registry {
         if !person.common {
             return Ok(Kicked::Personal);
         }
-        entry.share.kicked.0.extend(person.key.clone());
-        self.take_back(entry, live, Whose::Of(participant), TakenBack::Removed, None);
-        entry.room.forget(participant);
-        live.values().filter(|l| l.participant == participant).for_each(|l| cut(l, EndReason::Revoked));
+        self.throw_out(entry, live, participant);
         self.refresh(&mut inner, share_id);
         self.emit(ShareEvent::Changed);
         Ok(Kicked::Common)
+    }
+
+    /// His key opens nothing any more. A new one costs him nothing, so the common token takes
+    /// nobody new until the host opens it again. Not for a personal guest whose key we never saw:
+    /// nothing says that he has the common token.
+    pub(super) fn throw_out(&self, entry: &mut Entry, live: &BTreeMap<u64, Live>, participant: &str) {
+        let person = entry.room.person(participant);
+        let (key, common) = person.map_or((None, false), |p| (p.key.clone(), p.common));
+        // The same page may be in with an invite and with the common token.
+        let same = |p: &&Participant| p.common && p.key.is_some() && p.key == key && p.id != participant;
+        let mut out: Vec<_> = entry.room.people.iter().filter(same).map(|p| p.id.clone()).collect();
+        out.push(participant.to_string());
+        for id in &out {
+            self.take_back(entry, live, Whose::Of(id), TakenBack::Removed, None);
+            entry.room.forget(id);
+            live.values().filter(|l| l.participant == *id).for_each(|l| cut(l, EndReason::Revoked));
+        }
+        if let Some(token) = entry.share.common.as_mut().filter(|_| common || key.is_some()) {
+            token.open = false;
+        }
+        let kicked = &mut entry.share.kicked.0;
+        kicked.extend(key.filter(|key| !kicked.contains(key)));
     }
 
     /// Why the app must not type this request now, `None` when nothing here speaks against it.

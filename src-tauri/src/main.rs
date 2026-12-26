@@ -11425,6 +11425,7 @@ fn main() {
             share::commands::share_common_secret,
             share::commands::share_common_set_max,
             share::commands::share_common_off,
+            share::commands::share_common_open,
             share::commands::share_request_ack,
             share::commands::share_request_done,
             share::commands::share_request_gate,
