@@ -107,6 +107,13 @@ export function createForeignWork(deps: ForeignWorkDeps) {
       commit();
     },
 
+    /** For tabs that were closed when nobody was here to note it. */
+    keepOnly(ids: ReadonlySet<string>): void {
+      const closed = [...marks.keys()].filter((id) => !ids.has(id));
+      closed.forEach((id) => marks.delete(id));
+      if (closed.length > 0) commit();
+    },
+
     /** The tab was closed for good. Its conversation can still be resumed. */
     drop(id: string): void {
       current.delete(id);

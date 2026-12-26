@@ -97,6 +97,8 @@ export function setSecretaryJobTabs(ids: readonly string[]): void {
 /** Before text of somebody else is typed into a tab. */
 export const noteForeignWork = foreignWork.note;
 export const noteSecretaryTyped = (terminalId: string): void => foreignWork.note(terminalId, 'secretary');
+/** Forgets the tabs that are not among these. */
+export const keepForeignWork = foreignWork.keepOnly;
 
 /** Before a tab gives another one work (`agent run`, `agent send`). */
 export function noteRelayWork(from: string, to: string): void {

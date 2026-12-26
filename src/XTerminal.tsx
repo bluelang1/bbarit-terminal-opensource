@@ -78,7 +78,9 @@ import { withShortcut } from './shortcutLabel';
 import { EDIT_IN_EDITOR_SHORTCUT, canEditInputInEditor, sendEditInEditor } from './terminal/editInEditor';
 import * as LucideIcons from 'lucide-react';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
-import { autoApprove, noteAutoApproveStatus, setAutoApproveTerminals } from './terminal/autoApproveHost';
+import { dropAutoApproveTab, noteAutoApproveStatus, setAutoApproveTerminals } from './terminal/autoApproveHost';
+import { liveAgentStatus, reportsClaude } from './terminal/autoApproveTerminal';
+import { noteAnswer } from './terminal/recentAnswer';
 import { AutoApproveTabButton } from './components/AutoApproveControls';
 import { quickCommandColumn, quickCommandDisplayName } from './terminal/quickCommandColumn';
 import { FIT_SCROLLBAR_LANE, fitAddonCols, terminalAreaWidth } from './terminal/terminalStripLayout';
@@ -605,22 +607,12 @@ setInputGateHost({
 
 // Automatic approval looks at the terminals that run in this window, not at replayed output.
 setAutoApproveTerminals({
-  live: (terminalId) => {
-    const st = terminalStates.get(terminalId);
-    const store = st?.programStatus;
-    if (!st?.term || !st.writeToPty || st.replayingOutput || !store?.reported) return undefined;
-    return { state: rollupAgentState(store), kind: rollupRecord(store)?.kind };
-  },
+  live: (terminalId) => liveAgentStatus(terminalStates.get(terminalId)),
   readScreen: (terminalId) => {
     const term = terminalStates.get(terminalId)?.term;
     return term ? readTerminalScreen(term) : null;
   },
-  // By the name in the report; without one, by the CLI that this tab was started with.
-  isClaude: (terminalId) => {
-    const st = terminalStates.get(terminalId);
-    const app = (st?.programStatus && rollupRecord(st.programStatus)?.app) || st?.programStatus?.root?.app;
-    return app ? app === 'claude' || app === 'claude-code' : st?.autoStartedCliType === 'claude';
-  },
+  isClaude: (terminalId) => reportsClaude(terminalStates.get(terminalId)),
 });
 
 // Model limit fallback (docs/MODEL_LIMIT_FALLBACK.md): 7501 state, replay flag and the last
@@ -1317,7 +1309,7 @@ const disposeTerminalRuntime = (terminalId: string, closePty: boolean) => {
   if (closePty) dropLastCommand(terminalId);
   if (closePty) dropRequestHistory(terminalId);
   if (closePty) endShareOfClosedTab(terminalId);
-  if (closePty) autoApprove.dropTab(terminalId);
+  if (closePty) dropAutoApproveTab(terminalId);
   if (closePty) clearAwaitingRestart(terminalId);
   // Process asynchronously to avoid conflicts with React rendering
   setTimeout(() => {
@@ -4879,6 +4871,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     };
 
     const sendMouseSeq = (button: number, col: number, row: number, release: boolean, encoding: string) => {
+      noteAnswer(terminalId); // It may pick an option of an open dialog (terminal/recentAnswer.ts).
       if (encoding === 'SGR') {
         const seq = `\x1b[<${button};${col};${row}${release ? 'm' : 'M'}`;
         invoke('write_to_pty', { terminalId, data: seq }).catch(() => {});

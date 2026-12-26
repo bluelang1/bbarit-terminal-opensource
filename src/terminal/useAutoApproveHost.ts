@@ -7,17 +7,21 @@ import { isMainWindow } from '../mainWindow';
 import type { ScheduledJob } from '../scheduler/scheduler';
 import { secretaryJobTabs } from '../scheduler/secretaryJobs';
 import {
-  noteAgentSession, setChatDrivenTabs, setClaudeSessionLookup, setRelayParents, setSecretaryJobTabs, startAutoApprove,
+  keepForeignWork, noteAgentSession, setChatDrivenTabs, setClaudeSessionLookup, setRelayParents, setSecretaryJobTabs, startAutoApprove,
 } from './autoApproveHost';
 import { chatDrivenTabs, type ChatDrivenConfig } from './chatDriven';
 import { CLAUDE_SESSION_REPORTED_EVENT, type ClaudeSessionReport } from './claudeSessionReport';
 
 type Projects = Parameters<typeof chatDrivenTabs>[0];
 
-export function useAutoApproveHost({ projects, chats, jobs, parentOf }: {
+const tabsOf = (projects: Projects) => projects.flatMap((p) => p.terminals as readonly { id: string; claudeSessionId?: string }[]);
+
+export function useAutoApproveHost({ projects, chats, jobs, isLoaded, parentOf }: {
   projects: Projects;
   chats: ChatDrivenConfig;
   jobs: readonly ScheduledJob[];
+  /** `projects` are the saved ones. Before that, an empty list says nothing about the tabs. */
+  isLoaded: () => boolean;
   /** The tab that started this one with `agent run`. */
   parentOf: (terminalId: string) => string | undefined;
 }): void {
@@ -26,9 +30,7 @@ export function useAutoApproveHost({ projects, chats, jobs, parentOf }: {
 
   useEffect(() => {
     setRelayParents((id) => latest.current.parentOf(id));
-    setClaudeSessionLookup((id) => (
-      latest.current.projects.flatMap((p) => p.terminals as readonly { id: string; claudeSessionId?: string }[]).find((tab) => tab.id === id)?.claudeSessionId
-    ));
+    setClaudeSessionLookup((id) => tabsOf(latest.current.projects).find((tab) => tab.id === id)?.claudeSessionId);
     const stop = startAutoApprove();
     const listening = isTauri() && isMainWindow()
       ? listen<ClaudeSessionReport>(CLAUDE_SESSION_REPORTED_EVENT, (e) => noteAgentSession(e.payload)) : null;
@@ -38,6 +40,15 @@ export function useAutoApproveHost({ projects, chats, jobs, parentOf }: {
       void listening?.then((unlisten) => unlisten()).catch(() => {});
     };
   }, []);
+
+  // Once: from then on a tab takes its mark along when it is closed. A list that came up empty may be
+  // one that could not be read, so it takes nothing away.
+  const isSettled = useRef(false);
+  useEffect(() => {
+    if (isSettled.current || !isLoaded()) return;
+    isSettled.current = true;
+    if (projects.length > 0) keepForeignWork(new Set(tabsOf(projects).map((tab) => tab.id)));
+  }, [projects]);
 
   const chatKey = useMemo(() => JSON.stringify(chatDrivenTabs(projects, chats)), [projects, chats]);
   useEffect(() => setChatDrivenTabs(JSON.parse(chatKey) as string[]), [chatKey]);

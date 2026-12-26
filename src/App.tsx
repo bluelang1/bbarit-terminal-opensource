@@ -247,7 +247,9 @@ import { ShareHostRoot } from './share/host/ShareHostRoot';
 import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
 import { SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
-import { noteRelayWork, noteSecretaryTyped } from './terminal/autoApproveHost';
+import { noteForeignWork, noteSecretaryTyped } from './terminal/autoApproveHost';
+import { noteAnswer } from './terminal/recentAnswer';
+import { addRelayChild, sendRelayText } from './terminal/relayWork';
 import { useAutoApproveHost } from './terminal/useAutoApproveHost';
 import { AutoApprovals } from './components/AutoApprovalList';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
@@ -7505,7 +7507,8 @@ Office project scaffold created by BBARIT Terminal.
     slackAllowedChannels: appConfig.agent.slackAllowedChannels,
   }), [agentSettings, appConfig.agent]);
   useAutoApproveHost({
-    projects, chats: chatSettings, jobs: schedulerJobs, parentOf: (id) => agentLinksRef.current.get(id)?.parentId || undefined,
+    projects, chats: chatSettings, jobs: schedulerJobs, isLoaded: () => projectsLoadedRef.current,
+    parentOf: (id) => agentLinksRef.current.get(id)?.parentId || undefined,
   });
   const approvalsShortcut = useMemo(() => {
     try { return approvalsShortcutLabel(navigator.platform.toUpperCase().includes('MAC')); } catch { return approvalsShortcutLabel(false); }
@@ -8615,6 +8618,8 @@ Office project scaffold created by BBARIT Terminal.
         // 자동 입력 게이트: 사람이 치는 중이면 기다리고, 에이전트가 승인 대기(blocked)면
         // force 없이는 거부한다. Enter 는 게이트가 본문과 따로 보낸다.
         const targetTerminal = projects.flatMap((p) => p.terminals).find((tt) => tt.id === terminalId);
+        // It may answer an open dialog, so automatic approval must not press as well.
+        if (request?.force === true) noteAnswer(terminalId);
         const result = await queueAutoInput(terminalId, text, {
           source: 'ctl',
           submit: request?.submit !== false,
@@ -8733,7 +8738,7 @@ Office project scaffold created by BBARIT Terminal.
           });
           if (!terminalId) { releaseSlot(); return { ok: false, error: 'failed to create terminal' }; }
           // caller 가 없으면 parentId 가 빈 항목 — 노트·list 대상이 아니고 wait 판정용 주입 기록만 둔다.
-          agentLinksRef.current.set(terminalId, {
+          addRelayChild(agentLinksRef.current, {
             childId: terminalId,
             parentId: caller,
             name,
@@ -8748,7 +8753,6 @@ Office project scaffold created by BBARIT Terminal.
           });
           // The link counts from here on: hand back the reserved slot.
           releaseSlot();
-          if (caller) noteRelayWork(caller, terminalId);
           void injectAgentBrief(terminalId, cliType, prompt, caller || undefined, callerTerm?.name, worktree);
           logAgentRelay({
             event: 'run',
@@ -8823,8 +8827,7 @@ Office project scaffold created by BBARIT Terminal.
         if (target.cliType === 'claude') await refreshClaudeSubmitKey(loadClaudeChatBindings);
         const sentTurn = agentRelayStatusRef.current.get(terminalId)?.turn ?? 0;
         const sentWhileBlocked = getTerminalAgentState(terminalId) === 'blocked';
-        if (caller) noteRelayWork(caller, terminalId);
-        const result = await queueAutoInput(terminalId, wrapped, {
+        const result = await sendRelayText(caller || undefined, terminalId, wrapped, {
           source: 'agent',
           submit: true,
           force: request?.force === true,
@@ -11105,6 +11108,7 @@ Office project scaffold created by BBARIT Terminal.
           if (lines.length === 0) return;
           const label = `${proj.icon} ${proj.displayName} / ${term.name}`.trim();
           const summary = lines.length === 1 ? lines[0] : `${lines[0]} (+${lines.length - 1} lines)`;
+          noteForeignWork(term.id, 'chat');
           void queueAutoInput(term.id, text, { source: 'telegram', submit: true, submitDelayMs: gateSubmitDelayFor(term.cliType) }).then((res) => {
             replyAutoInputResult(res, chatId, label, `✅ ran (${label}): ${summary}`);
           });
@@ -11113,6 +11117,7 @@ Office project scaffold created by BBARIT Terminal.
         // Ctrl+C / Esc / Enter 버튼: 사용자가 명시적으로 누른 키라 blocked 여도 보낸다(원격 승인).
         const writeRawToTerminalWhenReady = (proj: Project, term: TerminalInstance, data: string, chatId: string, labelText: string) => {
           const label = `${proj.icon} ${proj.displayName} / ${term.name}`.trim();
+          noteForeignWork(term.id, 'chat');
           void queueAutoInput(term.id, data, { source: 'telegram', submit: false, force: true }).then((res) => {
             replyAutoInputResult(res, chatId, label, `✅ sent (${label}): ${labelText}`);
           });
@@ -11377,6 +11382,8 @@ Office project scaffold created by BBARIT Terminal.
 
   // Discord and Slack: before typing into a linked tab. A restored tab starts only when it is shown.
   const showLinkedTab = useCallback(({ project, terminal }: { project: Project; terminal: TerminalInstance }) => {
+    // Discord and Slack come through here before each write (automatic approval stays off then).
+    noteForeignWork(terminal.id, 'chat');
     setActiveProjectId(project.id);
     setProjects((prev) => (
       prev.some((p) => p.id === project.id && p.activeTerminalId !== terminal.id)

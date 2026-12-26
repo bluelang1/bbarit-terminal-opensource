@@ -5,6 +5,7 @@ import { isMainWindow } from '../../mainWindow';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
 import { agentPresenceHere } from '../../terminal/agentPresence';
 import { looksLikePlainShellPrompt } from '../../terminal/agentReadiness';
+import { noteForeignWork } from '../../terminal/autoApproveHost';
 import { inputBoxMayHoldText, leftoverOf, setGuestsMayType } from '../../terminal/inputBox';
 import { cancelPendingUnsent, isBracketedPasteOn, isHumanTyping, pendingUnsentText, queueAutoInput } from '../../terminal/inputGate';
 import type { AgentTabState } from '../../terminal/programStatus';
@@ -42,9 +43,12 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     guestWord: () => typing().guestWord,
     prepare: (id) => typing().prepare(id).catch(() => {}),
     // Without a wait in the gate: a request that waits for the host is looked at anew each time.
-    type: (id, text, { name, invite }, questions) => queueAutoInput(id, text, {
-      source: 'collab', submit: true, maxWaitMs: 0, guestName: name, guestCommon: invite !== 'personal', ...questions,
-    }),
+    type: (id, text, { name, invite }, questions) => {
+      noteForeignWork(id, 'guests');
+      return queueAutoInput(id, text, {
+        source: 'collab', submit: true, maxWaitMs: 0, guestName: name, guestCommon: invite !== 'personal', ...questions,
+      });
+    },
     noteLine: noteGuestLine,
     record: addRequest,
     update: updateRequest,

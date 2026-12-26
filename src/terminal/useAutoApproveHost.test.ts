@@ -2,7 +2,7 @@ import { cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ScheduledJob } from '../scheduler/scheduler';
 import { setAgentPresenceHost } from './agentPresence';
-import { autoApprove, autoApproveRefusal, dropAutoApproveTab, noteForeignWork, setAutoApproveTerminals } from './autoApproveHost';
+import { autoApprove, autoApproveRefusal, dropAutoApproveTab, isOnlyMarked, noteForeignWork, setAutoApproveTerminals } from './autoApproveHost';
 import type { ChatDrivenConfig } from './chatDriven';
 import { useAutoApproveHost } from './useAutoApproveHost';
 
@@ -17,7 +17,9 @@ const projects = (telegramChatId?: string) => [
   { terminals: [{ id: 'a', telegramChatId }, { id: 'b' }] }, { terminals: [{ id: 'c' }] },
 ];
 const job = { id: 'j', command: 'x', enabled: true, terminalId: 'c', bySecretary: true } as unknown as ScheduledJob;
-const base = { projects: projects(), chats, jobs: [] as ScheduledJob[], parentOf: (id: string) => (id === 'b' ? 'a' : undefined) };
+const base = {
+  projects: projects(), chats, jobs: [] as ScheduledJob[], isLoaded: () => true, parentOf: (id: string) => (id === 'b' ? 'a' : undefined),
+};
 const answers = () => ['a', 'b', 'c'].map((id) => autoApproveRefusal(id));
 
 beforeEach(() => {
@@ -52,6 +54,27 @@ describe('useAutoApproveHost', () => {
     noteForeignWork('a', 'guests');
     rerender(base);
     expect(answers()).toEqual(['guests', 'relay', null]);
+  });
+
+  it('forgets the marks of tabs that are gone once the projects are there, and keeps the others', () => {
+    ['a', 'closed'].forEach((id) => noteForeignWork(id, 'guests'));
+    const isMarked = () => ['a', 'closed'].map((id) => isOnlyMarked(id));
+    // Not loaded yet, and loaded without a project: that says nothing about the tabs.
+    const { rerender, unmount } = renderHook(useAutoApproveHost, { initialProps: { ...base, projects: projects().slice(2), isLoaded: (): boolean => false } });
+    rerender({ ...base, projects: projects().slice(1), isLoaded: () => false });
+    expect(isMarked()).toEqual([true, true]);
+    rerender({ ...base, projects: projects('8') });
+    expect(isMarked()).toEqual([true, false]);
+    // Only once: a tab that comes later is not judged.
+    noteForeignWork('closed', 'guests');
+    rerender({ ...base, projects: projects('9') });
+    expect(isMarked()).toEqual([true, true]);
+    unmount();
+    const second = renderHook(useAutoApproveHost, { initialProps: { ...base, projects: projects().slice(2) } });
+    second.rerender(base);
+    expect(isMarked()).toEqual([true, true]);
+    dropAutoApproveTab('closed');
+    expect(localStorage.getItem('octo-foreign-work')).not.toContain('closed');
   });
 
   it('switches everything off and refuses when it stops', () => {

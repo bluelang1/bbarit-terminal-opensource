@@ -6,8 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const tauri = vi.hoisted(() => {
   (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   (globalThis as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-  return { typed: [] as string[], listeners: new Map<string, (e: { payload: unknown }) => void>(), trusted: true };
+  return {
+    typed: [] as string[], listeners: new Map<string, (e: { payload: unknown }) => void>(), trusted: true,
+    ask: vi.fn(async (_message: string, _options?: unknown) => false),
+    terms: [] as Terminal[],
+  };
 });
+// The real one; only to get hold of it.
+vi.mock('xterm', async (original) => {
+  const real = await original<typeof import('xterm')>();
+  return { ...real, Terminal: class extends real.Terminal { constructor(...args: ConstructorParameters<typeof real.Terminal>) { super(...args); tauri.terms.push(this); } } };
+});
+vi.mock('@tauri-apps/plugin-dialog', () => ({ ask: tauri.ask }));
 
 vi.mock('@tauri-apps/api/core', () => ({
   isTauri: () => false,
@@ -29,7 +39,8 @@ vi.mock('./userClick', async (original) => {
 });
 
 import { XTerminal, disposeTerminal, isTerminalPtyStarted } from '../XTerminal';
-import { autoApprove, setChatDrivenTabs, startAutoApprove } from '../terminal/autoApproveHost';
+import type { Terminal } from 'xterm';
+import { autoApprove, dropAutoApproveTab, noteForeignWork, setChatDrivenTabs, setRelayParents, startAutoApprove } from '../terminal/autoApproveHost';
 import { ApprovalRequestList } from './ApprovalRequestList';
 import { AutoApproveGlobalSwitch } from './AutoApproveControls';
 
@@ -79,6 +90,8 @@ beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => {});
   tauri.typed.length = 0;
   tauri.trusted = true;
+  tauri.ask.mockClear();
+  setRelayParents(() => undefined);
   stop = startAutoApprove();
   setChatDrivenTabs([]);
   id =`auto-approve-${++n}`;
@@ -148,12 +161,112 @@ describe('automatic approval in the app', () => {
 
   it('cannot be switched on without reports, and says why', async () => {
     await open('codex');
-    expect(tabButton()!.getAttribute('aria-disabled')).toBe('true');
     expect(tabButton()!.title).toContain('2.1.295');
     expect(tabButton()!.getAttribute('aria-label')).toContain('2.1.295');
+    // It can only be switched off.
     await click(tabButton());
     expect(tabButton()!.dataset.autoApprove).toBe('refused');
+    expect(autoApprove.tab(id).choice).toBe('off');
+    await click(tabButton());
     expect(autoApprove.tab(id).choice).toBe('follow');
+  });
+
+  it('answers Claude Code only, whatever else reports', async () => {
+    await open('codex');
+    await status('state=working:app=other-agent');
+    await click(globalSwitch());
+    expect(tabButton()!.dataset.autoApprove).toBe('refused');
+    await output(DIALOG);
+    await status('state=blocked:kind=permission:app=other-agent');
+    await later(700);
+    expect(tauri.typed).toEqual([]);
+    await status('state=working:app=claude-code');
+    expect(tabButton()!.dataset.autoApprove).toBe('follow');
+  });
+
+  it('asks before it is possible again in a tab that somebody else gave work', async () => {
+    await open('claude');
+    await status('state=idle');
+    await click(tabButton());
+    expect(autoApprove.tab(id).choice).toBe('on');
+    await act(async () => { setChatDrivenTabs([id]); });
+    await act(async () => { setChatDrivenTabs([]); });
+    expect(tabButton()!.dataset.autoApprove).toBe('refused');
+    expect(autoApprove.tab(id).choice).toBe('off');
+
+    tauri.trusted = false;
+    await click(tabButton());
+    expect(tauri.ask).not.toHaveBeenCalled();
+    tauri.trusted = true;
+    await click(tabButton());
+    expect(tauri.ask).toHaveBeenCalledTimes(1);
+    expect(tauri.ask.mock.calls[0][0]).toMatch(/chat/i);
+    expect(tabButton()!.dataset.autoApprove).toBe('refused');
+
+    tauri.ask.mockResolvedValueOnce(true);
+    await click(tabButton());
+    await until(() => expect(tabButton()!.dataset.autoApprove).toBe('off'));
+    await click(tabButton());
+    expect(tabButton()!.dataset.autoApprove).toBe('follow');
+  });
+
+  it('leaves a dialog in which the user has just clicked', async () => {
+    await open('claude');
+    await status('state=working');
+    await click(globalSwitch());
+    await output('\x1b[?1000h\x1b[?1006h');
+    await later(30);
+    await output(DIALOG);
+    const screen = host.querySelector('.xterm-screen')!;
+    vi.spyOn(screen, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}) });
+    await act(async () => { screen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 5, clientY: 5, button: 0 })); });
+    expect(tauri.typed.some((data) => data.startsWith('\x1b[<0;'))).toBe(true);
+    tauri.typed.length = 0;
+    await status('state=blocked:kind=permission');
+    await later(700);
+    expect(tauri.typed).toEqual([]);
+  });
+
+  it('says that the tab above has work from somebody else, and asks nothing about it here', async () => {
+    await open('claude');
+    await status('state=idle');
+    setRelayParents(() => 'parent');
+    await act(async () => { noteForeignWork('parent', 'guests'); });
+    expect(tabButton()!.dataset.autoApprove).toBe('refused');
+    expect(tabButton()!.title).toMatch(/started this/i);
+    await click(tabButton());
+    expect(tauri.ask).not.toHaveBeenCalled();
+    expect(autoApprove.tab(id).choice).toBe('off');
+    setRelayParents(() => undefined);
+    dropAutoApproveTab('parent');
+  });
+
+  it('forgets the mark when the tab is closed', async () => {
+    await open('claude');
+    noteForeignWork(id, 'guests');
+    expect(localStorage.getItem('octo-foreign-work')).toContain(id);
+    await act(async () => { root.render(null); });
+    disposeTerminal(id);
+    expect(localStorage.getItem('octo-foreign-work')).not.toContain(id);
+  });
+
+  it.each([
+    ['the user has scrolled back', ''],
+    ['the program has the alternate screen', '\x1b[?1049h'],
+  ])('reads the bottom of the screen when %s', async (_name, before) => {
+    await open('claude');
+    await status('state=working');
+    await click(globalSwitch());
+    await output(`${'line\r\n'.repeat(80)}${before}${DIALOG}`);
+    await later(30);
+    const term = tauri.terms.at(-1)!;
+    if (!before) {
+      term.scrollLines(-40);
+      expect(term.buffer.active.viewportY).toBeLessThan(term.buffer.active.baseY);
+    }
+    expect(term.buffer.active.type).toBe(before ? 'alternate' : 'normal');
+    await status('state=blocked:kind=permission');
+    await until(() => expect(tauri.typed).toEqual(['\r']));
   });
 
   it('is refused as soon as a chat may command the tab', async () => {

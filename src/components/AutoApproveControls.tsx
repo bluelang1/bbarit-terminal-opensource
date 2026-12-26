@@ -5,7 +5,8 @@ import { Shield, ShieldCheck, ShieldOff } from 'lucide-react';
 import { useTranslation } from '../i18n';
 import { isMainWindow } from '../mainWindow';
 import { nextChoice } from '../terminal/autoApprove';
-import { autoApprove, useAutoApproveTab } from '../terminal/autoApproveHost';
+import { allowAgain, autoApprove, useAutoApproveTab } from '../terminal/autoApproveHost';
+import type { ForeignReason } from '../terminal/foreignWork';
 import { isInteractiveAgentTerminal } from '../terminal/terminalSubmit';
 import { isUserClick } from './userClick';
 
@@ -60,7 +61,20 @@ export function AutoApproveMark({ terminalId }: { terminalId: string }) {
   );
 }
 
-/** Each click goes to the next of the three choices. Nothing in a plain shell or a popped-out window. */
+/** Somebody else gave the tab work, and nobody but the user can do so now: the user decides. */
+async function askToAllowAgain(terminalId: string, reason: ForeignReason, t: ReturnType<typeof useTranslation>['t']) {
+  const { ask } = await import('@tauri-apps/plugin-dialog');
+  const isAllowed = await ask(`${t(`autoApprove.gave.${reason}`)}\n\n${t('autoApprove.allow.text')}`, {
+    title: 'BBARIT Terminal', kind: 'warning', okLabel: t('autoApprove.allow.yes'), cancelLabel: t('autoApprove.allow.no'),
+  });
+  if (isAllowed) allowAgain(terminalId);
+  else autoApprove.setChoice(terminalId, 'off');
+}
+
+/**
+ * Each click goes to the next of the three choices. A refused tab can be switched off, and back to
+ * following the switch for all tabs. Nothing in a plain shell or a popped-out window.
+ */
 export function AutoApproveTabButton({ terminalId, cliType, style, onMouseDown }: {
   terminalId: string;
   cliType: string | undefined;
@@ -69,20 +83,22 @@ export function AutoApproveTabButton({ terminalId, cliType, style, onMouseDown }
   onMouseDown: (e: MouseEvent) => void;
 }) {
   const { t } = useTranslation();
-  const { choice, applies, refusal, count, globalOn } = useAutoApproveTab(terminalId);
+  const { choice, applies, refusal, isOnlyMarked, count, globalOn } = useAutoApproveTab(terminalId);
   // In a shell tab, only while an agent that was started by hand reports.
   if (!isMainWindow() || (!isInteractiveAgentTerminal(cliType) && refusal === 'noReport')) return null;
 
-  const next = nextChoice(choice, globalOn);
-  const state = refusal ? t('autoApprove.tab.refused')
+  /** What the user can allow again. */
+  const reason = isOnlyMarked && refusal && refusal !== 'noReport' && refusal !== 'starting' ? refusal : null;
+  const next = !refusal ? nextChoice(choice, globalOn) : choice === 'off' ? 'follow' : 'off';
+  const state = refusal && choice !== 'off' ? t('autoApprove.tab.refused')
     : t(choice === 'follow' ? (globalOn ? 'autoApprove.tab.followOn' : 'autoApprove.tab.followOff') : `autoApprove.tab.${choice}`);
   const title = [
     state,
     ...(applies && count > 0 ? [t('autoApprove.tab.count').replace('{count}', String(count))] : []),
-    // TODO: a text for `relay` (autoApprove.why.relay in all tables).
-    ...(refusal === 'relay' ? [] : [refusal ? t(`autoApprove.why.${refusal}`) : t(`autoApprove.next.${next}`)]),
+    ...(refusal ? [t(reason ? `autoApprove.gave.${reason}` : `autoApprove.why.${refusal}`)] : []),
+    t(reason ? 'autoApprove.next.ask' : `autoApprove.next.${next}`),
   ].join('\n');
-  const Icon = applies ? ShieldCheck : !refusal && choice === 'off' ? ShieldOff : Shield;
+  const Icon = applies ? ShieldCheck : choice === 'off' ? ShieldOff : Shield;
   return (
     <button
       type="button"
@@ -90,20 +106,21 @@ export function AutoApproveTabButton({ terminalId, cliType, style, onMouseDown }
       data-hint="off"
       title={title}
       aria-label={title.replace(/\n/g, '. ')}
-      // Not `disabled`: a disabled button gets no mouse events, so its title would never show.
-      aria-disabled={refusal !== null}
       onMouseDown={onMouseDown}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (!refusal && isUserClick(e)) autoApprove.setChoice(terminalId, next);
+        if (!isUserClick(e)) return;
+        // Without a dialog nothing changes, so the tab stays refused.
+        if (reason) void askToAllowAgain(terminalId, reason, t).catch(() => {});
+        else autoApprove.setChoice(terminalId, next);
       }}
       style={{
         ...style,
         ...(applies ? { background: ON_COLOR, borderColor: ON_COLOR, color: '#000' } : {}),
         // A choice of this tab's own has a ring around it.
-        ...(choice !== 'follow' && !refusal ? { outline: `1px solid ${applies ? ON_COLOR : 'currentColor'}`, outlineOffset: 1 } : {}),
-        ...(refusal ? { opacity: 0.4, cursor: 'default' } : {}),
+        ...(choice !== 'follow' ? { outline: `1px solid ${applies ? ON_COLOR : 'currentColor'}`, outlineOffset: 1 } : {}),
+        ...(refusal ? { opacity: 0.4 } : {}),
         ...(applies && count > 0 ? { height: 30, flexDirection: 'column', gap: 1 } : {}),
       }}
     >
