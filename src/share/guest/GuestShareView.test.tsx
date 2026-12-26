@@ -714,7 +714,13 @@ describe('texts', () => {
   });
 
   it('does not tell whether the share exists when refused', () => {
-    expect(GUEST_STRINGS.en.end.refused).toBe('Could not connect. Check the link and the token. If both are right, the host may not be letting new people in: ask the host.');
+    expect(GUEST_STRINGS.en.end.refused).toBe('Could not connect. Check the link and the token. If both are right, ask the host.');
+  });
+
+  it('says with `busy` that the host may let nobody new in: that is how the server ends it', () => {
+    expect(GUEST_STRINGS.en.end.busy).toContain('may not be letting new people in');
+    expect(GUEST_STRINGS.ko.end.busy).toContain('새 손님을 받지 않는');
+    expect(GUEST_STRINGS.ko.end.refused).not.toContain('새 손님');
   });
 
   it('adds the date to requests of another day', () => {
