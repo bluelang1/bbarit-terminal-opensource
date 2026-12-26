@@ -29,6 +29,7 @@ use tauri::{AppHandle, Emitter as _, Manager as _, State};
 
 const MAX_ID_CHARS: usize = 128;
 const MAX_TAB_NAME_CHARS: usize = 120;
+const MAIN_WINDOW: &str = "main";
 
 type Host<'a> = State<'a, Arc<ShareHost>>;
 
@@ -71,6 +72,10 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
                 let _ = match news {
                     News::State(state) => windows.emit("share-state", state),
                     News::Notice(notice) => windows.emit("share-notice", notice),
+                    // To one window, so that nothing is typed twice. A second answer is refused too.
+                    News::Request(request) => windows.emit_to(MAIN_WINDOW, "share-request", request),
+                    News::Typing(typing) => windows.emit("share-typing", typing),
+                    News::Chat(chat) => windows.emit("share-chat", chat),
                 };
             }),
         },

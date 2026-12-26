@@ -9,8 +9,10 @@
 use super::connection::{Conn, Entrance, GuardedListener};
 use super::lobby::{Lobby, Seat};
 use super::network::is_private;
-use super::registry::{Guest, Refused, Registry, Way};
+use super::registry::{Caller, Guest, Refused, Registry, Way};
 use super::tls::Identity;
+use super::talk::Perm;
+use super::words::is_message_id;
 use super::{ClientMsg, EndReason, ServerMsg, PROTOCOL_VERSION};
 use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
@@ -42,8 +44,13 @@ pub const SHARE_PORT: u16 = 19996;
 #[cfg(not(debug_assertions))]
 pub const SHARE_PORT: u16 = 19995;
 
-/// The largest message a guest may send. The token message is under 100 bytes.
-const MAX_INBOUND_BYTES: usize = 4 * 1024;
+/// The largest message a guest may send: a request of 4,000 characters fits in any script.
+const MAX_INBOUND_BYTES: usize = 24 * 1024;
+/// The first one is a token, a key and a name.
+const MAX_AUTH_BYTES: usize = 4 * 1024;
+/// Messages of any kind that a guest may send in `Limits::control_window`. Each kind has a
+/// stricter limit of its own, whose excess is answered or dropped; this one ends the connection.
+const MAX_MESSAGES: usize = 1_800;
 /// Read and write buffer of a WebSocket. The library's default is 128 KB each.
 const SOCKET_BUFFER_BYTES: usize = 8 * 1024;
 
@@ -341,7 +348,29 @@ fn serve_with(
         sockets: watch::channel(0).0,
     });
     let task = answer(&shared, listener, None, shared.closing.subscribe());
+    tokio::spawn(tidy_up(shared.registry.clone(), shared.closing.subscribe()));
     Ok(ShareServer { shared, task, doors: HashMap::new() })
+}
+
+/// Ends what has lasted too long: requests the app does not answer, and typing marks. Only while
+/// the server runs, since a paused share has neither.
+async fn tidy_up(registry: Registry, mut closing: watch::Receiver<bool>) {
+    let mut news = registry.to_tidy();
+    loop {
+        let next = registry.tidy(std::time::Instant::now());
+        let later = async {
+            match next {
+                Some(at) => sleep_until(at.into()).await,
+                None => pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = stopping(&mut closing) => return,
+            _ = news.changed() => {}
+            () = later => {}
+        }
+    }
 }
 
 impl ShareServer {
@@ -639,8 +668,19 @@ struct Inbound {
     frames: SplitStream<WebSocket>,
     conn: Conn,
     limits: Limits,
+    /// Both since `counting_since`.
     control_frames: usize,
+    messages: usize,
     counting_since: Instant,
+    /// Where what the guest says goes, once it was let in.
+    guest: Option<(Registry, u64)>,
+}
+
+/// The first message, without its version. No `Debug`: it holds the token.
+struct Knock {
+    token: String,
+    guest: Option<String>,
+    name: Option<String>,
 }
 
 enum Received {
@@ -663,38 +703,70 @@ impl Inbound {
             .await;
             match frame {
                 Ok(Some(Message::Ping(_) | Message::Pong(_))) => {
-                    if self.counting_since.elapsed() >= self.limits.control_window {
-                        self.counting_since = Instant::now();
-                        self.control_frames = 0;
-                    }
+                    self.count_anew_in_time();
                     self.control_frames += 1;
                     if self.control_frames > self.limits.control_frames {
                         return Received::Unwanted;
                     }
                 }
-                Ok(Some(Message::Text(text))) => return Received::Text(text),
+                Ok(Some(Message::Text(text))) => {
+                    self.count_anew_in_time();
+                    self.messages += 1;
+                    return if self.messages > MAX_MESSAGES { Received::Unwanted } else { Received::Text(text) };
+                }
                 Ok(Some(Message::Binary(_))) | Err(()) => return Received::Unwanted,
                 Ok(Some(Message::Close(_)) | None) => return Received::Gone,
             }
         }
     }
 
+    fn count_anew_in_time(&mut self) {
+        if self.counting_since.elapsed() >= self.limits.control_window {
+            self.counting_since = Instant::now();
+            self.control_frames = 0;
+            self.messages = 0;
+        }
+    }
+
     /// The token, when the first message is the one message we accept. The parse error is
     /// dropped on purpose: its text could quote the token.
-    async fn token(&mut self) -> Option<String> {
+    async fn knock(&mut self) -> Option<Knock> {
         let Received::Text(text) = self.next().await else {
             return None;
         };
-        let ClientMsg::Auth { v, token } = serde_json::from_str(&text).ok()?;
-        (v == PROTOCOL_VERSION).then_some(token)
+        if text.len() > MAX_AUTH_BYTES {
+            return None;
+        }
+        let ClientMsg::Auth { v, token, guest, name } = serde_json::from_str(&text).ok()? else {
+            return None;
+        };
+        (v == PROTOCOL_VERSION).then_some(Knock { token, guest, name })
     }
 
-    /// Resolves when the guest sends anything (which ends it) or leaves.
+    /// Passes on what a guest may say. Resolves when it sends anything else (which ends it), or
+    /// leaves. Can be dropped at any time: a message is handled in one go as soon as it is there.
     async fn unwanted(&mut self) -> Stop {
-        match self.next().await {
-            Received::Text(_) | Received::Unwanted => Stop::Input,
-            Received::Gone => Stop::Gone,
+        loop {
+            match self.next().await {
+                Received::Text(text) if self.pass_on(&text) => {}
+                Received::Text(_) | Received::Unwanted => return Stop::Input,
+                Received::Gone => return Stop::Gone,
+            }
         }
+    }
+
+    /// False for what no guest page of ours sends. The answers come through the guest's mail.
+    fn pass_on(&self, text: &str) -> bool {
+        let Some((registry, guest)) = &self.guest else {
+            return false;
+        };
+        match serde_json::from_str(text) {
+            Ok(ClientMsg::Request { id, text }) if is_message_id(&id) => registry.request(*guest, &id, &text),
+            Ok(ClientMsg::Chat { id, room, text }) if is_message_id(&id) => registry.chat(*guest, &id, room, &text),
+            Ok(ClientMsg::Typing { on }) => registry.typing(*guest, on),
+            _ => return false,
+        }
+        true
     }
 
     /// Reads on until the guest has closed too: closing with unread input would reset the
@@ -718,7 +790,8 @@ async fn guest_connection(
 ) {
     let limits = shared.limits;
     let (mut tx, frames) = socket.split();
-    let mut rx = Inbound { frames, conn, limits, control_frames: 0, counting_since: Instant::now() };
+    let counting_since = Instant::now();
+    let mut rx = Inbound { frames, conn, limits, control_frames: 0, messages: 0, counting_since, guest: None };
     let mut closing = shared.closing.subscribe();
 
     // Answers other than `refused` leave the guest page its token, which may be a good one.
@@ -727,10 +800,10 @@ async fn guest_connection(
         _ = stopping(&mut closing) => Err(Stop::End(EndReason::Closing)),
         // Without a word: the guest page tries again by itself.
         _ = seat.lost() => Err(Stop::Gone),
-        token = timeout(limits.auth_timeout, rx.token()) => match token {
+        knock = timeout(limits.auth_timeout, rx.knock()) => match knock {
             Err(_) => Err(Stop::Input),
             Ok(None) => Err(Stop::End(EndReason::Refused)),
-            Ok(Some(token)) => admit(shared, share_id, &token, way).map_err(Stop::End),
+            Ok(Some(knock)) => admit(shared, share_id, &knock, way).map_err(Stop::End),
         },
     };
     let (mut guest, _slot) = match admitted {
@@ -746,6 +819,9 @@ async fn guest_connection(
         }
     };
     drop(seat);
+    // Before the guest hears that it may speak.
+    rx.conn.is_admitted();
+    rx.guest = Some((shared.registry.clone(), guest.connection));
 
     let mut wire = Wire {
         tx: &mut tx,
@@ -765,16 +841,18 @@ async fn guest_connection(
 fn admit(
     shared: &Shared,
     share_id: &str,
-    token: &str,
+    Knock { token, guest, name }: &Knock,
     way: Way,
 ) -> Result<(Guest, OwnedSemaphorePermit), EndReason> {
     // Before the token is looked at: a full house says the same to everybody.
     let slot = shared.guests.clone().try_acquire_owned().map_err(|_| EndReason::Busy)?;
-    match shared.registry.admit(share_id, token, way) {
+    let caller = Caller { token, guest: guest.as_deref(), name: name.as_deref() };
+    match shared.registry.admit(share_id, caller, way) {
         Ok(guest) => Ok((guest, slot)),
         Err(Refused::Token) => Err(EndReason::Refused),
-        Err(Refused::TooOften) => Err(EndReason::Busy),
+        Err(Refused::TooOften | Refused::Full) => Err(EndReason::Busy),
         Err(Refused::Paused) => Err(EndReason::Closing),
+        Err(Refused::Name) => Err(EndReason::Name),
     }
 }
 
@@ -791,7 +869,7 @@ async fn finish(mut tx: Outbound, mut rx: Inbound, stop: Stop, grace: Duration) 
             let code = match reason {
                 EndReason::Ended | EndReason::Revoked | EndReason::Replaced => CLOSE_NORMAL,
                 EndReason::Closing => CLOSE_GOING_AWAY,
-                EndReason::Slow | EndReason::Refused => CLOSE_POLICY,
+                EndReason::Slow | EndReason::Refused | EndReason::Name => CLOSE_POLICY,
                 EndReason::Busy => CLOSE_TRY_LATER,
             };
             (Some(ServerMsg::End { reason }), code)
@@ -993,6 +1071,16 @@ impl Wire<'_> {
         self.say(ServerMsg::History { items }).await
     }
 
+    async fn say_perm(&mut self, guest: &mut Guest) -> Result<(), Stop> {
+        let Perm { request, chat } = *guest.perm.borrow_and_update();
+        self.say(ServerMsg::Perm { request, chat }).await
+    }
+
+    async fn say_people(&mut self, guest: &mut Guest) -> Result<(), Stop> {
+        let list = guest.people.borrow_and_update().to_vec();
+        self.say(ServerMsg::People { list }).await
+    }
+
     /// Watches the terminal and sends its snapshot: the first piece as `snapshot`, which clears the
     /// guest's screen, the rest as output. False when there is no terminal.
     async fn open_screen(&mut self, shared: &Shared, terminal_id: &str) -> Result<bool, Stop> {
@@ -1094,6 +1182,8 @@ async fn show_terminal(
         host,
         tab: guest.tab_name.clone(),
         cli: guest.cli_type.clone(),
+        you: guest.who.participant_id.clone(),
+        common: guest.who.common.then_some(true),
     })
     .await?;
 
@@ -1108,6 +1198,9 @@ async fn show_terminal(
     let mut started_meanwhile = false;
     wire.say_status(guest).await?;
     wire.say_history(guest).await?;
+    wire.say_perm(guest).await?;
+    wire.say_people(guest).await?;
+    wire.say(ServerMsg::Chats { items: std::mem::take(&mut guest.chats) }).await?;
 
     let mut ping = interval_at(Instant::now() + limits.ping_every, limits.ping_every);
     // After a long send, one ping is enough.
@@ -1130,6 +1223,26 @@ async fn show_terminal(
             changed = guest.history.changed() => {
                 changed.map_err(|_| Stop::End(EndReason::Ended))?;
                 wire.say_history(guest).await?;
+                continue;
+            }
+            changed = guest.perm.changed() => {
+                changed.map_err(|_| Stop::End(EndReason::Ended))?;
+                wire.say_perm(guest).await?;
+                continue;
+            }
+            changed = guest.people.changed() => {
+                changed.map_err(|_| Stop::End(EndReason::Ended))?;
+                wire.say_people(guest).await?;
+                continue;
+            }
+            changed = guest.typing.changed() => {
+                changed.map_err(|_| Stop::End(EndReason::Ended))?;
+                let ids = guest.typing.borrow_and_update().clone();
+                wire.say(ServerMsg::Typing { ids }).await?;
+                continue;
+            }
+            letter = guest.mail.recv() => {
+                wire.say(letter.ok_or(Stop::End(EndReason::Ended))?).await?;
                 continue;
             }
             started = guest.started.changed() => {
@@ -1341,6 +1454,9 @@ mod tests {
             for kind in ["hello", "snapshot", "status", "history"] {
                 assert_eq!(message(&mut client).await["t"], kind);
             }
+            for kind in ["perm", "people", "chats"] {
+                assert_eq!(any_message(&mut client).await["t"], kind);
+            }
             client
         }
 
@@ -1367,16 +1483,22 @@ mod tests {
     }
 
     fn auth(token: &str) -> Frame {
-        Frame::text(json!({ "t": "auth", "v": 1, "token": token }).to_string())
+        Frame::text(json!({ "t": "auth", "v": 2, "token": token }).to_string())
     }
 
     fn who(invite: &NewInvite, terminal_id: &str) -> GuestRef {
         GuestRef {
             terminal_id: terminal_id.into(),
             share_id: invite.share_id.clone(),
-            invite_id: invite.invite_id.clone(),
+            participant_id: invite.invite_id.clone(),
             name: "Mina".into(),
+            common: false,
         }
+    }
+
+    /// Not about the terminal. Most tests here are about watching and look past these.
+    fn is_talk(message: &Value) -> bool {
+        ["perm", "people", "chats", "typing", "chat", "result"].iter().any(|kind| message["t"] == *kind)
     }
 
     async fn frame(client: &mut Client) -> Option<Frame> {
@@ -1390,6 +1512,15 @@ mod tests {
     }
 
     async fn message(client: &mut Client) -> Value {
+        loop {
+            let message = any_message(client).await;
+            if !is_talk(&message) {
+                return message;
+            }
+        }
+    }
+
+    async fn any_message(client: &mut Client) -> Value {
         match frame(client).await {
             Some(Frame::Text(text)) => serde_json::from_str(&text).unwrap(),
             other => panic!("expected a message, got {other:?}"),
@@ -1406,6 +1537,7 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         }
+        messages.retain(|message| !is_talk(message));
         (messages, code)
     }
 
@@ -1464,7 +1596,10 @@ mod tests {
         let mut client = rig.join(&invite).await;
         assert_eq!(
             message(&mut client).await,
-            json!({ "t": "hello", "v": 1, "guest": "Mina", "host": "Host", "tab": "api", "cli": "claude" })
+            json!({
+                "t": "hello", "v": 2, "guest": "Mina", "host": "Host", "tab": "api", "cli": "claude",
+                "you": invite.invite_id,
+            })
         );
         assert_eq!(
             message(&mut client).await,
@@ -1488,9 +1623,8 @@ mod tests {
             at: 5,
             name: "Host".into(),
             host: true,
-            automatic: None,
             text: "run the tests".into(),
-            truncated: None,
+            ..HistoryItem::default()
         };
         assert!(rig.registry.publish_history("t1", vec![item]));
         assert_eq!(
@@ -1547,10 +1681,11 @@ mod tests {
         let token = invite.token.expose();
         for first in [
             Frame::text(token),
-            Frame::text(json!({ "t": "auth", "v": 2, "token": token }).to_string()),
-            Frame::text(json!({ "t": "auth", "v": 1, "token": token, "input": "ls" }).to_string()),
-            Frame::text(json!({ "t": "input", "v": 1, "token": token }).to_string()),
-            Frame::binary(json!({ "t": "auth", "v": 1, "token": token }).to_string().into_bytes()),
+            Frame::text(json!({ "t": "auth", "v": 1, "token": token }).to_string()),
+            Frame::text(json!({ "t": "auth", "v": 2, "token": token, "input": "ls" }).to_string()),
+            Frame::text(json!({ "t": "input", "v": 2, "token": token }).to_string()),
+            Frame::text(json!({ "t": "request", "id": "c1", "text": "ls" }).to_string()),
+            Frame::binary(json!({ "t": "auth", "v": 2, "token": token }).to_string().into_bytes()),
         ] {
             let mut client = rig.open(&invite.share_id).await;
             client.send(first).await.unwrap();
@@ -1589,7 +1724,10 @@ mod tests {
         // Three guests, and two in each lobby: neither pushed out the other.
         assert_eq!(*rig.server.shared.sockets.borrow(), 3 + 2 + 2);
         for client in &mut watching {
-            assert!(timeout(Duration::from_millis(50), client.next()).await.is_err());
+            // They hear of those who came after them, and nothing else.
+            while let Ok(frame) = timeout(Duration::from_millis(50), client.next()).await {
+                assert!(frame.unwrap().unwrap().to_text().unwrap().contains(r#""t":"people""#));
+            }
         }
     }
 
@@ -1661,11 +1799,13 @@ mod tests {
             Frame::text(format!("{text:<bytes$}"))
         };
         let mut client = rig.open(&invite.share_id).await;
-        client.send(padded(MAX_INBOUND_BYTES)).await.unwrap();
+        client.send(padded(MAX_AUTH_BYTES)).await.unwrap();
         assert_eq!(message(&mut client).await["t"], "hello");
-        let mut client = rig.open(&invite.share_id).await;
-        client.send(padded(MAX_INBOUND_BYTES + 1)).await.unwrap();
-        assert_ends(&mut client, "refused", CLOSE_POLICY).await;
+        for bytes in [MAX_AUTH_BYTES + 1, MAX_INBOUND_BYTES + 1] {
+            let mut client = rig.open(&invite.share_id).await;
+            client.send(padded(bytes)).await.unwrap();
+            assert_ends(&mut client, "refused", CLOSE_POLICY).await;
+        }
     }
 
     #[tokio::test]

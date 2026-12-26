@@ -215,6 +215,9 @@ fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
                 let news = match news {
                     News::State(state) => serde_json::to_value(state),
                     News::Notice(notice) => serde_json::to_value(notice),
+                    News::Request(request) => serde_json::to_value(request),
+                    News::Typing(typing) => serde_json::to_value(typing),
+                    News::Chat(chat) => serde_json::to_value(chat),
                 };
                 locked(&telling).push(news.unwrap());
             }),
@@ -533,7 +536,7 @@ async fn https_at_a_private_address_has_the_same_rules() {
     let _silent = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let stream = rig.encrypted(VPN, port).await.unwrap();
     let mut there = socket_over(stream, &invite.share_id, &[("host", &own), ("origin", &base)]).await.unwrap();
-    let auth = json!({ "t": "auth", "v": 1, "token": invite.token });
+    let auth = json!({ "t": "auth", "v": 2, "token": invite.token });
     there.send(Frame::text(auth.to_string())).await.unwrap();
     let hello = timeout(PATIENCE, there.next()).await.unwrap().unwrap().unwrap();
     assert!(hello.to_text().unwrap().contains(r#""t":"hello""#), "{hello:?}");
@@ -632,7 +635,7 @@ async fn join_at(port: u16, link: &str, token: &str) -> Client {
     request.headers_mut().insert("Origin", origin(link).parse().unwrap());
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut client = tokio_tungstenite::client_async(request, tcp).await.unwrap().0;
-    let auth = json!({ "t": "auth", "v": 1, "token": token });
+    let auth = json!({ "t": "auth", "v": 2, "token": token });
     client.send(Frame::text(auth.to_string())).await.unwrap();
     client
 }

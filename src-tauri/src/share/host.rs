@@ -7,9 +7,12 @@
 use super::assets::GuestPage;
 use super::foreground::Foreground;
 use super::network::{is_private, PrivateAddress};
-use super::registry::{is_shell, CreateError, GuestRef, InviteView, NewShare, Reach, Registry, ShareEvent, ShareView};
+use super::registry::{
+    is_shell, CommonView, CreateError, GuestRef, InviteView, NewShare, Reach, Registry, ShareEvent, ShareView,
+};
 use super::server::{self, ScreenSource, ShareServer};
 use super::store::{self, Store};
+use super::talk::{GuestRequest, HostChatItem, ParticipantView};
 use super::tls::{Certificates, CustomTls, Identity, PrivateTls};
 use super::tunnel::{Launcher, Look, Tunnel, TunnelCheck, TunnelError};
 use super::{EndReason, HistoryItem, Status};
@@ -230,6 +233,12 @@ pub struct SharedTab {
     pub link: Option<String>,
     /// How many are watching now.
     pub guests: usize,
+    /// Guests may ask for something to be typed. False whenever it is not live.
+    pub allow_requests: bool,
+    pub allow_chat: bool,
+    /// Everybody who was here since the share exists, without those thrown out.
+    pub participants: Vec<ParticipantView>,
+    pub common: Option<CommonView>,
     pub invites: Vec<InviteView>,
 }
 
@@ -261,19 +270,48 @@ pub struct GuestView {
     pub share_id: String,
     pub invite_id: String,
     pub name: String,
+    /// These two only for a guest with the common token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub participant_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub common: Option<bool>,
 }
 
 impl From<GuestRef> for GuestView {
     fn from(who: GuestRef) -> Self {
-        let GuestRef { terminal_id, share_id, invite_id, name } = who;
-        Self { terminal_id, share_id, invite_id, name }
+        let GuestRef { terminal_id, share_id, participant_id, name, common } = who;
+        let (invite_id, participant_id) =
+            if common { (COMMON_INVITE.to_string(), Some(participant_id)) } else { (participant_id, None) };
+        Self { terminal_id, share_id, invite_id, name, participant_id, common: common.then_some(true) }
     }
+}
+
+/// Stands for the common token where a notice has the id of a personal invite. No such id is
+/// that short.
+const COMMON_INVITE: &str = "common";
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypingNews {
+    pub share_id: String,
+    pub ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatNews {
+    pub share_id: String,
+    pub item: HostChatItem,
 }
 
 /// What the app is told.
 pub enum News {
     State(HostView),
     Notice(Notice),
+    /// For the main window alone.
+    Request(GuestRequest),
+    Typing(TypingNews),
+    Chat(ChatNews),
 }
 
 /// One of the two answers that hold a token. No `Debug`.
@@ -637,6 +675,19 @@ impl ShareHost {
                 Ok(ShareEvent::Disconnected(who, reason)) => {
                     Some(Notice::Disconnected { guest: who.into(), reason })
                 }
+                // The rest changes nothing in the state.
+                Ok(ShareEvent::Request(request)) => {
+                    (self.parts.tell)(News::Request(request));
+                    continue;
+                }
+                Ok(ShareEvent::Typing { share_id, ids }) => {
+                    (self.parts.tell)(News::Typing(TypingNews { share_id, ids }));
+                    continue;
+                }
+                Ok(ShareEvent::Chat { share_id, item }) => {
+                    (self.parts.tell)(News::Chat(ChatNews { share_id, item }));
+                    continue;
+                }
                 Err(RecvError::Closed) => return,
             };
             self.tell_state();
@@ -674,7 +725,11 @@ impl ShareHost {
                 private_tls: s.reach.private_tls().map(PrivateTls::name),
                 cert_fingerprint: listening.and_then(|l| l.identity.as_ref()?.fingerprint.clone()),
                 link: base.map(|base| format!("{base}/share/{}", s.share_id)),
-                guests: s.invites.iter().filter(|i| i.connected).count(),
+                guests: s.participants.iter().filter(|p| p.connected).count(),
+                allow_requests: s.allow_requests,
+                allow_chat: s.allow_chat,
+                participants: s.participants,
+                common: s.common,
                 state,
                 paused_by,
                 reach: s.reach.name(),

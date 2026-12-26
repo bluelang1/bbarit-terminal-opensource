@@ -1,0 +1,802 @@
+//! What guests may do besides watching: ask for something to be typed, and chat. All of it is in
+//! memory, belongs to one share and goes with it.
+//!
+//! Nothing here types anything. A request that passes the checks becomes a
+//! [`ShareEvent::Request`] for the app's main window, which answers with
+//! [`Registry::answer_request`]; the guest hears of it only then, or that nobody answered. Chat
+//! never gets near a terminal.
+//!
+//! It is all done under the registry's lock, so a request can never slip past a pause, a kick or
+//! the switch, and it has exactly one answer.
+
+use super::registry::{cut, now_ms, random_id, Entry, Inner, Live, Registry, ShareEvent, MAX_CONNECTS, MAX_NAME_CHARS};
+use super::words::{clean_text, name_key, Bucket, TextFault, MAX_CHAT_CHARS, MAX_REQUEST_CHARS};
+use super::{ChatAuthor, ChatItem, ChatRoom, EndReason, Person, RefusedReason, ServerMsg};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Requests of one guest that wait for an answer or for their turn.
+pub const MAX_WAITING: usize = 3;
+/// Messages kept of the group room, and of each 1:1.
+pub const MAX_CHATS: usize = 200;
+/// People known by a key of their own making. Somebody new takes the place of who is gone longest.
+const MAX_COMMON_PEOPLE: usize = 200;
+/// Answers and chat waiting for one guest. Who is further behind does not read.
+pub(super) const MAX_MAIL: usize = 256;
+
+/// How long things last without news.
+#[derive(Clone, Copy)]
+pub(super) struct Patience {
+    /// For the app's answer to a request.
+    pub answer: Duration,
+    /// Until a request that nobody reports done no longer counts as waiting.
+    pub slot: Duration,
+    pub typing: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self { answer: Duration::from_secs(3), slot: Duration::from_secs(180), typing: Duration::from_secs(6) }
+    }
+}
+
+/// What this guest may send right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Perm {
+    pub request: bool,
+    pub chat: bool,
+}
+
+/// Everybody who was let in, by the same id for as long as the share exists.
+pub(super) struct Participant {
+    /// For a personal invite its id.
+    pub id: String,
+    pub name: String,
+    pub common: bool,
+    /// The hash of the key a guest of the common invite came with.
+    pub key: Option<String>,
+    muted: bool,
+    /// Accepted connections inside the window.
+    pub connects: VecDeque<Instant>,
+    pub replaced_told: Option<Instant>,
+    /// When the last connection went.
+    pub gone: Option<Instant>,
+    requests: Bucket,
+    chats: Bucket,
+    typed: Bucket,
+    typing_until: Option<Instant>,
+}
+
+impl Participant {
+    fn new(id: String, name: String, common: bool, key: Option<String>) -> Self {
+        Self {
+            id,
+            name,
+            common,
+            key,
+            muted: false,
+            connects: VecDeque::with_capacity(MAX_CONNECTS),
+            replaced_told: None,
+            gone: None,
+            requests: Bucket::new(3, 1),
+            chats: Bucket::new(5, 1),
+            typed: Bucket::new(2, 2),
+            typing_until: None,
+        }
+    }
+
+    /// The last connection is gone.
+    pub fn leave(&mut self) {
+        self.gone = Some(Instant::now());
+        self.typing_until = None;
+    }
+
+    fn author(&self) -> ChatAuthor {
+        ChatAuthor { id: self.id.clone(), name: self.name.clone(), host: None, common: self.common.then_some(true) }
+    }
+}
+
+/// A request that the app has, or was asked to take.
+struct Waiting {
+    id: String,
+    participant: String,
+    /// Where the answer goes, and the guest's own word for the request.
+    connection: u64,
+    asked_as: String,
+    /// The app took it.
+    taken: bool,
+    /// The end of our patience: for the answer first, then for the slot.
+    until: Instant,
+    free_at: Instant,
+}
+
+pub(super) struct Room {
+    pub allow_requests: bool,
+    allow_chat: bool,
+    pub people: Vec<Participant>,
+    waiting: Vec<Waiting>,
+    /// Who was writing when the app was last told.
+    typing_told: Vec<String>,
+    /// With a running number, so that rooms can be put together in order.
+    group: VecDeque<(u64, HostChatItem)>,
+    /// By participant.
+    direct: HashMap<String, VecDeque<(u64, HostChatItem)>>,
+    said: u64,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            allow_requests: false,
+            allow_chat: true,
+            people: Vec::new(),
+            waiting: Vec::new(),
+            typing_told: Vec::new(),
+            group: VecDeque::new(),
+            direct: HashMap::new(),
+            said: 0,
+        }
+    }
+}
+
+/// A guest's request on its way to the app.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestRequest {
+    pub request_id: String,
+    pub share_id: String,
+    pub terminal_id: String,
+    pub at: i64,
+    pub text: String,
+    pub author: RequestAuthor,
+    pub via: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestAuthor {
+    pub id: String,
+    pub name: String,
+    /// `personal` or `common`.
+    pub invite: &'static str,
+}
+
+impl std::fmt::Debug for GuestRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuestRequest").field("request_id", &self.request_id).finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostRoom {
+    All,
+    Direct,
+}
+
+/// A chat message as the host sees it, with the guest at the other end of a 1:1.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct HostChatItem {
+    pub id: String,
+    pub at: i64,
+    pub room: HostRoom,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
+    pub from: ChatAuthor,
+    pub text: String,
+}
+
+impl std::fmt::Debug for HostChatItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostChatItem").field("id", &self.id).field("room", &self.room).finish_non_exhaustive()
+    }
+}
+
+impl HostChatItem {
+    fn for_guest(&self) -> ChatItem {
+        ChatItem {
+            id: self.id.clone(),
+            at: self.at,
+            room: if self.room == HostRoom::All { ChatRoom::All } else { ChatRoom::Host },
+            from: self.from.clone(),
+            text: self.text.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticipantView {
+    pub id: String,
+    pub name: String,
+    /// `personal` or `common`.
+    pub invite: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invite_id: Option<String>,
+    pub connected: bool,
+    pub chat_muted: bool,
+    pub waiting: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TalkError {
+    NoShare,
+    Paused,
+    NoParticipant,
+    ChatOff,
+    Text(TextFault),
+    /// The OS gave no random bytes.
+    Random,
+}
+
+/// Whom [`Registry::kick`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kicked {
+    /// Nothing was done yet: the invite has to be revoked.
+    Personal,
+    Common,
+}
+
+fn invite_word(common: bool) -> &'static str {
+    if common { "common" } else { "personal" }
+}
+
+impl From<TextFault> for RefusedReason {
+    fn from(fault: TextFault) -> Self {
+        match fault {
+            TextFault::Invalid => Self::Invalid,
+            TextFault::TooLong => Self::TooLong,
+        }
+    }
+}
+
+impl Room {
+    fn person(&self, id: &str) -> Option<&Participant> {
+        self.people.iter().find(|p| p.id == id)
+    }
+
+    pub fn person_mut(&mut self, id: &str) -> Option<&mut Participant> {
+        self.people.iter_mut().find(|p| p.id == id)
+    }
+
+    /// The one of this personal invite, from the first time on.
+    pub fn invited(&mut self, id: &str, name: &str) -> &mut Participant {
+        let at = self.people.iter().position(|p| p.id == id).unwrap_or_else(|| {
+            self.people.push(Participant::new(id.to_string(), name.to_string(), false, None));
+            self.people.len() - 1
+        });
+        &mut self.people[at]
+    }
+
+    /// Somebody new with the common token. `taken`: the keys of names nobody else may have.
+    pub fn newcomer(&mut self, id: String, name: &str, key: Option<String>, taken: &[String]) -> &mut Participant {
+        self.make_room();
+        let name = self.free_name(name, taken, None);
+        self.people.push(Participant::new(id, name, true, key));
+        let last = self.people.len() - 1;
+        &mut self.people[last]
+    }
+
+    fn make_room(&mut self) {
+        while self.people.iter().filter(|p| p.common).count() >= MAX_COMMON_PEOPLE {
+            // One the host has muted stays as long as there is another; so does one who waits.
+            let busy = |p: &Participant| p.muted || self.waiting.iter().any(|w| w.participant == p.id);
+            let oldest = self.people.iter().filter(|p| p.common && p.gone.is_some()).min_by_key(|p| (busy(p), p.gone));
+            let Some(id) = oldest.map(|p| p.id.clone()) else {
+                return;
+            };
+            self.forget(&id);
+            self.direct.remove(&id);
+        }
+    }
+
+    /// The person and what waits for him, not what he said.
+    pub fn forget(&mut self, id: &str) {
+        self.people.retain(|p| p.id != id);
+        self.waiting.retain(|w| w.participant != id);
+    }
+
+    /// `wanted`, with a number when somebody else than `except` has it. At most
+    /// [`MAX_NAME_CHARS`] long.
+    fn free_name(&self, wanted: &str, taken: &[String], except: Option<&str>) -> String {
+        let used = |name: &str| {
+            let key = name_key(name);
+            taken.contains(&key) || self.people.iter().any(|p| Some(p.id.as_str()) != except && name_key(&p.name) == key)
+        };
+        if !used(wanted) {
+            return wanted.to_string();
+        }
+        let numbered = |n: usize| {
+            let suffix = format!(" ({n})");
+            let base: String = wanted.chars().take(MAX_NAME_CHARS - suffix.len()).collect();
+            format!("{}{suffix}", base.trim_end())
+        };
+        // One of these is free: there are more of them than names.
+        let enough = taken.len() + self.people.len() + 2;
+        (2..=enough).map(numbered).find(|name| !used(name)).unwrap_or_else(|| numbered(enough))
+    }
+
+    /// Self-chosen names make way for a new invite, or a new name of the host.
+    pub fn make_way(&mut self, taken: &[String]) -> bool {
+        let clashing = |p: &&Participant| p.common && taken.contains(&name_key(&p.name));
+        let ids: Vec<_> = self.people.iter().filter(clashing).map(|p| (p.id.clone(), p.name.clone())).collect();
+        for (id, name) in &ids {
+            let name = self.free_name(name, taken, Some(id));
+            if let Some(person) = self.person_mut(id) {
+                person.name = name;
+            }
+        }
+        !ids.is_empty()
+    }
+
+    /// Takes back every request, and tells those guests why who have no answer yet.
+    fn refuse_all(&mut self, live: &BTreeMap<u64, Live>, reason: RefusedReason) {
+        for waiting in self.waiting.drain(..).filter(|w| !w.taken) {
+            post(live, waiting.connection, refusal(waiting.asked_as, reason));
+        }
+    }
+
+    /// No more requests until the host allows them again. The guests are being cut, or were told.
+    pub fn stop_requests(&mut self, live: &BTreeMap<u64, Live>, reason: RefusedReason) {
+        self.allow_requests = false;
+        self.refuse_all(live, reason);
+        self.people.iter_mut().for_each(|p| p.typing_until = None);
+    }
+
+    fn keep(&mut self, item: HostChatItem) {
+        self.said += 1;
+        let kept = match &item.peer {
+            Some(peer) => self.direct.entry(peer.clone()).or_default(),
+            None => &mut self.group,
+        };
+        if kept.len() >= MAX_CHATS {
+            kept.pop_front();
+        }
+        kept.push_back((self.said, item));
+    }
+
+    /// What this guest may see: the group room and the own 1:1, oldest first.
+    pub fn chats_of(&self, id: &str) -> Vec<ChatItem> {
+        let mut items: Vec<_> = self.group.iter().chain(self.direct.get(id).into_iter().flatten()).collect();
+        items.sort_unstable_by_key(|(number, _)| *number);
+        items.into_iter().map(|(_, item)| item.for_guest()).collect()
+    }
+
+    fn all_chats(&self) -> Vec<HostChatItem> {
+        let mut items: Vec<_> = self.group.iter().chain(self.direct.values().flatten()).collect();
+        items.sort_unstable_by_key(|(number, _)| *number);
+        items.into_iter().map(|(_, item)| item.clone()).collect()
+    }
+
+    pub fn views(&self, connected: impl Fn(&str) -> bool) -> Vec<ParticipantView> {
+        let view = |p: &Participant| ParticipantView {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            invite: invite_word(p.common),
+            invite_id: (!p.common).then(|| p.id.clone()),
+            connected: connected(&p.id),
+            chat_muted: p.muted,
+            // Not the ones the app is being asked about: it counts for itself then.
+            waiting: self.waiting.iter().filter(|w| w.taken && w.participant == p.id).count(),
+        };
+        self.people.iter().map(view).collect()
+    }
+
+    pub fn allows_chat(&self) -> bool {
+        self.allow_chat
+    }
+}
+
+fn refusal(id: String, reason: RefusedReason) -> ServerMsg {
+    ServerMsg::Result { id, ok: false, reason: Some(reason), reference: None }
+}
+
+fn done(id: String, reference: String) -> ServerMsg {
+    ServerMsg::Result { id, ok: true, reason: None, reference: Some(reference) }
+}
+
+/// Never waits. A guest whose mail piles up is as slow as one who does not read the output.
+fn post(live: &BTreeMap<u64, Live>, connection: u64, msg: ServerMsg) {
+    if let Some(guest) = live.get(&connection) {
+        if matches!(guest.mail.try_send(msg), Err(tokio::sync::mpsc::error::TrySendError::Full(_))) {
+            cut(guest, EndReason::Slow);
+        }
+    }
+}
+
+fn deliver(live: &BTreeMap<u64, Live>, share_id: &str, item: &HostChatItem) {
+    let to = |l: &Live| l.share_id == share_id && item.peer.as_ref().is_none_or(|peer| *peer == l.participant);
+    let guests: Vec<_> = live.iter().filter(|(_, l)| to(l)).map(|(connection, _)| *connection).collect();
+    for connection in guests {
+        post(live, connection, ServerMsg::Chat { item: item.for_guest() });
+    }
+}
+
+/// The share and the participant behind a connection, unless it is being cut or the share is
+/// paused.
+fn speaker<'a>(inner: &'a mut Inner, connection: u64) -> Option<(&'a mut Entry, &'a BTreeMap<u64, Live>, String)> {
+    let Inner { shares, live, .. } = inner;
+    let guest = live.get(&connection).filter(|l| l.kill.borrow().is_none())?;
+    let entry = shares.get_mut(&guest.share_id).filter(|e| !e.paused)?;
+    entry.room.person(&guest.participant)?;
+    Some((entry, live, guest.participant.clone()))
+}
+
+impl Registry {
+    /// Tells everybody in the share what has changed for them, and the app who is writing.
+    pub(super) fn refresh(&self, inner: &mut Inner, share_id: &str) {
+        let Inner { shares, live, .. } = inner;
+        let Some(Entry { room, paused, .. }) = shares.get_mut(share_id) else {
+            return;
+        };
+        let here = || live.values().filter(|l| l.share_id == share_id);
+        let mut people = Vec::<Person>::new();
+        for guest in here() {
+            if people.iter().any(|p| p.id == guest.participant) {
+                continue;
+            }
+            if let Some(p) = room.person(&guest.participant) {
+                people.push(Person { id: p.id.clone(), name: p.name.clone(), common: p.common.then_some(true) });
+            }
+        }
+        let people = Arc::new(people);
+        let writing = room.people.iter().filter(|p| p.typing_until.is_some());
+        let typing: Vec<String> = writing.map(|p| p.id.clone()).collect();
+        for guest in here() {
+            let Some(person) = room.person(&guest.participant) else {
+                continue;
+            };
+            let perm = Perm { request: room.allow_requests && !*paused, chat: room.allow_chat && !person.muted };
+            super::registry::replace_if_new(&guest.perm, perm);
+            super::registry::replace_if_new(&guest.people, people.clone());
+            let others = typing.iter().filter(|id| **id != guest.participant).cloned().collect();
+            super::registry::replace_if_new(&guest.typing, others);
+        }
+        if typing != room.typing_told {
+            room.typing_told.clone_from(&typing);
+            self.emit(ShareEvent::Typing { share_id: share_id.to_string(), ids: typing });
+        }
+    }
+
+    /// For a share that is gone: nobody writes there any more.
+    pub(super) fn typing_ended(&self, share_id: &str, room: &Room) {
+        if !room.typing_told.is_empty() {
+            self.emit(ShareEvent::Typing { share_id: share_id.to_string(), ids: Vec::new() });
+        }
+    }
+
+    /// Turning it off refuses everything that waits.
+    pub fn allow_requests(&self, share_id: &str, on: bool) -> Result<(), TalkError> {
+        let mut inner = self.lock();
+        let Inner { shares, live, .. } = &mut *inner;
+        let entry = shares.get_mut(share_id).ok_or(TalkError::NoShare)?;
+        if entry.paused {
+            return Err(TalkError::Paused);
+        }
+        if on {
+            entry.room.allow_requests = true;
+        } else {
+            entry.room.stop_requests(live, RefusedReason::NotAllowed);
+        }
+        self.refresh(&mut inner, share_id);
+        self.emit(ShareEvent::Changed);
+        Ok(())
+    }
+
+    pub fn allow_chat(&self, share_id: &str, on: bool) -> Result<(), TalkError> {
+        self.change_room(share_id, |room| {
+            room.allow_chat = on;
+            Ok(())
+        })
+    }
+
+    /// Chat only.
+    pub fn mute(&self, share_id: &str, participant: &str, muted: bool) -> Result<(), TalkError> {
+        self.change_room(share_id, |room| {
+            room.person_mut(participant).ok_or(TalkError::NoParticipant)?.muted = muted;
+            Ok(())
+        })
+    }
+
+    fn change_room(
+        &self,
+        share_id: &str,
+        change: impl FnOnce(&mut Room) -> Result<(), TalkError>,
+    ) -> Result<(), TalkError> {
+        let mut inner = self.lock();
+        change(&mut inner.shares.get_mut(share_id).ok_or(TalkError::NoShare)?.room)?;
+        self.refresh(&mut inner, share_id);
+        self.emit(ShareEvent::Changed);
+        Ok(())
+    }
+
+    /// Throws somebody with the common token out, whose key opens nothing until the share ends.
+    /// A personal guest is only named, see [`Registry::revoke`].
+    pub fn kick(&self, share_id: &str, participant: &str) -> Result<Kicked, TalkError> {
+        let mut inner = self.lock();
+        let Inner { shares, live, .. } = &mut *inner;
+        let entry = shares.get_mut(share_id).ok_or(TalkError::NoShare)?;
+        let person = entry.room.person(participant).ok_or(TalkError::NoParticipant)?;
+        if !person.common {
+            return Ok(Kicked::Personal);
+        }
+        entry.share.kicked.0.extend(person.key.clone());
+        entry.room.forget(participant);
+        live.values().filter(|l| l.participant == participant).for_each(|l| cut(l, EndReason::Revoked));
+        self.refresh(&mut inner, share_id);
+        self.emit(ShareEvent::Changed);
+        Ok(Kicked::Common)
+    }
+
+    /// Live, and the host lets guests ask. `None` when it is not live.
+    pub fn takes_requests(&self, share_id: &str) -> Option<bool> {
+        self.lock().shares.get(share_id).filter(|e| !e.paused).map(|e| e.room.allow_requests)
+    }
+
+    /// A guest asks for something to be typed. The answer comes through its mail.
+    pub fn request(&self, connection: u64, asked_as: &str, text: &str) {
+        self.request_at(connection, asked_as, text, Instant::now());
+    }
+
+    pub(super) fn request_at(&self, connection: u64, asked_as: &str, text: &str, now: Instant) {
+        let mut inner = self.lock();
+        let patience = inner.patience;
+        let Some((entry, live, id)) = speaker(&mut inner, connection) else {
+            return;
+        };
+        let room = &mut entry.room;
+        let checked = (|| {
+            if !room.allow_requests {
+                return Err(RefusedReason::NotAllowed);
+            }
+            let waiting = room.waiting.iter().filter(|w| w.participant == id).count();
+            let person = room.person_mut(&id).ok_or(RefusedReason::NotAllowed)?;
+            if !person.requests.take(now) {
+                return Err(RefusedReason::Rate);
+            }
+            let text = clean_text(text, MAX_REQUEST_CHARS)?;
+            if waiting >= MAX_WAITING {
+                return Err(RefusedReason::QueueFull);
+            }
+            let author = RequestAuthor { id: id.clone(), name: person.name.clone(), invite: invite_word(person.common) };
+            Ok((text, author, random_id::<12>().map_err(|_| RefusedReason::NoWriter)?))
+        })();
+        match checked {
+            Err(reason) => post(live, connection, refusal(asked_as.to_string(), reason)),
+            Ok((text, author, request_id)) => {
+                room.waiting.push(Waiting {
+                    id: request_id.clone(),
+                    participant: id,
+                    connection,
+                    asked_as: asked_as.to_string(),
+                    taken: false,
+                    until: now + patience.answer,
+                    free_at: now + patience.slot,
+                });
+                self.emit(ShareEvent::Request(GuestRequest {
+                    request_id,
+                    share_id: entry.share.share_id.clone(),
+                    terminal_id: entry.share.terminal_id.clone(),
+                    at: now_ms(),
+                    text,
+                    author,
+                    via: "web",
+                }));
+                inner.to_tidy.send_replace(());
+            }
+        }
+    }
+
+    /// The app's answer. False when it comes too late: the guest was told otherwise, or the
+    /// request was taken back, and it must never be typed. So it is for a second answer.
+    pub fn answer_request(&self, request_id: &str, refused: Option<RefusedReason>) -> bool {
+        let mut inner = self.lock();
+        let Inner { shares, live, .. } = &mut *inner;
+        for entry in shares.values_mut() {
+            let waiting = &mut entry.room.waiting;
+            let Some(at) = waiting.iter().position(|w| w.id == request_id && !w.taken) else {
+                continue;
+            };
+            if let Some(reason) = refused {
+                let Waiting { asked_as, connection, .. } = waiting.remove(at);
+                post(live, connection, refusal(asked_as, reason));
+                return true;
+            }
+            let request = &mut waiting[at];
+            request.taken = true;
+            request.until = request.free_at;
+            post(live, request.connection, done(request.asked_as.clone(), request.id.clone()));
+            self.emit(ShareEvent::Changed);
+            return true;
+        }
+        false
+    }
+
+    /// It was typed or refused: the guest may ask for something else. Nothing happens when that
+    /// is known already.
+    pub fn request_done(&self, request_id: &str) {
+        let mut inner = self.lock();
+        for entry in inner.shares.values_mut() {
+            let before = entry.room.waiting.len();
+            entry.room.waiting.retain(|w| w.id != request_id || !w.taken);
+            if entry.room.waiting.len() < before {
+                self.emit(ShareEvent::Changed);
+                return;
+            }
+        }
+    }
+
+    pub fn typing(&self, connection: u64, on: bool) {
+        self.typing_at(connection, on, Instant::now());
+    }
+
+    pub(super) fn typing_at(&self, connection: u64, on: bool, now: Instant) {
+        let mut inner = self.lock();
+        let until = now + inner.patience.typing;
+        let Some((entry, _, id)) = speaker(&mut inner, connection) else {
+            return;
+        };
+        let share_id = entry.share.share_id.clone();
+        let allowed = entry.room.allow_requests;
+        let Some(person) = entry.room.person_mut(&id).filter(|_| allowed) else {
+            return;
+        };
+        // There is never more than one end for each start, so only those are counted.
+        if on && !person.typed.take(now) {
+            return;
+        }
+        let before = std::mem::replace(&mut person.typing_until, on.then_some(until));
+        if before.is_some() != on {
+            self.refresh(&mut inner, &share_id);
+        }
+        if on {
+            inner.to_tidy.send_replace(());
+        }
+    }
+
+    /// Ends what has lasted too long. When to look again, `None` when nothing is under way.
+    pub fn tidy(&self, now: Instant) -> Option<Instant> {
+        let mut inner = self.lock();
+        let Inner { shares, live, .. } = &mut *inner;
+        let (mut next, mut to_refresh, mut freed) = (None::<Instant>, Vec::new(), false);
+        for (share_id, Entry { room, .. }) in shares {
+            let (over, waiting): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut room.waiting).into_iter().partition(|w| w.until <= now);
+            room.waiting = waiting;
+            for request in over {
+                if request.taken {
+                    freed = true;
+                } else {
+                    post(live, request.connection, refusal(request.asked_as, RefusedReason::NoWriter));
+                }
+            }
+            for person in &mut room.people {
+                if person.typing_until.is_some_and(|until| until <= now) {
+                    person.typing_until = None;
+                    to_refresh.push(share_id.clone());
+                }
+            }
+            let waits = room.waiting.iter().map(|w| w.until);
+            next = waits.chain(room.people.iter().filter_map(|p| p.typing_until)).chain(next).min();
+        }
+        for share_id in to_refresh {
+            self.refresh(&mut inner, &share_id);
+        }
+        if freed {
+            self.emit(ShareEvent::Changed);
+        }
+        next
+    }
+
+    /// Changes when something new needs [`Registry::tidy`].
+    pub fn to_tidy(&self) -> tokio::sync::watch::Receiver<()> {
+        self.lock().to_tidy.subscribe()
+    }
+
+    /// A guest's chat message. The answer, and the message itself, come through its mail.
+    pub fn chat(&self, connection: u64, asked_as: &str, room: ChatRoom, text: &str) {
+        self.chat_at(connection, asked_as, room, text, Instant::now());
+    }
+
+    pub(super) fn chat_at(&self, connection: u64, asked_as: &str, to: ChatRoom, text: &str, now: Instant) {
+        let mut inner = self.lock();
+        let Some((entry, live, id)) = speaker(&mut inner, connection) else {
+            return;
+        };
+        let room = &mut entry.room;
+        let allowed = room.allow_chat;
+        let checked = (|| {
+            let person = room.person_mut(&id).filter(|p| allowed && !p.muted).ok_or(RefusedReason::NotAllowed)?;
+            if !person.chats.take(now) {
+                return Err(RefusedReason::Rate);
+            }
+            let text = clean_text(text, MAX_CHAT_CHARS)?;
+            let (place, peer) = match to {
+                ChatRoom::All => (HostRoom::All, None),
+                ChatRoom::Host => (HostRoom::Direct, Some(id.clone())),
+            };
+            let from = person.author();
+            let id = random_id::<12>().map_err(|_| RefusedReason::Invalid)?;
+            Ok(HostChatItem { id, at: now_ms(), room: place, peer, from, text })
+        })();
+        match checked {
+            Err(reason) => post(live, connection, refusal(asked_as.to_string(), reason)),
+            Ok(item) => {
+                post(live, connection, done(asked_as.to_string(), item.id.clone()));
+                self.pass_on(entry, live, item);
+            }
+        }
+    }
+
+    fn pass_on(&self, entry: &mut Entry, live: &BTreeMap<u64, Live>, item: HostChatItem) {
+        let share_id = &entry.share.share_id;
+        deliver(live, share_id, &item);
+        entry.room.keep(item.clone());
+        self.emit(ShareEvent::Chat { share_id: share_id.clone(), item });
+    }
+
+    /// The host's own message, to everybody or to one participant.
+    pub fn host_chat(&self, share_id: &str, to: Option<&str>, text: &str) -> Result<HostChatItem, TalkError> {
+        let mut inner = self.lock();
+        let Inner { shares, live, host_name, .. } = &mut *inner;
+        let entry = shares.get_mut(share_id).ok_or(TalkError::NoShare)?;
+        if entry.paused {
+            return Err(TalkError::Paused);
+        }
+        if !entry.room.allow_chat {
+            return Err(TalkError::ChatOff);
+        }
+        if to.is_some_and(|id| entry.room.person(id).is_none()) {
+            return Err(TalkError::NoParticipant);
+        }
+        let item = HostChatItem {
+            text: clean_text(text, MAX_CHAT_CHARS).map_err(TalkError::Text)?,
+            id: random_id::<12>().map_err(|_| TalkError::Random)?,
+            at: now_ms(),
+            room: if to.is_some() { HostRoom::Direct } else { HostRoom::All },
+            peer: to.map(str::to_string),
+            from: ChatAuthor { id: "host".into(), name: host_name.clone(), host: Some(true), common: None },
+        };
+        self.pass_on(entry, live, item.clone());
+        Ok(item)
+    }
+
+    /// Everything in memory, oldest first.
+    pub fn chats(&self, share_id: &str) -> Result<Vec<HostChatItem>, TalkError> {
+        self.lock().shares.get(share_id).map(|e| e.room.all_chats()).ok_or(TalkError::NoShare)
+    }
+
+    /// The host's name, which no guest may take.
+    pub fn set_host_name(&self, name: &str) {
+        let mut inner = self.lock();
+        inner.host_name = name.to_string();
+        let key = name_key(name);
+        let share_ids: Vec<_> = inner.shares.keys().cloned().collect();
+        for share_id in share_ids {
+            self.make_way(&mut inner, &share_id, &key);
+        }
+    }
+
+    /// Nobody with a self-chosen name keeps one that is this one now.
+    pub(super) fn make_way(&self, inner: &mut Inner, share_id: &str, key: &str) {
+        let host = name_key(&inner.host_name);
+        let Some(entry) = inner.shares.get_mut(share_id) else {
+            return;
+        };
+        let taken = entry.taken_names(host);
+        if taken.iter().any(|name| name == key) && entry.room.make_way(&taken) {
+            self.refresh(inner, share_id);
+            self.emit(ShareEvent::Changed);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_patience(&self, patience: Patience) {
+        self.lock().patience = patience;
+    }
+}
+
+#[cfg(test)]
+#[path = "talk_tests.rs"]
+mod tests;
