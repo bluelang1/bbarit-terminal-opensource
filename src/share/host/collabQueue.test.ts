@@ -18,7 +18,9 @@ import { dropLastCommand } from '../../terminal/lastCommand';
 import type { AgentTabState } from '../../terminal/programStatus';
 import { dropRequestHistory, GUEST_LINE_MS, recordHostPrompt, requestHistoryOf } from '../../terminal/requestHistory';
 import { collabHoldOf, setCollabHold } from './collabHold';
-import { AGE_LIMIT_MS, AWAY_LIMIT_MS, MAX_WAITING_PER_TAB, REACT_LIMIT_MS, TYPING_LIMIT_MS } from './collabQueue';
+import {
+  AGE_LIMIT_MS, AWAY_LIMIT_MS, LATE_LOOK_MS, MAX_WAITING_PER_TAB, REACT_LIMIT_MS, RETRY_MS, TYPING_LIMIT_MS,
+} from './collabQueue';
 import { startCollabQueue } from './collabQueueHost';
 import { checkCollabText, REQUEST_TEXT_MAX, typedLine } from './collabText';
 import { createFakeShareApi, fakeParticipant, fakeShare, type FakeOptions } from './fakeShareApi';
@@ -840,6 +842,19 @@ describe('a window whose timers come late', () => {
     confirmInputBoxEmpty('t1');
     await settle();
     expect(prompts()).toEqual(['b']);
+  });
+
+  it('looks only once more after two minutes, also when every look comes late and the gate says no each time', async () => {
+    const { ask, prepare } = await setup();
+    prepare.mockImplementation(async () => { noteHumanInput('t1'); });
+    ask(MINSU, 'a');
+    await settle(RETRY_MS / 2);
+    sleepFor(TYPING_LIMIT_MS + 10_000);
+    await settle(RETRY_MS);
+    expect(history()).toEqual([['a', 'queued']]);
+    sleepFor(LATE_LOOK_MS + 1_000);
+    await settle(RETRY_MS);
+    expect(history()).toEqual([['a', 'refused', 'typing']]);
   });
 
   it('looks once more for the terminal before it says that it is not there', async () => {

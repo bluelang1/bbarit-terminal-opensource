@@ -98,6 +98,8 @@ interface Item {
   awaySince?: number;
   /** It got its one more look for the terminal. */
   awayAgain?: boolean;
+  /** The same for the box, after TYPING_LIMIT_MS. */
+  typingAgain?: boolean;
   /** When the last look ended. */
   lookedAt?: number;
 }
@@ -223,7 +225,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     item.firstTryAt ??= deps.now();
     // Also when it is only other automatic input that keeps getting in before this.
     const isOver = deps.now() - item.firstTryAt >= TYPING_LIMIT_MS;
-    if (isOver && !isLate) return refused('typing');
+    if (isOver && (!isLate || item.typingAgain)) return refused('typing');
+    item.typingAgain = isOver;
     const inUse = isOver ? refused('typing') : null;
     // The bar shows what is left of a guest by itself.
     if (deps.hasLeftover(terminalId)) return inUse;
