@@ -190,8 +190,13 @@ A live `state=blocked:kind=permission` report can be answered by the app. What i
 in SECURITY.md ("Automatic approval").
 
 - `src/terminal/autoApprove.ts`: the switches, one press for each `blocked` episode, counts and records. Pure.
-- `src/terminal/autoApproveDialog.ts`: the yes/no shape of the dialog, read from the bottom of the screen. Not
-  known: null, and the request stays with the user. Extend it only with a text copied from a running Claude Code.
+- `src/terminal/foreignWork.ts`: the saved mark of a tab that somebody else gave work. It goes when the agent quit
+  and then a `startup` session with a clean id is reported, or with `allowAgain` after the user confirmed.
+  `useAutoApproveHost.ts` feeds it from App, `relayWork.ts` passes it on with `agent run` and `agent send`.
+  Whatever types text of somebody else into a tab calls `noteForeignWork` before the write.
+- `src/terminal/recentAnswer.ts`: clicks and forced writes that count as an answer, like keys do in the gate.
+- `src/terminal/autoApproveDialog.ts`: the three known questions and the yes/no shape, read from the bottom of the
+  screen. Not known: null, and the request stays with the user. Extend it only with a text of Claude Code itself.
 - `src/terminal/autoApproveHost.ts`: the instance of the main window, `autoApproveRefusal` (who else may drive the
   tab) and the press: one CR through the input gate, forced, 400 ms after the report. `stillWanted` checks
   everything again in the step that writes it. An Enter the gate owes is still pressed after the dialog.
