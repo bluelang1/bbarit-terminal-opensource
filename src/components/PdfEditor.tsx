@@ -1320,6 +1320,7 @@ function PdfEditorView({ filePath, pdfData: openData, style, onSaved, onModified
                         onChange={(e) => {
                           const val = e.target.value;
                           setAnnotations((prev) => prev.map((a) => (a.id === ta.id ? { ...a, text: val } : a)));
+                          setModified(true); // a save may have ended since the focus came here
                         }}
                         onFocus={() => { if (!modified) setModified(true); }}
                         onMouseDown={(e) => e.stopPropagation()}

@@ -163,7 +163,7 @@ import { useSkills } from './skills/useSkills';
 import { useFileWatcher } from './hooks/useFileWatcher';
 import { useEditorFileClose } from './hooks/useEditorFileClose';
 import { runFileSaveShortcut, saveActiveFile } from './components/editorKeyScope';
-import { renameOpenFiles, useEditorDrafts } from './components/editorDraft';
+import { renameOpenFiles, useDroppedDraftNotice, useEditorDrafts } from './components/editorDraft';
 import { withSavedData } from './components/editorSave';
 import type { Skill } from './skills/types';
 import type { McpServerConfig, ShellType } from './config/schema';
@@ -13568,6 +13568,11 @@ Office project scaffold created by BBARIT Terminal.
             : 'Not saved: several documents are open. Click the one to save, then save again.'),
     },
   ), [showTabLimitToast, t, locale]);
+
+  useDroppedDraftNotice(useCallback((path: string) => showTabLimitToast(locale === 'ko'
+    ? `${basenameFsPath(path)}: 같은 파일을 다른 화면에서 저장해, 닫힌 화면에서 저장하지 않은 내용은 버렸습니다.`
+    : `${basenameFsPath(path)}: saved from another view, so unsaved edits in the view you left were dropped.`),
+  [showTabLimitToast, basenameFsPath, locale]));
 
   // Keybindings (Default / VSCode / IntelliJ presets)
   useEffect(() => {

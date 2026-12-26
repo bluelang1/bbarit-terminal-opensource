@@ -1,21 +1,37 @@
-import { createElement, useEffect, useLayoutEffect, useState, type ComponentType } from 'react';
+import { createElement, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react';
 
 /**
  * Unsaved edits of an editor that is not shown. The Word, Excel, PowerPoint and PDF editors hold
  * their document themselves and unmount when another tab, the terminal or another pane takes
  * their place. The document they had is kept here, in memory only, until the file is shown
  * again, saved or closed.
+ *
+ * A draft only brings back edits that would be lost otherwise. It never replaces what another
+ * view saved: such a draft is dropped, and the user is told (`useDroppedDraftNotice`).
  */
+
+/** Edits that build on each other: those of a view, and of the view that starts from its draft. */
+interface EditLine {
+  /** Another view wrote its own edits to the file since, and these are not based on them. */
+  outdated?: boolean;
+}
+
+/** Stands for a view after it is gone, so that nothing has to hold the view itself. */
+export interface ViewId {
+  line: EditLine;
+}
 
 /** One mounted editor. The same file can be shown by several (split panes). */
 export interface EditorView {
+  /** Use `idOf`. */
+  id?: ViewId;
   path: string;
   content: string;
   modified: boolean;
   /** Another view wrote the file, and this one has not loaded that content yet. */
   stale: boolean;
   /** The app is about to hand `savedBase64` over; this view is not to load it. */
-  keep: (savedBase64: string) => void;
+  keep?: (savedBase64: string) => void;
   onModifiedChange?: (modified: boolean) => void;
   /** The draft this view started from. */
   draft?: object;
@@ -25,77 +41,169 @@ export interface EditorView {
   snapshot?: (leaving: boolean) => object | null;
   /** The document as it is now was written to the file: it has no unsaved edits any more. */
   markSaved?: () => void;
-  /** Frees what a draft of this view holds, once nobody will show it again. */
-  disposeDraft?: (document: object) => void;
+  /**
+   * Frees what a draft of this view holds, once nobody will show it again. Outlives the view:
+   * must not be created in the component, whose variables it would keep.
+   */
+  disposeDraft?: (path: string, document: object) => void;
   /** Its document was handed over as a draft. */
   left?: boolean;
 }
 
 interface Draft {
   document: object;
-  from: EditorView;
+  from: ViewId;
+  /** The path of the view that left it. */
+  path: string;
+  dispose: EditorView['disposeDraft'];
+  /** Who is about to show it. */
+  taker?: DraftHost;
 }
 
 interface DraftHost {
   path: string;
-  take: (draft: Draft) => void;
+  /** Show this draft, or the file if there is none. */
+  take: (draft?: Draft) => void;
 }
 
 export const editorViews = new Set<EditorView>();
-const drafts = new Map<string, Draft>();
+export const editorDrafts = new Map<string, Draft>();
 const hosts = new Set<DraftHost>();
-const leftBy = new WeakMap<object, EditorView>();
+const leftBy = new WeakMap<object, ViewId>();
+const droppedListeners = new Set<(path: string) => void>();
 
+const idOf = (view: EditorView): ViewId => (
+  view.id ??= { line: (view.draft && leftBy.get(view.draft)?.line) ?? {} }
+);
 const isDirty = (view: EditorView) => view.modified || !!view.pending;
+export const isOutdated = (view: EditorView) => !!idOf(view).line.outdated;
 
 /** Whether the file has unsaved edits, on screen or in a draft. */
 export const hasUnsavedEdits = (path: string) => (
-  drafts.has(path) || [...editorViews].some((view) => view.path === path && view.modified)
+  editorDrafts.has(path) || [...editorViews].some((view) => view.path === path && view.modified)
 );
 
 function dropDraft(path: string): void {
-  const draft = drafts.get(path);
+  const draft = editorDrafts.get(path);
   if (!draft) return;
-  drafts.delete(path);
-  draft.from.disposeDraft?.(draft.document);
+  editorDrafts.delete(path);
+  draft.taker?.take();
+  draft.dispose?.(draft.path, draft.document);
+}
+
+const tellDropped = (path: string) => { for (const listener of droppedListeners) listener(path); };
+
+/** For the app: `notify` tells the user that unsaved edits of a view that is gone were dropped. */
+export function useDroppedDraftNotice(notify: (path: string) => void): void {
+  useEffect(() => {
+    droppedListeners.add(notify);
+    return () => { droppedListeners.delete(notify); };
+  }, [notify]);
+}
+
+/** Gives the draft of the file to one host, and to no other. */
+function giveDraft(host: DraftHost): void {
+  const draft = editorDrafts.get(host.path);
+  if (!draft || draft.taker) return;
+  draft.taker = host;
+  host.take(draft);
 }
 
 /** Lets a view that is on screen without edits of its own show the draft of the file. */
-function offerDraft(path: string, preferred?: DraftHost): void {
-  const draft = drafts.get(path);
-  if (!draft || [...editorViews].some((view) => view.path === path && isDirty(view))) return;
-  (preferred ?? [...hosts].find((host) => host.path === path))?.take(draft);
+function offerDraft(path: string): void {
+  if (editorDrafts.get(path)?.from.line.outdated) return;
+  if ([...editorViews].some((view) => view.path === path && isDirty(view))) return;
+  const host = [...hosts].find((one) => one.path === path);
+  if (host) giveDraft(host);
 }
 
-/** A view goes away: its unsaved edits become the draft of `path`. */
-export function leaveDraft(view: EditorView, path = view.path): void {
+/**
+ * A view goes away: its unsaved edits become the draft of `path`, unless another view has saved
+ * its own in the meantime. `saving`: a save that may be writing these edits is still running.
+ */
+export function leaveDraft(view: EditorView, path = view.path, saving = false): void {
   // A stale view must not write the file (`isStale`), so its document must not come back either.
   if (view.left || view.stale || !isDirty(view)) return;
+  if (isOutdated(view) && !saving) {
+    view.modified = false;
+    view.pending = false;
+    tellDropped(path);
+    view.onModifiedChange?.(hasUnsavedEdits(path) || hasUnsavedEdits(view.path));
+    return;
+  }
   const document = view.snapshot?.(true);
   if (!document) return;
   view.left = true;
   dropDraft(path);
-  drafts.set(path, { document, from: view });
-  leftBy.set(document, view);
+  editorDrafts.set(path, { document, from: idOf(view), path: view.path, dispose: view.disposeDraft });
+  leftBy.set(document, idOf(view));
   if (!view.modified) view.onModifiedChange?.(true);
   // Later, because the view may only be hidden for a moment and take its draft back.
   queueMicrotask(() => offerDraft(path));
 }
 
-/** The view is (again) on screen: what it left is no draft any more. */
-export function reclaimDraft(view: EditorView): void {
+/** The view is (again) on screen: what it left, or starts from, is no draft any more. */
+export function enterView(view: EditorView): void {
+  const id = idOf(view);
   view.left = false;
-  if (drafts.get(view.path)?.from === view) drafts.delete(view.path);
+  editorViews.add(view);
+  const draft = editorDrafts.get(view.path);
+  if (draft && (draft.from === id || draft.document === view.draft)) editorDrafts.delete(view.path);
+}
+
+/** The view is gone. A save of it may still run, which holds the view: free the rest. */
+export function forgetView(view: EditorView): void {
+  view.draft = undefined;
+  view.snapshot = undefined;
+  view.markSaved = undefined;
+  view.disposeDraft = undefined;
+  view.onModifiedChange = undefined;
+  view.keep = undefined;
+}
+
+/** The view shows what is in the file now; its next edits are based on that. */
+export function startFromFile(view: EditorView): void {
+  view.stale = false;
+  idOf(view).line = {};
+}
+
+/**
+ * `self` wrote the file at `path`; call it while `self` is still marked as it was before. Edits
+ * of other views are not in what was written, so they must not come back over it: a draft is
+ * dropped now, and a view on screen keeps its edits only as long as it stays there.
+ */
+export function fileWritten(self: EditorView, path: string): void {
+  const own = path === self.path;
+  const { line } = idOf(self);
+  if (own) line.outdated = false;
+  const draft = editorDrafts.get(path);
+  if (draft && draft.from.line !== line) {
+    dropDraft(path);
+    tellDropped(path);
+  }
+  // Without edits of its own it wrote what the file had: there is nothing to protect.
+  if (own && !isDirty(self)) return;
+  for (const view of editorViews) {
+    if (view !== self && view.path === path && idOf(view).line !== line) idOf(view).line.outdated = true;
+  }
+}
+
+/** The saves of an outdated view are over, and none of them wrote its draft. */
+export function dropOutdatedDraft(path: string): boolean {
+  if (!editorDrafts.get(path)?.from.line.outdated) return false;
+  dropDraft(path);
+  tellDropped(path);
+  return true;
 }
 
 /** A view that is gone wrote all its edits to the file. */
 export function releaseSavedDraft(view: EditorView): void {
-  if (drafts.get(view.path)?.from === view) dropDraft(view.path);
+  if (editorDrafts.get(view.path)?.from === idOf(view)) dropDraft(view.path);
 }
 
 /** Whether `view` shows the draft that `from` left, without any newer edit. */
 export function showsUntouchedDraftOf(view: EditorView, from: EditorView): boolean {
-  if (!view.draft || leftBy.get(view.draft) !== from || view.pending) return false;
+  if (!view.draft || leftBy.get(view.draft) !== idOf(from) || view.pending) return false;
   const now = view.snapshot?.(false);
   return !!now && Object.entries(view.draft).every(([key, value]) => Object.is(value, now[key as keyof typeof now]));
 }
@@ -103,7 +211,7 @@ export function showsUntouchedDraftOf(view: EditorView, from: EditorView): boole
 /** For the app: closed files lose their drafts. Call it whenever the open files changed. */
 export function releaseEditorDrafts(openPaths: Iterable<string>): void {
   const open = new Set(openPaths);
-  for (const path of [...drafts.keys()]) if (!open.has(path)) dropDraft(path);
+  for (const path of [...editorDrafts.keys()]) if (!open.has(path)) dropDraft(path);
 }
 
 /**
@@ -112,12 +220,12 @@ export function releaseEditorDrafts(openPaths: Iterable<string>): void {
  * for the new path, so its edits move as well.
  */
 export function moveEditorDrafts(rename: (path: string) => string): void {
-  for (const [path, draft] of [...drafts]) {
+  for (const [path, draft] of [...editorDrafts]) {
     const to = rename(path);
     if (to === path) continue;
-    drafts.delete(path);
+    editorDrafts.delete(path);
     dropDraft(to);
-    drafts.set(to, draft);
+    editorDrafts.set(to, { ...draft, taker: undefined });
   }
   for (const view of [...editorViews]) {
     const to = rename(view.path);
@@ -146,30 +254,45 @@ export function useEditorDrafts(openFiles: Array<{ path: string }>): void {
 }
 
 /** How many files have a draft. */
-export const heldDrafts = () => drafts.size;
+export const heldDrafts = () => editorDrafts.size;
 
 /**
  * Gives an editor the draft of its file as `draft` when it mounts. The editor starts from it,
- * marked as modified, instead of loading the content the app holds.
+ * marked as modified, instead of loading the content the app holds. When several views of the
+ * file mount, one gets the draft and the others show the file.
  */
 export function withEditorDraft<P extends { filePath: string }, D extends object>(
   Editor: ComponentType<P & { draft?: D }>,
 ): ComponentType<P> {
   return function EditorWithDraft(props: P) {
     const { filePath } = props;
-    const [shown, setShown] = useState(() => ({ draft: drafts.get(filePath), mount: 0 }));
-    const { draft } = shown;
+    // With a draft around, nothing is shown until it is clear who gets it (before the first paint).
+    const [shown, setShown] = useState<{ draft?: Draft; mount: number } | null>(
+      () => (editorDrafts.has(filePath) ? null : { mount: 0 }),
+    );
+    const isNew = useRef(true);
     useLayoutEffect(() => {
       const host: DraftHost = {
         path: filePath,
-        take: (next) => setShown((prev) => (prev.draft === next ? prev : { draft: next, mount: prev.mount + 1 })),
+        take: (draft) => setShown((prev) => (
+          prev && prev.draft === draft ? prev : { draft, mount: (prev?.mount ?? 0) + 1 }
+        )),
       };
       hosts.add(host);
-      if (drafts.get(filePath) === draft) drafts.delete(filePath);
-      // Left in the same commit (a split was closed, the file moved to another pane): start over.
-      else offerDraft(filePath, host);
-      return () => { hosts.delete(host); };
-    }, [filePath, draft]);
-    return createElement(Editor, { ...props, key: shown.mount, draft: draft?.document as D | undefined });
+      // Also a draft left in the same commit (a split was closed, the file moved to another pane).
+      if (isNew.current) giveDraft(host);
+      else offerDraft(filePath);
+      setShown((prev) => prev ?? { mount: 0 });
+      return () => {
+        hosts.delete(host);
+        const draft = editorDrafts.get(filePath);
+        if (draft?.taker !== host) return;
+        draft.taker = undefined; // gone before it could show the draft
+        queueMicrotask(() => offerDraft(filePath));
+      };
+    }, [filePath]);
+    useLayoutEffect(() => { if (shown) isNew.current = false; }, [shown]);
+    if (!shown) return null;
+    return createElement(Editor, { ...props, key: shown.mount, draft: shown.draft?.document as D | undefined });
   };
 }

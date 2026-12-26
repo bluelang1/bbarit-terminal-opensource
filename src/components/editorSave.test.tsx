@@ -28,7 +28,10 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: async () => null, ask }));
 import { useEditorFileClose } from '../hooks/useEditorFileClose';
 import { KeybindingManager } from '../keybindings/KeybindingManager';
 import { DocxEditor } from './DocxEditor';
-import { heldDrafts, releaseEditorDrafts, renameOpenFiles, useEditorDrafts } from './editorDraft';
+import {
+  editorDrafts, editorViews, heldDrafts, releaseEditorDrafts, renameOpenFiles, useDroppedDraftNotice, useEditorDrafts,
+  type EditorView,
+} from './editorDraft';
 import { registerSelfSavingEditor, runFileSaveShortcut, saveActiveFile } from './editorKeyScope';
 import { activeSaveQueues, createSaveQueue, withSavedData, WRITE_TIMEOUT_MS } from './editorSave';
 import { PdfEditor } from './PdfEditor';
@@ -587,6 +590,10 @@ let app: {
   reopen: (content: string) => void;
   file: () => AppFile | undefined;
 };
+/** The notice that unsaved edits were dropped. */
+const dropped = vi.fn();
+beforeEach(() => { dropped.mockClear(); });
+
 function App({ start }: { start: string }) {
   const path = `/w/a.${editor.kind}`;
   const [files, setFiles] = useState<AppFile[]>(() => [
@@ -599,6 +606,7 @@ function App({ start }: { start: string }) {
   const activeRef = useRef(active);
   useEffect(() => { filesRef.current = files; }, [files]);
   useEditorDrafts(files);
+  useDroppedDraftNotice(dropped);
   useEffect(() => { activeRef.current = active; }, [active]);
   const { requestCloseFile } = useEditorFileClose({
     openFilesRef: filesRef, activeFilePathRef: activeRef, setOpenFiles: setFiles, setActiveFilePath: setActive,
@@ -819,9 +827,183 @@ describe.each(editors)('unsaved edits of a $kind file that is not shown', { time
     await settle(2);
     expect(await editsOnDisk()).toEqual([0, 1]);
   });
+
+  /** Makes the n-th edit in one of the panes only. */
+  const editIn = (id: string, n: number) => act(async () => {
+    const click = (selector: string) => fireEvent.click(document.querySelector(`#${id} ${selector}`)!);
+    if (which.kind === 'xlsx') click('.xe-sheet-tab-add');
+    else if (which.kind === 'pptx') click('.px-add-slide-compact');
+    else if (which.kind === 'docx') {
+      const text = document.querySelector<HTMLElement>(`#${id} [contenteditable="true"]`)!;
+      text.innerHTML = `<p>${'EDIT '.repeat(n)}</p>`;
+      fireEvent.input(text);
+    } else click('button[title^="Rotate page"]');
+    await pause(20);
+  });
+  const save = async (id: string, count: number) => {
+    saveIn(id);
+    await settle(count);
+    await settled();
+  };
+
+  it('come back in one of two panes, and what is saved there stays saved', async () => {
+    await openApp();
+    await show('main', 'other');
+    await editIn('main', 1);
+    await show();
+    await show('main', 'other');
+    await editIn('main', 2);
+    await save('main', 1);
+    expect(await editsOnDisk()).toEqual([2]);
+    expect(app.file()!.modified).toBe(false);
+    await show();
+    await show('main', 'other');
+    await save('main', 2);
+    await save('other', 3);
+    expect(await editsOnDisk()).toEqual([2, 2, 2]);
+  });
+
+  it('come back in one of two panes, and the other one shows the file', async () => {
+    await openApp();
+    await show('main', 'other');
+    await editIn('other', 1);
+    await show();
+    await show('main', 'other');
+    expect(app.file()!.modified).toBe(true);
+    await save('other', 1);
+    expect(app.file()!.modified).toBe(true);
+    await save('main', 2);
+    expect(app.file()!.modified).toBe(false);
+    expect(await editsOnDisk()).toEqual([0, 1]);
+  });
+
+  it('do not replace what another pane saved after they were left', async () => {
+    await openApp();
+    await show('main', 'other');
+    await editIn('main', 1);
+    await editIn('other', 1);
+    await editIn('other', 2);
+    await show('other');
+    expect(dropped).not.toHaveBeenCalled();
+    await save('other', 1);
+    expect(dropped.mock.calls).toEqual([[`/w/a.${which.kind}`]]);
+    expect(await editsOnDisk()).toEqual([2]);
+    expect(app.file()!.modified).toBe(false);
+    await show();
+    await show('main');
+    expect(app.file()!.modified).toBe(false);
+    await save('main', 2);
+    expect(await editsOnDisk()).toEqual([2, 2]);
+  });
+
+  it('do not replace what another pane saved before they were left', async () => {
+    await openApp();
+    await show('main', 'other');
+    await editIn('main', 1);
+    await editIn('other', 1);
+    await editIn('other', 2);
+    await save('other', 1);
+    expect(app.file()!.modified).toBe(true); // `main` still has its own edits
+    await show('other');
+    expect(dropped.mock.calls).toEqual([[`/w/a.${which.kind}`]]);
+    expect(app.file()!.modified).toBe(false);
+    await save('other', 2);
+    await show();
+    await show('main');
+    await save('main', 3);
+    expect(await editsOnDisk()).toEqual([2, 2, 2]);
+  });
+
+  it('stay when they are newer than the save that was running when the tab was left before', async () => {
+    await openApp();
+    await editIn('main', 1);
+    const release = await saveAndHold();
+    await show();
+    await show('main');
+    await editIn('main', 2);
+    await show();
+    release();
+    await settle(1);
+    expect(app.file()!.modified).toBe(true);
+    expect(heldDrafts()).toBe(1);
+    await show('main');
+    await save('main', 2);
+    expect(await editsOnDisk()).toEqual([1, 2]);
+    expect(app.file()!.modified).toBe(false);
+  });
+
+  it('are written by their own waiting save, also over what another pane saved', async () => {
+    await openApp();
+    await show('main', 'other');
+    await editIn('main', 1);
+    await editIn('other', 1);
+    await editIn('other', 2);
+    await save('other', 1);
+    document.querySelector<HTMLElement>(`#main ${which.toolbar}`)!.focus();
+    const release = await saveAndHold();
+    await show();
+    expect(app.file()!.modified).toBe(true);
+    release();
+    await settle(2);
+    expect(await editsOnDisk()).toEqual([2, 1]);
+    expect(app.file()!.modified).toBe(false);
+    expect(heldDrafts()).toBe(0);
+    expect(dropped).not.toHaveBeenCalled();
+  });
+
+  it('are held without the views that had them before', async () => {
+    await openApp();
+    await edit(1);
+    const gone: EditorView[] = [];
+    for (let visit = 0; visit < 4; visit += 1) {
+      gone.push(...editorViews);
+      await show();
+      if (visit < 3) await show('main');
+    }
+    expect(gone).toHaveLength(4);
+    expect(new Set(gone).size).toBe(4);
+    for (const view of gone) {
+      expect(view.draft).toBeUndefined();
+      expect(Object.values(view).filter((value) => typeof value === 'function')).toEqual([]);
+    }
+    // Everything that can be reached from the one draft.
+    expect(editorDrafts.size).toBe(1);
+    const seen = new Set<unknown>();
+    const walk = (value: unknown) => {
+      if (!value || typeof value !== 'object' || seen.has(value)) return;
+      seen.add(value);
+      Object.values(value).forEach(walk);
+    };
+    walk([...editorDrafts.values()][0]);
+    expect(gone.filter((view) => seen.has(view))).toEqual([]);
+  });
 });
 
 describe('a tab left in the middle of something', { timeout: 20_000 }, () => {
+  it('marks a PDF as unsaved when a note is typed into after a save', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([200, 200]);
+    await start(pdf, false, `data:application/pdf;base64,${await doc.saveAsBase64()}`);
+    act(() => { fireEvent.keyDown(document.body, { key: 't' }); });
+    const overlay = document.querySelector('.pe-annotation-layer')!;
+    vi.spyOn(overlay, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 200, height: 200 } as DOMRect);
+    await act(async () => { fireEvent.mouseDown(overlay, { clientX: 50, clientY: 50 }); await pause(30); });
+    const release = await saveAndHold();
+    await leave();
+    await back();
+    const note = () => document.querySelector<HTMLTextAreaElement>('.pe-text-annotation textarea')!;
+    act(() => note().focus());
+    release();
+    await settle(1);
+    expect(app.file()!.modified).toBe(false);
+    await act(async () => { fireEvent.change(note(), { target: { value: 'hello' } }); await pause(30); });
+    expect(app.file()!.modified).toBe(true);
+    await leave();
+    expect(heldDrafts()).toBe(1);
+    await back();
+    expect(note().value).toBe('hello');
+  });
+
   const start = async (which: Editor, strict = false, content = '') => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     editor = which;
@@ -906,6 +1088,59 @@ describe('a tab left in the middle of something', { timeout: 20_000 }, () => {
     expect(live.size).toBe(0); // nothing leaks once the draft is dropped
   });
 
+  it('gives each of two views of a Word file its own images', async () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const live = new Set<string>();
+    let made = 0;
+    Object.assign(URL, {
+      createObjectURL: () => { made += 1; live.add(`blob:${made}`); return `blob:${made}`; },
+      revokeObjectURL: (url: string) => { live.delete(url); },
+    });
+    const showBoth = async () => {
+      act(() => app.show('main', 'other'));
+      await ready();
+      await act(async () => { await pause(400); });
+    };
+    const text = (id: string) => document.querySelector<HTMLElement>(`#${id} [contenteditable="true"]`)!;
+    const src = (id: string) => text(id).querySelector('img')!.getAttribute('src')!;
+    const addIn = (id: string) => act(async () => {
+      text(id).insertAdjacentHTML('beforeend', '<p>EDIT</p>');
+      fireEvent.input(text(id));
+      await pause(20);
+    });
+    const saveIn = async (id: string, count: number) => {
+      act(() => { document.querySelector<HTMLElement>(`#${id} .de-toolbar select`)!.focus(); key(); });
+      await settle(count);
+      await act(async () => { await pause(400); });
+    };
+    const eachHasItsOwn = () => {
+      expect(src('main')).not.toBe(src('other'));
+      expect([...live].sort()).toEqual([src('main'), src('other')].sort());
+    };
+    await start(editors[3]);
+    await act(async () => { bridge('docx', 'setHtml', { html: `<p>EDIT <img src="${png}" width="10" height="10"></p>` }); await pause(20); });
+    await saveIn('main', 1);
+    await leave();
+    await showBoth();
+    await addIn('main');
+    await leave();
+    await showBoth();
+    eachHasItsOwn();
+    await saveIn('main', 2); // `other` loads the file again and frees the images it had
+    eachHasItsOwn();
+    await addIn('other');
+    await saveIn('other', 3);
+    eachHasItsOwn();
+    expect(await editsOnDisk()).toEqual([1, 2, 3]);
+    expect(await Promise.all(written.map((w) => entries(w.data, /^word\/media\/.+/)))).toEqual([1, 1, 1]);
+    await addIn('main');
+    await addIn('other');
+    await act(async () => { app.show('other'); await pause(50); });
+    await saveIn('other', 4); // drops the draft of `main`, with its images
+    expect(dropped).toHaveBeenCalledTimes(1);
+    expect([...live]).toEqual([src('other')]);
+  });
+
   it('never makes a draft of the blank page of a Word file that could not be read', async () => {
     const report = vi.spyOn(console, 'error').mockImplementation(() => {});
     await start(editors[3], false, `data:application/x;base64,${btoa('this is no Word file')}`);
@@ -932,6 +1167,7 @@ it('the open files and the drafts of a renamed folder get the same new paths', (
 it('the app releases and moves drafts', () => {
   const source = readFileSync(join(process.cwd(), 'src/App.tsx'), 'utf8');
   expect(source).toContain('useEditorDrafts(openFiles);');
+  expect(source).toContain('useDroppedDraftNotice(');
   // Every place that gives open files new paths takes the drafts along.
   expect(source.match(/setOpenFiles\(renameOpenFiles\(/g)).toHaveLength(4);
   expect(source).not.toMatch(/\.\.\.f, path: /);

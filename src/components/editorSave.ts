@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
-  editorViews, hasUnsavedEdits, leaveDraft, reclaimDraft, releaseSavedDraft, showsUntouchedDraftOf, type EditorView,
+  dropOutdatedDraft, editorViews, enterView, fileWritten, forgetView, hasUnsavedEdits, isOutdated, leaveDraft,
+  releaseSavedDraft, showsUntouchedDraftOf, startFromFile, type EditorView,
 } from './editorDraft';
 import { registerSelfSavingEditor } from './editorKeyScope';
 
@@ -120,7 +121,8 @@ interface EditorViewOptions extends Pick<EditorView, 'draft' | 'pending' | 'snap
  * - when one view saves, a view with unsaved edits keeps what it shows; the others load the
  *   saved content and must not save (`isStale`) before they called `loaded`.
  * `written` is to be called after every successful write, in place of `onSaved`.
- * A view that goes away with unsaved edits leaves its `snapshot` as the draft of the file.
+ * A view that goes away with unsaved edits leaves its `snapshot` as the draft of the file, unless
+ * another view saved other edits meanwhile. `disposeDraft` must be defined outside the component.
  */
 export function useEditorView({
   filePath, content, modified, keep, onSaved, onModifiedChange, draft, pending, snapshot, markSaved, disposeDraft,
@@ -134,11 +136,17 @@ export function useEditorView({
   });
   useLayoutEffect(() => {
     const view = viewRef.current;
-    editorViews.add(view);
-    reclaimDraft(view);
+    enterView(view);
     return () => {
+      const { path, onModifiedChange: mark } = view;
+      const saving = saveQueues.has(path);
       editorViews.delete(view);
-      leaveDraft(view);
+      leaveDraft(view, path, saving);
+      // Whether the running saves write these edits after all shows when they are done.
+      if (saving && isOutdated(view)) {
+        afterSaves(path, () => { if (dropOutdatedDraft(path)) mark?.(hasUnsavedEdits(path)); });
+      }
+      forgetView(view);
     };
   }, []);
 
@@ -146,12 +154,13 @@ export function useEditorView({
 
   const written = useCallback((targetPath: string, savedBase64: string, stillModified: boolean) => {
     const self = viewRef.current;
+    fileWritten(self, targetPath);
     self.modified = stillModified;
     if (!stillModified && targetPath === self.path) releaseSavedDraft(self);
     for (const view of editorViews) {
       if (view === self || view.path !== targetPath) continue;
       if (view.modified) {
-        view.keep(savedBase64);
+        view.keep?.(savedBase64);
         // Shown again while this save was running: what was written is all this view has.
         if (!stillModified && showsUntouchedDraftOf(view, self)) {
           view.modified = false;
@@ -162,7 +171,8 @@ export function useEditorView({
     onSaved?.(targetPath, savedBase64);
     if (stillModified || hasUnsavedEdits(filePath)) onModifiedChange?.(true);
   }, [filePath, onSaved, onModifiedChange]);
-  const loaded = useCallback(() => { viewRef.current.stale = false; }, []);
+  /** The view shows the content of the file, not a draft. */
+  const loaded = useCallback(() => { startFromFile(viewRef.current); }, []);
   const isStale = useCallback(() => viewRef.current.stale, []);
   /** Whether the document of this view went into a draft, which now owns what belongs to it. */
   const isLeft = useCallback(() => !!viewRef.current.left, []);

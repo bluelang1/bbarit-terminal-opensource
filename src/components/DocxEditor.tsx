@@ -112,7 +112,7 @@ interface DocxFindState {
 interface DocxDraft {
   html: string;
   pageSetup: DocxPageSetup;
-  /** Blob URLs of the images in `html`. */
+  /** Blob URLs of the images in `html`. They belong to the draft, then to the one view that starts from it. */
   images: string[];
 }
 
@@ -126,6 +126,8 @@ function releaseDocxImages(filePath: string, urls: string[]): void {
     }
   });
 }
+
+const releaseDraftImages = (filePath: string, draft: object) => releaseDocxImages(filePath, (draft as DocxDraft).images);
 
 function removeFindMarks(el: HTMLElement): void {
   el.querySelectorAll('mark.dx-find-hit').forEach((mark) => {
@@ -215,7 +217,7 @@ function DocxEditorView({ filePath, docData: openData, style, onSaved, onModifie
       if (leaving) removeFindMarks(el);
       return { html: el.innerHTML, pageSetup, images: blobUrlsRef.current };
     },
-    disposeDraft: (left) => releaseDocxImages(filePath, (left as DocxDraft).images),
+    disposeDraft: releaseDraftImages,
   });
 
   // Load and convert DOCX to HTML on mount or when docData changes
@@ -323,7 +325,7 @@ function DocxEditorView({ filePath, docData: openData, style, onSaved, onModifie
     if (contentRef.current && !loading) {
       contentRef.current.innerHTML = htmlContent || '<p></p>';
       contentSetRef.current = true;
-      loaded();
+      if (draftOverRef.current === null) loaded();
     }
   }, [htmlContent, loading, loaded]);
 
