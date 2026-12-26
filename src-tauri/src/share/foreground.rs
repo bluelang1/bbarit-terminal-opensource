@@ -18,6 +18,9 @@ pub trait Foreground: Send + Sync {
     /// True also when the terminal's process ended. `None`: no answer, always so where
     /// `can_tell` is false. May block.
     fn shell_in_foreground(&self, terminal_id: &str) -> Option<bool>;
+    /// The process group in the foreground, the shell's own one included. The same one as before
+    /// means the same program is still there. `None`: no answer. May block.
+    fn front_group(&self, terminal_id: &str) -> Option<i32>;
     /// The app gave up the connection to the process that has the terminal. That counts as the
     /// shell above, but nobody knows what runs there. May block.
     fn out_of_reach(&self, terminal_id: &str) -> bool;
@@ -28,6 +31,13 @@ pub struct TabShells(pub Arc<dyn PtyBackend>);
 impl Foreground for TabShells {
     fn can_tell(&self) -> bool {
         cfg!(any(target_os = "macos", target_os = "linux"))
+    }
+
+    fn front_group(&self, terminal_id: &str) -> Option<i32> {
+        match look(self.0.pid(terminal_id).ok()??) {
+            Shell::Groups { front, .. } => Some(front),
+            Shell::Gone | Shell::Unknown => None,
+        }
     }
 
     fn shell_in_foreground(&self, terminal_id: &str) -> Option<bool> {

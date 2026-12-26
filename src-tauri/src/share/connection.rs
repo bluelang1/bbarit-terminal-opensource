@@ -67,6 +67,7 @@ pub struct Conn(Arc<Flags>, Option<Arc<Entrance>>);
 #[derive(Default)]
 struct Flags {
     guest: AtomicBool,
+    admitted: AtomicBool,
     unwanted: AtomicBool,
 }
 
@@ -82,8 +83,13 @@ impl Conn {
         self.0.guest.store(true, Relaxed);
     }
 
-    /// The guest started a second data message, or a message in pieces. Neither is ever wanted,
-    /// so nobody has to wait for the rest of it.
+    /// The token was right: from now on more than one message may come.
+    pub fn is_admitted(&self) {
+        self.0.admitted.store(true, Relaxed);
+    }
+
+    /// The guest started a second data message before it was let in, or a message in pieces.
+    /// Neither is ever wanted, so nobody has to wait for the rest of it.
     pub fn unwanted_frame(&self) -> bool {
         self.0.unwanted.load(Relaxed)
     }
@@ -218,6 +224,7 @@ impl AsyncRead for GuardedIo {
         self.check_time(cx)?;
         let before = buf.filled().len();
         let read = ready!(self.wire.poll_open(cx))?.poll_read(cx, buf);
+        self.frames.admitted = self.conn.0.admitted.load(Relaxed);
         if self.frames.unwanted(&buf.filled()[before..]) {
             self.conn.0.unwanted.store(true, Relaxed);
         }
@@ -283,6 +290,8 @@ struct FrameWatch {
     /// Payload bytes left to pass over.
     skip: u64,
     data_frames: u32,
+    /// Any number of whole messages is fine.
+    admitted: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -322,7 +331,7 @@ impl FrameWatch {
             if self.have == 1 {
                 let (finished, is_data) = (byte & 0x80 != 0, byte & 0x08 == 0);
                 self.data_frames = self.data_frames.saturating_add(is_data.into());
-                unwanted |= !finished || (is_data && self.data_frames > 1);
+                unwanted |= !finished || (is_data && self.data_frames > 1 && !self.admitted);
                 continue;
             }
             let long = match self.header[1] & 0x7f {
@@ -393,6 +402,14 @@ mod tests {
         for size in [0, 100, 125, 126, 4096, 70_000] {
             assert!(!unwanted(&[frame(PONG, 0), frame(TEXT, size), frame(PING, 5), frame(CLOSE, 2)]));
         }
+    }
+
+    #[test]
+    fn a_guest_who_was_let_in_may_send_more_but_only_whole_messages() {
+        let mut watch = FrameWatch { admitted: true, ..FrameWatch::default() };
+        let whole = [HEAD.to_vec(), frame(0x81, 100), frame(0x81, 3), frame(0x81, 300)].concat();
+        assert!(!watch.unwanted(&whole));
+        assert!(watch.unwanted(&[0x01]));
     }
 
     #[test]

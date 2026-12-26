@@ -1,6 +1,6 @@
 {
   "server": {
-    "hello": { "t": "hello", "v": 1, "guest": "민수", "host": "희성", "tab": "Claude", "cli": "claude" },
+    "hello": { "t": "hello", "v": 2, "guest": "민수", "host": "희성", "tab": "Claude", "cli": "claude", "you": "p1" },
     "snapshot": { "t": "snapshot", "cols": 120, "rows": 40, "decset": [1049, 2004], "data": "\u001b[1mhello\u001b[0m\r\n" },
     "out": { "t": "out", "data": "안녕\r\n" },
     "size": { "t": "size", "cols": 100, "rows": 30 },
@@ -9,14 +9,32 @@
       "t": "history",
       "items": [
         { "id": "r2", "at": 1766556300000, "name": "희성", "host": true, "automatic": true, "text": "npm run build", "truncated": true },
-        { "id": "r1", "at": 1766556120000, "name": "희성", "host": true, "text": "로그인 API 테스트 추가해줘" }
+        { "id": "r1", "at": 1766556120000, "name": "희성", "host": true, "text": "로그인 API 테스트 추가해줘" },
+        { "id": "rq1", "at": 1766556000000, "name": "지영", "host": false, "text": "에러 메시지는 한국어로", "from": "p2", "common": true, "status": "refused", "reason": "blocked" }
       ]
     },
+    "perm": { "t": "perm", "request": true, "chat": true },
+    "people": { "t": "people", "list": [{ "id": "p1", "name": "민수" }, { "id": "p2", "name": "지영", "common": true }] },
+    "typing": { "t": "typing", "ids": ["p2"] },
+    "result": { "t": "result", "id": "c1", "ok": false, "reason": "queue-full" },
+    "chats": {
+      "t": "chats",
+      "items": [
+        { "id": "m1", "at": 1766556400000, "room": "all", "from": { "id": "host", "name": "희성", "host": true }, "text": "잠시 뒤에 시작합니다" },
+        { "id": "m2", "at": 1766556460000, "room": "host", "from": { "id": "p1", "name": "민수" }, "text": "잠깐 통화 가능하세요?" }
+      ]
+    },
+    "chat": { "t": "chat", "item": { "id": "m3", "at": 1766556520000, "room": "all", "from": { "id": "p2", "name": "지영", "common": true }, "text": "안녕하세요" } },
     "end": { "t": "end", "reason": "ended" }
   },
   "client": {
-    "auth": { "t": "auth", "v": 1, "token": "tok-of-t1" }
+    "auth": { "t": "auth", "v": 2, "token": "tok-of-t1", "guest": "guest-key-of-g1-aaaaaaaaaa", "name": "민수" },
+    "request": { "t": "request", "id": "c1", "text": "커버리지도 같이 봐줘" },
+    "chat": { "t": "chat", "id": "c2", "room": "host", "text": "잠깐 통화 가능하세요?" },
+    "typing": { "t": "typing", "on": true }
   },
   "statusStates": ["working", "blocked", "done", "idle"],
-  "endReasons": ["ended", "revoked", "replaced", "closing", "slow", "refused", "busy"]
+  "endReasons": ["ended", "revoked", "replaced", "closing", "slow", "refused", "busy", "name"],
+  "requestStates": ["queued", "sent", "refused"],
+  "refusedReasons": ["not-allowed", "blocked", "typing", "no-writer", "cancelled", "queue-full", "no-agent", "invalid", "too-long", "rate"]
 }
