@@ -65,8 +65,9 @@ export function GuestRow({ share, store, language, onChat = openShareChat }: Gue
     : !live ? s.allowNeedsLive
       : !allowRequests ? s.allowRequestsHint
         : requestsFrom === 'all' ? s.allowedAll : s.allowedPersonal;
+  // `cancelled`: requests were stopped or chosen anew meanwhile, and the switch shows what counts.
   // The general text for `noAgent` is about starting to share.
-  const problemText = problem && (problem.code === 'noAgent' ? s.allowNoAgent : errorText(problem.code, s));
+  const problemText = problem && problem.code !== 'cancelled' && (problem.code === 'noAgent' ? s.allowNoAgent : errorText(problem.code, s));
   const news = problemText || (names.length > 0 ? fill(s.typing, { names: names.join(', ') }) : canAllow ? '' : s.allowNotOnWindows);
   const count = fill(s.people, { count: participants.filter((p) => p.connected).length });
   const chatLabel = unread > 0 ? `${s.chat}, ${fill(s.chatUnread, { count: unread })}` : s.chat;

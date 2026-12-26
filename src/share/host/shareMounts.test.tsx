@@ -306,6 +306,8 @@ describe('notices', () => {
     await act(async () => { await api.allowRequests({ shareId: 'share-t1', on: false }); });
     expect(toast).not.toHaveBeenCalled();
     await act(async () => { await api.allowRequests({ shareId: 'share-t1', on: true }); });
+    // The server finds out when a request is about to be typed, so there is always one.
+    act(() => { api.request('share-t1', api.join('share-t1', '지영').id, '로그 보여줘'); });
     act(() => { api.agentChanged('share-t1'); api.agentChanged('gone'); });
     expect(toast.mock.calls).toEqual([[{
       id: 'share-requests-off:share-t1', terminalId: 't1', title: '타인 타이핑 허용 꺼짐: Claude', text: s.requestsOffChanged,

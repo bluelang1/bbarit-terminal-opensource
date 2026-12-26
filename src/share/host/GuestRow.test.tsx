@@ -134,6 +134,16 @@ describe('the switch for guests who type', () => {
     expect(box().checked).toBe(false);
   });
 
+  it('shows no error when a later choice came in between: the switch shows what counts', async () => {
+    const { api, row } = await setup();
+    vi.spyOn(api, 'allowRequests').mockRejectedValue({ code: 'cancelled', message: 'x' });
+    await click(box());
+    await click(within(question()).getByText(s.allowConfirm));
+    expect(row()!.textContent).not.toContain(s.errorCancelled);
+    expect(row()!.querySelector('.share-host-bad')).toBeNull();
+    expect(box().checked).toBe(false);
+  });
+
   it('is not in the window of a popped-out terminal', async () => {
     const { row } = await setup({}, { guestRow: false });
     expect(row()).toBeNull();
@@ -195,8 +205,11 @@ describe('the list of people', () => {
     const mute = vi.spyOn(api, 'participantMute');
     await open();
     const blockButton = () => button(`지영: ${s.blockInput}`);
-    expect(blockButton().title).toBe(s.blockInputHint);
+    // Somebody with the common token could come back as somebody else, so the server lets nobody new in.
+    expect(blockButton().title).toBe(`${s.blockInputHint}\n${s.closesDoor}`);
+    expect(button(`민수: ${s.blockInput}`).title).toBe(s.blockInputHint);
     await click(blockButton());
+    expect(blockButton().title).toBe(s.blockInputHint);
     expect(blockButton().getAttribute('aria-pressed')).toBe('true');
     await click(blockButton());
     expect(mute.mock.calls.map(([a]) => a)).toEqual([true, false].map((muted) => ({ shareId: S, participantId: jiyoung.id, muted })));

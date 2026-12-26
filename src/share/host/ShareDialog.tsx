@@ -306,9 +306,8 @@ function ShareSettings({
 
   const revokeText = (inviteId: string) => {
     if (!share?.common) return invites.some((i) => i.id !== inviteId && !isRevoked(i)) ? s.revokeConfirmText : s.revokeLastText;
-    // The Rust side knows the browser of somebody who was here, and shuts it out with the token.
-    const wasHere = share.participants.some((p) => p.inviteId === inviteId);
-    return wasHere && share.common.open ? `${s.revokeConfirmText} ${s.closesDoor}` : s.revokeConfirmText;
+    // Always, also when nobody used the invite: that person may have the common token as well.
+    return share.common.open ? `${s.revokeConfirmText} ${s.closesDoor}` : s.revokeConfirmText;
   };
   const revoke = ({ id: inviteId, name }: ShareInviteView) => onAsk({
     title: fill(s.revokeConfirm, { name }),

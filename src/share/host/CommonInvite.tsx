@@ -69,8 +69,8 @@ export function CommonInvite({ s, api, share, hasOthers, canCreate, needsLive, c
               type="button"
               className="ui-button"
               disabled={cutting.busy}
-              // With a new token: the one shown here would let nobody in.
-              onClick={() => { void cutting.run(() => api.commonOpen({ shareId, open: true })).then((done) => { if (done) setMade(null); }); }}
+              // With the same token, so nobody who is connected is dropped.
+              onClick={() => { void cutting.run(() => api.commonOpen({ shareId, open: true })); }}
             >
               {s.commonReopen}
             </button>

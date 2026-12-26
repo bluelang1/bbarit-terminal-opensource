@@ -117,16 +117,29 @@ describe('the common invite', () => {
     expect(section().queryByText(s.commonClosed)).toBeNull();
   });
 
-  it('shows the old token no more after new people are let in again: the server has made a new one', async () => {
+  it('keeps the token when new people are let in again, as the server does; only a new one changes it', async () => {
     const { api } = await setup();
     await click(button(s.commonCreate));
-    const old = section().getByText(/^tok-of-common-/).textContent!;
+    const token = section().getByText(/^tok-of-common-/).textContent!;
     await act(async () => { await api.participantKick({ shareId: S, participantId: api.join(S, '지영').id }); });
     await click(button(s.commonReopen));
-    expect(section().queryByText(old)).toBeNull();
+    expect(section().getByText(token)).toBeTruthy();
     await click(button(s.copyBoth));
-    expect(h.writeText.mock.calls[0][0]).toMatch(/#token=tok-of-common-/);
-    expect(h.writeText.mock.calls[0][0]).not.toContain(old);
+    expect(h.writeText.mock.calls[0][0]).toContain(`#token=${token}`);
+    await click(button(s.commonNewToken));
+    await answer(s.commonNewToken);
+    expect(section().queryByText(token)).toBeNull();
+  });
+
+  it('closes when a guest of it is blocked, not when one with a personal invite is', async () => {
+    const people = [fakeParticipant('지영', { invite: 'common' }), fakeParticipant('민수')];
+    const { api, now } = await setup({ common: fakeCommon(), invites: [fakeInvite('민수')], participants: people });
+    await act(async () => { await api.participantMute({ shareId: S, participantId: 'p-민수', muted: true }); });
+    expect(now()!.common!.open).toBe(true);
+    await act(async () => { await api.participantMute({ shareId: S, participantId: 'p-지영', muted: true }); });
+    expect(section().getByText(s.commonClosed)).toBeTruthy();
+    await act(async () => { await api.participantMute({ shareId: S, participantId: 'p-지영', muted: false }); });
+    expect(now()!.common!.open).toBe(false);
   });
 
   it('does not show a token from before a restart, and gives no new one while the share is paused', async () => {
@@ -140,13 +153,15 @@ describe('the common invite', () => {
 
 describe('a personal invite beside a common one', () => {
   const revoke = async () => { await click(screen.getByRole('button', { name: `민수: ${s.revoke}` })); return question().textContent!; };
-  it('does not end the share, and closes the door only when somebody came with it', async () => {
-    const { api } = await setup({ common: fakeCommon(), invites: [fakeInvite('민수')] });
-    const unused = await revoke();
-    expect(unused).toContain(s.revokeConfirmText);
-    expect(unused).not.toContain(s.closesDoor);
+  it('does not end the share, and closes the door even when nobody came with it', async () => {
+    const { api, now } = await setup({ common: fakeCommon({ open: false }), invites: [fakeInvite('민수')] });
+    const closed = await revoke();
+    expect(closed).toContain(s.revokeConfirmText);
+    expect(closed).not.toContain(s.closesDoor);
     await answer(s.cancel);
-    act(() => api.setView({ shares: [fakeShare({ common: fakeCommon(), invites: [fakeInvite('민수')], participants: [fakeParticipant('민수')] })] }));
+    act(() => api.setView({ shares: [fakeShare({ common: fakeCommon(), invites: [fakeInvite('민수')] })] }));
     expect(await revoke()).toContain(s.closesDoor);
+    await answer(s.revoke);
+    expect(now()!.common!.open).toBe(false);
   });
 });

@@ -143,6 +143,8 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
         certFingerprint: isLive(s) && s.privateTls === 'self' ? FINGERPRINT : null,
         guests: s.invites.filter((i) => i.connected).length + withCommon,
         common: s.common && { ...s.common, connected: withCommon },
+        // The last choice is not kept.
+        requestsFrom: s.allowRequests ? s.requestsFrom : 'personal',
       };
     }),
   });
@@ -251,9 +253,12 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     return { expiresAt: CERT_ENDS };
   };
   const noCommon = (s: SharedTab): SharedTab => ({ ...s, participants: s.participants.filter((p) => p.invite !== 'common') });
+  /** Nobody new gets in with the common token any more: `throw_out` and `mute` in talk.rs. */
+  const closeDoor = (shareId: string) => change(shareId, (s) => ({ ...s, common: s.common && { ...s.common, open: false } }));
   const inviteRevoke = async ({ inviteId }: { inviteId: string }) => {
     const share = shareOf(inviteId);
     if (!share) throw refusal('notFound');
+    closeDoor(share.shareId);
     change(share.shareId, (s) => ({
       ...s,
       invites: s.invites.map((i) => (i.id === inviteId ? { ...i, revokedAt: Date.now(), connected: false } : i)),
@@ -387,31 +392,31 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     async allowChat({ shareId, on }) { find(shareId); change(shareId, (s) => ({ ...s, allowChat: on })); },
     async commonOpen({ shareId, open }) {
       if (!find(shareId).common) throw refusal('commonOff');
-      if (open) {
-        forgotten.delete(shareId);
-        commonTokens.set(shareId, `tok-of-common-${++made}`);
-      }
+      // The token stays the same.
       change(shareId, (s) => ({ ...s, common: s.common && { ...s.common, open } }));
     },
     agentChanged(shareId) {
       const requestIds = [...authors].filter(([, author]) => author.shareId === shareId).map(([id]) => id);
       requestIds.forEach((id) => authors.delete(id));
       change(shareId, (s) => ({ ...s, allowRequests: false, participants: s.participants.map((p) => ({ ...p, waiting: 0 })) }));
-      withdrawals.tell({ shareId, requestIds, why: 'changed' });
+      // Never with an empty list. The server only looks when a request is about to be typed.
+      if (requestIds.length > 0) withdrawals.tell({ shareId, requestIds, why: 'changed' });
     },
     onChatReload: chatReloads.on,
     reloadChat: (shareId) => chatReloads.tell({ shareId }),
     async participantMute({ shareId, participantId, muted }) {
-      if (!find(shareId).participants.some((p) => p.id === participantId)) throw refusal('participantNotFound');
+      const person = find(shareId).participants.find((p) => p.id === participantId);
+      if (!person) throw refusal('participantNotFound');
+      if (muted && person.invite === 'common') closeDoor(shareId);
       // What this person has waiting is taken back.
       changePerson(shareId, participantId, (p) => ({ ...p, chatMuted: muted, waiting: muted ? 0 : p.waiting }));
     },
     async participantKick({ shareId, participantId }) {
       const person = find(shareId).participants.find((p) => p.id === participantId);
       if (!person) throw refusal('participantNotFound');
-      change(shareId, (s) => ({ ...s, common: s.common && { ...s.common, open: false } }));
-      if (person.inviteId) await inviteRevoke({ inviteId: person.inviteId });
-      else change(shareId, (s) => ({ ...s, participants: s.participants.filter((p) => p.id !== participantId) }));
+      if (person.inviteId) return inviteRevoke({ inviteId: person.inviteId });
+      closeDoor(shareId);
+      change(shareId, (s) => ({ ...s, participants: s.participants.filter((p) => p.id !== participantId) }));
     },
     async requestAck(answer) {
       answers.push(answer);

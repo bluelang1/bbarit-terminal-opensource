@@ -282,15 +282,19 @@ export interface ShareApi {
   /**
    * Refused unless the share is live (`paused`), where the system cannot tell what runs in the tab
    * (`noLook`, Windows), and while the tab's own shell is in front (`noAgent`). `who` is `personal`
-   * when it is left out.
+   * when it is left out. `cancelled`: requests were stopped or chosen anew during the look, and the
+   * state says what counts.
    */
   allowRequests(args: { shareId: string; on: boolean; who?: RequestsFrom }): Promise<void>;
   allowChat(args: { shareId: string; on: boolean }): Promise<void>;
-  /** Lets new people in again after somebody was removed. A new token does that too. */
+  /**
+   * Lets new people in again after somebody was removed or blocked, with the same token: who has it
+   * can come back as somebody else. A new token opens it too, and keeps them out.
+   */
   commonOpen(args: { shareId: string; open: boolean }): Promise<void>;
   /** Some chat messages were not told: ask for the list again. */
   onChatReload(fn: (chat: { shareId: string }) => void): Promise<() => void>;
-  /** Chat and requests of this person. */
+  /** Chat and requests of this person. Muting one of the common invite closes it to new people. */
   participantMute(args: { shareId: string; participantId: string; muted: boolean }): Promise<void>;
   /** Personal: the invite is revoked. Common: this browser stays out until the share ends. */
   participantKick(args: { shareId: string; participantId: string }): Promise<void>;

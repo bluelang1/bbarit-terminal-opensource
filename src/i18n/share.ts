@@ -312,7 +312,7 @@ export const shareEn = {
   'share.host.commonPeople': '{count} of at most {max} people connected',
   'share.host.commonPeopleMax': 'Most people at once',
   'share.host.commonPeopleMaxHint': 'From {min} to {max}. Nobody who is connected is dropped when you lower it.',
-  'share.host.commonClosed': 'Somebody was removed, so the common invite lets nobody new in now. People who were here before can still come back.',
+  'share.host.commonClosed': 'Somebody was removed or blocked, so the common invite lets nobody new in now. People who were here since the app was started can still come back. "Let new people in again" keeps the same token, so that person could come in with it again from another browser. To keep them out, make a new token.',
   'share.host.commonReopen': 'Let new people in again',
   'share.host.invitesNoPersonal': 'No personal invites.',
   // Chat
@@ -619,7 +619,7 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.commonPeople': '{count}명 접속 / 최대 {max}명',
   'share.host.commonPeopleMax': '최대 인원',
   'share.host.commonPeopleMaxHint': '{min}명부터 {max}명까지 정할 수 있습니다. 줄여도 이미 접속한 사람은 끊기지 않습니다.',
-  'share.host.commonClosed': '내보낸 사람이 있어 지금은 공통 초대로 처음 오는 사람을 받지 않습니다. 전에 들어왔던 사람은 다시 들어올 수 있습니다.',
+  'share.host.commonClosed': '내보내거나 입력을 막은 사람이 있어 지금은 공통 초대로 처음 오는 사람을 받지 않습니다. 앱을 켠 뒤에 들어왔던 사람은 다시 들어올 수 있습니다. "새 사람 다시 받기" 를 눌러도 토큰은 그대로라서, 그 사람이 다른 브라우저로 다시 들어올 수 있습니다. 못 들어오게 하려면 토큰을 새로 만드세요.',
   'share.host.commonReopen': '새 사람 다시 받기',
   'share.host.invitesNoPersonal': '개인 초대가 없습니다.',
   'share.host.allowChatHint': '끄면 나와 손님 모두 글을 쓸 수 없습니다.',
