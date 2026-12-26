@@ -206,8 +206,11 @@ Usage    npm run ctl -- <command> [args…] [options]      (repo)
 Options  --port <n>     target port (dev app auto-scan 9323–9422 / installed 9223)
          --json         raw JSON output
          --window <lbl> target window label (default: main)
-         --timeout <ms> response timeout (default 20000; 40000 for term write)
-         --force        term write: send even while the agent waits for approval
+         --timeout <ms> response timeout (default 20000)
+         --force        term write, agent send: send even while the agent waits for approval, or
+                        behind text that is in the input box. Without it both answer within about
+                        4 s: refused at once behind such text, or when somebody keeps typing.
+                        What was refused as "nothing was sent" is not typed later
 
 ■ Status
   status                          active project / view / open files
@@ -1332,8 +1335,6 @@ async function agentCommand(list) {
 
   if (sub === 'send') {
     const { terminalId, text, waitStart } = parseSendArgs(list);
-    // The input gate may wait up to 20 s for the user to stop typing (same as term write).
-    flags.timeout = 40000;
     const payload = { cmd: 'agent.send', terminalId, text, ...who };
     if (flags.force) payload.force = true;
     let { parsed } = await dispatch(payload);
@@ -1519,9 +1520,7 @@ async function main() {
       }
       if (sub === 'create') return out((await dispatch({ cmd: 'terminal.create', cliType: args[0], workDir: args[1], ...view })).parsed);
       if (sub === 'write' || sub === 'write-raw') {
-        // The app's input gate waits up to 20 s for the user to stop typing, then sends Enter
-        // after the paste settles; the bridge itself allows 30 s. Wait past both by default.
-        if (!flags.timeoutSet) flags.timeout = 40000;
+        // The app answers within 4 s, before the bridge cuts the request at 5 s (src/terminal/ctlInput.ts).
         const payload = { cmd: 'terminal.write', terminalId: id, text: args.join(' '), ...view };
         if (sub === 'write-raw') payload.submit = false;
         if (flags.force) payload.force = true;

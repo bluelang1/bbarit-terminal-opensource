@@ -248,6 +248,7 @@ import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
 import { DetachedInputBar, SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
 import { watchAgentQuit } from './terminal/agentPresence';
+import { queueCtlInput } from './terminal/ctlInput';
 import { resendPrompt } from './terminal/historyResend';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
@@ -8620,7 +8621,8 @@ Office project scaffold created by BBARIT Terminal.
         // 자동 입력 게이트: 사람이 치는 중이면 기다리고, 에이전트가 승인 대기(blocked)면
         // force 없이는 거부한다. Enter 는 게이트가 본문과 따로 보낸다.
         const targetTerminal = projects.flatMap((p) => p.terminals).find((tt) => tt.id === terminalId);
-        const result = await queueAutoInput(terminalId, text, {
+        // Answers before the bridge cuts the request, and a refused text is not typed later (ctlInput.ts).
+        const result = await queueCtlInput(terminalId, text, {
           source: 'ctl',
           origin: 'own',
           submit: request?.submit !== false,
@@ -8628,15 +8630,7 @@ Office project scaffold created by BBARIT Terminal.
           force: request?.force === true,
           fallbackWrite: write,
         });
-        if (!result.ok) {
-          const error = result.reason === 'blocked'
-            ? (result.unsent ? 'agent is waiting for input; the text was typed but Enter was not pressed yet (it waits in the input box and is submitted once the prompt is answered: do not send it again)' : 'agent is waiting for input')
-            : result.reason === 'typing'
-              ? 'user is typing, or text that was not sent may be in the input box: nothing was sent'
-              : `terminal not writable: ${result.reason}`;
-          return { ok: false, error, reason: result.reason, terminalId };
-        }
-        return { ok: true, terminalId };
+        return { ...result, terminalId };
       }
       case 'terminal.read': {
         const target = resolveCtlTerminal(request, projects, activeProjectId);
@@ -8814,6 +8808,7 @@ Office project scaffold created by BBARIT Terminal.
         return job.result || { ok: false, error: 'agent run job ended without a result' };
       }
       case 'agent.send': {
+        const startedAt = Date.now();
         pruneAgentRunJobs();
         const callerCheck = await checkAgentCaller(request, cmd);
         if (!callerCheck.ok) return { ok: false, error: callerCheck.error, callerRefused: callerCheck.reason };
@@ -8828,14 +8823,14 @@ Office project scaffold created by BBARIT Terminal.
         if (target.cliType === 'claude') await refreshClaudeSubmitKey(loadClaudeChatBindings);
         const sentTurn = agentRelayStatusRef.current.get(terminalId)?.turn ?? 0;
         const sentWhileBlocked = getTerminalAgentState(terminalId) === 'blocked';
-        const result = await queueAutoInput(terminalId, wrapped, {
+        const result = await queueCtlInput(terminalId, wrapped, {
           source: 'agent',
           origin: 'own',
           submit: true,
           force: request?.force === true,
           submitDelayMs: gateSubmitDelayFor(target.cliType),
           fallbackWrite: terminalWritersRef.current[terminalId] || agentPtyFallbackWrite(terminalId),
-        });
+        }, Date.now() - startedAt);
         logAgentRelay({
           event: 'send',
           caller: caller ? { id: caller, name: callerTerm?.name, cliType: callerTerm?.cliType } : undefined,
@@ -8845,14 +8840,7 @@ Office project scaffold created by BBARIT Terminal.
           text,
           extra: { ok: result.ok, reason: result.ok ? undefined : result.reason, force: request?.force === true ? true : undefined },
         });
-        if (!result.ok) {
-          const error = result.reason === 'blocked'
-            ? (result.unsent ? 'agent is waiting for input; the text was typed but Enter was not pressed yet (it waits in the input box and is submitted once the prompt is answered: do not send it again)' : 'agent is waiting for input')
-            : result.reason === 'typing'
-              ? 'user is typing, or text that was not sent may be in the input box: nothing was sent'
-              : `terminal not writable: ${result.reason}`;
-          return { ok: false, error, reason: result.reason, terminalId };
-        }
+        if (!result.ok) return { ...result, terminalId };
         // Not awaited here: one bridge request is cut at 5 s (mcp-bridge execute_js). The reply
         // says `watching` and ctl polls agent.status for the outcome.
         noteAgentSubmit(terminalId, Date.now(), { ok: result.ok, cliType: target.cliType, state: getTerminalAgentState(terminalId), text: wrapped });
@@ -8871,7 +8859,7 @@ Office project scaffold created by BBARIT Terminal.
           agentLinksRef.current.set(caller, { ...reporter, lastSendTurn });
         }
         return {
-          ok: true,
+          ...result,
           terminalId,
           ...claudeSubmitWarning(target.cliType),
           ...(submitWatching(terminalId, Date.now(), getTerminalAgentState(terminalId)) ? { watching: true } : {}),

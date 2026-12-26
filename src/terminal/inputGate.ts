@@ -81,6 +81,8 @@ export interface AutoInputOptions {
    * again while it waits for the input box, so that it is not counted there any longer.
    */
   stillWanted?: () => boolean;
+  /** Right after the last `stillWanted`, before the first byte: from now on it is not called off any more. */
+  onWriting?: () => void;
   /**
    * Asked after the submit delay and before every Enter press (the owed one after a dialog, too),
    * ahead of the gate's own checks. False, or a failure: Enter is not pressed, the text stays in
@@ -550,6 +552,11 @@ function isBoxHeld(terminalId: string, text: string, { origin = 'foreign' }: Aut
   return known !== null && !(known === 'app' && (text === '' || KEY_SEQUENCE.test(text)));
 }
 
+/** For whoever tells why this was refused: is it the text in the input box? A click waits for a guest's only. */
+export const isHeldByInputBox = (terminalId: string, text: string, opts: AutoInputOptions): boolean => (
+  opts.force ? leftoverOf(terminalId) !== undefined : isBoxHeld(terminalId, text, opts)
+);
+
 const waitingListeners = new Set<() => void>();
 /** Also for a sender whose `waitingCount` has changed. */
 export const waitingInputChanged = (): void => { waitingListeners.forEach((fn) => fn()); };
@@ -678,6 +685,7 @@ async function runAutoInput(
   const g = gateFor(terminalId);
   g.writing = true;
   g.cancelled = false;
+  opts.onWriting?.();
   /** Text is in the box, or on its way there, that wanted an Enter, and nobody owes it. */
   let unsent = opts.guestName !== undefined || (submit && text !== '');
   /** A dialog got the text, or gets the key. */
