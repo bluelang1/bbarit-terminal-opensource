@@ -187,11 +187,13 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     }
     item.awaySince = undefined;
     if (presence !== 'running') { line.inAgent = null; return refused('no-agent'); }
+    const state = deps.agentState(terminalId);
+    // Then it is the agent it waits for, not the host. Only AGE_LIMIT_MS counts on.
+    if (line.inAgent || state === 'working') item.firstTryAt = undefined;
     if (line.inAgent) {
       if (!line.inAgent.worked && deps.now() - line.inAgent.at >= REACT_LIMIT_MS) line.hold = 'noReaction';
       return null;
     }
-    const state = deps.agentState(terminalId);
     if (state === 'blocked') return refused('blocked');
     if (state === 'working') return null;
 

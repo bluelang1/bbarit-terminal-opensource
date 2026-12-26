@@ -133,6 +133,27 @@ describe('the text of a request', () => {
 });
 
 describe('the line', () => {
+  it('does not count the time the agent works as time the host types', async () => {
+    const { ask } = await setup();
+    noteHumanInput('t1');
+    ask(MINSU, 'a');
+    await settle(1_000);
+    report('working');
+    await settle(TYPING_LIMIT_MS + 60_000);
+    expect([written, history()]).toEqual(['', [['a', 'queued']]]);
+    report('done');
+    await settle();
+    expect([prompts(), history()]).toEqual([['a'], [['a', 'sent']]]);
+  });
+
+  it('leaves a note of the tabs whose guests may type, for the next start of the app', async () => {
+    const { api } = await setup();
+    const saved = () => localStorage.getItem('octo-guests-may-type');
+    expect(saved()).toBe('["t1"]');
+    await api.allowRequests({ shareId: S, on: false });
+    expect(saved()).toBeNull();
+  });
+
   it('types requests of three guests one after another, in the order they came', async () => {
     const { api, ask, prepare } = await setup();
     const ids = [ask(MINSU, 'one\ntwo'), ask(JIYOUNG, 'three'), ask(CHULSU, 'four')];
