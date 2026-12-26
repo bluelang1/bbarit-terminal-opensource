@@ -13,8 +13,8 @@ const OPTION = new RegExp(`^\\s*(${MARKER})?\\s*(\\d)\\. +(\\S.*)$`);
 /** The rest of an option that did not fit on its line: further in than the options, and no list item. */
 const CONTINUATION = /^ {4,}[^\s❯›>▸▶►●○◉◯◻◼☐☑☒✓✔•*-][^❯›▸▶►●○◉◯◻◼☐☑☒✓✔•]*$/;
 const RULE = /^[\s─━═╌╰╯╭╮]*$/;
-/** "Esc to cancel · Tab to amend · ctrl+e to explain" */
-const KEY_HINT = /^(?:esc|enter|tab|shift\+tab|ctrl\+[a-z]|[↑↓/]+) to [a-z ]+$/i;
+/** "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel": a key, or two after one another. */
+const KEY_HINT = /^(?:esc|enter|tab|shift\+tab|ctrl\+[a-z](?: [a-z])?|[↑↓/]+) to [a-z ]+$/i;
 /**
  * The questions of the tools, each on one row. Only texts that are in the program of Claude Code
  * 2.1.358. Of the second one only a fragment was found there, "make this edit to"; the words around it
