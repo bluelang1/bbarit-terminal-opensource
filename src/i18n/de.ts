@@ -3114,6 +3114,7 @@ export const de: Record<TranslationKey, string> = {
   'iconPicker.rightClickToCopy': "Rechtsklick kopiert den Namen",
   'promptLib.favoritesOnly': "Nur Favoriten",
   'promptLib.favorite': "Favorit",
+  'promptLib.project.tab': "Dieses Projekt",
   'promptLib.history.tab': "Verlauf",
   'promptLib.tabTip.project': "Text, der in diesem Projekt über die Tastatur eingegeben und mit Enter gesendet wurde, wird hier gesammelt (eingefügter Text nicht).\nEin Klick auf eine Zeile sendet sie an den sichtbaren Tab.",
   'promptLib.tabTip.all': "Gesammelter Text aus allen Projekten.",

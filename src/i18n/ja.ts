@@ -3114,6 +3114,7 @@ export const ja: Record<TranslationKey, string> = {
   'iconPicker.rightClickToCopy': "右クリックで名前をコピー",
   'promptLib.favoritesOnly': "お気に入りのみ",
   'promptLib.favorite': "お気に入り",
+  'promptLib.project.tab': "このプロジェクト",
   'promptLib.history.tab': "履歴",
   'promptLib.tabTip.project': "このプロジェクトでキーボードから入力して Enter した文が自動で集まります（貼り付けた文は除く）。\n行をクリックすると表示中のタブに送ります。",
   'promptLib.tabTip.all': "すべてのプロジェクトで集まった文です。",

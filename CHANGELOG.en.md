@@ -22,7 +22,7 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 
 ### Changed
 
-- The project tab of the prompt panel shows the project's name instead of its work folder's name, so it is clear which project the tab belongs to when the two differ.
+- The project tab of the prompt panel is always called "This project" instead of the work folder's name, so a long project name no longer pushes the other tabs aside. Hover over the tab to see which project it is.
 
 ### Fixed
 

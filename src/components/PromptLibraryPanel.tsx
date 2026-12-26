@@ -356,7 +356,10 @@ export function PromptLibraryPanel({
                   data-prompt-tab={scope}
                   ref={scope === 'approvals' ? approvalsTabRef : undefined}
                   aria-pressed={active}
-                  title={scope === 'approvals' ? (approvalsShortcut ? `${t('promptLib.approvals.tab')} (${approvalsShortcut})` : undefined) : t(`promptLib.tabTip.${scope}`)}
+                  title={scope === 'approvals' ? (approvalsShortcut ? `${t('promptLib.approvals.tab')} (${approvalsShortcut})` : undefined)
+                    // The label is the same for every project, so the name of this one is in the tip.
+                    : scope === 'project' ? `${projectName?.trim() || getPathLabel(projectPath)}\n${t('promptLib.tabTip.project')}`
+                    : t(`promptLib.tabTip.${scope}`)}
                   onClick={() => selectTab(scope)}
                   style={{
                     background: active ? 'rgba(255,255,255,0.15)' : 'none',
@@ -365,7 +368,7 @@ export function PromptLibraryPanel({
                     fontSize: 10, fontWeight: active ? 600 : 400, whiteSpace: 'nowrap',
                   }}
                 >
-                  {scope === 'project' ? (projectName?.trim() || getPathLabel(projectPath)) : scope === 'all' ? t('settings.common.all') : scope === 'history' ? t('promptLib.history.tab') : t('promptLib.approvals.tab')}
+                  {scope === 'project' ? t('promptLib.project.tab') : scope === 'all' ? t('settings.common.all') : scope === 'history' ? t('promptLib.history.tab') : t('promptLib.approvals.tab')}
                   {count > 0 && (
                     <span style={{ marginLeft: 4, padding: '0 4px', borderRadius: 6, background: '#f59e0b', color: '#000', fontWeight: 700 }}>{count}</span>
                   )}

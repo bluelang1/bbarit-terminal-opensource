@@ -3170,6 +3170,7 @@ export const en = {
   'iconPicker.rightClickToCopy': "Right-click to copy name",
   'promptLib.favoritesOnly': "Favorites only",
   'promptLib.favorite': "Favorite",
+  'promptLib.project.tab': "This project",
   'promptLib.history.tab': "History",
   'promptLib.tabTip.project': "Text typed on the keyboard and entered in this project is collected here (pasted text is not).\nClick a row to send it to the tab in view.",
   'promptLib.tabTip.all': "Text collected from every project.",
