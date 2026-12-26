@@ -8621,7 +8621,7 @@ Office project scaffold created by BBARIT Terminal.
           const error = result.reason === 'blocked'
             ? (result.unsent ? 'agent is waiting for input; the text was typed but Enter was not pressed yet (it waits in the input box and is submitted once the prompt is answered: do not send it again)' : 'agent is waiting for input')
             : result.reason === 'typing'
-              ? 'user is typing'
+              ? 'user is typing, or text that was not sent may be in the input box: nothing was sent'
               : `terminal not writable: ${result.reason}`;
           return { ok: false, error, reason: result.reason, terminalId };
         }
@@ -8838,7 +8838,7 @@ Office project scaffold created by BBARIT Terminal.
           const error = result.reason === 'blocked'
             ? (result.unsent ? 'agent is waiting for input; the text was typed but Enter was not pressed yet (it waits in the input box and is submitted once the prompt is answered: do not send it again)' : 'agent is waiting for input')
             : result.reason === 'typing'
-              ? 'user is typing'
+              ? 'user is typing, or text that was not sent may be in the input box: nothing was sent'
               : `terminal not writable: ${result.reason}`;
           return { ok: false, error, reason: result.reason, terminalId };
         }
@@ -11099,7 +11099,7 @@ Office project scaffold created by BBARIT Terminal.
           if (lines.length === 0) return;
           const label = `${proj.icon} ${proj.displayName} / ${term.name}`.trim();
           const summary = lines.length === 1 ? lines[0] : `${lines[0]} (+${lines.length - 1} lines)`;
-          void queueAutoInput(term.id, text, { source: 'telegram', submit: true, submitDelayMs: gateSubmitDelayFor(term.cliType) }).then((res) => {
+          void queueAutoInput(term.id, text, { source: 'telegram', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(term.cliType) }).then((res) => {
             replyAutoInputResult(res, chatId, label, `✅ ran (${label}): ${summary}`);
           });
         };
@@ -11107,7 +11107,7 @@ Office project scaffold created by BBARIT Terminal.
         // Ctrl+C / Esc / Enter 버튼: 사용자가 명시적으로 누른 키라 blocked 여도 보낸다(원격 승인).
         const writeRawToTerminalWhenReady = (proj: Project, term: TerminalInstance, data: string, chatId: string, labelText: string) => {
           const label = `${proj.icon} ${proj.displayName} / ${term.name}`.trim();
-          void queueAutoInput(term.id, data, { source: 'telegram', submit: false, force: true }).then((res) => {
+          void queueAutoInput(term.id, data, { source: 'telegram', origin: 'own', submit: false, force: true }).then((res) => {
             replyAutoInputResult(res, chatId, label, `✅ sent (${label}): ${labelText}`);
           });
         };
@@ -11544,7 +11544,7 @@ Office project scaffold created by BBARIT Terminal.
               if (compact === 'ctrl+c' || compact === '!ctrlc' || compact === '^c') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
                 showLinkedTab(binding);
-                void queueAutoInput(binding.terminal.id, '\x03', { source: 'discord', submit: false, force: true }).then((res) => {
+                void queueAutoInput(binding.terminal.id, '\x03', { source: 'discord', origin: 'own', submit: false, force: true }).then((res) => {
                   discordSend(res.ok ? '✅ sent Ctrl+C' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
                 continue;
@@ -11552,7 +11552,7 @@ Office project scaffold created by BBARIT Terminal.
               if (compact === 'esc' || compact === 'escape' || compact === '!esc') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
                 showLinkedTab(binding);
-                void queueAutoInput(binding.terminal.id, '\x1b', { source: 'discord', submit: false, force: true }).then((res) => {
+                void queueAutoInput(binding.terminal.id, '\x1b', { source: 'discord', origin: 'own', submit: false, force: true }).then((res) => {
                   discordSend(res.ok ? '✅ sent Esc' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
                 continue;
@@ -11560,7 +11560,7 @@ Office project scaffold created by BBARIT Terminal.
               if (compact === 'enter' || compact === '!enter') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
                 showLinkedTab(binding);
-                void queueAutoInput(binding.terminal.id, '\r', { source: 'discord', submit: false, force: true }).then((res) => {
+                void queueAutoInput(binding.terminal.id, '\r', { source: 'discord', origin: 'own', submit: false, force: true }).then((res) => {
                   discordSend(res.ok ? '✅ sent Enter' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
                 continue;
@@ -11577,7 +11577,7 @@ Office project scaffold created by BBARIT Terminal.
               showLinkedTab(binding);
               // 자동 입력 게이트: 사람 입력 대기, blocked 면 거부, Enter 는 따로.
               const sentCmd = cmd;
-              void queueAutoInput(binding.terminal.id, sentCmd, { source: 'discord', submit: true, submitDelayMs: gateSubmitDelayFor(binding.terminal.cliType) }).then((res) => {
+              void queueAutoInput(binding.terminal.id, sentCmd, { source: 'discord', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(binding.terminal.cliType) }).then((res) => {
                 if (res.ok) discordSend(`✅ ran (${boundLabel}): ${sentCmd}`, channelId);
                 else if (followUnsent(res, (o) => discordSend(`${o.outcome !== 'dropped' ? '✅' : '⚠️'} ${unsentOutcomeMessage(o)} (${boundLabel})`, channelId))) {
                   discordSend(`⏳ ${autoInputResultMessage(res)} (${boundLabel})`, channelId);
@@ -11879,7 +11879,7 @@ Office project scaffold created by BBARIT Terminal.
               if (compact === 'ctrl+c' || compact === '!ctrlc' || compact === '^c') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
                 showLinkedTab(binding);
-                void queueAutoInput(binding.terminal.id, '\x03', { source: 'slack', submit: false, force: true }).then((res) => {
+                void queueAutoInput(binding.terminal.id, '\x03', { source: 'slack', origin: 'own', submit: false, force: true }).then((res) => {
                   slackSend(res.ok ? 'sent Ctrl+C' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
                 continue;
@@ -11887,7 +11887,7 @@ Office project scaffold created by BBARIT Terminal.
               if (compact === 'esc' || compact === 'escape' || compact === '!esc') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
                 showLinkedTab(binding);
-                void queueAutoInput(binding.terminal.id, '\x1b', { source: 'slack', submit: false, force: true }).then((res) => {
+                void queueAutoInput(binding.terminal.id, '\x1b', { source: 'slack', origin: 'own', submit: false, force: true }).then((res) => {
                   slackSend(res.ok ? 'sent Esc' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
                 continue;
@@ -11895,7 +11895,7 @@ Office project scaffold created by BBARIT Terminal.
               if (compact === 'enter' || compact === '!enter') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
                 showLinkedTab(binding);
-                void queueAutoInput(binding.terminal.id, '\r', { source: 'slack', submit: false, force: true }).then((res) => {
+                void queueAutoInput(binding.terminal.id, '\r', { source: 'slack', origin: 'own', submit: false, force: true }).then((res) => {
                   slackSend(res.ok ? 'sent Enter' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
                 continue;
@@ -11911,7 +11911,7 @@ Office project scaffold created by BBARIT Terminal.
               showLinkedTab(binding);
               // 자동 입력 게이트: 사람 입력 대기, blocked 면 거부, Enter 는 따로.
               const sentCmd = cmd;
-              void queueAutoInput(binding.terminal.id, sentCmd, { source: 'slack', submit: true, submitDelayMs: gateSubmitDelayFor(binding.terminal.cliType) }).then((res) => {
+              void queueAutoInput(binding.terminal.id, sentCmd, { source: 'slack', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(binding.terminal.cliType) }).then((res) => {
                 if (res.ok) slackSend(`ran (${boundLabel}): ${sentCmd}`, channelId);
                 else if (followUnsent(res, (o) => slackSend(`${o.outcome !== 'dropped' ? '' : '⚠️ '}${unsentOutcomeMessage(o)} (${boundLabel})`, channelId))) {
                   slackSend(`${autoInputResultMessage(res)} (${boundLabel})`, channelId);

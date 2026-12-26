@@ -30,9 +30,10 @@ export type PtyWriter = (data: string) => void;
 export interface AutoInputOptions {
   /**
    * Whose text it is, which decides when it waits for the input box of an agent tab (`isBoxHeld`).
-   * `foreign`, also when left out: another person wrote it (a guest, a chat message). It waits whenever
-   * text may be there. `own`: the app or the host's own agents and jobs. It waits only behind text that
-   * the app knows of, or nothing but a click would let a team of agents go on after an Esc.
+   * `foreign`, also when left out: a guest of a shared tab wrote it. It waits whenever text may be there.
+   * `own`: the app, the host's agents and jobs, and the host's chats (whoever may send commands there runs
+   * things in the tab anyway). It waits only behind text that the app knows of, or nothing but a click at
+   * this computer would let a team of agents, or the host on the phone, go on after an Esc.
    */
   origin?: 'foreign' | 'own';
   /**
@@ -968,7 +969,7 @@ export async function queueAutoInput(terminalId: string, text: string, opts: Aut
 export function autoInputRefusalMessage(reason: Extract<AutoInputResult, { ok: false }>['reason']): string {
   switch (reason) {
     case 'blocked': return '에이전트가 입력을 기다리는 중이라 보내지 않았습니다';
-    case 'typing': return '사용자가 입력 중이라 보내지 않았습니다';
+    case 'typing': return '사용자가 입력 중이거나 입력창에 보내지 않은 글이 있을 수 있어 보내지 않았습니다';
     case 'no-writer': return '터미널이 준비되지 않아 보내지 않았습니다';
     case 'disposed': return '터미널이 닫혀 보내지 않았습니다';
     case 'cancelled': return '사용자가 Ctrl-C 로 멈춰 Enter 를 보내지 않았습니다';

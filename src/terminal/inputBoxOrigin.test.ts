@@ -1,5 +1,5 @@
-// Whose text waits behind the mark "the input box may hold text": what another person wrote (a guest, a
-// chat message) always, the app's own input only while the app knows of text in the box. With the real
+// Whose text waits behind the mark "the input box may hold text": what a guest wrote always, the app's own
+// input, and what comes from the host's chats, only while the app knows of text in the box. With the real
 // input gate, the real submit key and the real handler of the report.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,7 +11,7 @@ import { recordReportedPrompt } from './claudePromptReport';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from './claudeSubmitKey';
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf } from './inputBox';
 import {
-  MAX_WAIT_MS, queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, subscribeWaitingInput, waitingInputCount,
+  autoInputRefusalMessage, MAX_WAIT_MS, queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, subscribeWaitingInput, waitingInputCount,
   writeHumanInput, type AutoInputOptions,
 } from './inputGate';
 import type { AgentTabState } from './programStatus';
@@ -30,7 +30,10 @@ const report = (prompt: string) => recordReportedPrompt({ terminalId: T, prompt,
 const auto = (text: string, opts: Partial<AutoInputOptions> = {}) => queueAutoInput(T, text, { source: 'agent', origin: 'own', ...opts });
 const note = (text = 'note', more: Partial<AutoInputOptions> = {}) => auto(text, { waitForBox: true, ...more });
 const job = (text = 'job') => auto(text, { source: 'scheduler' });
-const chat = (text = 'chat') => auto(text, { source: 'telegram', origin: 'foreign' });
+/** Text of another person that waits in the gate itself, which a guest's request does not. */
+const other = (text = 'other') => auto(text, { source: 'other', origin: 'foreign' });
+/** Who may send commands from a chat is the host, or somebody the host gave that right. */
+const CHATS = ['telegram', 'discord', 'slack'] as const;
 const guest = (more: Partial<AutoInputOptions> = {}) =>
   auto('hello', { source: 'collab', origin: 'foreign', guestName: 'Bob', submitDelayMs: 200, maxWaitMs: 0, ...more });
 
@@ -62,7 +65,7 @@ describe('with a mark, and no text that the app knows of', () => {
     expect(mayHold()).toBe(true);
     await settle();
     written = '';
-    const fromChat = chat();
+    const fromChat = other();
     const fromGuest = guest();
     await settle();
     expect(await fromGuest).toEqual(TYPING);
@@ -76,11 +79,11 @@ describe('with a mark, and no text that the app knows of', () => {
     expect(await fromChat).toEqual(TYPING);
     // It proves nothing about what was there before.
     expect(mayHold()).toBe(true);
-    void chat();
+    void other();
     await settle();
     confirmInputBoxEmpty(T);
     await settle();
-    expect(written).toBe('note\rjob\rchat\r');
+    expect(written).toBe('note\rjob\rother\r');
   });
 
   it('it still waits until the person is quiet', async () => {
@@ -92,6 +95,34 @@ describe('with a mark, and no text that the app knows of', () => {
     expect(written).toBe(ESC + ESC);
     await settle(2_000);
     expect(written).toBe(`${ESC}${ESC}note\r`);
+  });
+});
+
+describe.each(CHATS)('a message from a chat: %s', (source) => {
+  it('goes out after the Esc or Ctrl+C that came from the same chat, with nobody at the computer; a guest waits', async () => {
+    for (const key of [ESC, '\x03']) {
+      written = '';
+      void auto(key, { source, submit: false, force: true });
+      await settle();
+      expect(mayHold()).toBe(true);
+      const refused = guest();
+      const sent = auto('go on', { source });
+      await settle();
+      expect([(await sent).ok, await refused, written]).toEqual([true, TYPING, `${key}go on\r`]);
+      confirmInputBoxEmpty(T);
+    }
+  });
+
+  it('is refused behind a draft that the app knows of, and the answer says why; a guest waits, too', async () => {
+    human('abc');
+    const result = auto('go on', { source });
+    await settle(MAX_WAIT_MS + 1_000);
+    const refused = await result;
+    expect([refused, written]).toEqual([TYPING, 'abc']);
+    expect(autoInputRefusalMessage('typing')).toMatch(/입력창에 보내지 않은 글.*보내지 않았습니다/);
+    const fromGuest = guest();
+    await settle();
+    expect(await fromGuest).toEqual(TYPING);
   });
 });
 
@@ -191,14 +222,14 @@ describe('with a draft that the app knows of', () => {
     human('abc');
     await settle();
     const refused = guest();
-    void chat();
+    void other();
     await settle();
     expect([await refused, written]).toEqual([TYPING, 'abc']);
     end();
     await settle(10_000);
     void guest();
     await settle();
-    expect(written).toBe('abcchat\rhello\r');
+    expect(written).toBe('abcother\rhello\r');
   });
 
   it('whoever waits for an answer is refused after its time', async () => {
@@ -210,9 +241,9 @@ describe('with a draft that the app knows of', () => {
 
   it('what waits goes out in order, whoever wrote it', async () => {
     human('abc');
-    void chat('1');
+    void other('1');
     void note('2');
-    void chat('3');
+    void other('3');
     void note('4');
     await settle();
     confirmInputBoxEmpty(T);
@@ -256,7 +287,7 @@ describe('the number of those that wait', () => {
     const stop = subscribeWaitingInput(told);
     human('abc');
     void note();
-    void chat();
+    void other();
     await settle();
     expect(waitingInputCount(T)).toBe(2);
     told.mockClear();

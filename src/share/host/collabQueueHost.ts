@@ -44,7 +44,7 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     canSubmit: (id) => !submitKeyFor(id).uncertain,
     // Without a wait in the gate: a request that waits for the host is looked at anew each time.
     type: (id, text, { name, invite }, questions) => queueAutoInput(id, text, {
-      source: 'collab', submit: true, maxWaitMs: 0, guestName: name, guestCommon: invite !== 'personal', ...questions,
+      source: 'collab', origin: 'foreign', submit: true, maxWaitMs: 0, guestName: name, guestCommon: invite !== 'personal', ...questions,
     }),
     noteLine: noteGuestLine,
     record: addRequest,
