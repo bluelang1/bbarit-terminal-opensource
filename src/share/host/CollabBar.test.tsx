@@ -68,7 +68,8 @@ describe('CollabBar', () => {
   ])('pauses without a question, keeps the invites, and starts again as it was: %j', async (way) => {
     const { bar, api } = await setup({ shares: [fakeShare({ ...way, invites: guests })] });
     const calls = { pause: vi.spyOn(api, 'pause'), resume: vi.spyOn(api, 'resume') };
-    const buttons = () => screen.getAllByRole('button').map((b) => b.textContent);
+    // Without the row about guests below the bar.
+    const buttons = () => [...bar()!.querySelectorAll('button')].map((b) => b.textContent);
     expect(buttons()).toEqual([s.manage, s.pause, s.end]);
     await act(async () => { fireEvent.click(screen.getByText(s.pause)); });
     // Without a reason: it is the host's own doing.

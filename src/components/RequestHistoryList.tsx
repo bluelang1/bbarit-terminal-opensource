@@ -123,7 +123,7 @@ export function RequestHistoryList({items, onSend, block, meLabel }: RequestHist
                 </span>
               </span>
               {item.author.invite === 'common' && (
-                <span data-request-common style={{ whiteSpace: 'nowrap', color: look.color }}>·{t('share.host.common')}</span>
+                <span data-request-common style={{ whiteSpace: 'nowrap', color: look.color }}>·{t('share.host.chosenName')}</span>
               )}
               {sender === 'other' && (
                 <span

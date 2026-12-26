@@ -73,10 +73,14 @@ export interface ShareParticipant {
 /** One link and token for several people. */
 export interface CommonInvite {
   createdAt: number;
-  /** Both count connections, not people: one person with two browser tabs counts twice. */
+  /** Both count people: a second browser tab of the same person takes the place of the first. */
   max: number;
   connected: number;
+  /** False after somebody was removed: only people who were here before get in with the token. */
+  open: boolean;
 }
+/** Whose requests are taken while requests are allowed. `personal`: not those of the common invite. */
+export type RequestsFrom = 'personal' | 'all';
 /** The limits of `max`, and what it is when nobody chose one. Same as in the Rust side. */
 export const COMMON_MAX = { min: 2, max: 50, usual: 10 } as const;
 
@@ -102,6 +106,7 @@ export interface SharedTab {
   invites: ShareInviteView[];
   /** Guests may send requests that are typed into the tab. Off after every start and resume. */
   allowRequests: boolean;
+  requestsFrom: RequestsFrom;
   allowChat: boolean;
   /** Without those who were removed. */
   participants: ShareParticipant[];
@@ -274,10 +279,18 @@ export interface ShareApi {
   publish(args: SharePublishArgs): Promise<boolean>;
   /** An empty name is refused. */
   setHostName(args: { name: string }): Promise<void>;
-  /** Refused (`paused`) unless the share is live. */
-  allowRequests(args: { shareId: string; on: boolean }): Promise<void>;
+  /**
+   * Refused unless the share is live (`paused`), where the system cannot tell what runs in the tab
+   * (`noLook`, Windows), and while the tab's own shell is in front (`noAgent`). `who` is `personal`
+   * when it is left out.
+   */
+  allowRequests(args: { shareId: string; on: boolean; who?: RequestsFrom }): Promise<void>;
   allowChat(args: { shareId: string; on: boolean }): Promise<void>;
-  /** Chat only. */
+  /** Lets new people in again after somebody was removed. A new token does that too. */
+  commonOpen(args: { shareId: string; open: boolean }): Promise<void>;
+  /** Some chat messages were not told: ask for the list again. */
+  onChatReload(fn: (chat: { shareId: string }) => void): Promise<() => void>;
+  /** Chat and requests of this person. */
   participantMute(args: { shareId: string; participantId: string; muted: boolean }): Promise<void>;
   /** Personal: the invite is revoked. Common: this browser stays out until the share ends. */
   participantKick(args: { shareId: string; participantId: string }): Promise<void>;
@@ -389,8 +402,12 @@ function toSharedTab(v: unknown): SharedTab | null {
     allowChat: v.allowChat !== false,
     participants: list(v.participants, toParticipant),
     common: isObject(v.common)
-      ? { createdAt: number(v.common.createdAt), max: number(v.common.max), connected: number(v.common.connected) }
+      ? {
+        createdAt: number(v.common.createdAt), max: number(v.common.max), connected: number(v.common.connected),
+        open: v.common.open !== false,
+      }
       : null,
+    requestsFrom: v.requestsFrom === 'all' ? 'all' : 'personal',
   };
 }
 
@@ -480,6 +497,8 @@ const ERROR_CODES = [
   'tlsNotAKey', 'tlsKeyMismatch', 'tlsExpired', 'tlsNotYetValid', 'tlsNameMismatch', 'tlsEarlierInUse',
   // Said by the window, not by the Rust side, which cannot tell (shareStore.ts).
   'agentGone', 'agentUnknown',
+  // The system cannot tell what runs in a tab.
+  'noLook',
 ] as const;
 export type ShareErrorCode = (typeof ERROR_CODES)[number];
 
@@ -531,6 +550,10 @@ export const tauriShareApi: ShareApi = {
   setHostName: (args) => invoke('share_set_host_name', args),
   allowRequests: (args) => invoke('share_allow_requests', args),
   allowChat: (args) => invoke('share_allow_chat', args),
+  commonOpen: (args) => invoke('share_common_open', args),
+  onChatReload: (fn) => listenTo('share-chat', (v) => (isObject(v) && v.reload === true && text(v.shareId)
+    ? { shareId: text(v.shareId) }
+    : null), fn),
   participantMute: (args) => invoke('share_participant_mute', args),
   participantKick: (args) => invoke('share_participant_kick', args),
   requestAck: async (args) => (await invoke('share_request_ack', args)) === true,
