@@ -23,6 +23,7 @@ mod agent_relay_log;
 mod bridge_guard;
 mod browser_bridge;
 mod bundled_skills;
+mod chat_mirror_stop;
 mod chat_rate_limit;
 mod chrome_import;
 mod claude_design;
@@ -11321,6 +11322,8 @@ fn main() {
             slack_verify_token,
             discord_get_messages,
             discord_verify_bot_token,
+            chat_mirror_stop::chat_mirror_stop,
+            chat_mirror_stop::chat_mirror_stopped,
             search_files,
             code_search,
             code_find_related,

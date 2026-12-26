@@ -1,7 +1,7 @@
 // Discord and Slack mirroring from terminal output to the host's send command, through the shared engine.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Terminal } from 'xterm';
-import { inCodeBlock, setChatMirrorProjects, splitLongScreen } from './chatMirror';
+import { inCodeBlock, resetChatMirrorForTest, setChatMirrorProjects, splitLongScreen } from './chatMirror';
 import { enqueueDiscordCommand, enqueueDiscordOutput } from './discordMirror';
 import { clearRemoteTimers, setTerminalStatesGetter, type MirrorState } from './remoteMirror';
 import { enqueueSlackCommand, enqueueSlackOutput } from './slackMirror';
@@ -21,6 +21,7 @@ const SERVICES = [
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetChatMirrorForTest();
   mocks.invoke.mockReset().mockResolvedValue(undefined);
   mocks.token = 'tok-of-t1';
   mocks.agent = {};

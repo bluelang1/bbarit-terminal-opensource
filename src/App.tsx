@@ -223,7 +223,7 @@ import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type 
 import { chatPacerByToken, startChatPolling } from './terminal/chatPollPacer';
 import { chatLimitToast, onChatLimitNotice, reportChatReadHeld } from './terminal/chatLimitNotice';
 import { reportChatSendFailure } from './terminal/chatSendFailure';
-import { acknowledgeChatMirror, setChatMirrorProjects, stopChatMirror } from './terminal/chatMirror';
+import { acknowledgeChatMirror, loadChatMirrorStops, setChatMirrorProjects, stopChatMirror } from './terminal/chatMirror';
 import { chatMirrorToast, onChatMirrorNotice } from './terminal/chatMirrorNotice';
 import { chatLinksFromSaved, chatLinksToSave, linkChatToTab, oneTabPerChat, tabsByChat } from './terminal/chatLinks';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
@@ -2525,7 +2525,9 @@ function App() {
   }, [applyRestoredProjects]);
   useEffect(() => { projectsRef.current = projects; }, [projects]);
   useEffect(() => {
-    if (!isHarnessWindowRef.current) setChatMirrorProjects(() => projectsRef.current);
+    if (isHarnessWindowRef.current) return;
+    setChatMirrorProjects(() => projectsRef.current);
+    void loadChatMirrorStops();
   }, []);
   useEffect(() => { activeProjectIdLatestRef.current = activeProjectId; }, [activeProjectId]);
   const confirmActionRef = useRef<null | (() => void | Promise<void>)>(null);

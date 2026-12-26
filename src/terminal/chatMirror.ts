@@ -3,6 +3,7 @@
  * right now, the stop at this computer, the last check before a send, and the shape of a message.
  */
 
+import { invoke } from '@tauri-apps/api/core';
 import { kvGet } from '../hooks/useKV';
 import { getConfigSnapshot } from '../config/ConfigContext';
 import { chatChannelLabel, type ChatService } from './chatAccess';
@@ -23,13 +24,26 @@ export function setChatMirrorProjects(get: () => readonly ChatMirrorProject[]): 
 /**
  * Channels the person at this computer stopped, until the app starts again. By channel and not by
  * tab: `/project` sent from the channel makes a new tab, which would otherwise undo the stop.
- * Nothing that arrives from a channel may remove one.
+ * Nothing that arrives from a channel may remove one. The host process keeps them too, since the
+ * Reload button starts this page anew without starting the app again.
  */
 const stopped = new Set<string>();
+/** Until the host has said what was stopped before this page, everything counts as stopped. */
+let stopsKnown = false;
 /** When the notice of a mirror was closed by hand. */
 const seen = new Map<string, number>();
 /** Closed by hand, the notice (and with it the Stop button) stays away this long. */
 const SEEN_MS = 10 * 60_000;
+
+/** Once when the page starts. If it fails, this page mirrors nothing. */
+export async function loadChatMirrorStops(): Promise<void> {
+  try {
+    for (const key of await invoke<string[]>('chat_mirror_stopped')) stopped.add(key);
+    stopsKnown = true;
+  } catch (e) {
+    console.error('[chat mirror] the stopped channels could not be read, nothing is mirrored:', e);
+  }
+}
 
 /**
  * Mirror nothing more to this channel, no screen and no command typed here, from any tab, until the
@@ -38,6 +52,9 @@ const SEEN_MS = 10 * 60_000;
  */
 export function stopChatMirror(service: ChatService, channelId: string): void {
   stopped.add(`${service}:${channelId}`);
+  void invoke('chat_mirror_stop', { service, channelId }).catch((e) => {
+    console.error('[chat mirror] this stop will not outlive a reload of the page:', e);
+  });
 }
 
 const seenKey = (n: Pick<ChatMirrorNotice, 'service' | 'channelId' | 'terminalId'>) => `${n.service}:${n.channelId}:${n.terminalId}`;
@@ -52,7 +69,9 @@ function noticeDue(notice: ChatMirrorNotice): boolean {
   return since < 0 || since >= SEEN_MS;
 }
 
+/** As after a start of the app: the host was asked, and nothing is stopped. */
 export function resetChatMirrorForTest(): void {
+  stopsKnown = true;
   stopped.clear();
   seen.clear();
 }
@@ -60,7 +79,7 @@ export function resetChatMirrorForTest(): void {
 /** Read again each time, so a stop, a removed permission or a moved link counts at once, also for a tab that is not mounted. */
 export function currentChatMirrorLink(service: ChatService, terminalId: string): ChatMirrorLink | undefined {
   const link = chatMirrorLink(service, getConfigSnapshot().agent, projectsNow(), terminalId);
-  return link && !stopped.has(`${service}:${link.channelId}`) ? link : undefined;
+  return link && stopsKnown && !stopped.has(`${service}:${link.channelId}`) ? link : undefined;
 }
 
 /**

@@ -274,7 +274,8 @@ describe('mirrored text goes only to a listed channel', () => {
   });
 
   it('Discord and Slack', async () => {
-    const { setChatMirrorProjects } = await import('./chatMirror');
+    const { resetChatMirrorForTest, setChatMirrorProjects } = await import('./chatMirror');
+    resetChatMirrorForTest();
     const tab = (id: string, discordChannelId: string, slackChannelId: string) => ({ id, name: id, discordChannelId, slackChannelId });
     setChatMirrorProjects(() => [{ icon: 'P', displayName: 'web', terminals: [tab('t1', '100000000000000009', 'C0000009'), tab('t2', CH2, 'G0000002')] }]);
     discordSendBestEffort('hi', '100000000000000009', 't1');

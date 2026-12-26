@@ -70,7 +70,7 @@ describe.each(SERVICES)('$service', ({ service, output, command, first, second }
     return {
       rows, t1, t2,
       show: async (id = 't1') => { output(id, ''); await vi.advanceTimersByTimeAsync(40_000); },
-      sent: () => mocks.invoke.mock.calls.map(([, args]) => args.channelId ?? args.channel),
+      sent: () => mocks.invoke.mock.calls.filter(([command]) => command !== 'chat_mirror_stop').map(([, args]) => args.channelId ?? args.channel),
     };
   }
 
@@ -262,6 +262,6 @@ describe('the notice on screen', () => {
     expect(app).toContain('onClick={(e) => { e.stopPropagation(); toast.action?.run(); dismissTaskToast(toast.id); }}');
     expect(app).toContain('onClick={(e) => { e.stopPropagation(); toast.onClose?.(); dismissTaskToast(toast.id); }}');
     // The Broker Harness window runs App too; the same tab must not be sent twice.
-    expect(app).toContain('if (!isHarnessWindowRef.current) setChatMirrorProjects(() => projectsRef.current);');
+    expect(app).toMatch(/if \(isHarnessWindowRef\.current\) return;\s+setChatMirrorProjects\(\(\) => projectsRef\.current\);/);
   });
 });
