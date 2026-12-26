@@ -13,6 +13,7 @@ import {
   type DiscordGetMessagesOutput,
   type SlackGetMessagesOutput,
 } from './chatAccess';
+import { chatDirectMessages, currentChatAccess } from './chatDirectMessages';
 import { discordSendBestEffort } from './discordMirror';
 import { slackSendBestEffort } from './slackMirror';
 
@@ -277,6 +278,29 @@ describe('mirrored text goes only to a listed channel', () => {
       ['discord_send_message', { botToken: 'tok-of-t1', channelId: CH2, text: 'hi' }],
       ['slack_send_message', { botToken: 'tok-of-t1', channel: 'G0000002', text: 'hi' }],
     ]);
+  });
+});
+
+describe('an open direct message gets command replies, but no mirrored terminal text', () => {
+  it.each([
+    ['discord', '300000000000000001', CH, discordSendBestEffort],
+    ['slack', 'D0000001', 'C0000001', slackSendBestEffort],
+  ] as const)('%s', async (service, dm, listed, mirror) => {
+    const dms = chatDirectMessages[service];
+    const config = { ...access, [`${service}DirectMessages`]: true };
+    mocks.agent = config;
+    mocks.invoke.mockClear();
+    dms.sync('tok-of-t1');
+    try {
+      await dms.open(dms.toOpen(config)[0], async () => dm);
+      expect(chatSendTarget(service, currentChatAccess(service), dm)).toBe(dm); // replies go there
+      await mirror('screen', dm);
+      expect(mocks.invoke).not.toHaveBeenCalled();
+      await mirror('screen', listed);
+      expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      dms.sync(null);
+    }
   });
 });
 

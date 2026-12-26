@@ -10,9 +10,9 @@ import { ja } from '../i18n/ja';
 import { ko } from '../i18n/ko';
 import { zh } from '../i18n/zh';
 import { isProtectedConfigPath, keepProtectedConfig } from './agentBoardStorage';
-import { DEFAULT_CHAT_ACCESS, chatMayCommand, chatSendTarget, createChatCursors, keepChatAccess, type ChatAccessConfig } from './chatAccess';
+import { DEFAULT_CHAT_ACCESS, chatMayCommand, chatSendTarget, createChatCursors, keepChatAccess, type ChatAccessConfig, type ChatService } from './chatAccess';
 import { chatDirectMessages, createDirectMessages, currentChatAccess } from './chatDirectMessages';
-import { chatLimitToast, onChatLimitNotice, reportDirectMessageRefused, type ChatLimitNotice } from './chatLimitNotice';
+import { chatLimitToast, onChatLimitNotice, reportDirectMessageRefused, reportDirectMessagesOverCap, type ChatLimitNotice } from './chatLimitNotice';
 import { linkChatToTab } from './chatLinks';
 import { createChatPollPacer } from './chatPollPacer';
 
@@ -45,7 +45,10 @@ let asked: string[] = [];
 beforeEach(() => { clock = 1_000_000; notices = []; asked = []; });
 
 const start = () => {
-  const dms = createDirectMessages('slack', () => clock, (_, person, code) => notices.push(`${person} ${code}`));
+  const dms = createDirectMessages('slack', () => clock, {
+    refused: (_, person, code) => notices.push(`${person ?? 'bot'} ${code}`),
+    overCap: () => notices.push('cap'),
+  });
   dms.sync('tok-of-t1');
   return dms;
 };
@@ -157,9 +160,9 @@ describe('a direct message is a chat like a channel', () => {
 describe('a direct message that cannot be opened', () => {
   it('refused: one notice per person, and it is not tried again', async () => {
     const dms = start();
-    for (let i = 0; i < 100; i++) await round(dms, on, async (person) => { throw refusal(person === ME ? 'missing_scope' : 'cannot_dm_bot'); });
+    for (let i = 0; i < 100; i++) await round(dms, on, async (person) => { throw refusal(person === ME ? 'user_not_found' : 'cannot_dm_bot'); });
     expect(asked).toEqual([ME, YOU]);
-    expect(notices).toEqual([`${ME} missing_scope`, `${YOU} cannot_dm_bot`]);
+    expect(notices).toEqual([`${ME} user_not_found`, `${YOU} cannot_dm_bot`]);
   });
 
   it('one person\'s refusal does not keep the others out', async () => {
@@ -197,30 +200,22 @@ describe('a direct message that cannot be opened', () => {
     expect(other.channels(on)).toEqual([]);
   });
 
-  it('a rate limit: the pacer holds it, and it takes a turn like a channel', async () => {
+  it('refused for the whole bot: one notice for the service, and nobody else is asked', async () => {
+    for (const code of ['missing_scope', 'invalid_auth', '401']) {
+      asked = [];
+      notices = [];
+      const dms = start();
+      for (let i = 0; i < 10; i++) await round(dms, on, async () => { throw refusal(code); });
+      expect(asked).toEqual([ME]);
+      expect(notices).toEqual([`bot ${code}`]);
+    }
+    // Found out only when reading: every open direct message ends.
+    notices = [];
     const dms = start();
-    const pacer = createChatPollPacer('slack', () => clock);
-    const calls: string[] = [];
-    let limited = true;
-    const poll = async () => {
-      for (const turn of pacer.turns(['C0000001', ...dms.channels(on), ...dms.toOpen(on)])) {
-        const opened = await dms.open(turn, (person) => pacer.call(turn, async () => {
-          calls.push(`open ${person}`);
-          if (limited) throw { kind: 'rate_limited', retry_after_ms: 30_000, global: false, message: 'x' };
-          return DM[person];
-        }));
-        if (!opened) await pacer.call(turn, async () => { calls.push(turn); });
-      }
-      clock += 500;
-    };
-    for (let i = 0; i < 58; i++) await poll();
-    expect(calls).toEqual(['C0000001', `open ${ME}`]);
-    limited = false;
-    for (let i = 0; i < 120; i++) await poll();
-    expect(calls.filter((c) => c.startsWith('open'))).toEqual([`open ${ME}`, `open ${ME}`, `open ${YOU}`]);
-    expect(new Set(calls.slice(-6))).toEqual(new Set(['C0000001', 'D0000001', 'D0000002']));
-    expect(calls.length).toBeLessThanOrEqual(2 + 41);
-    expect(notices).toEqual([]);
+    for (let i = 0; i < 3; i++) await round(dms);
+    for (const channel of ['D0000001', 'D0000002']) dms.failed(channel, refusal('missing_scope'), 'read');
+    expect([dms.channels(on), dms.toOpen(on)]).toEqual([[], []]);
+    expect(notices).toEqual(['bot missing_scope']);
   });
 
   it('what comes back after remote control went off is dropped', async () => {
@@ -235,6 +230,119 @@ describe('a direct message that cannot be opened', () => {
   });
 });
 
+describe('next to the channels, with the real pacer', () => {
+  const MIN = 60_000;
+  const LISTED = { slack: 'C0000001', discord: '100000000000000001' };
+  const ids = (service: ChatService, kind: 'user' | 'dm', i: number) => (
+    service === 'slack' ? `${kind === 'user' ? 'U' : 'D'}${String(i).padStart(7, '0')}` : `${kind === 'user' ? 2 : 3}${String(i).padStart(17, '0')}`
+  );
+
+  /** Polls like App.tsx for `ms`, with one listed channel. `open` answers or throws; `talks`: did a command come with this read? */
+  async function simulate(service: ChatService, people: number, ms: number, {
+    open = (i: number): string => ids(service, 'dm', i),
+    talks = (_channel: string, _at: number): boolean => false,
+  } = {}) {
+    const users = Array.from({ length: people }, (_, i) => ids(service, 'user', i));
+    const config = {
+      ...DEFAULT_CHAT_ACCESS,
+      [`${service}DirectMessages`]: true,
+      [`${service}AllowedChannels`]: [{ channelId: LISTED[service], commands: true, allowedUserIds: users }],
+    };
+    const dms = createDirectMessages(service, () => clock, {
+      refused: (_, person, code) => notices.push(`${person ?? 'bot'} ${code}`),
+      overCap: (_, max, left) => notices.push(`cap ${max}, ${left} without`),
+    });
+    dms.sync('tok-of-t1');
+    const pacer = createChatPollPacer(service, () => clock, () => notices.push('late'), dms.pollMs);
+    const began = clock;
+    const calls: Array<[what: string, at: number]> = [];
+    const turns = () => [LISTED[service], ...dms.channels(config), ...dms.toOpen(config)];
+    while (clock - began < ms) {
+      for (const turn of pacer.turns(turns())) {
+        const at = clock - began;
+        if (await dms.open(turn, (person) => pacer.open(async () => {
+          calls.push(['open', at]);
+          return open(users.indexOf(person));
+        }))) continue;
+        await pacer.call(turn, async () => { calls.push([turn, at]); });
+        if (talks(turn, at)) dms.heard(turn);
+      }
+      clock += Math.max(100, pacer.waitMs(turns()));
+    }
+    const times = (what: string) => calls.filter(([w]) => w === what).map(([, at]) => at);
+    /** The longest time between two reads of that channel, from `from` on. */
+    const longestGap = (channel: string, from = 0) => {
+      const at = times(channel).filter((t) => t >= from);
+      return Math.max(...at.slice(1).map((t, i) => t - at[i]), ms - at[at.length - 1]);
+    };
+    return { dms, config, times, longestGap, listedGap: (from = 0) => longestGap(LISTED[service], from) };
+  }
+  const limit = (retry_after_ms: number, global = false) => () => { throw { kind: 'rate_limited', retry_after_ms, global, message: 'x' }; };
+
+  it.each(['slack', 'discord'] as const)('%s: a rate limit on opening that lasts does not stop the channels', async (service) => {
+    const one = await simulate(service, 1, 10 * MIN, { open: limit(30_000) });
+    expect(one.listedGap()).toBeLessThanOrEqual(6000);
+    expect(one.times('open').map((t) => Math.round(t / MIN))).toEqual([0, 1, 3, 7]);
+    // Another person would run into the same limit, so nobody is tried before it is over.
+    const ten = await simulate(service, 10, 10 * MIN, { open: limit(90_000) });
+    expect(ten.listedGap()).toBeLessThanOrEqual(6000);
+    const opens = ten.times('open');
+    expect(Math.min(...opens.slice(1).map((t, i) => t - opens[i]))).toBeGreaterThanOrEqual(90_000);
+    expect(notices).toEqual([]);
+  });
+
+  it('Discord: a limit on the whole bot holds the channels too, but only as long as it says', async () => {
+    const { listedGap, times } = await simulate('discord', 1, 10 * MIN, { open: limit(30_000, true) });
+    expect(listedGap()).toBeGreaterThanOrEqual(30_000);
+    expect(listedGap()).toBeLessThanOrEqual(36_000);
+    expect(times('open')).toHaveLength(4);
+  });
+
+  it('at most 10 people get one, the first on the list, and one notice says so', async () => {
+    const { dms, config, times, listedGap } = await simulate('slack', 90, 30 * MIN);
+    expect(dms.channels(config)).toEqual(Array.from({ length: 10 }, (_, i) => ids('slack', 'dm', i)));
+    expect(times('open')).toHaveLength(10);
+    expect(notices).toEqual(['cap 10, 80 without']);
+    // While they are opened, once after the start, the openings and first reads go first.
+    expect(listedGap()).toBeLessThanOrEqual(35_000);
+    expect(listedGap(MIN)).toBeLessThanOrEqual(20_000);
+    notices = [];
+    await simulate('slack', 10, 2 * MIN);
+    expect(notices).toEqual([]);
+  });
+
+  it('a person who was refused makes room for the next one', async () => {
+    const { dms, config } = await simulate('slack', 11, 2 * MIN, {
+      open: (i) => { if (i === 0) throw refusal('cannot_dm_bot'); return ids('slack', 'dm', i); },
+    });
+    expect(dms.channels(config)).toHaveLength(10);
+    expect(dms.channels(config)).toContain(ids('slack', 'dm', 10));
+  });
+
+  it('ten people who all write: a listed channel is still read well within a minute', async () => {
+    const { listedGap } = await simulate('slack', 10, 30 * MIN, { talks: () => true });
+    expect(listedGap(MIN)).toBeLessThanOrEqual(20_000);
+  });
+
+  it('after 5 minutes without a command a direct message is read once a minute, and a command brings it back', async () => {
+    const dm = ids('slack', 'dm', 0);
+    let talked = false;
+    const { times, longestGap, listedGap } = await simulate('slack', 10, 30 * MIN, {
+      talks: (channel, at) => { const now = channel === dm && at > 15 * MIN && !talked; talked ||= now; return now; },
+    });
+    const between = (from: number, to: number) => times(dm).filter((t) => t >= from * MIN && t < to * MIN).length;
+    expect(between(0, 5)).toBeGreaterThan(15);
+    expect(between(7, 14)).toBeLessThanOrEqual(8);
+    expect(between(7, 14)).toBeGreaterThanOrEqual(6);
+    expect(between(17, 20)).toBeGreaterThan(30);
+    expect(between(23, 30)).toBeLessThanOrEqual(8);
+    // Far from the 2 minutes after which a command does not run any more.
+    expect(longestGap(dm)).toBeLessThanOrEqual(70_000);
+    expect(listedGap(23 * MIN)).toBeLessThanOrEqual(7500);
+    expect(notices).toEqual([]);
+  });
+});
+
 describe('a direct message that stops working', () => {
   it('a refused read ends it with one notice; other errors do not', async () => {
     const dms = start();
@@ -242,9 +350,9 @@ describe('a direct message that stops working', () => {
     for (const e of [{ kind: 'failed', message: 'offline' }, { kind: 'rate_limited' }, new Error('x'), null]) dms.failed('D0000001', e, 'read');
     dms.failed('C0000001', refusal('missing_scope'), 'read');
     expect(dms.channels(on)).toEqual(['D0000001']);
-    for (let i = 0; i < 3; i++) dms.failed('D0000001', refusal('missing_scope'), 'read');
+    for (let i = 0; i < 3; i++) dms.failed('D0000001', refusal('channel_not_found'), 'read');
     expect(dms.channels(on)).toEqual([]);
-    expect(notices).toEqual([`${ME} missing_scope`]);
+    expect(notices).toEqual([`${ME} channel_not_found`]);
   });
 
   it('a refused send ends it only when it is about the person, not about the text', async () => {
@@ -263,15 +371,26 @@ it('the notice names the person and the reason in every language; the log only t
   const seen: ChatLimitNotice[] = [];
   const stop = onChatLimitNotice((n) => seen.push(n));
   reportDirectMessageRefused('slack', ME, 'cannot_dm_bot');
-  reportDirectMessageRefused('slack', YOU, 'missing_scope');
+  reportDirectMessageRefused('slack', null, 'missing_scope');
+  reportDirectMessageRefused('slack', null, 'invalid_auth');
+  reportDirectMessagesOverCap('slack', 10, 80);
   stop();
   expect(warn.mock.calls).toEqual([
     ['[slack] no direct messages with a listed person: cannot_dm_bot'],
-    ['[slack] no direct messages with a listed person: missing_scope'],
+    ['[slack] no direct messages with anyone: missing_scope'],
+    ['[slack] no direct messages with anyone: invalid_auth'],
+    ['[slack] direct messages with the first 10 listed people only, 80 have none'],
   ]);
   warn.mockRestore();
   for (const words of [de, en, es, fr, italian, ja, ko, zh]) {
-    const [refused, scope] = seen.map((n) => chatLimitToast(n, (key) => words[key]));
+    const [refused, scope, token, cap] = seen.map((n) => chatLimitToast(n, (key) => words[key]));
+    expect(scope.title).toContain('Slack');
+    expect(token.title).toBe(scope.title);
+    expect(token.prompt).toContain('invalid_auth');
+    expect(cap.title).toMatch(/10.*Slack|Slack.*10/);
+    expect(cap.prompt).toContain('80');
+    expect(token.title + token.prompt + cap.title + cap.prompt).not.toMatch(/[{}]|null/);
+    expect(new Set([refused.id, scope.id, cap.id]).size).toBe(3);
     expect(refused.title).toContain(ME);
     expect(refused.title).toContain('Slack');
     expect(refused.prompt).toContain('cannot_dm_bot');
@@ -299,8 +418,10 @@ it('App.tsx opens direct messages only through the pacer, and forgets them with 
   for (const service of ['discord', 'slack']) {
     expect(app).toContain(`directMessages.sync(remoteOn ? ${service}BotToken : null);\n    if (!remoteOn) return;`);
     expect(app.split(`'${service}_open_direct_message'`)).toHaveLength(2);
-    expect(app).toContain(`pacer.call(channelId, () => invoke<string>('${service}_open_direct_message', { botToken: ${service}BotToken, userId }))\n            ))) continue;`);
+    expect(app).toContain(`pacer.open(() => invoke<string>('${service}_open_direct_message', { botToken: ${service}BotToken, userId }))\n            ))) continue;`);
+    expect(app).toContain(`chatPacerByToken('${service}', reportChatReadHeld, chatDirectMessages.${service}.pollMs)`);
     expect(app).toContain(`chatDirectMessages.${service}.failed(channel, e, 'send');`);
   }
   expect(app.split(`directMessages.failed(channelId, e, 'read');`)).toHaveLength(3);
+  expect(app.split('if (messages.length > 0) directMessages.heard(channelId);')).toHaveLength(3);
 });

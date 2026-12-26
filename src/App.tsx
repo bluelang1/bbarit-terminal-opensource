@@ -2935,10 +2935,10 @@ function App() {
   const telegramOffsetRef = useRef<number>(0);
   const telegramPollInFlightRef = useRef<boolean>(false);
   const discordCursorsRef = useRef(createChatCursors('discord'));
-  const discordPacerRef = useRef(chatPacerByToken('discord', reportChatReadHeld));
+  const discordPacerRef = useRef(chatPacerByToken('discord', reportChatReadHeld, chatDirectMessages.discord.pollMs));
   const discordPollInFlightRef = useRef<boolean>(false);
   const slackCursorsRef = useRef(createChatCursors('slack'));
-  const slackPacerRef = useRef(chatPacerByToken('slack', reportChatReadHeld));
+  const slackPacerRef = useRef(chatPacerByToken('slack', reportChatReadHeld, chatDirectMessages.slack.pollMs));
   const slackPollInFlightRef = useRef<boolean>(false);
   const [terminalHeight, setTerminalHeight] = useState(450);
   const [isResizing, setIsResizing] = useState(false);
@@ -11421,13 +11421,14 @@ Office project scaffold created by BBARIT Terminal.
           if (cancelled) break;
           try {
             if (await directMessages.open(channelId, (userId) => (
-              pacer.call(channelId, () => invoke<string>('discord_open_direct_message', { botToken: discordBotToken, userId }))
+              pacer.open(() => invoke<string>('discord_open_direct_message', { botToken: discordBotToken, userId }))
             ))) continue;
             // Access check first (src/terminal/chatAccess.ts): only new messages from people who may
             // command here come back; the others get no reply either.
             const messages = await discordCursorsRef.current.read(channelId, () => currentChatAccess('discord'), (cursor) => (
               pacer.call(channelId, () => invoke<DiscordGetMessagesOutput>('discord_get_messages', { botToken: discordBotToken, channelId, afterMessageId: cursor }))
             ));
+            if (messages.length > 0) directMessages.heard(channelId);
             // From a ref, so that a project change does not restart the polling.
             const projects = projectsRef.current;
             const boundByChannel = tabsByChat(projects, 'discordChannelId');
@@ -11698,13 +11699,14 @@ Office project scaffold created by BBARIT Terminal.
           if (cancelled) break;
           try {
             if (await directMessages.open(channelId, (userId) => (
-              pacer.call(channelId, () => invoke<string>('slack_open_direct_message', { botToken: slackBotToken, userId }))
+              pacer.open(() => invoke<string>('slack_open_direct_message', { botToken: slackBotToken, userId }))
             ))) continue;
             // Access check first (src/terminal/chatAccess.ts): only new messages from people who may
             // command here come back; the others get no reply either.
             const messages = await slackCursorsRef.current.read(channelId, () => currentChatAccess('slack'), (cursor) => (
               pacer.call(channelId, () => invoke<SlackGetMessagesOutput>('slack_get_messages', { botToken: slackBotToken, channel: channelId, oldestTs: cursor }))
             ));
+            if (messages.length > 0) directMessages.heard(channelId);
             // From a ref, so that a project change does not restart the polling.
             const projects = projectsRef.current;
             const boundByChannel = tabsByChat(projects, 'slackChannelId');

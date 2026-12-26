@@ -222,7 +222,7 @@ it('the wait is looked at again within 3 s, for a channel linked meanwhile', () 
 });
 
 it('a restart with the same bot keeps the wait; another bot starts fresh', async () => {
-  const byToken = chatPacerByToken('slack', () => {}, () => 0);
+  const byToken = chatPacerByToken('slack', () => {}, undefined, () => 0);
   const pacer = byToken('tok-of-t1');
   await pacer.call('a', async () => { throw limited(60_000); }).catch(() => {});
   expect(byToken('tok-of-t1')).toBe(pacer);
