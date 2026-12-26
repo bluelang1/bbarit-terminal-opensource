@@ -1060,15 +1060,50 @@ describe('a tab left in the middle of something', { timeout: 20_000 }, () => {
     await act(async () => { await pause(400); });
   };
 
+  /** Types into a cell of one of the Excel panes. */
+  const type = async (id: string, ref: string, value: string) => {
+    const cell = document.querySelector(`#${id} [data-cell-ref="${ref}"]`)!;
+    await act(async () => { fireEvent.mouseDown(cell); fireEvent.doubleClick(cell); await pause(30); });
+    const input = document.querySelector(`#${id} .xe-cell-input`)!;
+    await act(async () => { fireEvent.change(input, { target: { value } }); await pause(30); });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); await pause(30); });
+  };
+  /** The cells and texts of the n-th written Excel file. */
+  const textsOnDisk = async (n: number) => {
+    const files = (await JSZip.loadAsync(written[n].data, { base64: true })).files;
+    return (await Promise.all(['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml'].map((name) => files[name]?.async('string')))).join();
+  };
+
+  it('does not bring back in Excel what was undone and saved', async () => {
+    const text = (ref: string) => document.querySelector(`#left [data-cell-ref="${ref}"]`)!.textContent;
+    const click = (title: string) => act(async () => { fireEvent.click(document.querySelector(`#left button[title^="${title}"]`)!); await pause(30); });
+    await start(xlsx);
+    await showPanes('left', 'right');
+    await type('left', 'A1', 'first');
+    await type('left', 'A1', 'secret');
+    await saveInPane('left', 1);
+    await type('right', 'B2', 'mine');
+    for (let i = 0; i < 5 && text('A1'); i += 1) await click('Undo');
+    expect(text('A1')).toBe('');
+    await saveInPane('left', 2);
+    expect(await textsOnDisk(0)).toContain('secret');
+    expect(await textsOnDisk(1)).not.toContain('secret');
+    await showPanes('left');
+    expect(text('A1') + text('B2')!).toBe('');
+    expect(dropped.mock.calls).toEqual([['/w/a.xlsx']]);
+    expect(app.file()!.modified).toBe(false);
+    await saveInPane('left', 3);
+    expect(await textsOnDisk(2)).not.toMatch(/secret|mine/);
+    await click('Redo');
+    expect(text('A1')).not.toBe('');
+    expect(app.file()!.modified).toBe(true);
+    await saveInPane('left', 4);
+    await click('Undo');
+    expect(app.file()!.modified).toBe(true);
+  });
+
   // `edited`: when the right pane gets its edit, before or after a save that changes nothing in the file.
   it.each(['after', 'before'])('keeps the edit of an Excel pane made %s the other pane saved what was in the file already', async (edited) => {
-    const type = async (id: string, ref: string, value: string) => {
-      const cell = document.querySelector(`#${id} [data-cell-ref="${ref}"]`)!;
-      await act(async () => { fireEvent.mouseDown(cell); fireEvent.doubleClick(cell); await pause(30); });
-      const input = document.querySelector(`#${id} .xe-cell-input`)!;
-      await act(async () => { fireEvent.change(input, { target: { value } }); await pause(30); });
-      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); await pause(30); });
-    };
     await start(xlsx);
     await showPanes('left', 'right');
     await type('left', 'A1', 'a');
@@ -1083,9 +1118,7 @@ describe('a tab left in the middle of something', { timeout: 20_000 }, () => {
     expect(dropped).not.toHaveBeenCalled();
     expect(app.file()!.modified).toBe(true);
     await saveInPane('left', 3);
-    const files = (await JSZip.loadAsync(written[2].data, { base64: true })).files;
-    const texts = await Promise.all(['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml'].map((name) => files[name]?.async('string')));
-    expect(texts.join()).toContain('mine');
+    expect(await textsOnDisk(2)).toContain('mine');
     expect(app.file()!.modified).toBe(false);
   });
 

@@ -5625,6 +5625,7 @@ function XlsxEditorView({ filePath, xlsxData, style, onSaved, onModifiedChange, 
     suppressHistory.current = true;
     setSheets(prev.sheets);
     setActiveSheetIdx(prev.activeSheetIdx);
+    setModified(true); // the file may have been saved since
     suppressHistory.current = false;
     setCanUndo(undoStack.current.length > 1);
     setCanRedo(true);
@@ -5637,6 +5638,7 @@ function XlsxEditorView({ filePath, xlsxData, style, onSaved, onModifiedChange, 
     suppressHistory.current = true;
     setSheets(next.sheets);
     setActiveSheetIdx(next.activeSheetIdx);
+    setModified(true);
     suppressHistory.current = false;
     setCanUndo(true);
     setCanRedo(redoStack.current.length > 0);
