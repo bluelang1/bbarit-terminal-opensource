@@ -1458,11 +1458,8 @@ mod tests {
         /// Joins and reads up to where live output starts.
         async fn watching(&self, invite: &NewInvite) -> Client {
             let mut client = self.join(invite).await;
-            for kind in ["hello", "snapshot", "status", "history"] {
+            for kind in ["hello", "snapshot", "status", "history", "perm", "people", "chats"] {
                 assert_eq!(message(&mut client).await["t"], kind);
-            }
-            for kind in ["perm", "people", "chats"] {
-                assert_eq!(any_message(&mut client).await["t"], kind);
             }
             client
         }
@@ -1503,11 +1500,6 @@ mod tests {
         }
     }
 
-    /// Not about the terminal. Most tests here are about watching and look past these.
-    fn is_talk(message: &Value) -> bool {
-        ["perm", "people", "chats", "typing", "chat", "result"].iter().any(|kind| message["t"] == *kind)
-    }
-
     async fn frame(client: &mut Client) -> Option<Frame> {
         loop {
             match timeout(PATIENCE, client.next()).await.expect("server is silent") {
@@ -1518,16 +1510,8 @@ mod tests {
         }
     }
 
+    /// The next one, whatever it is about.
     async fn message(client: &mut Client) -> Value {
-        loop {
-            let message = any_message(client).await;
-            if !is_talk(&message) {
-                return message;
-            }
-        }
-    }
-
-    async fn any_message(client: &mut Client) -> Value {
         match frame(client).await {
             Some(Frame::Text(text)) => serde_json::from_str(&text).unwrap(),
             other => panic!("expected a message, got {other:?}"),
@@ -1544,12 +1528,18 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         }
-        messages.retain(|message| !is_talk(message));
         (messages, code)
     }
 
     async fn assert_ends(client: &mut Client, reason: &str, code: u16) {
         assert_eq!(rest(client).await, (vec![json!({ "t": "end", "reason": reason })], Some(code)));
+    }
+
+    /// The same for one of several guests, who hears when the others come and go.
+    async fn assert_ends_among_others(client: &mut Client, reason: &str, code: u16) {
+        let (mut messages, closed) = rest(client).await;
+        messages.retain(|message| message["t"] != "people");
+        assert_eq!((messages, closed), (vec![json!({ "t": "end", "reason": reason })], Some(code)));
     }
 
     /// More than the socket buffers of both sides can hold, slowly enough that the guest is not
@@ -1617,6 +1607,10 @@ mod tests {
             json!({ "t": "status", "status": { "state": "blocked", "kind": "permission" } })
         );
         assert_eq!(message(&mut client).await, json!({ "t": "history", "items": [] }));
+        assert_eq!(message(&mut client).await, json!({ "t": "perm", "request": false, "chat": true }));
+        let mina = json!({ "id": invite.invite_id, "name": "Mina" });
+        assert_eq!(message(&mut client).await, json!({ "t": "people", "list": [mina] }));
+        assert_eq!(message(&mut client).await, json!({ "t": "chats", "items": [] }));
         assert_eq!(rig.event().await, ShareEvent::Connected(who(&invite, "t1")));
 
         output.send(ScreenEvent::Output("after".into())).unwrap();
@@ -1842,11 +1836,11 @@ mod tests {
         rig.event().await;
 
         rig.registry.revoke(&a.share_id, &a.invite_id);
-        assert_ends(&mut first, "revoked", CLOSE_NORMAL).await;
+        assert_ends_among_others(&mut first, "revoked", CLOSE_NORMAL).await;
         assert_eq!(rig.event().await, ShareEvent::Disconnected(who(&a, "t1"), Some(EndReason::Revoked)));
 
         rig.registry.end(&b.share_id);
-        assert_ends(&mut second, "ended", CLOSE_NORMAL).await;
+        assert_ends_among_others(&mut second, "ended", CLOSE_NORMAL).await;
         assert_eq!(rig.event().await, ShareEvent::Disconnected(who(&b, "t1"), Some(EndReason::Ended)));
     }
 
@@ -2157,9 +2151,8 @@ mod tests {
             let (host, origin) = (at.to_string(), format!("http://{at}"));
             let mut client = knock(at.port(), &invite.share_id, &[("host", &host), ("origin", &origin)]).await.unwrap();
             client.send(auth(invite.token.expose())).await.unwrap();
-            assert_eq!(message(&mut client).await["t"], "hello");
-            for _ in 0..3 {
-                message(&mut client).await;
+            for kind in ["hello", "snapshot", "status", "history", "perm", "people", "chats"] {
+                assert_eq!(message(&mut client).await["t"], kind);
             }
             client
         };
@@ -2529,7 +2522,9 @@ mod tests {
             snapshot += piece;
         };
         assert_eq!(status["t"], "status");
-        assert_eq!(message(&mut client).await["t"], "history");
+        for kind in ["history", "perm", "people", "chats"] {
+            assert_eq!(message(&mut client).await["t"], kind);
+        }
         assert!(snapshot.len() <= MAX_SNAPSHOT_BYTES && snapshot.len() > MAX_SNAPSHOT_BYTES - 4);
         assert!(long.ends_with(&snapshot));
 
@@ -2609,7 +2604,7 @@ mod tests {
         }
         // They hear that there is no screen, and go on looking without calling again.
         for guest in &mut guests {
-            for kind in ["hello", "status", "history"] {
+            for kind in ["hello", "status", "history", "perm", "people", "chats"] {
                 assert_eq!(message(guest).await["t"], kind);
             }
         }
@@ -2618,9 +2613,34 @@ mod tests {
         // A cut does not wait for the source either.
         rig.registry.end_for_terminal("t1");
         for guest in &mut guests {
-            assert_ends(guest, "ended", CLOSE_NORMAL).await;
+            assert_ends_among_others(guest, "ended", CLOSE_NORMAL).await;
         }
         drop(let_go);
+    }
+
+    #[tokio::test]
+    async fn the_last_seats_are_kept_for_those_with_an_invite() {
+        let rig = rig_with(Limits { guests: 10, ..LIMITS }).await;
+        rig.source.start("t1", "", 256);
+        let new = NewShare { terminal_id: "t1", tab_name: "api", cli_type: "claude", guest_name: "", reach: Reach::Tunnel };
+        let (share_id, token) = rig.registry.create_common(new, Some(50)).unwrap();
+        let join = async |name: &str| {
+            let mut client = rig.open(&share_id).await;
+            let auth = json!({ "t": "auth", "v": 2, "token": token.expose(), "name": name });
+            client.send(Frame::text(auth.to_string())).await.unwrap();
+            client
+        };
+        let mut inside = Vec::new();
+        for name in ["Juno", "Sora"] {
+            let mut client = join(name).await;
+            assert_eq!(message(&mut client).await["t"], "hello");
+            inside.push(client);
+        }
+        assert_ends(&mut join("Late").await, "busy", CLOSE_TRY_LATER).await;
+        for _ in 0..8 {
+            inside.push(rig.watching(&rig.invite("t1")).await);
+        }
+        assert_ends(&mut rig.join(&rig.invite("t1")).await, "busy", CLOSE_TRY_LATER).await;
     }
 
     #[tokio::test]
@@ -2747,7 +2767,7 @@ mod tests {
         let limits = Limits { rewatch_for: Duration::ZERO, ..LIMITS };
         let rig = rig_with(limits).await;
         let mut client = rig.join(&rig.invite("t1")).await;
-        for kind in ["hello", "status", "history"] {
+        for kind in ["hello", "status", "history", "perm", "people", "chats"] {
             assert_eq!(message(&mut client).await["t"], kind);
         }
         rig.source.start("t1", "here now", 256);
@@ -2762,7 +2782,7 @@ mod tests {
         let invite = rig.invite("t1");
         let token = invite.token.expose();
         let mut client = rig.join(&invite).await;
-        for _ in 0..4 {
+        for _ in 0..7 {
             assert!(!message(&mut client).await.to_string().contains(token));
         }
         client.send(auth(token)).await.unwrap();
