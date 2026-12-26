@@ -220,6 +220,78 @@
 .share-bar > .share-bar-stop { color: var(--share-bad); }
 .share-bar-icon { display: none; vertical-align: -2px; }
 
+/* ── Row below the bar, about guests; its height is GUEST_ROW_HEIGHT ── */
+.share-guest-row,
+.share-people-layer {
+  --share-paused: #e3a008;
+  --share-bad: var(--ui-danger, #ff7b72);
+}
+.light-theme .share-guest-row,
+.light-theme .share-people-layer {
+  --share-paused: #9a6700;
+  --share-bad: #b42318;
+}
+.share-guest-row {
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0 8px;
+  overflow: hidden;
+  border-top: 1px solid color-mix(in srgb, var(--text-color) 14%, transparent);
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* Guests can type now: to be seen without reading. */
+.share-guest-row[data-allowed='true'] { background: color-mix(in srgb, var(--share-paused) 12%, var(--bg-color)); }
+.share-guest-allow { display: flex; flex: 0 1 auto; align-items: center; gap: 5px; min-width: 0; cursor: pointer; }
+.share-guest-allow input { flex-shrink: 0; margin: 0; }
+.light-theme .share-guest-allow input { color-scheme: light; }
+.share-guest-allow span { overflow: hidden; text-overflow: ellipsis; }
+.share-guest-waiting { flex-shrink: 0; color: var(--share-paused); }
+.share-guest-news { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; opacity: 0.85; }
+.share-guest-row > button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--text-color) 34%, transparent);
+  background: color-mix(in srgb, var(--text-color) 8%, transparent);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.share-guest-row > button:hover { border-color: var(--accent-color); }
+.share-guest-unread { padding: 0 5px; border-radius: 7px; background: var(--share-paused); color: #000; font-weight: 700; }
+.light-theme .share-guest-unread { color: #fff; }
+
+.share-people-layer { position: fixed; inset: 0; z-index: 9999; }
+.share-people {
+  position: absolute;
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 16px));
+  padding: 10px 12px;
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, var(--text-color) 34%, transparent);
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 12px;
+}
+.share-people:focus { outline: none; }
+.share-people p { margin: 6px 0 0; }
+.share-people ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.share-people li { display: flex; align-items: center; gap: 6px; }
+.share-people li[data-connected='false'] .share-people-name { opacity: 0.6; }
+.share-people-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 750; }
+.share-people-state { flex: 1 0 auto; opacity: 0.8; }
+.share-people .ui-button { flex-shrink: 0; white-space: nowrap; }
+
 /* A narrow pane: "Stop sharing" is always there, so the others give way step by step. The widths are
    those inside the bar's padding, 16px less than the bar, and leave room for the English texts. A
    WebView that is too old for this keeps the texts. */

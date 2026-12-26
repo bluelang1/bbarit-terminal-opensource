@@ -17,7 +17,9 @@ export const MIN_SUBMIT_DELAY_MS = 200;
 
 export type AutoInputSource =
   | 'ctl' | 'scheduler' | 'telegram' | 'discord' | 'slack'
-  | 'devreview' | 'hub' | 'editor' | 'kanban' | 'button' | 'agent' | 'model-fallback' | 'other';
+  | 'devreview' | 'hub' | 'editor' | 'kanban' | 'button' | 'agent' | 'model-fallback' | 'other'
+  // A guest of a shared tab (src/share/host/collabQueue.ts). Never forced.
+  | 'collab';
 
 export type PtyWriter = (data: string) => void;
 

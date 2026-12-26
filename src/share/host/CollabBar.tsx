@@ -6,6 +6,7 @@ import { Pause, Play, Users, type LucideIcon } from 'lucide-react';
 import { errorText, fill, noticeText, privateAddressText, reachBadge, useShareStrings, type GuestNotice, type ShareStrings } from './strings';
 import { wayOf, type SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
+import { GuestRow } from './GuestRow';
 import { ShareConfirm } from './ShareConfirm';
 import { useBriefly, useShareAction } from './useShareAction';
 import './share-host.css';
@@ -25,13 +26,26 @@ export interface CollabBarProps {
   onManage(terminalId: string): void;
   /** Asks and ends elsewhere, for a window without the app's dialog styles. Left out: asks here. */
   onEnd?(terminalId: string): void;
+  /**
+   * The row about what guests do (GuestRow). Not for the window of a popped-out terminal: requests
+   * are typed by the main window, which cannot see whether that agent waits for an approval.
+   */
+  guestRow?: boolean;
+  /** Opens the chat of this tab. Left out: no chat button. */
+  onChat?(terminalId: string): void;
   store?: ShareStore;
 }
 
 /** Nothing while the terminal is not shared. */
-export function CollabBar({ store = shareStore, ...props }: CollabBarProps) {
+export function CollabBar({ store = shareStore, guestRow = true, onChat, ...props }: CollabBarProps) {
   const share = useShareForTerminal(props.terminalId, store);
-  return share ? <Bar key={share.shareId} {...props} share={share} store={store} /> : null;
+  if (!share) return null;
+  return (
+    <>
+      <Bar key={share.shareId} {...props} share={share} store={store} />
+      {guestRow && <GuestRow key={`guests ${share.shareId}`} share={share} store={store} language={props.language} onChat={onChat} />}
+    </>
+  );
 }
 
 function barText(share: SharedTab, s: ShareStrings): { label: string; detail: string } {

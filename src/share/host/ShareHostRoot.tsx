@@ -7,6 +7,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { noteAgentPresenceElsewhere } from '../../terminal/agentPresence';
 import type { EndReason } from '../protocol';
 import type { InstallHost } from './CloudflaredInstall';
+import { startCollabQueue, type CollabTyping } from './collabQueueHost';
 import { shareError, type ShareNotice } from './shareApi';
 import { ShareConfirm } from './ShareConfirm';
 import { ShareDialog } from './ShareDialog';
@@ -38,6 +39,8 @@ export interface ShareHostRootProps {
   toast(toast: ShareToast): void;
   /** A notification of the system. */
   notify(title: string, body: string): void;
+  /** For the requests of guests. Without it nobody takes them, and the server tells the guests so. */
+  typing?: CollabTyping;
   store?: ShareStore;
 }
 
@@ -96,13 +99,16 @@ export function ShareHostRoot(props: ShareHostRootProps) {
         return;
       }
       if (notice.kind === 'disconnected' && NO_NEWS.includes(notice.reason)) return;
-      const { inviteId, terminalId } = notice.guest;
-      toast({ id: `share-guest:${inviteId}`, terminalId, title: noticeText(notice, texts), text: tabOf(terminalId) });
+      const { inviteId, participantId, terminalId } = notice.guest;
+      toast({ id: `share-guest:${participantId ?? inviteId}`, terminalId, title: noticeText(notice, texts), text: tabOf(terminalId) });
     };
     return store.subscribeNotices(onNotice);
   }, [store]);
 
   useEffect(() => startAgentQuitPause(store), [store]);
+
+  const canType = !!props.typing;
+  useEffect(() => (canType ? startCollabQueue(store, () => latest.current.typing!) : undefined), [store, canType]);
 
   // Once for each time something is shared: closing the window on macOS only hides it.
   const anyLive = useAnyLiveShare(store);

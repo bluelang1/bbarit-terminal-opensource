@@ -25698,6 +25698,11 @@ Office project scaffold created by BBARIT Terminal.
             taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 10_000);
           }}
           notify={(title, body) => sendAgentOsNotification(title, body, agentSettings)}
+          typing={{
+            readTail: (id) => readTerminalTail(id, 12),
+            agentState: getTerminalAgentState,
+            prepare: () => refreshClaudeSubmitKey(loadClaudeChatBindings),
+          }}
           installer={{
             run: (command, tabName) => runInNewTab(command, tabName, {
               project: activeProject,

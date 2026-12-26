@@ -6,8 +6,8 @@ import { agentPresenceHere, subscribeAgentPresence } from '../../terminal/agentP
 import {
   loadRequestHistory, requestHistoryOf, subscribeRequestHistory, type SharedRequest,
 } from '../../terminal/requestHistory';
-import type { HistoryItem, Status } from '../protocol';
-import type { SharePublishArgs } from './shareApi';
+import type { Status } from '../protocol';
+import type { GuestHistoryItem, SharePublishArgs } from './shareApi';
 import { shareStore, type ShareStore } from './shareStore';
 
 export const PUBLISH_DELAY_MS = 300;
@@ -34,8 +34,20 @@ export function guestStatus(
   return state === 'blocked' && report.kind && KINDS.includes(report.kind) ? { state, kind: report.kind } : { state };
 }
 
+/** Who sent a request and what became of it. Nothing for the host's own. */
+function guestPart({ author, status, refusedReason }: SharedRequest): Partial<GuestHistoryItem> {
+  if (author.kind === 'host') return {};
+  return {
+    from: author.id,
+    ...(author.invite === 'common' ? { common: true } : {}),
+    status,
+    // `stale` is about approvals; guests do not know the word, and the server refuses it.
+    ...(status === 'refused' && refusedReason ? { reason: refusedReason === 'stale' ? 'cancelled' : refusedReason } : {}),
+  };
+}
+
 /** Newest first, like the history itself. */
-export function guestHistory(entries: readonly SharedRequest[], hostName: string): HistoryItem[] {
+export function guestHistory(entries: readonly SharedRequest[], hostName: string): GuestHistoryItem[] {
   return entries.filter((r) => r.kind === 'prompt').map((r) => {
     // A character can be two units long, so a text this short needs no closer look.
     const points = r.text.length > GUEST_TEXT_MAX ? Array.from(r.text) : null;
@@ -49,6 +61,7 @@ export function guestHistory(entries: readonly SharedRequest[], hostName: string
       ...(r.automatic ? { automatic: true } : {}),
       text: cut ? points.slice(0, GUEST_TEXT_MAX).join('') : r.text,
       ...(cut || r.truncated ? { truncated: true } : {}),
+      ...guestPart(r),
     };
   });
 }

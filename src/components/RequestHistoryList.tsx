@@ -55,7 +55,27 @@ const SENDER_STYLE: Record<RequestSender, { color: string; background: string; I
   other: { color: '#fdba74', background: 'rgba(251,146,60,0.18)', Icon: Users },
 };
 
-export function RequestHistoryList({ items, onSend, block, meLabel }: RequestHistoryListProps) {
+const STATUS_COLOR: Record<SharedRequest['status'], string> = { queued: '#f59e0b', sent: '#4ade80', refused: '#f87171' };
+
+const REASON_KEYS = {
+  'not-allowed': 'share.host.reasonNotAllowed',
+  blocked: 'share.host.reasonBlocked',
+  typing: 'share.host.reasonTyping',
+  'no-writer': 'share.host.reasonNoWriter',
+  cancelled: 'share.host.reasonCancelled',
+  stale: 'share.host.reasonStale',
+  'queue-full': 'share.host.reasonQueueFull',
+  'no-agent': 'share.host.reasonNoAgent',
+} as const satisfies Record<NonNullable<SharedRequest['refusedReason']>, string>;
+
+/** What became of a guest's request. */
+function statusText({ status, refusedReason }: SharedRequest, t: ReturnType<typeof useTranslation>['t']): string {
+  if (status !== 'refused') return t(status === 'sent' ? 'share.host.statusSent' : 'share.host.statusQueued');
+  const reason = t(REASON_KEYS[refusedReason ?? 'cancelled']);
+  return t('share.host.statusRefused').replace('{reason}', () => reason);
+}
+
+export function RequestHistoryList({items, onSend, block, meLabel }: RequestHistoryListProps) {
   const { t } = useTranslation();
   return (
     <>
@@ -73,7 +93,12 @@ export function RequestHistoryList({ items, onSend, block, meLabel }: RequestHis
             key={item.id}
             data-request-id={item.id}
             aria-disabled={disabled || undefined}
-            title={item.truncated ? t('promptLib.history.truncatedHint') : undefined}
+            // One for the whole row: titles inside of it would lie over each other.
+            title={[
+              item.truncated && t('promptLib.history.truncatedHint'),
+              item.status === 'refused' && statusText(item, t),
+              item.author.invite === 'common' && t('share.host.commonHint'),
+            ].filter(Boolean).join('\n') || undefined}
             style={{
               padding: '5px 6px', borderRadius: 'var(--brutal-radius)',
               background: 'rgba(255,255,255,0.03)', opacity: block ? 0.55 : 1,
@@ -97,6 +122,17 @@ export function RequestHistoryList({ items, onSend, block, meLabel }: RequestHis
                   {sender === 'auto' ? t('promptLib.history.automatic') : item.author.name || meLabel}
                 </span>
               </span>
+              {item.author.invite === 'common' && (
+                <span data-request-common style={{ whiteSpace: 'nowrap', color: look.color }}>·{t('share.host.common')}</span>
+              )}
+              {sender === 'other' && (
+                <span
+                  data-request-status={item.status}
+                  style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: STATUS_COLOR[item.status] }}
+                >
+                  {statusText(item, t)}
+                </span>
+              )}
               <span style={{ whiteSpace: 'nowrap' }}>{requestStamp(item.at)}</span>
               {item.truncated && (
                 <span style={{ color: '#f59e0b', whiteSpace: 'nowrap' }}>{t('promptLib.history.truncated')}</span>

@@ -21,6 +21,11 @@ const invite = { id: 'i1', name: '민수', createdAt: 1, revokedAt: null, connec
 const tab = {
   terminalId: 't1', shareId: 's1', tabName: 'Claude', cliType: 'claude', state: 'live', reach: 'private', privateAddress: '100.64.0.7',
   privateTls: 'self', certFingerprint: 'AB:CD', link: 'https://a.example/share/s1', guests: 1, invites: [invite],
+  allowRequests: true, allowChat: false, common: { createdAt: 2, max: 10, connected: 1 },
+  participants: [
+    { id: 'p1', name: '민수', invite: 'personal', inviteId: 'i1', connected: true, chatMuted: false, waiting: 2 },
+    { id: 'p2', name: '지영', invite: 'common', connected: false, chatMuted: true, waiting: 0 },
+  ],
 };
 const wire = (more: object = {}, tabMore: object = {}) => ({
   ready: true, tunnel: 'on', linkBase: 'https://a.example', unsaved: false, shares: [{ ...tab, ...tabMore }], ...more,

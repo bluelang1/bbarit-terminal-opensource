@@ -1,9 +1,10 @@
 // Everything the host side of a shared terminal asks of the Rust side, and the only file that knows
-// its command and event names (src-tauri/src/share/commands.rs, types in host.rs). View only:
-// stage 2 of docs/superpowers/specs/2026-11-23-collab-ai-typing-design.md.
+// its command and event names (src-tauri/src/share/commands.rs, types in host.rs). Stage 3 of
+// docs/superpowers/specs/2026-11-23-collab-ai-typing-design.md: guests watch, chat, and send
+// requests when the host allows it.
 //
-// Tokens come back from inviteCreate and inviteSecret only. They go to the screen or the clipboard
-// and nowhere else: not into a store, a log, a notice or an error text.
+// Tokens come back from inviteCreate, inviteSecret, commonCreate and commonSecret only. They go to
+// the screen or the clipboard and nowhere else: not into a store, a log, a notice or an error text.
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { EndReason, HistoryItem, Status } from '../protocol';
@@ -52,6 +53,33 @@ export interface ShareInviteView {
   connected: boolean;
 }
 
+/** common: the guest came with the token for everybody and chose the name itself. */
+export type InviteKind = 'personal' | 'common';
+
+/** A person who was connected since the share exists. */
+export interface ShareParticipant {
+  /** The same person has the same id for as long as the share exists. */
+  id: string;
+  name: string;
+  invite: InviteKind;
+  /** Only with a personal invite. */
+  inviteId?: string;
+  connected: boolean;
+  chatMuted: boolean;
+  /** How many requests of this guest wait for their turn. */
+  waiting: number;
+}
+
+/** One link and token for several people. */
+export interface CommonInvite {
+  createdAt: number;
+  /** Both count connections, not people: one person with two browser tabs counts twice. */
+  max: number;
+  connected: number;
+}
+/** The limits of `max`, and what it is when nobody chose one. Same as in the Rust side. */
+export const COMMON_MAX = { min: 2, max: 50, usual: 10 } as const;
+
 export interface SharedTab {
   terminalId: string;
   shareId: string;
@@ -72,6 +100,12 @@ export interface SharedTab {
   /** How many are watching now. */
   guests: number;
   invites: ShareInviteView[];
+  /** Guests may send requests that are typed into the tab. Off after every start and resume. */
+  allowRequests: boolean;
+  allowChat: boolean;
+  /** Without those who were removed. */
+  participants: ShareParticipant[];
+  common: CommonInvite | null;
 }
 
 /** The way a share has, to go on in the same one. Never a wider one, whatever is missing. */
@@ -111,11 +145,16 @@ export interface NewShareInvite {
   token: string;
 }
 
+export type NewCommonInvite = Omit<NewShareInvite, 'inviteId'>;
+
 export interface ShareGuest {
   terminalId: string;
   shareId: string;
+  /** "common" for every guest of the common invite: only `participantId` tells those apart. */
   inviteId: string;
   name: string;
+  participantId?: string;
+  common?: true;
 }
 
 export type ShareNotice =
@@ -144,8 +183,52 @@ export interface SharePublishArgs {
   /** null: the terminal has no agent status any more. Left out: unchanged. */
   status?: Status | null;
   /** The whole list, newest first. Left out: unchanged. */
-  history?: HistoryItem[];
+  history?: GuestHistoryItem[];
 }
+
+/** Why a guest's request was not typed. */
+export type RefusedReason =
+  | 'not-allowed' | 'blocked' | 'typing' | 'no-writer' | 'cancelled' | 'queue-full' | 'no-agent' | 'invalid' | 'too-long' | 'rate';
+
+/** A line of the history as guests get it. The last four are only on requests of guests. */
+export type GuestHistoryItem = Omit<HistoryItem, 'from' | 'common' | 'status' | 'reason'> & {
+  /** Participant id. */
+  from?: string;
+  common?: true;
+  status?: 'queued' | 'sent' | 'refused';
+  reason?: RefusedReason;
+};
+
+/** A guest's text for the agent, as the server took it. Nothing in here is a reason to trust it. */
+export interface CollabRequest {
+  requestId: string;
+  shareId: string;
+  terminalId: string;
+  at: number;
+  text: string;
+  author: { id: string; name: string; invite: InviteKind };
+  via: 'web';
+}
+
+/** One message between people. Never typed anywhere. */
+export interface HostChatItem {
+  id: string;
+  at: number;
+  /** direct: between the host and one guest, `peer`. */
+  room: 'all' | 'direct';
+  /** Participant id, only with `direct`. */
+  peer?: string;
+  /** The host's id is "host". */
+  from: { id: string; name: string; host?: true; common?: true };
+  text: string;
+}
+
+export interface RequestGate {
+  ok: boolean;
+  reason?: 'paused' | 'notAllowed' | 'shell' | 'unknown';
+}
+
+export type ChatSendArgs = { shareId: string; text: string } & ({ room: 'all' } | { room: 'direct'; participantId: string });
 
 export interface ShareApi {
   state(): Promise<ShareHostView>;
@@ -162,6 +245,16 @@ export interface ShareApi {
   inviteSecret(args: { inviteId: string }): Promise<ShareSecret | null>;
   /** The last usable invite takes the share with it. */
   inviteRevoke(args: { inviteId: string }): Promise<void>;
+  /** Like inviteCreate, for several people. A second one replaces the token and drops who used it. */
+  commonCreate(args: {
+    terminalId: string; tabName: string; cliType: string; max?: number; shareId?: string;
+  } & ShareWay): Promise<NewCommonInvite>;
+  /** null: as with inviteSecret. */
+  commonSecret(args: { shareId: string }): Promise<ShareSecret | null>;
+  /** Nobody who is connected is dropped. */
+  commonSetMax(args: { shareId: string; max: number }): Promise<void>;
+  /** The last usable invite takes the share with it. */
+  commonOff(args: { shareId: string }): Promise<void>;
   /** With what runs in the tab now, which may not be what was shared. The share gets this `reach`. */
   resume(args: { shareId: string; tabName: string; cliType: string } & ShareWay): Promise<{ shareId: string; link: string }>;
   pause(args: SharePauseArgs): Promise<void>;
@@ -172,6 +265,21 @@ export interface ShareApi {
   publish(args: SharePublishArgs): Promise<boolean>;
   /** An empty name is refused. */
   setHostName(args: { name: string }): Promise<void>;
+  /** Refused (`paused`) unless the share is live. */
+  allowRequests(args: { shareId: string; on: boolean }): Promise<void>;
+  allowChat(args: { shareId: string; on: boolean }): Promise<void>;
+  /** Chat only. */
+  participantMute(args: { shareId: string; participantId: string; muted: boolean }): Promise<void>;
+  /** Personal: the invite is revoked. Common: this browser stays out until the share ends. */
+  participantKick(args: { shareId: string; participantId: string }): Promise<void>;
+  /** False: too late, the guest was told no already. The request must be dropped, never typed. */
+  requestAck(args: { requestId: string; accepted: boolean; reason?: RefusedReason }): Promise<boolean>;
+  requestDone(args: { requestId: string; status: 'sent' | 'refused'; reason?: RefusedReason }): Promise<void>;
+  /** Right before a guest's text is typed: a fresh look at the share and at what runs in the tab. */
+  requestGate(args: { shareId: string }): Promise<RequestGate>;
+  chatSend(args: ChatSendArgs): Promise<HostChatItem>;
+  /** All that is in memory, oldest first. */
+  chatList(args: { shareId: string }): Promise<HostChatItem[]>;
   /** `quick`: only in folders, without asking the login shell. For looking again and again. */
   tunnelCheck(args?: { quick: boolean }): Promise<TunnelCheck>;
   /** Installs nothing itself. */
@@ -185,9 +293,15 @@ export interface ShareApi {
   /** Checks too, and keeps only what is fine. Live shares go on with what they have until a pause. */
   setCustomTls(args: CustomTls): Promise<CustomTlsCheck>;
   clearCustomTls(): Promise<void>;
-  /** Both resolve to the function that stops listening. */
+  /** All five resolve to the function that stops listening. */
   onState(fn: (view: ShareHostView) => void): Promise<() => void>;
   onNotice(fn: (notice: ShareNotice) => void): Promise<() => void>;
+  /** For the main window only. */
+  onRequest(fn: (request: CollabRequest) => void): Promise<() => void>;
+  /** Who is writing a request now, as participant ids. */
+  onTyping(fn: (typing: { shareId: string; ids: string[] }) => void): Promise<() => void>;
+  /** The host's own messages too. */
+  onChat(fn: (chat: { shareId: string; item: HostChatItem }) => void): Promise<() => void>;
 }
 
 export const EMPTY_VIEW: ShareHostView = { ready: false, tunnel: 'off', linkBase: null, unsaved: false, shares: [] };
@@ -202,6 +316,7 @@ const LIFE_STATES: readonly unknown[] = ['live', 'paused', 'lost'] satisfies Sha
 const TUNNEL_STATES: readonly unknown[] = ['off', 'starting', 'on', 'lost'] satisfies TunnelState[];
 const REACHES: readonly unknown[] = ['tunnel', 'private', 'local'] satisfies Reach[];
 const PRIVATE_TLS: readonly unknown[] = ['off', 'self', 'custom'] satisfies PrivateTls[];
+const GATE_REASONS: readonly unknown[] = ['paused', 'notAllowed', 'shell', 'unknown'] satisfies RequestGate['reason'][];
 
 type Fields = Record<string, unknown>;
 const isObject = (v: unknown): v is Fields => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -209,6 +324,8 @@ const text = (v: unknown) => (typeof v === 'string' ? v : '');
 const number = (v: unknown) => (typeof v === 'number' ? v : 0);
 const list = <T>(v: unknown, parse: (item: unknown) => T | null): T[] =>
   (Array.isArray(v) ? v.flatMap((item: unknown) => parse(item) ?? []) : []);
+/** Whatever is not known to be personal gets the mark of a name that nobody checked. */
+const inviteKind = (v: unknown): InviteKind => (v === 'personal' ? 'personal' : 'common');
 
 function toInvite(v: unknown): ShareInviteView | null {
   if (!isObject(v) || !text(v.id)) return null;
@@ -218,6 +335,19 @@ function toInvite(v: unknown): ShareInviteView | null {
     createdAt: number(v.createdAt),
     revokedAt: typeof v.revokedAt === 'number' ? v.revokedAt : null,
     connected: v.connected === true,
+  };
+}
+
+function toParticipant(v: unknown): ShareParticipant | null {
+  if (!isObject(v) || !text(v.id)) return null;
+  return {
+    id: text(v.id),
+    name: text(v.name),
+    invite: inviteKind(v.invite),
+    ...(text(v.inviteId) ? { inviteId: text(v.inviteId) } : {}),
+    connected: v.connected === true,
+    chatMuted: v.chatMuted === true,
+    waiting: number(v.waiting),
   };
 }
 
@@ -241,6 +371,13 @@ function toSharedTab(v: unknown): SharedTab | null {
     link: text(v.link) || null,
     guests: number(v.guests),
     invites: list(v.invites, toInvite),
+    // Only a clear yes lets anybody type.
+    allowRequests: v.allowRequests === true,
+    allowChat: v.allowChat !== false,
+    participants: list(v.participants, toParticipant),
+    common: isObject(v.common)
+      ? { createdAt: number(v.common.createdAt), max: number(v.common.max), connected: number(v.common.connected) }
+      : null,
   };
 }
 
@@ -271,10 +408,50 @@ export function toShareNotice(v: unknown): ShareNotice | null {
     return { kind: 'paused', tab, reason: v.reason as PauseNews };
   }
   if (!isObject(v.guest) || !text(v.guest.terminalId)) return null;
-  const { terminalId, shareId, inviteId, name } = v.guest;
-  const guest = { terminalId: text(terminalId), shareId: text(shareId), inviteId: text(inviteId), name: text(name) };
+  const { terminalId, shareId, inviteId, name, participantId, common } = v.guest;
+  const guest: ShareGuest = {
+    terminalId: text(terminalId), shareId: text(shareId), inviteId: text(inviteId), name: text(name),
+    ...(text(participantId) ? { participantId: text(participantId) } : {}),
+    ...(common === true ? { common } : {}),
+  };
   if (v.kind === 'connected' || v.kind === 'replaced') return { kind: v.kind, guest };
   return v.kind === 'disconnected' ? { kind: v.kind, guest, reason: (text(v.reason) || null) as EndReason | null } : null;
+}
+
+const REQUEST_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+export function toCollabRequest(v: unknown): CollabRequest | null {
+  if (!isObject(v) || !isObject(v.author) || typeof v.text !== 'string' || !REQUEST_ID_RE.test(text(v.requestId))) return null;
+  if (!text(v.shareId) || !text(v.terminalId) || !text(v.author.id)) return null;
+  return {
+    requestId: text(v.requestId),
+    shareId: text(v.shareId),
+    terminalId: text(v.terminalId),
+    at: number(v.at) || Date.now(),
+    text: v.text,
+    author: { id: text(v.author.id), name: text(v.author.name), invite: inviteKind(v.author.invite) },
+    via: 'web',
+  };
+}
+
+export function toChatItem(v: unknown): HostChatItem | null {
+  if (!isObject(v) || !isObject(v.from) || !text(v.id) || typeof v.text !== 'string') return null;
+  const direct = v.room === 'direct';
+  // One whose room is not clear must not turn up in the room of everybody.
+  if ((!direct && v.room !== 'all') || (direct && !text(v.peer))) return null;
+  return {
+    id: text(v.id),
+    at: number(v.at),
+    room: direct ? 'direct' : 'all',
+    ...(direct ? { peer: text(v.peer) } : {}),
+    from: {
+      id: text(v.from.id),
+      name: text(v.from.name),
+      ...(v.from.host === true ? { host: true } : {}),
+      ...(v.from.common === true ? { common: true } : {}),
+    },
+    text: v.text,
+  };
 }
 
 /** One line with both. What follows `#` is never sent to a server. */
@@ -283,6 +460,8 @@ export const linkWithToken = (link: string, token: string) => `${link}#token=${t
 const ERROR_CODES = [
   'invalid', 'notFound', 'terminalGone', 'shell', 'noAgent', 'paused', 'cancelled', 'tooManyInvites', 'notReady', 'guestPageMissing',
   'portBusy', 'tunnelMissing', 'tunnelTimeout', 'tunnelFailed', 'privateAddressMissing', 'reachMismatch', 'closing', 'internal',
+  // About people and chat.
+  'participantNotFound', 'commonOff', 'textInvalid', 'textTooLong', 'chatOff',
   // About HTTPS at a private address; all but the first about the host's own certificate.
   'tlsFailed', 'tlsNotSet', 'tlsPathInvalid', 'tlsHostNameInvalid', 'tlsCertUnreadable', 'tlsKeyUnreadable', 'tlsNotACertificate',
   'tlsNotAKey', 'tlsKeyMismatch', 'tlsExpired', 'tlsNotYetValid', 'tlsNameMismatch', 'tlsEarlierInUse',
@@ -297,24 +476,36 @@ export interface ShareError {
   message: string;
 }
 
-const TOKEN_RE = /bbs_[A-Za-z0-9_-]+/g;
+const TOKEN_RE = /(bb[sg]_)[A-Za-z0-9_-]+/g;
 
 /** What a command rejected with, safe to show. Anything unknown is `internal`. */
 export function shareError(error: unknown): ShareError {
   const fields = isObject(error) ? error : { message: error };
   return {
     code: ERROR_CODES.find((code) => code === fields.code) ?? 'internal',
-    message: text(fields.message).replace(TOKEN_RE, 'bbs_…').trim(),
+    message: text(fields.message).replace(TOKEN_RE, '$1…').trim(),
   };
 }
 
 const nothing = () => {};
+
+/** What cannot be read is left out. */
+const listenTo = async <T>(event: string, parse: (payload: unknown) => T | null, fn: (value: T) => void) => (isTauri()
+  ? listen(event, (e) => {
+    const value = parse(e.payload);
+    if (value) fn(value);
+  })
+  : nothing);
 
 export const tauriShareApi: ShareApi = {
   state: async () => (isTauri() ? toHostView(await invoke('share_state')) : { ...EMPTY_VIEW, ready: true }),
   inviteCreate: (args) => invoke('share_invite_create', args),
   inviteSecret: (args) => invoke('share_invite_secret', args),
   inviteRevoke: (args) => invoke('share_invite_revoke', args),
+  commonCreate: (args) => invoke('share_common_create', args),
+  commonSecret: (args) => invoke('share_common_secret', args),
+  commonSetMax: (args) => invoke('share_common_set_max', args),
+  commonOff: (args) => invoke('share_common_off', args),
   resume: (args) => invoke('share_resume', args),
   pause: (args) => invoke('share_pause', args),
   end: (args) => invoke('share_end', args),
@@ -325,6 +516,20 @@ export const tauriShareApi: ShareApi = {
     ...(history === undefined ? {} : { history }),
   }),
   setHostName: (args) => invoke('share_set_host_name', args),
+  allowRequests: (args) => invoke('share_allow_requests', args),
+  allowChat: (args) => invoke('share_allow_chat', args),
+  participantMute: (args) => invoke('share_participant_mute', args),
+  participantKick: (args) => invoke('share_participant_kick', args),
+  requestAck: async (args) => (await invoke('share_request_ack', args)) === true,
+  requestDone: (args) => invoke('share_request_done', args),
+  requestGate: async (args) => {
+    const answer: unknown = await invoke('share_request_gate', args);
+    if (isObject(answer) && answer.ok === true) return { ok: true };
+    const reason = isObject(answer) && GATE_REASONS.includes(answer.reason) ? answer.reason as RequestGate['reason'] : 'unknown';
+    return { ok: false, reason };
+  },
+  chatSend: (args) => invoke('share_chat_send', args),
+  chatList: async (args) => list(await invoke('share_chat_list', args), toChatItem),
   tunnelCheck: (args) => invoke('share_tunnel_check', args),
   tunnelInstallPlan: () => invoke('share_tunnel_install_plan'),
   privateAddresses: async () => list(await invoke('share_private_addresses'), toPrivateAddress),
@@ -332,11 +537,14 @@ export const tauriShareApi: ShareApi = {
   checkCustomTls: ({ certPath, keyPath, hostName }) => invoke('share_custom_tls_check', { certPath, keyPath, hostName }),
   setCustomTls: ({ certPath, keyPath, hostName }) => invoke('share_custom_tls_set', { certPath, keyPath, hostName }),
   clearCustomTls: () => invoke('share_custom_tls_clear'),
-  onState: async (fn) => (isTauri() ? listen('share-state', (e) => fn(toHostView(e.payload))) : nothing),
-  onNotice: async (fn) => (isTauri()
-    ? listen('share-notice', (e) => {
-      const notice = toShareNotice(e.payload);
-      if (notice) fn(notice);
-    })
-    : nothing),
+  onState: (fn) => listenTo('share-state', toHostView, fn),
+  onNotice: (fn) => listenTo('share-notice', toShareNotice, fn),
+  onRequest: (fn) => listenTo('share-request', toCollabRequest, fn),
+  onTyping: (fn) => listenTo('share-typing', (v) => (isObject(v) && text(v.shareId)
+    ? { shareId: text(v.shareId), ids: list(v.ids, (id) => text(id) || null) }
+    : null), fn),
+  onChat: (fn) => listenTo('share-chat', (v) => {
+    const item = isObject(v) && text(v.shareId) ? toChatItem(v.item) : null;
+    return item ? { shareId: text((v as Fields).shareId), item } : null;
+  }, fn),
 };
