@@ -163,6 +163,27 @@ export function attachInputBox(terminalId: string): void {
   if (leftover) { leftovers.set(terminalId, leftover); notify(); } else if (isUnknown) markLeftover(terminalId, '', Date.now());
 }
 
+/**
+ * A tab can be shown in a window of its own, and the host clears the box there: the mark ends in
+ * every window, and one set there counts here. Returns what stops it.
+ */
+export function followOtherWindows(): () => void {
+  const onStorage = ({ key, newValue }: StorageEvent) => {
+    if (!key?.startsWith(LEFTOVER_KEY)) return;
+    const terminalId = key.slice(LEFTOVER_KEY.length);
+    // The news may be older than what this window has written since: what is saved now decides.
+    const leftover = savedLeftover(terminalId);
+    if (newValue === null) {
+      if (!leftover && leftovers.delete(terminalId)) notify();
+    } else if (leftover) {
+      leftovers.set(terminalId, leftover);
+      notify();
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  return () => { window.removeEventListener('storage', onStorage); };
+}
+
 /** The terminal was closed. */
 export function dropInputBox(terminalId: string): void {
   boxes.delete(terminalId);
@@ -188,4 +209,6 @@ if (typeof window !== 'undefined') {
   };
   window.addEventListener('octo-pty-recovered', onAttached);
   window.addEventListener(PTY_REPLAYED_EVENT, onAttached);
+  const stopFollowing = followOtherWindows();
+  import.meta.hot?.dispose(stopFollowing);
 }

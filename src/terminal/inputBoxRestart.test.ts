@@ -147,6 +147,61 @@ describe('text of a guest that was left in the box', () => {
   });
 });
 
+describe('the mark in two windows', () => {
+  const KEY = `octo-guest-text-left:${T}`;
+  /** What this window hears after another one has changed the storage. */
+  const elsewhere = (key: string | null, newValue: string | null) => {
+    if (key === null) localStorage.clear(); else if (newValue === null) localStorage.removeItem(key); else localStorage.setItem(key, newValue);
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue }));
+  };
+  const LEFT = JSON.stringify({ from: 'collab', name: 'Eve', common: false, at: 7 });
+
+  it('ends here when the host has cleared the box in the other one', async () => {
+    void guest();
+    await settle(500);
+    const told = vi.fn();
+    box.subscribeInputBox(told);
+    elsewhere('octo-guest-text-left:other', null);
+    elsewhere('something-else', null);
+    expect([box.leftoverOf(T)?.name, told.mock.calls.length]).toEqual(['Bob', 0]);
+    elsewhere(KEY, null);
+    expect([box.leftoverOf(T), told.mock.calls.length]).toEqual([undefined, 1]);
+    expect((await note()).ok).toBe(true);
+  });
+
+  it('comes here when the other one has set it, and stays saved once', async () => {
+    elsewhere(KEY, LEFT);
+    expect(box.leftoverOf(T)).toEqual({ from: 'collab', name: 'Eve', common: false, at: 7 });
+    expect(localStorage.getItem(KEY)).toBe(LEFT);
+    expect(await note()).toEqual(TYPING);
+  });
+
+  it('stays when it was set again here before the news came, or when all of the storage was emptied', async () => {
+    void guest();
+    await settle(500);
+    window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: null }));
+    expect(box.leftoverOf(T)?.name).toBe('Bob');
+    elsewhere(null, null);
+    expect(box.leftoverOf(T)?.name).toBe('Bob');
+  });
+
+  it('does not come from late news about a mark that is gone', () => {
+    window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: LEFT }));
+    expect(box.leftoverOf(T)).toBeUndefined();
+  });
+
+  it('is not listened for any more after the end', () => {
+    const add = vi.spyOn(window, 'addEventListener');
+    const stop = box.followOtherWindows();
+    const listener = add.mock.calls.find(([type]) => type === 'storage')?.[1];
+    const remove = vi.spyOn(window, 'removeEventListener');
+    stop();
+    expect(remove).toHaveBeenCalledWith('storage', listener);
+    add.mockRestore();
+    remove.mockRestore();
+  });
+});
+
 describe('a terminal in which guests could type when the app went away', () => {
   it('counts as one with text of a guest in it, once', async () => {
     box.setGuestsMayType([T, 'other']);
