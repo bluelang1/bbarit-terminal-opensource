@@ -1,7 +1,7 @@
 //! What the host decides about the common token, the guests' requests and the chat.
 //! Nothing here types: a request goes to the window, which asks the gate before it does.
 
-use super::super::talk::{Kicked, TalkError};
+use super::super::talk::{GateReason, Kicked, TalkError};
 use super::super::words::TextFault;
 use super::super::RefusedReason;
 use super::*;
@@ -21,17 +21,6 @@ pub struct Gate {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<GateReason>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum GateReason {
-    /// Not live, or no such share any more.
-    Paused,
-    NotAllowed,
-    Shell,
-    /// The system should know what runs there and does not say.
-    Unknown,
 }
 
 impl From<TalkError> for ShareError {
@@ -145,12 +134,8 @@ impl ShareHost {
     }
 
     /// Asked right before a guest's text is typed.
-    pub async fn request_gate(&self, share_id: &str) -> Gate {
-        let shut = || match self.registry.takes_requests(share_id) {
-            None => Some(GateReason::Paused),
-            Some(false) => Some(GateReason::NotAllowed),
-            Some(true) => None,
-        };
+    pub async fn request_gate(&self, share_id: &str, request_id: &str) -> Gate {
+        let shut = || self.registry.shut(share_id, request_id);
         let reason = match (shut(), self.share(share_id)) {
             (None, Ok(share)) => {
                 let front = self.not_an_agent(&share.terminal_id).await;

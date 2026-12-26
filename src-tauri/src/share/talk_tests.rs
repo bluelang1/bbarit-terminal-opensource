@@ -141,10 +141,67 @@ fn nobody_answers_in_time_and_a_slot_is_not_held_for_ever() {
     desk.registry.request_at(mina.connection, "c2", "two", after(5_000));
     let taken = requests(&mut events).remove(0);
     assert!(desk.registry.answer_request(&taken.request_id, None));
-    assert_eq!(desk.registry.tidy(after(184_999)), Some(after(185_000)));
-    assert_eq!(desk.waiting(&mina), 1);
-    assert_eq!(desk.registry.tidy(after(185_000)), None);
+    // For a window that went away: a request may wait for minutes.
+    assert_eq!(desk.registry.tidy(after(904_999)), Some(after(905_000)));
+    assert_eq!((desk.waiting(&mina), desk.registry.shut(&desk.share_id, &taken.request_id)), (1, None));
+    assert_eq!(desk.registry.tidy(after(905_000)), None);
     assert_eq!(desk.waiting(&mina), 0);
+    assert_eq!(desk.registry.shut(&desk.share_id, &taken.request_id), Some(GateReason::Withdrawn));
+}
+
+/// Mina and Juno have one request each that the app took, and one it has not answered.
+#[test]
+fn a_request_that_was_taken_back_is_never_typed() {
+    type Act = fn(&Desk, &str, &str);
+    const BOTH: [bool; 2] = [true, true];
+    let cases: [(&str, Act, TakenBack, [bool; 2]); 8] = [
+        ("kick", |d, _, juno| drop(d.registry.kick(&d.share_id, juno)), TakenBack::Removed, [false, true]),
+        ("revoke", |d, mina, _| assert!(d.registry.revoke(&d.share_id, mina)), TakenBack::Removed, [true, false]),
+        ("common off", |d, _, _| assert!(d.registry.end_common(&d.share_id)), TakenBack::Removed, [false, true]),
+        ("renewed", |d, _, _| drop(d.registry.create_common(new_share("t1", ""), None)), TakenBack::Removed, [false, true]),
+        ("off", |d, _, _| d.registry.allow_requests(&d.share_id, false).unwrap(), TakenBack::Off, BOTH),
+        ("pause", |d, _, _| assert!(d.registry.pause(&d.share_id)), TakenBack::Paused, BOTH),
+        ("end", |d, _, _| assert!(d.registry.end(&d.share_id)), TakenBack::Paused, BOTH),
+        ("update", |d, _, _| assert!(d.registry.update(&d.share_id, "api", "codex", Reach::Local)), TakenBack::Changed, BOTH),
+    ];
+    for (what, act, why, gone) in cases {
+        let desk = desk();
+        let mut events = desk.registry.subscribe();
+        let (mina, juno) = (desk.invited("Mina"), desk.join(1, "Juno"));
+        let on = || desk.registry.allow_requests(&desk.share_id, true);
+        on().unwrap();
+        let mut ask = |guest: &Guest| {
+            desk.registry.request(guest.connection, "c1", "x");
+            requests(&mut events).remove(0).request_id
+        };
+        let taken = [ask(&mina), ask(&juno)];
+        let open = [ask(&mina), ask(&juno)];
+        for id in &taken {
+            assert!(desk.registry.answer_request(id, None));
+            assert_eq!(desk.registry.shut(&desk.share_id, id), None, "{what}");
+        }
+        let [mina_id, juno_id] = [&mina, &juno].map(|guest| guest.who.participant_id.clone());
+        act(&desk, &mina_id, &juno_id);
+
+        let lost: Vec<_> = taken.iter().zip(gone).filter(|(_, gone)| *gone).map(|(id, _)| id.clone()).collect();
+        let told = |event| if let ShareEvent::Withdrawn(news) = event { Some(news) } else { None };
+        let told: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).filter_map(told).collect();
+        assert_eq!(told, [Withdrawn { share_id: desk.share_id.clone(), request_ids: lost, why }], "{what}");
+
+        // Nor when the host allows requests again.
+        desk.registry.resume(&desk.share_id);
+        if on().is_err() {
+            assert_eq!(desk.registry.shut(&desk.share_id, &taken[0]), Some(GateReason::Paused), "{what}");
+        } else {
+            for (id, gone) in taken.iter().zip(gone) {
+                let expected = gone.then_some(GateReason::Withdrawn);
+                assert_eq!(desk.registry.shut(&desk.share_id, id), expected, "{what}");
+            }
+        }
+        for (id, gone) in open.iter().zip(gone) {
+            assert_eq!(desk.registry.answer_request(id, None), !gone, "{what}: not answered before");
+        }
+    }
 }
 
 #[test]
@@ -203,17 +260,18 @@ fn the_switch_a_pause_and_a_kick_take_back_what_waits() {
 
     desk.registry.request(mina.connection, "c3", "four");
     let asked = requests(&mut events).remove(0);
-    assert_eq!(desk.registry.takes_requests(&desk.share_id), Some(true));
+    let shut = || desk.registry.shut(&desk.share_id, &asked.request_id);
+    assert_eq!(shut(), Some(GateReason::Withdrawn), "the app has not taken it");
     desk.registry.pause(&desk.share_id);
     assert!(!desk.registry.answer_request(&asked.request_id, None));
-    assert_eq!(desk.registry.takes_requests(&desk.share_id), None);
+    assert_eq!(shut(), Some(GateReason::Paused));
     assert_eq!(desk.registry.allow_requests(&desk.share_id, true), Err(TalkError::Paused));
     answers(&mut mina);
     desk.registry.request(mina.connection, "c4", "five");
     desk.registry.chat(mina.connection, "c5", ChatRoom::All, "six");
     assert!(letters(&mut mina).is_empty() && requests(&mut events).is_empty(), "nobody listens to who is being cut");
     desk.registry.resume(&desk.share_id);
-    assert_eq!(desk.registry.takes_requests(&desk.share_id), Some(false), "off after a resume");
+    assert_eq!(shut(), Some(GateReason::NotAllowed), "off after a resume");
     assert_eq!(desk.registry.allow_requests("no-such-share", true), Err(TalkError::NoShare));
 
     on();

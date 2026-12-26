@@ -216,6 +216,7 @@ fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
                     News::State(state) => serde_json::to_value(state),
                     News::Notice(notice) => serde_json::to_value(notice),
                     News::Request(request) => serde_json::to_value(request),
+                    News::Withdrawn(gone) => serde_json::to_value(gone),
                     News::Typing(typing) => serde_json::to_value(typing),
                     News::Chat(chat) => serde_json::to_value(chat),
                 };

@@ -318,6 +318,8 @@ pub enum News {
     Notice(Notice),
     /// For the main window alone.
     Request(GuestRequest),
+    /// For the main window alone, too.
+    Withdrawn(super::talk::Withdrawn),
     Typing(TypingNews),
     Chat(ChatNews),
 }
@@ -686,6 +688,10 @@ impl ShareHost {
                 // The rest changes nothing in the state.
                 Ok(ShareEvent::Request(request)) => {
                     (self.parts.tell)(News::Request(request));
+                    continue;
+                }
+                Ok(ShareEvent::Withdrawn(withdrawn)) => {
+                    (self.parts.tell)(News::Withdrawn(withdrawn));
                     continue;
                 }
                 Ok(ShareEvent::Typing { share_id, ids }) => {

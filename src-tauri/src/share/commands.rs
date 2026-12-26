@@ -78,6 +78,7 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
                     News::Notice(notice) => windows.emit("share-notice", notice),
                     // To one window, so that nothing is typed twice. A second answer is refused too.
                     News::Request(request) => windows.emit_to(MAIN_WINDOW, "share-request", request),
+                    News::Withdrawn(gone) => windows.emit_to(MAIN_WINDOW, "share-request-withdrawn", gone),
                     News::Typing(typing) => windows.emit("share-typing", typing),
                     News::Chat(chat) => windows.emit("share-chat", chat),
                 };
@@ -298,10 +299,10 @@ pub fn share_request_done(
     Ok(())
 }
 
-/// Asked right before a guest's text is typed.
+/// Asked right before a guest's text is typed, and once more before Enter.
 #[tauri::command]
-pub async fn share_request_gate(host: Host<'_>, share_id: String) -> Result<Gate, ShareError> {
-    Ok(host.request_gate(&id(share_id, "shareId")?).await)
+pub async fn share_request_gate(host: Host<'_>, share_id: String, request_id: String) -> Result<Gate, ShareError> {
+    Ok(host.request_gate(&id(share_id, "shareId")?, &id(request_id, "requestId")?).await)
 }
 
 #[tauri::command(async)]

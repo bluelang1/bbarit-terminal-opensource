@@ -31,14 +31,15 @@ pub(super) const MAX_MAIL: usize = 256;
 pub(super) struct Patience {
     /// For the app's answer to a request.
     pub answer: Duration,
-    /// Until a request that nobody reports done no longer counts as waiting.
+    /// Until a request that nobody reports done is over. The app gives up long before; this is for
+    /// a window that went away.
     pub slot: Duration,
     pub typing: Duration,
 }
 
 impl Default for Patience {
     fn default() -> Self {
-        Self { answer: Duration::from_secs(3), slot: Duration::from_secs(180), typing: Duration::from_secs(6) }
+        Self { answer: Duration::from_secs(3), slot: Duration::from_secs(15 * 60), typing: Duration::from_secs(6) }
     }
 }
 
@@ -230,6 +231,50 @@ pub enum TalkError {
     Random,
 }
 
+/// Why a guest's text must not be typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GateReason {
+    /// Not live, or no such share any more.
+    Paused,
+    NotAllowed,
+    /// This request was taken back, or is over, or was never taken.
+    Withdrawn,
+    Shell,
+    /// The system should know what runs there and does not say.
+    Unknown,
+}
+
+/// Why requests were taken back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TakenBack {
+    /// Who asked was thrown out, or lost the way in.
+    Removed,
+    Off,
+    /// The share paused or ended.
+    Paused,
+    /// Something else runs in the tab.
+    Changed,
+}
+
+/// Requests the app had taken and must not type any more, whatever is switched on later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Withdrawn {
+    pub share_id: String,
+    pub request_ids: Vec<String>,
+    pub why: TakenBack,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Whose<'a> {
+    Everybodys,
+    /// Of those who came with the common token.
+    Common,
+    Of(&'a str),
+}
+
 /// Whom [`Registry::kick`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kicked {
@@ -328,20 +373,6 @@ impl Room {
             }
         }
         !ids.is_empty()
-    }
-
-    /// Takes back every request, and tells those guests why who have no answer yet.
-    fn refuse_all(&mut self, live: &BTreeMap<u64, Live>, reason: RefusedReason) {
-        for waiting in self.waiting.drain(..).filter(|w| !w.taken) {
-            post(live, waiting.connection, refusal(waiting.asked_as, reason));
-        }
-    }
-
-    /// No more requests until the host allows them again. The guests are being cut, or were told.
-    pub fn stop_requests(&mut self, live: &BTreeMap<u64, Live>, reason: RefusedReason) {
-        self.allow_requests = false;
-        self.refuse_all(live, reason);
-        self.people.iter_mut().for_each(|p| p.typing_until = None);
     }
 
     fn keep(&mut self, item: HostChatItem) {
@@ -466,7 +497,52 @@ impl Registry {
         }
     }
 
-    /// Turning it off refuses everything that waits.
+    /// Takes requests back for good. The app is told of those it had taken. Of the others it gets no
+    /// yes any more, and those guests are told `reason`; `None` for guests who are being cut.
+    pub(super) fn take_back(
+        &self,
+        entry: &mut Entry,
+        live: &BTreeMap<u64, Live>,
+        whose: Whose<'_>,
+        why: TakenBack,
+        reason: Option<RefusedReason>,
+    ) {
+        let Room { people, waiting, .. } = &mut entry.room;
+        let theirs = |w: &Waiting| match whose {
+            Whose::Everybodys => true,
+            Whose::Common => people.iter().any(|p| p.common && p.id == w.participant),
+            Whose::Of(id) => w.participant == id,
+        };
+        let (back, stay): (Vec<_>, Vec<_>) = std::mem::take(waiting).into_iter().partition(theirs);
+        *waiting = stay;
+        let mut request_ids = Vec::new();
+        for request in back {
+            if request.taken {
+                request_ids.push(request.id);
+            } else if let Some(reason) = reason {
+                post(live, request.connection, refusal(request.asked_as, reason));
+            }
+        }
+        if !request_ids.is_empty() {
+            let share_id = entry.share.share_id.clone();
+            self.emit(ShareEvent::Withdrawn(Withdrawn { share_id, request_ids, why }));
+        }
+    }
+
+    /// No more requests until the host allows them again.
+    pub(super) fn stop_requests(
+        &self,
+        entry: &mut Entry,
+        live: &BTreeMap<u64, Live>,
+        why: TakenBack,
+        reason: RefusedReason,
+    ) {
+        entry.room.allow_requests = false;
+        entry.room.people.iter_mut().for_each(|p| p.typing_until = None);
+        self.take_back(entry, live, Whose::Everybodys, why, Some(reason));
+    }
+
+    /// Turning it off takes back everything that waits.
     pub fn allow_requests(&self, share_id: &str, on: bool) -> Result<(), TalkError> {
         let mut inner = self.lock();
         let Inner { shares, live, .. } = &mut *inner;
@@ -477,7 +553,7 @@ impl Registry {
         if on {
             entry.room.allow_requests = true;
         } else {
-            entry.room.stop_requests(live, RefusedReason::NotAllowed);
+            self.stop_requests(entry, live, TakenBack::Off, RefusedReason::NotAllowed);
         }
         self.refresh(&mut inner, share_id);
         self.emit(ShareEvent::Changed);
@@ -522,6 +598,7 @@ impl Registry {
             return Ok(Kicked::Personal);
         }
         entry.share.kicked.0.extend(person.key.clone());
+        self.take_back(entry, live, Whose::Of(participant), TakenBack::Removed, None);
         entry.room.forget(participant);
         live.values().filter(|l| l.participant == participant).for_each(|l| cut(l, EndReason::Revoked));
         self.refresh(&mut inner, share_id);
@@ -529,9 +606,17 @@ impl Registry {
         Ok(Kicked::Common)
     }
 
-    /// Live, and the host lets guests ask. `None` when it is not live.
-    pub fn takes_requests(&self, share_id: &str) -> Option<bool> {
-        self.lock().shares.get(share_id).filter(|e| !e.paused).map(|e| e.room.allow_requests)
+    /// Why the app must not type this request now, `None` when nothing here speaks against it.
+    pub fn shut(&self, share_id: &str, request_id: &str) -> Option<GateReason> {
+        let inner = self.lock();
+        let Some(Entry { room, .. }) = inner.shares.get(share_id).filter(|e| !e.paused) else {
+            return Some(GateReason::Paused);
+        };
+        if !room.allow_requests {
+            return Some(GateReason::NotAllowed);
+        }
+        let taken = room.waiting.iter().any(|w| w.taken && w.id == request_id);
+        (!taken).then_some(GateReason::Withdrawn)
     }
 
     /// A guest asks for something to be typed. The answer comes through its mail.

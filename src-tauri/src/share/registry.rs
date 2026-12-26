@@ -7,7 +7,8 @@
 //! Saving is left to a subscriber: on every [`ShareEvent::Changed`] (or a lagged receiver) it
 //! writes [`Registry::stored`] somewhere, and gives that back to [`Registry::load`] at startup.
 
-use super::talk::{GuestRequest, HostChatItem, Participant, ParticipantView, Patience, Perm, Room, MAX_MAIL};
+use super::talk::{GuestRequest, HostChatItem, Participant, ParticipantView, Patience, Perm, Room, TakenBack, Whose};
+use super::talk::MAX_MAIL;
 use super::tls::PrivateTls;
 use super::words::{clean_own_name, is_guest_key, name_key};
 use super::{ChatItem, EndReason, HistoryItem, Person, RefusedReason, ServerMsg, Status};
@@ -347,6 +348,8 @@ pub enum ShareEvent {
     Changed,
     /// For the main window alone, which has to answer in time.
     Request(GuestRequest),
+    /// For the main window too.
+    Withdrawn(super::talk::Withdrawn),
     /// The participants who are writing a request now.
     Typing { share_id: String, ids: Vec<String> },
     Chat { share_id: String, item: HostChatItem },
@@ -640,9 +643,18 @@ impl Registry {
         let max = max.or(before).unwrap_or(COMMON_MAX_DEFAULT).clamp(*COMMON_MAX.start(), *COMMON_MAX.end());
         entry.share.common = Some(Common { token_hash: hash(token.expose()), max, created_at: now_ms() });
         entry.common_token = Some(token.clone());
-        inner.cut_common(&share_id);
+        self.cut_common(&mut inner, &share_id);
         self.emit(ShareEvent::Changed);
         Ok((share_id, token))
+    }
+
+    /// Their token works no more, and nothing they asked for is typed.
+    fn cut_common(&self, inner: &mut Inner, share_id: &str) {
+        let Inner { shares, live, .. } = inner;
+        if let Some(entry) = shares.get_mut(share_id) {
+            self.take_back(entry, live, Whose::Common, TakenBack::Removed, None);
+        }
+        live.values().filter(|l| l.counts_as_common(share_id)).for_each(|l| cut(l, EndReason::Revoked));
     }
 
     /// The plain common token again, `None` when it is from an earlier run.
@@ -671,7 +683,7 @@ impl Registry {
         entry.share.common = None;
         entry.common_token = None;
         let last = entry.is_useless();
-        inner.cut_common(share_id);
+        self.cut_common(&mut inner, share_id);
         if last {
             self.end_locked(&mut inner, share_id);
         } else {
@@ -696,11 +708,12 @@ impl Registry {
             return false;
         };
         let closed = entry.share.reach != Reach::Local && entry.share.reach != reach;
+        let why = if entry.share.cli_type == cli_type { TakenBack::Off } else { TakenBack::Changed };
         entry.share.tab_name = tab_name.to_string();
         entry.share.cli_type = cli_type.to_string();
         entry.share.reach = reach;
         // Allowed for what ran there before.
-        entry.room.stop_requests(live, RefusedReason::Cancelled);
+        self.stop_requests(entry, live, why, RefusedReason::Cancelled);
         if closed {
             inner.cut_all(share_id, EndReason::Closing);
         }
@@ -728,7 +741,7 @@ impl Registry {
         };
         entry.paused = paused;
         // Off after a pause and after a resume alike: the host has to allow it anew.
-        entry.room.stop_requests(live, RefusedReason::Cancelled);
+        self.stop_requests(entry, live, TakenBack::Paused, RefusedReason::Cancelled);
         if paused {
             inner.cut_all(share_id, EndReason::Closing);
         }
@@ -741,7 +754,8 @@ impl Registry {
     /// invite. False when there was nothing to revoke.
     pub fn revoke(&self, share_id: &str, invite_id: &str) -> bool {
         let mut inner = self.lock();
-        let Some(entry) = inner.shares.get_mut(share_id) else {
+        let Inner { shares, live, .. } = &mut *inner;
+        let Some(entry) = shares.get_mut(share_id) else {
             return false;
         };
         let invites = &mut entry.share.invites;
@@ -749,6 +763,7 @@ impl Registry {
             return false;
         };
         invite.revoked_at = Some(now_ms());
+        self.take_back(entry, live, Whose::Of(invite_id), TakenBack::Removed, None);
         entry.room.forget(invite_id);
         let last = entry.is_useless();
         inner.tokens.remove(invite_id);
@@ -775,9 +790,10 @@ impl Registry {
     }
 
     fn end_locked(&self, inner: &mut Inner, share_id: &str) -> bool {
-        let Some(entry) = inner.shares.remove(share_id) else {
+        let Some(mut entry) = inner.shares.remove(share_id) else {
             return false;
         };
+        self.stop_requests(&mut entry, &inner.live, TakenBack::Paused, RefusedReason::Cancelled);
         for invite in &entry.share.invites {
             inner.tokens.remove(&invite.id);
         }
@@ -986,10 +1002,6 @@ impl Inner {
 
     fn cut_all(&self, share_id: &str, reason: EndReason) {
         self.live.values().filter(|l| l.share_id == share_id).for_each(|l| cut(l, reason));
-    }
-
-    fn cut_common(&self, share_id: &str) {
-        self.live.values().filter(|l| l.counts_as_common(share_id)).for_each(|l| cut(l, EndReason::Revoked));
     }
 
     /// The tab's share, ready for one more invite; a new one when there is none yet.

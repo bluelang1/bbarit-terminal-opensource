@@ -1,6 +1,7 @@
 //! Requests, chat and the common token, from the socket of a guest to what the window is told.
 
-use super::super::host_talk::{CommonInvitation, Gate, GateReason};
+use super::super::super::talk::GateReason;
+use super::super::host_talk::{CommonInvitation, Gate};
 use super::*;
 
 const SHUT: fn(GateReason) -> Gate = |reason| Gate { ok: false, reason: Some(reason) };
@@ -307,26 +308,53 @@ async fn the_gate_opens_only_for_an_agent_in_a_live_share_that_takes_requests() 
     rig.front.never_tells.store(false, SeqCst);
     rig.front.say(&[Some(false)]);
 
-    assert_eq!(rig.host.request_gate("nothing").await, SHUT(GateReason::Paused));
-    let share = rig.common("t1", None).await.unwrap().share_id;
-    assert_eq!(rig.host.request_gate(&share).await, SHUT(GateReason::NotAllowed));
+    assert_eq!(rig.host.request_gate("nothing", "r1").await, SHUT(GateReason::Paused));
+    let common = rig.common("t1", None).await.unwrap();
+    let share = common.share_id.clone();
+    assert_eq!(rig.host.request_gate(&share, "r1").await, SHUT(GateReason::NotAllowed));
     rig.host.allow_requests(&share, true).unwrap();
-    let open = rig.host.request_gate(&share).await;
+    assert_eq!(rig.host.request_gate(&share, "r1").await, SHUT(GateReason::Withdrawn), "nobody knows it");
+    let mut juno = join_common(&common, 1, "Juno").await;
+    let id = rig.taken(&mut juno, 1).await;
+    let open = rig.host.request_gate(&share, &id).await;
     assert_eq!(serde_json::to_value(open).unwrap(), json!({ "ok": true }));
 
     // Turned off while the look is under way.
     rig.front.stuck.store(true, SeqCst);
     let asked = tokio::spawn({
-        let (host, share) = (rig.host.clone(), share.clone());
-        async move { host.request_gate(&share).await }
+        let (host, share, id) = (rig.host.clone(), share.clone(), id.clone());
+        async move { host.request_gate(&share, &id).await }
     });
     sleep(Duration::from_millis(100)).await;
     rig.host.allow_requests(&share, false).unwrap();
     rig.front.stuck.store(false, SeqCst);
     assert_eq!(asked.await.unwrap(), SHUT(GateReason::NotAllowed));
+    let gone = json!({ "shareId": share, "requestIds": [id], "why": "off" });
+    rig.until("the window told", |r| locked(&r.told).contains(&gone)).await;
 
+    // On again: the old request stays gone, and a kick takes the new one.
     rig.host.allow_requests(&share, true).unwrap();
+    let shut = serde_json::to_value(rig.host.request_gate(&share, &id).await).unwrap();
+    assert_eq!(shut, json!({ "ok": false, "reason": "withdrawn" }));
+    let id = rig.taken(&mut juno, 2).await;
+    assert_eq!(rig.host.request_gate(&share, &id).await.reason, None);
+    rig.host.kick(&share, &rig.share().participants[0].id).await.unwrap();
+    assert_eq!(rig.host.request_gate(&share, &id).await, SHUT(GateReason::Withdrawn));
+    let gone = json!({ "shareId": share, "requestIds": [id], "why": "removed" });
+    rig.until("the window told", |r| locked(&r.told).contains(&gone)).await;
+
     rig.host.pause(&share).await.unwrap();
-    let shut = serde_json::to_value(rig.host.request_gate(&share).await).unwrap();
+    let shut = serde_json::to_value(rig.host.request_gate(&share, &id).await).unwrap();
     assert_eq!(shut, json!({ "ok": false, "reason": "paused" }));
+}
+
+impl Rig {
+    /// The guest's request with this number, counted from 1, which the window has taken.
+    async fn taken(&self, client: &mut Client, number: usize) -> String {
+        read_until(client, |m| m["t"] == "perm" && m["request"] == true).await;
+        say(client, json!({ "t": "request", "id": format!("n{number}"), "text": "run it" })).await;
+        let id = self.request(number).await;
+        assert!(self.host.answer_request(&id, None));
+        id
+    }
 }
