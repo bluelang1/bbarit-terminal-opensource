@@ -21,11 +21,38 @@ Supply external service credentials locally. User configuration and agent sessio
 
 Use a dedicated temporary project and test credentials for verification. Native macOS and Windows behavior must be checked separately. Public builds must use the open-source build wrapper, without the original release signing identities, updater endpoints, or private deployment scripts. A fork may ship its own updater through `src-tauri/tauri.fork.conf.json` (`npm run tauri:build:fork`): that file holds only the fork's minisign public key and GitHub release endpoint, the private key lives in CI secrets or a local file and is never committed, and the release workflow only produces draft releases that a maintainer publishes by hand.
 
-## Tab sharing (view only)
+## Tab sharing
 
 A tab is shared from its context menu (`src/share/host/`, server in `src-tauri/src/share/`). Until somebody does that, nothing listens on its port.
 
-- **What a guest sees:** everything the shared tab shows, including output and requests from before sharing started. File contents, environment variables and tokens that appear on the screen are visible too; nothing is masked. A guest can only watch: the server reads one message, the token, and closes the connection on anything after it. A plain shell tab cannot be shared.
+### Letting guests send requests
+
+**Letting somebody send requests means letting them run anything on this computer, as you.** A request is typed into the agent of the shared tab, and the app starts Claude Code with approvals off by default (`bypass-permissions`), so the agent does what it is asked without asking you. With approvals on, a guest still decides what the agent tries and reads what it answers. This is not a sandbox: the checks below decide who may ask and where the text goes, not what the agent does with it.
+
+What stands in front of it:
+
+- **Off by default.** The host switches it on for one shared tab, and confirms a warning each time. It goes off when sharing pauses, is started again or the app restarts. The confirmation is part of the app's window: code in the app's own windows can call the command without it (see "Who can share" below).
+- **Personal invites only,** unless the host picks everyone in the same question. People with the common invite choose their own names, which nobody checks.
+- **Only into the agent it was allowed for.** The app notes the process group in front of the terminal when requests are switched on, and looks again right before it types and before it presses Enter. If another one is in front, nothing more is typed, everything that waits is dropped and the switch goes off. The agent must also report its status (OSC 7501), be idle, and have bracketed paste on.
+- **Never on Windows,** where the app cannot look at what is in front of the terminal. Switching on is refused there.
+- **One labelled line.** Hidden characters (Unicode format characters, direction marks, tags, variation selectors, blank letters) are taken out, other control characters are refused, line breaks become " / ", `@file` is broken up, and `[guest <name>] … [/guest]` is put around the text. So a request cannot start a `!`, `/` or `#` command of the agent's input box or imitate the label. The label tells the agent and the host where the text came from. It does not make the agent treat it with more care.
+- **Never as an answer.** While the agent waits for an approval, a request is refused. It is not typed behind text the host may have left in the input box.
+- **Limits:** 4,000 characters, 3 requests at once and then one a second for each guest, 3 waiting for each guest and 20 for each tab, dropped after 10 minutes.
+
+What it does not do:
+
+- **A request the agent already took is not recalled** when the switch goes off or the guest is removed. Stop the agent itself.
+- **Only Claude Code tabs work today,** because only it reports its status. The app checks the reports, not the name of the program: another program that sends the same reports would get requests too.
+- **An editor or another program that the agent opens inside its own process group cannot be told apart from the agent.** If it also takes pastes while the agent's last report says idle, a request can be typed into it.
+- **A block ("Block input") is not saved.** It holds until the app quits. After a restart only a removal holds: a personal invite stays revoked, and the browser of a removed guest of the common invite stays refused. The common invite also stays closed to new people, if the block or removal closed it, until the host opens it.
+- **A removal from the common invite is about a browser, not a person.** Whoever still has the token can come in from another browser once the host presses "Let new people in again", which keeps the token. "New token" prevents that.
+- **State events are not put together.** When many guests come and go at once, each change is sent to the app's windows on its own. The limit on new people makes that rarer, but it can slow the app down.
+
+Chat never reaches a terminal. It is shown as plain text without links, is kept in memory only, and is limited to 2,000 characters a message, 5 messages at once and then one a second for each guest, and 600 a minute for all guests of a tab.
+
+### Watching
+
+- **What a guest sees:** everything the shared tab shows, including output and requests from before sharing started. File contents, environment variables and tokens that appear on the screen are visible too; nothing is masked. After the token the server accepts only three kinds of messages from a guest (a request, a chat message, and "is typing"), at most 24 KiB each and 1,800 a minute, and closes the connection on anything else. A request is refused while requests are off for that guest. A plain shell tab cannot be shared.
 - **Only while an agent runs:** two checks. (1) The agent's own report of its state (OSC 7501, Claude Code 2.1.295 or newer), read by the app's windows. (2) On macOS and Linux, the Rust side asks the system whether the tab's shell or a program it started is in the foreground of the terminal.
   - *Starting and starting again* need both: a report, and a program in the foreground. A tab whose agent does not report cannot be shared, and neither can one whose shell runs with job control off, because its programs look like the shell itself.
   - *While shared,* either one pauses the share. A window pauses it when the agent takes its report back, when the terminal's process ends, when the shell prints a prompt mark (OSC 133 `A`), and when no report is there 3 seconds after the start. The Rust side looks once a second, also when no window shows the terminal, and pauses on the second look in a row that finds the shell: after the agent quit, crashed, was killed or was suspended with Ctrl-Z. It also pauses when five looks in a row find no program because they fail, take too long or get no answer. **About 1 to 2 seconds of the shell can be visible to guests before that.**
@@ -45,7 +72,8 @@ A tab is shared from its context menu (`src/share/host/`, server in `src-tauri/s
   - The app looks once a second whether this computer still has the address, and pauses the share when it does not. **Not noticed:** a change to another network that gives the same address between two looks, for example while the computer sleeps. The share then goes on there, protected by its tokens only.
 - **Tokens:** each guest has a personal one (24 random bytes). The app saves only its SHA-256 hash; the token itself stays in memory until the app closes, so that the host can copy it again. It is never logged or part of an event. Revoking an invite, ending a share or closing the tab cuts the guest first and then updates the saved copy. A share ends with its last usable invite. If the app crashes in between, or cannot write to its database until it closes, the invite is there again after the restart, in a paused share.
 - **Who can share:** code in the app's own windows can call the `share_*` commands, like every other app command. That includes previews the app shows from its own origin (the `srcdoc` design and book previews), so a script in such a preview could share a tab; this is an older limit of the previews in general, tracked separately. Web pages in the browser panel cannot. The invoke bridge, the MCP server, the gateway and `bbarit-ctl` have no such command, and the saved invites cannot be read or written as a KV entry, not even by the app's windows. `bbarit-ctl js` runs any code in the app window, so it can call these commands like everything else.
-- **Limits:** 64 guests at once, 20 invites per tab, one connection per invite, 6 connects per invite and minute. Someone with a link but without a valid token cannot see anything, but can take up waiting places and so delay other guests of that share when they connect. The page itself does not tell whether a share exists.
+- **The common invite** is one token for several people (2 to 50 at once). It is saved as a hash too. Each browser makes a random key for itself, by which the server knows it again; the key gives no access without the token, and the app saves only the hashes of those that were removed.
+- **Limits:** 64 guests at once (8 of these places are kept for personal invites), 20 invites per tab, one connection per invite or, with the common invite, per browser, 6 connects per guest and minute, and 10 new people at once and then 10 a minute with the common invite. Someone with a link but without a valid token cannot see anything, but can take up waiting places and so delay other guests of that share when they connect. The page itself does not tell whether a share exists.
 
 ## Update-signing key
 
