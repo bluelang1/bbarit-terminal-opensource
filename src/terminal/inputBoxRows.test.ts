@@ -1,11 +1,13 @@
-// Emptying the input box with Ctrl+U. In Claude Code (2.1.358) one press removes one screen row, not
-// the box. With the real input gate and a stand-in for that box.
+// How often Clear presses Ctrl+U: in Claude Code (2.1.358) one press removes one screen row, not the box.
+// And what is kept in memory of what was typed. With the real input gate and a stand-in for that box.
+// What ends the marks: inputBoxMark.test.ts.
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  CLEAR_PRESS_GAP_MS, confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markInputBox, MAX_CLEAR_PRESSES,
+  CLEAR_PRESS_GAP_MS, confirmInputBoxEmpty, inputBoxForTests, inputBoxMayHoldText, leftoverOf, markInputBox, MAX_CLEAR_PRESSES, promptReported,
 } from './inputBox';
 import {
-  dropQueuedAutoInput, queueAutoInput, resetInputGate, setInputGateHost, writeHumanInput, type AutoInputOptions,
+  dropQueuedAutoInput, queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput, type AutoInputOptions,
 } from './inputGate';
 import type { AgentTabState } from './programStatus';
 
@@ -43,16 +45,18 @@ beforeEach(() => {
   resetInputGate();
   columns = COLUMNS; state = 'idle'; box = ''; sent = []; presses = 0; onPress = () => {};
   setInputGateHost({ getWriter: () => write, getAgentState: () => state, isBracketedPaste: () => false, isAgentRunning: () => true, getColumns: () => columns });
+  setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true }));
 });
 afterEach(() => { resetInputGate(); vi.useRealTimers(); });
 
 describe('the click that clears a guest’s text', () => {
-  it('takes all rows of it, so that the next request goes out alone', async () => {
+  it('takes all rows of it, so that the next request goes out alone once the host has looked', async () => {
     await refuse(LONG);
     expect(box).toBe(LONG);
     void clear();
     await settle();
-    expect([box, leftoverOf(T)]).toEqual(['', undefined]);
+    expect([box, leftoverOf(T)?.name]).toEqual(['', 'Minsu']);
+    confirmInputBoxEmpty(T);
     void guest('next');
     await settle();
     expect(sent).toEqual(['next']);
@@ -65,40 +69,23 @@ describe('the click that clears a guest’s text', () => {
     void clear();
     await settle();
     expect(at.length).toBeGreaterThanOrEqual(9);
+    expect(at.length).toBeLessThan(20);
     expect(at.slice(1).every((t, i) => t - at[i] >= CLEAR_PRESS_GAP_MS)).toBe(true);
-  });
-
-  it('keeps the mark until the last press', async () => {
-    await refuse(LONG);
-    onPress = () => { expect(leftoverOf(T)?.name).toBe('Minsu'); };
-    void clear();
-    await settle();
-    expect(presses).toBeGreaterThan(6);
-    expect(leftoverOf(T)).toBeUndefined();
   });
 
   it.each([
     ['how wide the terminal is', () => { columns = undefined; }],
     ['what is in the box', () => { markInputBox(T); }],
     ['where the cursor is', () => { human('\x1b[D'); }],
-  ])('presses as often as it ever does when it is not known %s, and keeps the mark', async (_what, act) => {
+    ['whether the last click took all', () => { void clear(); }],
+  ])('presses as often as it ever does when it is not known %s', async (_what, act) => {
     await refuse('short');
     act();
+    await settle();
+    presses = 0;
     void clear();
     await settle();
     expect([presses, leftoverOf(T)?.name]).toEqual([MAX_CLEAR_PRESSES, 'Minsu']);
-  });
-
-  it('keeps the mark when the text may have more rows than that, and the next click takes the rest', async () => {
-    columns = 30;
-    await refuse('가'.repeat(2_000));
-    void clear();
-    await settle();
-    expect([presses, leftoverOf(T)?.name]).toEqual([MAX_CLEAR_PRESSES, 'Minsu']);
-    void clear();
-    await settle();
-    expect(presses).toBeGreaterThan(MAX_CLEAR_PRESSES);
-    expect(leftoverOf(T)).toBeUndefined();
   });
 
   it('counts what the host wrote behind it', async () => {
@@ -106,14 +93,15 @@ describe('the click that clears a guest’s text', () => {
     human('line one', '\x1b\r', 'line two', '\x1b\r', 'x'.repeat(1_000));
     void clear();
     await settle();
-    expect([box, leftoverOf(T), inputBoxMayHoldText(T)]).toEqual(['', undefined, true]);
+    expect(box).toBe('');
+    expect(presses).toBeLessThan(MAX_CLEAR_PRESSES);
   });
 
   it.each([
     ['a dialog opens', () => { state = 'blocked'; }, 'blocked'],
     ['the agent is stopped', () => { dropQueuedAutoInput(T); }, 'cancelled'],
     ['the host presses Ctrl+C', () => { human('\x03', 'mine', '\r'); }, 'cancelled'],
-  ])('stops and keeps the mark when %s, and the Enter pressed meanwhile is not written', async (_what, act, reason) => {
+  ])('stops when %s, and the Enter pressed meanwhile is not written', async (_what, act, reason) => {
     await refuse(LONG);
     onPress = () => { if (presses === 3) { human('a', '\r'); act(); } };
     const result = clear();
@@ -121,44 +109,17 @@ describe('the click that clears a guest’s text', () => {
     expect(await result).toEqual({ ok: false, reason });
     expect([presses, leftoverOf(T)?.name, sent]).toEqual([3, 'Minsu', []]);
   });
-
-  it('counts anew after the host said that the box is empty', async () => {
-    human('x'.repeat(3_000));
-    confirmInputBoxEmpty(T);
-    await refuse('short');
-    void clear();
-    await settle();
-    expect(presses).toBeLessThan(20);
-  });
 });
 
-describe('a Ctrl+U of the host', () => {
-  it.each([
-    ['a short draft', ['short draft']], ['two lines', ['host line one', '\x1b\r', 'host line two']], ['an old prompt', ['\x1b[A']],
-  ])('proves nothing after %s: Enter or the host’s word does', (_what, keys) => {
-    human(...keys, '\x15');
-    expect(inputBoxMayHoldText(T)).toBe(true);
-    human('\r');
-    expect(inputBoxMayHoldText(T)).toBe(false);
-    human(...keys, '\x15');
-    confirmInputBoxEmpty(T);
-    expect(inputBoxMayHoldText(T)).toBe(false);
-  });
-
-  it('puts nothing into an empty box', () => {
+describe('a key pressed while automatic text is written', () => {
+  it('puts nothing into an empty box when it is Ctrl+U', () => {
     human('\x15');
     expect(inputBoxMayHoldText(T)).toBe(false);
-  });
-
-  it('does not end the mark of a guest’s text', async () => {
-    await refuse('short');
-    human('\x15');
-    expect([box, leftoverOf(T)?.name]).toEqual(['', 'Minsu']);
   });
 
   it.each([
     ['a guest’s text', { source: 'collab', guestName: 'Minsu' }], ['a note of the app', { source: 'agent' }],
-  ] as [string, AutoInputOptions][])('does not let a held Enter send the rest of %s', async (_whose, opts) => {
+  ] as [string, AutoInputOptions][])('does not send the rest of %s when it is Enter behind Ctrl+U', async (_whose, opts) => {
     void queueAutoInput(T, LONG, { ...opts, submitDelayMs: 200, quietMs: 0, beforeSubmit: () => false });
     await settle(100);
     human('\x15', 'mine', '\r');
@@ -166,4 +127,57 @@ describe('a Ctrl+U of the host', () => {
     expect(sent).toEqual([]);
     expect(box).toMatch(/^\[guest Minsu\].*mine$/);
   });
+});
+
+describe('what is kept for the comparison with a report', () => {
+  const kept = () => inputBoxForTests(T);
+  const hasText = () => /:"/.test(JSON.stringify(kept()));
+
+  it('is no text, neither while it is typed nor after Enter, also not what the app typed', async () => {
+    human(...'비밀번호');
+    expect([hasText(), kept().typed?.length]).toEqual([false, 4]);
+    human('\r');
+    expect([hasText(), kept().sent?.digest.length]).toEqual([false, 4]);
+    confirmInputBoxEmpty(T);
+    expect([kept().sent, kept().typed?.length]).toEqual([null, 0]);
+    await settle();
+    void queueAutoInput(T, 'note', { source: 'agent', quietMs: 0, submitDelayMs: 200 });
+    await settle(100);
+    expect([hasText(), kept().typed?.length]).toEqual([false, 4]);
+    await settle();
+    expect([kept().sent, kept().typed?.length]).toEqual([null, 0]);
+  });
+
+  it('is nothing about keys while no agent reports: they may be for a program that asks for a password', () => {
+    setInputGateSubmitKeyResolver(() => ({ key: '\r', uncertain: true, needsReport: true }));
+    human('abc');
+    expect(kept().typed).toBeNull();
+    human('\r');
+    expect(kept().sent).toBeNull();
+  });
+
+  it('recognizes composed letters, a line break where Enter is one, and what was typed after the answer to a dialog', () => {
+    setInputGateSubmitKeyResolver(() => ({ key: '\x1b[13;2u', needsReport: true }));
+    const isEnded = (text: string) => { promptReported(T, { text }); return !inputBoxMayHoldText(T); };
+    human('한글', '\r', 'two', '\x1b[13;2u');
+    expect(isEnded(`${'한글'.normalize('NFD')}\ntwo`)).toBe(true);
+    state = 'blocked';
+    human('1');
+    state = 'idle';
+    human('draft', '\x1b[13;2u');
+    expect(isEnded('draft')).toBe(true);
+    // An answer that came after the Enter may have been a letter for the box.
+    human('draft', '\x1b[13;2u');
+    state = 'blocked';
+    human('1');
+    expect(isEnded('draft')).toBe(false);
+  });
+});
+
+it('the terminal view tells of the mouse reports that it writes by itself, and of its wheel keys', () => {
+  const view = readFileSync('src/XTerminal.tsx', 'utf8');
+  const send = view.slice(view.indexOf('const sendMouseSeq ='), view.indexOf('let mouseTracking = false;'));
+  expect(send.match(/write_to_pty/g)).toHaveLength(2);
+  expect(send.match(/noteMouse\(terminalId, seq\);\s*invoke\('write_to_pty'/g)).toHaveLength(2);
+  expect(view).toContain('if (scrollLines > 0) { markInputBox(terminalId); noteHumanInput(terminalId); }');
 });

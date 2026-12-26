@@ -1,8 +1,9 @@
-// What the bar says when the line of guests' requests stands still, and the button that ends it.
+// What the bar says when guests' requests or automatic input stand still, and the button that ends it.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getTranslation, LOCALE_LABELS, type Locale } from '../../i18n';
 import { inputBoxMayHoldText, leftoverOf, markInputBox, markLeftover } from '../../terminal/inputBox';
-import { resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../../terminal/inputGate';
+import { queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../../terminal/inputGate';
 import { CollabBar } from './CollabBar';
 import { setCollabHold } from './collabHold';
 import { createFakeShareApi, fakeShare } from './fakeShareApi';
@@ -42,17 +43,19 @@ describe('the bar of a tab whose line stands still', () => {
     act(() => setCollabHold('t2', null));
   });
 
-  it('names the guest whose text is left, before anything else, and clears it', async () => {
+  it('names the guest whose text is left, before anything else; after Clear the host still has to say that it is gone', async () => {
     await setup();
     act(() => { writeHumanInput('t1', 'x', () => {}); setCollabHold('t1', { kind: 'box' }); markLeftover('t1', '민수', 1, false); });
-    expect(screen.getByRole('alert').textContent).toBe(fill(s.holdLeftover, { name: '민수' }));
+    const text = fill(s.holdLeftover, { name: '민수' });
+    expect(screen.getByRole('alert').textContent).toBe(text);
     await act(async () => { fireEvent.click(button(s.holdClear)); });
-    // Not again while the presses are written.
-    expect([written, button(s.holdClear).disabled, button(s.holdBoxEmpty).disabled]).toEqual(['\x15', true, true]);
+    // Clear not again while the presses are written, but the other one is never off.
+    expect([written, button(s.holdClear).disabled, button(s.holdBoxEmpty).disabled]).toEqual(['\x15', true, false]);
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(written).toMatch(/^\x15{8,}$/);
-    expect(leftoverOf('t1')).toBeUndefined();
-    expect(screen.getByRole('alert').textContent).toBe(s.holdBox);
+    expect([screen.getByRole('alert').textContent, button(s.holdClear).disabled]).toEqual([text, false]);
+    act(() => { fireEvent.click(button(s.holdBoxEmpty)); });
+    expect([leftoverOf('t1'), inputBoxMayHoldText('t1'), screen.queryByRole('alert')]).toEqual([undefined, false, null]);
   });
 
   it('marks a name that the guest chose, and not the word for a guest without a name', async () => {
@@ -89,36 +92,41 @@ describe('the bar of a tab whose line stands still', () => {
     act(() => { fireEvent.click(screen.getByText(s.holdSeen)); });
     expect(screen.queryByRole('alert')).toBeNull();
   });
+});
 
-  it('is there for text that is left after the share has ended', async () => {
+describe('a tab that is not shared', () => {
+  it('has the bar for text that is left after the share has ended', async () => {
     const { bar, scope } = await setup(false);
     expect(bar()).toBeNull();
     act(() => markLeftover('t1', '민수', 1));
     expect(bar()!.textContent).toContain('민수');
     expect(scope.className).toBe('has-share-bar');
     await clear();
+    expect(bar()).not.toBeNull();
+    act(() => { fireEvent.click(button(s.holdBoxEmpty)); });
     expect(bar()).toBeNull();
     expect(scope.className).toBe('');
   });
-});
 
-describe('text of a guest that Clear could not take away for sure', () => {
-  const unknown = () => setInputGateSubmitKeyResolver(() => ({ key: '\r', uncertain: true, needsReport: true }));
-  it.each([
-    ['the cursor was moved', true, () => { writeHumanInput('t1', '\x1b[D', () => {}); }],
-    ['the terminal was attached again', true, () => { window.dispatchEvent(new CustomEvent('octo-pty-recovered', { detail: { terminalId: 't1' } })); }],
-    ['the agent does not report', false, unknown],
-  ])('can always be said to be gone, in a shared tab and in one that is not: %s', async (_when, presses, act1) => {
-    for (const shared of [true, false]) {
-      await setup(shared);
-      act(() => { markLeftover('t1', '민수', 1, false); act1(); });
-      expect(button(s.holdBoxEmpty).disabled).toBe(false);
-      written = '';
-      await clear();
-      expect([written !== '', leftoverOf('t1') !== undefined]).toEqual([presses, true]);
-      act(() => { fireEvent.click(button(s.holdBoxEmpty)); });
-      expect([leftoverOf('t1'), inputBoxMayHoldText('t1'), screen.queryByRole('alert')]).toEqual([undefined, false, null]);
-      cleanup();
-    }
+  it.each([false, true])('says how much automatic input waits behind the host’s text, and the button lets it go (shared: %s)', async (shared) => {
+    setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true }));
+    const { bar } = await setup(shared);
+    const text = (key: 'waiting' | 'isEmpty', locale: Locale = 'ko') => getTranslation(locale, `terminal.inputHold.${key}`);
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    act(() => { writeHumanInput('t1', 'draft', () => {}); });
+    // Nothing waits: no word about it.
+    expect(screen.queryByRole('alert')).toBeNull();
+    void queueAutoInput('t1', 'one', { source: 'agent', waitForBox: true });
+    void queueAutoInput('t1', 'two', { source: 'scheduler' });
+    await wait(60_000);
+    expect(screen.getByRole('alert').textContent).toBe(fill(text('waiting'), { count: 2 }));
+    expect([bar() !== null, written]).toEqual([true, '']);
+    act(() => { fireEvent.click(button(text('isEmpty'))); });
+    expect(screen.queryByRole('alert')).toBeNull();
+    await wait(10_000);
+    expect(written).toBe('one\rtwo\r');
+    const texts = (Object.keys(LOCALE_LABELS) as Locale[]).map((locale) => text('waiting', locale));
+    expect(new Set(texts).size).toBe(8);
+    expect(texts.every((t) => t.includes('{count}'))).toBe(true);
   });
 });

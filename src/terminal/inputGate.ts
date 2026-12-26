@@ -3,8 +3,8 @@
 // 때까지 대기, bracketed paste, Enter 는 따로, OSC 7501 blocked 면 거부.
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
-  automaticTextComes, automaticTextGone, CLEAR_PRESS_GAP_MS, comparableInput, dropInputBox, endLeftover, feedInputBox, guestTextComes, guestTextGone,
-  leftoverOf, markInputBox, markLeftover, noteEnter, noteMouseReport, notePresses, planClear, resetInputBoxes,
+  automaticTextComes, automaticTextGone, automaticTextStays, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, dropInputBox, feedInputBox,
+  guestTextComes, guestTextGone, inputBoxMayHoldText, leftoverOf, markLeftover, noteEnter, noteMouseReport, resetInputBoxes,
 } from './inputBox';
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
@@ -48,6 +48,11 @@ export interface AutoInputOptions {
   closeLimitDialog?: boolean;
   quietMs?: number;
   maxWaitMs?: number;
+  /**
+   * While text of the host may be in the input box (`isBoxHeld`), wait for as long as that takes, not
+   * only `maxWaitMs`. For what nobody waits for an answer to: a note, a scheduled run.
+   */
+  waitForBox?: boolean;
   /** 본문과 Enter 사이 간격. 기본 max(200, terminalSubmitDelayMs(text)) — 에이전트 TUI 용. 셸은 200. */
   submitDelayMs?: number;
   source: AutoInputSource;
@@ -162,6 +167,13 @@ interface GateState {
   epoch: number;
   /** At most one: later non-forced requests wait for it to settle, so nothing is glued to it. */
   pending: PendingUnsent | null;
+  /** The Ctrl+U of Clear is being pressed. That runs beside the chain. */
+  clearing: boolean;
+  /**
+   * Requests that wait for the input box, in order. Not in the chain: a click must not wait behind
+   * them, least of all the one that clears the box.
+   */
+  lane: { job: string | undefined }[];
 }
 
 let host: InputGateHost | null = null;
@@ -185,7 +197,9 @@ const gates = new Map<string, GateState>();
 function gateFor(terminalId: string): GateState {
   let g = gates.get(terminalId);
   if (!g) {
-    g = { lastHumanAt: 0, chain: Promise.resolve(), writing: false, cancelled: false, held: [], epoch: 0, pending: null };
+    g = {
+      lastHumanAt: 0, chain: Promise.resolve(), writing: false, cancelled: false, held: [], epoch: 0, pending: null, clearing: false, lane: [],
+    };
     gates.set(terminalId, g);
   }
   return g;
@@ -437,7 +451,7 @@ export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyW
   if (!data) return;
   // 사람 입력은 쓰이는 순서대로(보류 후 flush 포함) 마지막 명령 추적에도 넣는다.
   const write = trackedWriter(terminalId, writeRaw, tap);
-  if (isNonTypingInput(data)) { noteMouseReport(terminalId, data); write(data); return; }
+  if (isNonTypingInput(data)) { noteMouse(terminalId, data); write(data); return; }
   noteHumanInput(terminalId);
   const g = gates.get(terminalId);
   // Keys typed while the dialog is open answer it. Keys typed with no dialog open go into the
@@ -466,7 +480,7 @@ function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap, type
     if (typed) {
       const { key, uncertain, needsReport } = submitKeyFor(terminalId);
       const blocked = isBlocked(terminalId);
-      feedInputBox(terminalId, data, { submitKey: uncertain && !blocked ? null : key, blocked, needsReport, isFree: isAgentFree(terminalId) });
+      feedInputBox(terminalId, data, { submitKey: uncertain && !blocked ? null : key, blocked, needsReport });
     }
     feedTerminalInput(terminalId, data, tap);
     write(data);
@@ -487,17 +501,40 @@ function isBlocked(terminalId: string): boolean {
   return host?.getAgentState?.(terminalId) === 'blocked';
 }
 
-/** The agent reports that it is not at work and asks nothing: what is sent now does not wait in a line. */
-function isAgentFree(terminalId: string): boolean {
-  const state = host?.getAgentState?.(terminalId);
-  return state === 'idle' || state === 'done';
-}
-
 const isReportNeeded = (terminalId: string): boolean => !!submitKeyFor(terminalId).needsReport;
 
-/** The app has pressed the key that sends. A report of a prompt may be about that one. */
+/** What the terminal view tells the program about the mouse: a press may move the cursor of the box. */
+export const noteMouse = (terminalId: string, data: string): void => { noteMouseReport(terminalId, data, isReportNeeded(terminalId)); };
+
+/**
+ * The app has pressed the key that sends, and no dialog got it. Text that it wrote into an empty box
+ * counts as sent. With a mark, only the report of all that was in the box ends that.
+ */
 function noteOwnEnter(terminalId: string): void {
-  if (isReportNeeded(terminalId) && !isBlocked(terminalId)) noteEnter(terminalId, isAgentFree(terminalId), true);
+  if (isReportNeeded(terminalId)) noteEnter(terminalId, true);
+  automaticTextGone(terminalId);
+}
+
+/**
+ * Text is in the input box, or may be, that automatic input would be glued to and sent with. For text of
+ * the host that counts in an agent tab only: at a shell the app would wait there for a line that is over.
+ */
+const isBoxHeld = (terminalId: string): boolean => (
+  leftoverOf(terminalId) !== undefined || (inputBoxMayHoldText(terminalId) && isReportNeeded(terminalId))
+);
+
+const waitingListeners = new Set<() => void>();
+const notifyWaiting = () => { waitingListeners.forEach((fn) => fn()); };
+
+/** How much automatic input waits for the input box of this terminal (docs/AGENT_INPUT_GATE.md). */
+export const waitingInputCount = (terminalId: string): number => (
+  isBoxHeld(terminalId) ? gates.get(terminalId)?.lane.length ?? 0 : 0
+);
+
+/** Told when the number of those that wait changes. The mark itself: `subscribeInputBox`. */
+export function subscribeWaitingInput(fn: () => void): () => void {
+  waitingListeners.add(fn);
+  return () => { waitingListeners.delete(fn); };
 }
 
 /**
@@ -530,8 +567,8 @@ function mayWriteWhileBlocked(text: string, opts: AutoInputOptions): boolean {
 
 async function runAutoInput(
   terminalId: string, text: string, opts: AutoInputOptions, epoch: number,
-  takeover: { rec: PendingUnsent | null },
-): Promise<AutoInputResult> {
+  takeover: { rec: PendingUnsent | null }, isFromLane: boolean,
+): Promise<AutoInputResult | 'held'> {
   const quietMs = opts.quietMs ?? QUIET_MS;
   const maxWaitMs = opts.maxWaitMs ?? MAX_WAIT_MS;
   const submit = opts.submit !== false;
@@ -577,15 +614,14 @@ async function runAutoInput(
     }
   }
 
-  // 2c. Text of a guest whose Enter was refused: whatever is written now would go out with it. All
-  // wait like behind a typing person, but for the click that clears the box (not into a dialog, also
-  // not into one that may be open unseen).
-  const clears = opts.source === 'button' && !submit && text === '\x15';
-  if (clears && leftoverOf(terminalId) && !reachesInputBox(terminalId)) return { ok: false, reason: 'blocked' };
-
-  // 3. 사람이 조용할 때까지 대기
+  // 3. 사람이 조용할 때까지 대기. Text in the box that is not sent (`isBoxHeld`): whatever is written now
+  // would go out with it. What was not clicked goes and waits in the lane, also behind others there. A
+  // click waits here for the text of a guest only. The Esc for a limit dialog does not go into the box.
   const quietStart = clock.now();
-  while (isHumanTyping(terminalId, quietMs) || (!clears && leftoverOf(terminalId))) {
+  const mayWait = !opts.force && !opts.closeLimitDialog;
+  for (;;) {
+    if (mayWait && (isBoxHeld(terminalId) || (!isFromLane && pg.lane.length > 0))) return 'held';
+    if (!isHumanTyping(terminalId, quietMs) && !leftoverOf(terminalId) && !pg.clearing) break;
     if (clock.now() - quietStart >= maxWaitMs) return { ok: false, reason: 'typing' };
     await clock.sleep(POLL_MS);
     if (dropped()) return { ok: false, reason: 'cancelled' };
@@ -613,29 +649,19 @@ async function runAutoInput(
   const g = gateFor(terminalId);
   g.writing = true;
   g.cancelled = false;
-  const clearsLeftover = clears && leftoverOf(terminalId) !== undefined;
   /** Text is in the box, or on its way there, that wanted an Enter, and nobody owes it. */
-  let unsent = opts.guestName !== undefined || (submit && text !== '') || clearsLeftover;
+  let unsent = opts.guestName !== undefined || (submit && text !== '');
+  /** A dialog got the text, or gets the key. */
+  let intoDialog = isBlocked(terminalId);
   if (opts.guestName !== undefined) guestTextComes(terminalId, opts.guestName, clock.now(), opts.guestCommon);
   try {
-    if (clearsLeftover) {
-      const stopped = await pressClear(terminalId, g, opts);
-      if (stopped) return { ok: false, reason: stopped };
-      unsent = leftoverOf(terminalId) !== undefined;
-      return { ok: true, waitedMs };
-    }
     // 4. 본문. submit:false(write-raw)는 바이트 그대로 — 안의 \r 은 예전처럼 제출된다.
     if (!submit) noteAutomaticInput(terminalId, text, opts.source);
     if (text) {
-      // Bytes that end with the key that sends leave nothing there (in a Claude tab its report says
-      // that), and a dialog gets all of them.
+      // Raw bytes that end with the key that sends. A dialog gets all of them.
       const raw = submit ? null : submitKeyFor(terminalId);
       const endsWithEnter = !!raw && text.endsWith(raw.key) && !text.endsWith(`\x1b${raw.key}`);
-      const noteText = () => {
-        if (endsWithEnter && !raw.uncertain && !raw.needsReport) automaticTextGone(terminalId);
-        else if (!endsWithEnter || text !== raw.key) automaticTextComes(terminalId, text);
-      };
-      if (submit || !isBlocked(terminalId)) noteText();
+      if (!intoDialog) automaticTextComes(terminalId, endsWithEnter ? text.slice(0, -raw.key.length) : text);
       if (!submit || isKeyInput(text) || isCommandToken(text)) {
         write(text);
       } else {
@@ -644,10 +670,10 @@ async function runAutoInput(
         const w = write;
         await writePasteChunked((data) => w(data), body, bracketed, clock.sleep);
       }
-      if (endsWithEnter) noteOwnEnter(terminalId);
-      if (g.cancelled) noteText();
+      if (endsWithEnter && !intoDialog && (!raw.uncertain || raw.needsReport)) noteOwnEnter(terminalId);
       // A click that puts text there without sending it: from now on it is the host's.
-      if (!submit && CLICKED_SOURCES.has(opts.source) && !/[\r\x03\x15\x1b]$/.test(text)) markInputBox(terminalId);
+      if (!submit && CLICKED_SOURCES.has(opts.source) && !/[\r\x03\x15\x1b]$/.test(text)) automaticTextStays(terminalId);
+      else if (!submit) automaticTextGone(terminalId);
     }
     // 5. Enter 는 따로
     if (submit) {
@@ -678,13 +704,11 @@ async function runAutoInput(
         const enter = resolveWriter(terminalId, opts);
         if (!enter) return { ok: false, reason: 'disposed' };
         noteAutomaticInput(terminalId, text, opts.source);
+        // Forced text that was pasted before a dialog opened is still there when that got the key.
+        const isDialogs = !intoDialog && text !== '' && isBlocked(terminalId);
         enter(spec.key);
-        noteOwnEnter(terminalId);
-      }
-      // A line break, maybe. In a Claude tab the report of the prompt says that the text is gone.
-      if (!isReportNeeded(terminalId)) {
-        if (spec.uncertain) automaticTextComes(terminalId, spec.key);
-        else if (!isBlocked(terminalId)) automaticTextGone(terminalId);
+        if (isDialogs) { intoDialog = true; if (isReportNeeded(terminalId)) automaticTextStays(terminalId); }
+        if (!intoDialog && !isBlocked(terminalId)) noteOwnEnter(terminalId);
       }
     }
     unsent = false;
@@ -695,6 +719,7 @@ async function runAutoInput(
     if (isTextLeft && opts.guestName !== undefined) markLeftover(terminalId, opts.guestName, clock.now(), opts.guestCommon);
     // Not while its Enter is owed: the record of that tells when it is over.
     else if (opts.guestName !== undefined && !g.pending) guestTextGone(terminalId);
+    else if (isTextLeft && !intoDialog) textStays(terminalId);
     // 6. 보류한 사람 키를 순서대로(쓰기 함수가 던져도)
     g.writing = false;
     g.cancelled = false;
@@ -703,23 +728,40 @@ async function runAutoInput(
   return { ok: true, waitedMs };
 }
 
+/** Text of the app is in the box without its Enter. At a shell nothing waits for that. */
+function textStays(terminalId: string): void {
+  if (isReportNeeded(terminalId)) automaticTextStays(terminalId); else automaticTextGone(terminalId);
+}
+
 /**
- * Empties the input box that holds a guest's text, with one Ctrl+U after the other (why so many:
- * inputBox.ts). The mark ends only after the last one. Returns why it stopped before that.
+ * The click on Clear: one Ctrl+U after the other into the box that holds a guest's text (why so many:
+ * inputBox.ts). At once, not in line behind what waits for that box. It proves nothing, so the mark
+ * stays until the host says that the box is empty. That also ends the presses.
  */
-async function pressClear(terminalId: string, g: GateState, opts: AutoInputOptions): Promise<'blocked' | 'cancelled' | 'disposed' | null> {
-  const { presses, empties } = planClear(terminalId, host?.getColumns?.(terminalId));
-  for (let i = 0; i <= presses; i += 1) {
-    if (g.cancelled) return 'cancelled';
-    if (!reachesInputBox(terminalId)) return 'blocked';
-    if (i === presses) break;
-    const press = resolveWriter(terminalId, opts);
-    if (!press) return 'disposed';
-    press('\x15');
-    await clock.sleep(CLEAR_PRESS_GAP_MS);
+async function pressClear(terminalId: string, g: GateState, opts: AutoInputOptions): Promise<AutoInputResult> {
+  g.writing = true;
+  g.clearing = true;
+  g.cancelled = false;
+  const presses = clearPresses(terminalId, host?.getColumns?.(terminalId));
+  try {
+    for (let i = 0; leftoverOf(terminalId); i += 1) {
+      if (g.cancelled) return { ok: false, reason: 'cancelled' };
+      // A dialog would get the key, also one that may be open unseen.
+      if (!reachesInputBox(terminalId)) return { ok: false, reason: 'blocked' };
+      if (i === presses) break;
+      const press = resolveWriter(terminalId, opts);
+      if (!press) return { ok: false, reason: 'disposed' };
+      automaticTextComes(terminalId, '\x15');
+      press('\x15');
+      await clock.sleep(CLEAR_PRESS_GAP_MS);
+    }
+    return { ok: true, waitedMs: 0 };
+  } finally {
+    g.writing = false;
+    g.clearing = false;
+    g.cancelled = false;
+    flushHeld(terminalId, leftoverOf(terminalId) !== undefined);
   }
-  if (empties) { endLeftover(terminalId); automaticTextGone(terminalId); } else notePresses(terminalId, presses);
-  return null;
 }
 
 type UnsentFields = Pick<PendingUnsent, 'text' | 'source' | 'key' | 'presses' | 'quietMs' | 'opts'>;
@@ -736,11 +778,11 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
     settle: (o) => {
       // The text of a guest stays in the box, unless the box went away with the agent or the tab.
       const { guestName } = fields.opts;
+      const stays = o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed';
       if (guestName !== undefined) {
-        if (o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed') markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon);
-        else guestTextGone(terminalId);
-      }
-      if (o.outcome === 'dropped' ? o.why === 'gone' : !isReportNeeded(terminalId)) automaticTextGone(terminalId);
+        if (stays) markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon); else guestTextGone(terminalId);
+      } else if (stays) textStays(terminalId);
+      if (!stays) automaticTextGone(terminalId);
       settle(o);
     },
   };
@@ -832,26 +874,61 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
   }
 }
 
-/** 터미널마다 직렬로 실행한다. 앞 요청이 끝나야(성공·거부 무관) 다음 요청이 시작된다. */
-export function queueAutoInput(terminalId: string, text: string, opts: AutoInputOptions): Promise<AutoInputResult> {
+/**
+ * 터미널마다 직렬로 실행한다. 앞 요청이 끝나야(성공·거부 무관) 다음 요청이 시작된다. Two things are not
+ * in that line: the click on Clear, and what waits for the input box (`GateState.lane`).
+ */
+export async function queueAutoInput(terminalId: string, text: string, opts: AutoInputOptions): Promise<AutoInputResult> {
   const g = gateFor(terminalId);
   const epoch = g.epoch;
-  const run = async (): Promise<AutoInputResult> => {
+  if (opts.source === 'button' && opts.submit === false && text === '\x15' && leftoverOf(terminalId)) {
+    return g.writing ? { ok: false, reason: 'typing' } : pressClear(terminalId, g, opts);
+  }
+  const inChain = <R>(run: () => Promise<R>): Promise<R> => {
+    const result = g.chain.then(run, run);
+    g.chain = result.catch(() => undefined);
+    return result;
+  };
+  const run = async (isFromLane: boolean): Promise<AutoInputResult | 'held'> => {
     const takeover: { rec: PendingUnsent | null } = { rec: null };
-    const res = await runAutoInput(terminalId, text, opts, epoch, takeover)
+    const res = await runAutoInput(terminalId, text, opts, epoch, takeover, isFromLane)
       .catch((): AutoInputResult => ({ ok: false, reason: 'disposed' }));
     // A forced input written after pending text with no dialog open: if it pressed Enter (a
     // submitting request, or raw bytes carrying CR) the pending text went out with it.
     const rec = takeover.rec;
     if (rec) {
-      const submitted = res.ok && (opts.submit !== false || text.includes('\r'));
+      const submitted = res !== 'held' && res.ok && (opts.submit !== false || text.includes('\r'));
       rec.settle(submitted ? { outcome: 'merged' } : { outcome: 'dropped', why: 'human' });
     }
     return res;
   };
-  const result = g.chain.then(run, run);
-  g.chain = result.catch(() => undefined);
-  return result;
+  const me = { job: opts.source === 'scheduler' ? text : undefined };
+  // A scheduled run waits as long as it takes, but the next one of the same job does not wait beside it.
+  const waitForBox = opts.waitForBox ?? me.job !== undefined;
+  // It gets into the lane before the next one in the chain runs, which keeps the order.
+  const first = await inChain(async () => {
+    const res = await run(false);
+    if (res !== 'held') return res;
+    if (me.job !== undefined && g.lane.some(({ job }) => job === me.job)) return { ok: false, reason: 'typing' } as const;
+    g.lane.push(me);
+    notifyWaiting();
+    return res;
+  });
+  if (first !== 'held') return first;
+  const since = clock.now();
+  try {
+    for (;;) {
+      if (g.epoch !== epoch) return { ok: false, reason: 'cancelled' };
+      if (g.lane[0] === me && !isBoxHeld(terminalId)) {
+        const res = await inChain(() => run(true));
+        if (res !== 'held') return res;
+      } else if (!waitForBox && clock.now() - since >= (opts.maxWaitMs ?? MAX_WAIT_MS)) return { ok: false, reason: 'typing' };
+      await clock.sleep(POLL_MS);
+    }
+  } finally {
+    g.lane.splice(g.lane.indexOf(me), 1);
+    notifyWaiting();
+  }
 }
 
 /** 거부 사유를 사용자에게 보여줄 한국어 문장으로. */

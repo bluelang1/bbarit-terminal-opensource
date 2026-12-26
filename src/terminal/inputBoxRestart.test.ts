@@ -28,7 +28,7 @@ const guest = (beforeSubmit: () => boolean | Promise<boolean> = () => false) =>
   gate.queueAutoInput(T, 'secret words', { source: 'collab', guestName: 'Bob', submitDelayMs: 200, maxWaitMs: 0, beforeSubmit });
 /** What another automatic writer gets into the terminal. */
 const note = async () => {
-  const result = gate.queueAutoInput(T, 'note', { source: 'scheduler' });
+  const result = gate.queueAutoInput(T, 'note', { source: 'agent' });
   await settle(gate.MAX_WAIT_MS + 1_000);
   return result;
 };

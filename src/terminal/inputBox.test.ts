@@ -128,7 +128,7 @@ describe('text of a guest without its Enter', () => {
   });
 
   it.each([
-    ['agent', {}], ['scheduler', {}], ['telegram', {}], ['ctl', { submit: false }], ['ctl', { force: true }],
+    ['agent', {}], ['scheduler', { waitForBox: false }], ['telegram', {}], ['ctl', { submit: false }], ['ctl', { force: true }],
     ['button', { force: true, quietMs: 0 }], ['collab', { guestName: 'Eve' }],
   ] as [AutoInputOptions['source'], Partial<AutoInputOptions>][])('keeps a writer out: %s %j', async (source, more) => {
     await refuse();
@@ -164,7 +164,8 @@ describe('text of a guest without its Enter', () => {
     expect((await cleared).ok).toBe(true);
     // How often: inputBoxRows.test.ts.
     expect(written).toMatch(/^hello\x15+$/);
-    expect(leftoverOf(T)).toBeUndefined();
+    // That proves nothing: the host has to say it.
+    expect(leftoverOf(T)?.name).toBe('Bob');
   });
 
   it.each([

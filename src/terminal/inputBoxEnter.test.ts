@@ -76,7 +76,7 @@ describe('a dialog that may be open unseen, because the report of it was dropped
     void clear();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(written).toMatch(/^\x15+$/);
-    expect(leftoverOf(T)).toBeUndefined();
+    expect(leftoverOf(T)?.name).toBe('Bob');
   });
 
   it('ends the presses when the report goes away in the middle of them', async () => {

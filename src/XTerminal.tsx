@@ -42,8 +42,8 @@ import {
 import { decodeOsc52Payload } from './terminal/osc52';
 import { createSelectionCopyState, type SelectionCopyState } from './terminal/selectionCopy';
 import { writePasteChunked } from './terminal/pasteChunks';
-import { markInputBox, noteMouseReport } from './terminal/inputBox';
-import { disposeInputGate, noteHumanInput, setInputGateHost, writeHumanInput, type LineTap } from './terminal/inputGate';
+import { markInputBox } from './terminal/inputBox';
+import { disposeInputGate, noteHumanInput, noteMouse, setInputGateHost, writeHumanInput, type LineTap } from './terminal/inputGate';
 import {
   agentProgramRunning,
   createProgramStatusStore,
@@ -4858,14 +4858,14 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     const sendMouseSeq = (button: number, col: number, row: number, release: boolean, encoding: string) => {
       if (encoding === 'SGR') {
         const seq = `\x1b[<${button};${col};${row}${release ? 'm' : 'M'}`;
-        noteMouseReport(terminalId, seq);
+        noteMouse(terminalId, seq);
         invoke('write_to_pty', { terminalId, data: seq }).catch(() => {});
       } else {
         const cb = 32 + button;
         const cx = 32 + Math.min(col, 223);
         const cy = 32 + Math.min(row, 223);
         const seq = `\x1b[M${String.fromCharCode(cb, cx, cy)}`;
-        noteMouseReport(terminalId, seq);
+        noteMouse(terminalId, seq);
         invoke('write_to_pty', { terminalId, data: seq }).catch(() => {});
       }
     };
