@@ -47,29 +47,30 @@ export const filterMirrorNoise = (text: string) => {
   return kept.join('\n');
 };
 
+const SECRET_NAMES = [
+  'OPENAI_API_KEY',
+  'CONTEXT7_API_KEY',
+  'TELEGRAM_BOT_TOKEN',
+  'TELEGRAM_TOKEN',
+  'TELEGRAM_CHAT_ID',
+  'DISCORD_BOT_TOKEN',
+  'DISCORD_TOKEN',
+  'SLACK_BOT_TOKEN',
+  'SLACK_TOKEN',
+  'SLACK_APP_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_TOKEN',
+];
+/** `NAME=value`, `NAME: value`, `"NAME": "value"`; a quoted value to its closing quote. */
+const NAMED_SECRET = new RegExp(`((?:${SECRET_NAMES.join('|')})["']?\\s*[:=]\\s*)("[^"]*"|'[^']*'|[^\\s]+)`, 'gi');
+
+/** The second layer only: hides the secrets it knows the form of, and no others (SECURITY.md). */
 export const redactSecrets = (text: string) => {
-  let out = text || '';
-  const keys = [
-    'OPENAI_API_KEY',
-    'CONTEXT7_API_KEY',
-    'TELEGRAM_BOT_TOKEN',
-    'TELEGRAM_TOKEN',
-    'TELEGRAM_CHAT_ID',
-    'DISCORD_BOT_TOKEN',
-    'DISCORD_TOKEN',
-    'SLACK_BOT_TOKEN',
-    'SLACK_TOKEN',
-    'SLACK_APP_TOKEN',
-    'GITHUB_TOKEN',
-    'GH_TOKEN',
-  ];
-  for (const k of keys) {
-    const re = new RegExp(`(${k}\\s*=\\s*)("[^"]*"|'[^']*'|[^\\s]+)`, 'gi');
-    out = out.replace(re, `$1***`);
-  }
-  out = out.replace(/sk-[A-Za-z0-9_-]{10,}/g, 'sk-***');
+  let out = (text || '').replace(NAMED_SECRET, '$1***');
+  out = out.replace(/\bsk-[A-Za-z0-9_-]{10,}/g, 'sk-***');
   // Slack, GitHub, and whatever an Authorization header carries.
-  out = out.replace(/\b(xox[a-z]-|xapp-|gh[pousr]_)[A-Za-z0-9-]{6,}/g, '$1***');
+  out = out.replace(/\b(xox[a-z]-|xapp-)[A-Za-z0-9-]{6,}/g, '$1***');
+  out = out.replace(/\b(gh[pousr]_|github_pat_)[A-Za-z0-9_.-]{6,}/g, '$1***');
   out = out.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1***');
   return out;
 };

@@ -30,6 +30,41 @@ it.each(['xoxb-', 'xoxp-', 'xapp-', 'ghp_', 'gho_', 'ghs_'])('hides a token that
   expect(redactSecrets(`token: ${token}, next`)).toBe(`token: ${start}***, next`);
 });
 
+it.each(['github' + '_pat_', 'ghp_', 'ghs_'])('hides a GitHub token that starts with %s to its end, with _ and . in it', (start) => {
+  const token = start + ['place', 'holder.of', 'test'].join('_');
+  expect(redactSecrets(`token: ${token}, next`)).toBe(`token: ${start}***, next`);
+});
+
+it.each([
+  [`GH_TOKEN: ${VALUE}`, 'GH_TOKEN: ***'],
+  [`gh_token : '${VALUE} two' x`, 'gh_token : *** x'],
+  [`{"DISCORD_BOT_TOKEN": "${VALUE} two", "a": 1}`, '{"DISCORD_BOT_TOKEN": ***, "a": 1}'],
+  [`{'SLACK_TOKEN':'${VALUE}'}`, "{'SLACK_TOKEN':***}"],
+  [`"OPENAI_API_KEY"="${VALUE}"`, '"OPENAI_API_KEY"=***'],
+])('hides the value of a known name in YAML and JSON: %s', (text, hidden) => {
+  expect(redactSecrets(text)).toBe(hidden);
+});
+
+it('hides an OpenAI key, but not a word that ends in sk-', () => {
+  expect(redactSecrets(`key=${'sk' + '-'}${VALUE}`)).toBe('key=sk-***');
+  const words = 'task-management-board, risk-assessment-2026 and disk-utilization';
+  expect(redactSecrets(words)).toBe(words);
+});
+
+it.each([
+  ['plain text', 'a'.repeat(1_000_000)],
+  ['spaces after a name', `GH_TOKEN${' '.repeat(1_000_000)}`],
+  ['a quote that never closes', `GH_TOKEN: "${'a '.repeat(500_000)}`],
+  ['many names', 'GH_TOKEN '.repeat(110_000)],
+  ['many names with quotes', `"GH_TOKEN" '`.repeat(80_000)],
+  ['many half tokens', 'sk-ghp_xapp-'.repeat(80_000)],
+])('a row of 1 MB does not hold up the app: %s', (_, row) => {
+  redactSecrets(row.slice(0, 1000));
+  const from = performance.now();
+  redactSecrets(row);
+  expect(performance.now() - from).toBeLessThan(50);
+});
+
 it('hides what follows Bearer', () => {
   expect(redactSecrets(`-H "Authorization: Bearer ${VALUE}" url`)).toBe('-H "Authorization: Bearer ***" url');
 });
