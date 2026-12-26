@@ -12,7 +12,7 @@ import { chatLimitToast, onChatLimitNotice, reportChatReadHeld, type ChatLimitNo
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-const READ: ChatLimitNotice = { kind: 'read', service: 'slack', waitMs: 170_000 };
+const READ: ChatLimitNotice = { kind: 'read', service: 'slack', waitMs: 170_000, all: true };
 
 it('is a plain notice, not a finished task', () => {
   const toast = chatLimitToast({ kind: 'send', service: 'discord' }, (key) => en[key]);
@@ -23,22 +23,30 @@ it('is a plain notice, not a finished task', () => {
 it('says which service, about how long, and the 2-minute rule, in every language', () => {
   for (const words of [de, en, es, fr, italian, ja, ko, zh]) {
     const { title, prompt } = chatLimitToast(READ, (key) => words[key]);
-    expect(title + prompt).toContain('Slack');
+    expect(title).toContain('Slack');
     expect(prompt).toMatch(/3.*2/);
+    const some = chatLimitToast({ ...READ, all: false }, (key) => words[key]);
+    expect(some.title).toContain('Slack');
+    expect(some.title).not.toBe(title);
+    expect(some.prompt).toBe(prompt);
     const send = chatLimitToast({ kind: 'send', service: 'slack' }, (key) => words[key]);
-    expect(title + prompt + send.title + send.prompt).not.toMatch(/[{}]/);
+    expect(title + prompt + some.title + send.title + send.prompt).not.toMatch(/[{}]/);
   }
+  expect(chatLimitToast({ ...READ, all: false }, (key) => en[key]).title).toBe('Commands from some Slack channels are not read for a while');
 });
 
 it('a held read is logged and shown', () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const seen: ChatLimitNotice[] = [];
   const off = onChatLimitNotice((notice) => seen.push(notice));
-  reportChatReadHeld('slack', 170_000);
+  reportChatReadHeld('slack', 170_000, true);
   off();
-  reportChatReadHeld('slack', 170_000);
+  reportChatReadHeld('discord', 170_000, false);
   expect(seen).toEqual([READ]);
-  expect(warn).toHaveBeenCalledWith('[slack] rate limit: asked to wait 170 s before reading again');
+  expect(warn.mock.calls).toEqual([
+    ['[slack] rate limit: commands are not read for about 170 s'],
+    ['[discord] rate limit: commands from some channels are not read for about 170 s'],
+  ]);
 });
 
 // App.tsx is too large to mount in a test.
@@ -51,4 +59,12 @@ it('App.tsx shows the toast as it is made here, and hides the "Task complete" la
   expect(handler).toContain('.filter((t) => t.id !== toast.id), toast]');
   expect(app).toContain(`{toast.kind !== 'info' && <span className="task-bubble-done">`);
   for (const service of ['discord', 'slack']) expect(app).toContain(`chatPacerByToken('${service}', reportChatReadHeld)`);
+});
+
+it('App.tsx offers to go to a project only on a toast that has one', () => {
+  const app = readFileSync('src/App.tsx', 'utf8');
+  const start = app.indexOf('{taskToasts.map((toast) => (');
+  const bubble = app.slice(start, app.indexOf('className="task-bubble-close"', start));
+  expect(bubble).toContain(`title={!(toast.projectId || toast.terminalId) ? undefined : toast.kind === 'blocked' ? 'Go to waiting agent' : 'Go to completed project'}`);
+  expect(bubble).toMatch(/\{\(toast\.projectId \|\| toast\.terminalId\) && \(\s*<button\s*className="task-bubble-jump"/);
 });

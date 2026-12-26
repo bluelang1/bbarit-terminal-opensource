@@ -6,8 +6,8 @@ import type { ChatService } from './chatAccess';
 export type ChatLimitNotice =
   /** A message was not sent. */
   | { kind: 'send'; service: ChatService }
-  /** No commands are read for that long. */
-  | { kind: 'read'; service: ChatService; waitMs: number };
+  /** No commands are read for about that long, from every channel or only from some. */
+  | { kind: 'read'; service: ChatService; waitMs: number; all: boolean };
 
 const EVENT = 'octo-chat-limit-notice';
 
@@ -22,10 +22,10 @@ export function onChatLimitNotice(show: (notice: ChatLimitNotice) => void): () =
   return () => window.removeEventListener(EVENT, listener);
 }
 
-/** For a hold long enough that commands may be too old to run after it (MAX_COMMAND_AGE_MS). */
-export function reportChatReadHeld(service: ChatService, waitMs: number): void {
-  console.warn(`[${service}] rate limit: asked to wait ${Math.ceil(waitMs / 1000)} s before reading again`);
-  showChatLimitNotice({ kind: 'read', service, waitMs });
+/** For the pacer (`OnReadHeld`, chatPollPacer.ts): commands may be too old to run when they are read. */
+export function reportChatReadHeld(service: ChatService, waitMs: number, all: boolean): void {
+  console.warn(`[${service}] rate limit: commands ${all ? '' : 'from some channels '}are not read for about ${Math.ceil(waitMs / 1000)} s`);
+  showChatLimitNotice({ kind: 'read', service, waitMs, all });
 }
 
 /** The toast in App.tsx; `info` keeps the "Task complete" label off it. */
@@ -37,7 +37,7 @@ export function chatLimitToast(notice: ChatLimitNotice, t: (key: TranslationKey)
   return {
     id: `chat-limit:${notice.kind}:${notice.service}`,
     terminalId: '',
-    title: text(read ? 'chat.readHeld.title' : 'chat.sendLimited.title'),
+    title: text(!read ? 'chat.sendLimited.title' : notice.all ? 'chat.readHeld.title' : 'chat.readHeld.titleSome'),
     prompt: text(read ? 'chat.readHeld.desc' : 'chat.sendLimited.desc'),
     duration: '',
     kind: 'info' as const,

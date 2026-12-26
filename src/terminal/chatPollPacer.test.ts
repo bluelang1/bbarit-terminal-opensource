@@ -8,11 +8,15 @@ const limited = (retry_after_ms: number, global = false) => ({ kind: 'rate_limit
 /** Polls like App.tsx, on a clock of its own. `answer` returns the result or throws; every read is logged. */
 function run(service: ChatService, answer: (channel: string, at: number) => unknown = () => ({})) {
   let clock = 0;
-  const pacer = createChatPollPacer(service, () => clock);
+  /** [when, for how long, every channel?] */
+  const reports: Array<[number, number, boolean]> = [];
+  const pacer = createChatPollPacer(service, () => clock, (_, waitMs, all) => reports.push([clock, waitMs, all]));
   const reads: Array<[string, number]> = [];
   return {
     pacer,
     reads,
+    reports,
+    pause(ms: number) { clock += ms; },
     times: (channel: string) => reads.filter(([c]) => c === channel).map(([, at]) => at),
     async until(end: number, channels: string[], readMs = 0) {
       while (clock < end) {
@@ -126,24 +130,77 @@ describe('the length of a hold', () => {
     expect(discord.times('a')).toEqual([0, 900_000]);
   });
 
-  it('over 60 s it is reported once, until a read worked again', async () => {
-    const waits = [60_000, 60_001, 3600_000, 3600_000, 0, 120_000];
-    let clock = 0;
-    const seen: Array<[ChatService, number]> = [];
-    const pacer = createChatPollPacer('slack', () => clock, (service, waitMs) => seen.push([service, waitMs]));
-    for (const wait of waits) {
-      await pacer.call('a', async () => { if (wait) throw limited(wait); }).catch(() => {});
-      clock += 900_000;
-    }
-    expect(seen).toEqual([['slack', 60_001], ['slack', 120_000]]);
+});
+
+describe('commands that are not read for long are reported once, until reads are back to normal', () => {
+  const MIN = 60_000;
+
+  it('a hold over 60 s, with the time the app really waits', async () => {
+    const r = run('slack', (_, at) => {
+      if (at < 45 * MIN) throw limited(24 * 60 * MIN);
+      if (at === 60 * MIN) throw limited(MIN);
+      if (at === 80 * MIN) throw limited(MIN + 1);
+    });
+    await r.until(100 * MIN, ['a', 'b']);
+    expect(r.reports).toEqual([[0, 15 * MIN, true], [80 * MIN, MIN + 1, true]]);
   });
 
-  it('Discord: each held channel is reported, and so is one whose calls are used up', async () => {
-    const seen: number[] = [];
-    const pacer = createChatPollPacer('discord', () => 0, (_, waitMs) => seen.push(waitMs));
-    await pacer.call('a', async () => { throw limited(70_000); }).catch(() => {});
-    await pacer.call('b', async () => ({ read_again_after_ms: 80_000 }));
-    expect(seen).toEqual([70_000, 80_000]);
+  it('Discord: one report for all its channels, and it says whether that is every channel', async () => {
+    const some = run('discord', (c, at) => { if (c !== 'd' && at === 0) throw limited(2 * MIN); });
+    await some.until(10 * MIN, ['a', 'b', 'c', 'd']);
+    expect(some.reports).toEqual([[0, 2 * MIN, false]]);
+
+    const all = run('discord', (_, at) => { if (at === 0) throw limited(2 * MIN, true); });
+    await all.until(10 * MIN, ['a', 'b']);
+    expect(all.reports).toEqual([[0, 2 * MIN, true]]);
+
+    const usedUp = run('discord', (_, at) => (at < 10 * MIN ? { read_again_after_ms: 80_000 } : {}));
+    await usedUp.until(20 * MIN, ['a']);
+    expect(usedUp.reports).toEqual([[0, 80_000, false]]);
+  });
+
+  it('Slack at one call a minute: every wait is short, but each channel goes unread for over 2 minutes', async () => {
+    for (const [channels, reports] of [[1, 0], [3, 1], [4, 1]]) {
+      let free = 0;
+      const r = run('slack', (_, at) => {
+        if (at < free) throw limited(free - at);
+        free = at + MIN;
+      });
+      await r.until(60 * MIN, names(channels));
+      expect(r.reports).toHaveLength(reports);
+      for (const [at, waitMs, all] of r.reports) {
+        expect(at).toBeLessThan(3 * MIN);
+        expect(waitMs).toBeGreaterThan(2 * MIN);
+        expect(all).toBe(true);
+      }
+    }
+  });
+
+  it('Discord: a channel that is refused again and again', async () => {
+    const r = run('discord', (c, at) => { if (c === 'a' && at < 5 * MIN) throw limited(30_000); });
+    await r.until(10 * MIN, ['a', 'b']);
+    expect(r.reports).toHaveLength(1);
+    expect(r.reports[0][2]).toBe(false);
+  });
+
+  it('other errors are not a rate limit, however long they last', async () => {
+    const r = run('slack', () => { throw { kind: 'failed', message: 'HTTP 403' }; });
+    await r.until(20 * MIN, ['a', 'b']);
+    expect(r.reports).toEqual([]);
+  });
+
+  it('a pause of the poller (remote control off, a sleeping computer) does not count, nor does a channel unlinked meanwhile', async () => {
+    const r = run('discord', (_, at) => { if (at === 0) throw limited(30_000); });
+    await r.until(10_000, ['a', 'b']);
+    r.pause(10 * MIN);
+    await r.until(12 * MIN, ['a', 'b']);
+    expect(r.reports).toEqual([]);
+
+    const unlinked = run('discord', (c) => { if (c !== 'b') throw limited(2 * MIN); });
+    await unlinked.until(MIN, ['a', 'b']);
+    await unlinked.until(2 * MIN, ['b']);
+    await unlinked.until(3 * MIN, ['b', 'c']);
+    expect(unlinked.reports.map(([at]) => at)).toEqual([0, 2 * MIN]);
   });
 });
 

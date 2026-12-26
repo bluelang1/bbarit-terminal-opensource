@@ -25833,7 +25833,7 @@ Office project scaffold created by BBARIT Terminal.
               key={toast.id}
               className={`task-bubble ${toast.leaving ? 'leaving' : ''}`}
               role="status"
-              title={toast.kind === 'blocked' ? 'Go to waiting agent' : 'Go to completed project'}
+              title={!(toast.projectId || toast.terminalId) ? undefined : toast.kind === 'blocked' ? 'Go to waiting agent' : 'Go to completed project'}
               onClick={() => openTaskCompleteTarget(toast)}
             >
               <div className="task-bubble-body">
@@ -25845,14 +25845,16 @@ Office project scaffold created by BBARIT Terminal.
                 </div>
               </div>
               <div className="task-bubble-actions">
-                <button
-                  className="task-bubble-jump"
-                  title="Go to project"
-                  aria-label="Go to project"
-                  onClick={(e) => { e.stopPropagation(); openTaskCompleteTarget(toast); }}
-                >
-                  <LucideIcons.ArrowRightToLine size={12} />
-                </button>
+                {(toast.projectId || toast.terminalId) && (
+                  <button
+                    className="task-bubble-jump"
+                    title="Go to project"
+                    aria-label="Go to project"
+                    onClick={(e) => { e.stopPropagation(); openTaskCompleteTarget(toast); }}
+                  >
+                    <LucideIcons.ArrowRightToLine size={12} />
+                  </button>
+                )}
                 <button
                   className="task-bubble-close"
                   title="Dismiss"

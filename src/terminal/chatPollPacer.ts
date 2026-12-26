@@ -3,7 +3,7 @@
  * service answered (src-tauri/src/chat_rate_limit.rs); this file only keeps to them.
  */
 
-import type { ChatService } from './chatAccess';
+import { MAX_COMMAND_AGE_MS, type ChatService } from './chatAccess';
 
 /** What `discord_*` and `slack_*` messages commands reject with (chat_rate_limit.rs `ChatError`). */
 export type ChatCallError =
@@ -32,11 +32,16 @@ const MIN_HOLD_MS = 1000;
 const MAX_HOLD_MS = 15 * 60_000;
 /** A longer wait is reported: commands sent meanwhile may be too old to run (MAX_COMMAND_AGE_MS). */
 const LONG_HOLD_MS = 60_000;
+/** So is a channel that rate limits kept from being read for longer than this, however short each wait was. */
+const LONG_UNREAD_MS = MAX_COMMAND_AGE_MS;
 
 const MIN_TIMER_MS = 100;
 
-/** `waitMs` is what the service asked for. Called once per hold, also when it is refused again after it. */
-export type OnLongHold = (service: ChatService, waitMs: number) => void;
+/**
+ * Commands are not read for about `waitMs`, from every channel (`all`) or only from some. Called once,
+ * and again only after every channel concerned was read twice within LONG_HOLD_MS.
+ */
+export type OnReadHeld = (service: ChatService, waitMs: number, all: boolean) => void;
 
 export interface ChatPollPacer {
   /** The channels to read now, the one that waited longest first. The clock is read before each. Only `call` uses the turn up. */
@@ -51,15 +56,20 @@ export interface ChatPollPacer {
 export function createChatPollPacer(
   service: ChatService,
   now: () => number = () => performance.now(),
-  onLongHold: OnLongHold = () => {},
+  onReadHeld: OnReadHeld = () => {},
 ): ChatPollPacer {
   const lastRead = new Map<string, number>();
   /** By channel; ALL holds every channel. */
   const heldUntil = new Map<string, number>();
   const ALL = '';
-  /** The holds already reported, until a read works again. */
-  const reported = new Set<string>();
   let lastCall = -Infinity;
+
+  // For the report only. `late`: the channels (or ALL) whose commands are not read for long now.
+  const late = new Set<string>();
+  const refusedAt = new Map<string, number>();
+  /** The last read that was not refused, or when the channel was first seen. */
+  const answeredAt = new Map<string, number>();
+  let lastLook = -Infinity;
 
   const last = (channel: string) => lastRead.get(channel) ?? -Infinity;
   const held = (key: string) => heldUntil.get(key) ?? -Infinity;
@@ -70,14 +80,33 @@ export function createChatPollPacer(
     held(ALL),
   );
   const hold = (key: string, waitMs: number) => {
-    heldUntil.set(key, Math.max(held(key), now() + Math.min(waitMs, MAX_HOLD_MS)));
-    if (waitMs <= LONG_HOLD_MS || reported.has(key)) return;
-    reported.add(key);
-    onLongHold(service, waitMs);
+    const ms = Math.min(waitMs, MAX_HOLD_MS);
+    heldUntil.set(key, Math.max(held(key), now() + ms));
+    if (ms > LONG_HOLD_MS) markLate(key, ms);
+  };
+  const markLate = (key: string, ms: number) => {
+    const first = late.size === 0;
+    late.add(key);
+    if (first) onReadHeld(service, ms, key === ALL);
+  };
+  const lookForUnread = (channels: readonly string[]) => {
+    const at = now();
+    // Nobody polled meanwhile (remote control was off, the computer slept): no limit's doing.
+    if (at - lastLook > LONG_UNREAD_MS) answeredAt.clear();
+    lastLook = at;
+    for (const key of answeredAt.keys()) if (!channels.includes(key)) answeredAt.delete(key);
+    for (const key of late) if (key !== ALL && !channels.includes(key)) late.delete(key);
+    for (const channel of channels) {
+      const answered = answeredAt.get(channel) ?? at;
+      answeredAt.set(channel, answered);
+      const refused = [ALL, channel].find((key) => (refusedAt.get(key) ?? -Infinity) >= answered);
+      if (refused !== undefined && at - answered > LONG_UNREAD_MS) markLate(refused, at - answered);
+    }
   };
 
   return {
     *turns(channels) {
+      lookForUnread(channels);
       // `|| 0`: two channels that were never read (-Infinity - -Infinity is NaN) keep their order.
       for (const channel of [...channels].sort((a, b) => (last(a) - last(b)) || 0)) {
         if (freeAt(channel) <= now()) yield channel;
@@ -89,17 +118,25 @@ export function createChatPollPacer(
       lastRead.set(channel, lastCall);
       try {
         const output = await read();
-        reported.delete(channel);
-        reported.delete(ALL);
+        // The first read after a long wait is not enough: at one call a minute, that is all there is.
+        if (now() - (answeredAt.get(channel) ?? now()) <= LONG_HOLD_MS) {
+          late.delete(channel);
+          late.delete(ALL);
+        }
+        answeredAt.set(channel, now());
         const wait = (output as { read_again_after_ms?: number } | null)?.read_again_after_ms;
         if (wait) hold(channel, wait);
         return output;
       } catch (error) {
         if (isRateLimited(error)) {
           // Slack counts per workspace, Discord per channel unless it says otherwise.
-          hold(service === 'slack' || error.global ? ALL : channel, Math.max(MIN_HOLD_MS, error.retry_after_ms));
+          const key = service === 'slack' || error.global ? ALL : channel;
+          refusedAt.set(key, now());
+          hold(key, Math.max(MIN_HOLD_MS, error.retry_after_ms));
           // It was not read, so it is first in line; otherwise another channel could take every turn.
           lastRead.delete(channel);
+        } else {
+          answeredAt.set(channel, now());
         }
         throw error;
       }
@@ -113,10 +150,10 @@ export function createChatPollPacer(
 }
 
 /** One pacer per bot token: a poller that restarts keeps to the waits, another bot has its own. */
-export function chatPacerByToken(service: ChatService, onLongHold: OnLongHold, now?: () => number): (token: string) => ChatPollPacer {
+export function chatPacerByToken(service: ChatService, onReadHeld: OnReadHeld, now?: () => number): (token: string) => ChatPollPacer {
   let current: { token: string; pacer: ChatPollPacer } | null = null;
   return (token) => {
-    if (current?.token !== token) current = { token, pacer: createChatPollPacer(service, now, onLongHold) };
+    if (current?.token !== token) current = { token, pacer: createChatPollPacer(service, now, onReadHeld) };
     return current.pacer;
   };
 }
