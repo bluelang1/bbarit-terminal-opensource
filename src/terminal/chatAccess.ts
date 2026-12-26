@@ -167,6 +167,11 @@ export function chatSendTarget(service: ChatService, access: ChatAccessConfig, c
   return findChannel(service, access, channelId)?.channelId ?? '';
 }
 
+/** The channel's name in the list, or its id. */
+export function chatChannelLabel(service: ChatService, access: ChatAccessConfig, channelId: string): string {
+  return findChannel(service, access, channelId)?.label || channelId;
+}
+
 /** Is a message by this person in this channel a command? */
 export function chatMayCommand(service: ChatService, access: ChatAccessConfig, channelId: string, userId: string | null | undefined): boolean {
   const row = findChannel(service, access, channelId);

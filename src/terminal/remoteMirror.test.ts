@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Terminal } from 'xterm';
+import { setChatMirrorProjects } from './chatMirror';
 import { discordSendBestEffort } from './discordMirror';
 import { enqueueRemoteOutput, flushRemoteScreen, mirrorScreenText, setTerminalStatesGetter, type RemotePlatformConfig } from './remoteMirror';
 import { slackSendBestEffort } from './slackMirror';
@@ -154,7 +155,9 @@ describe('a screen that was not sent', () => {
 it.each([
   ['Discord', discordSendBestEffort, '100000000000000001'],
   ['Slack', slackSendBestEffort, 'C0000001'],
-] as const)('%s: a send says whether it failed', async (_, send, channel) => {
+] as const)('%s: a send says whether it failed', async (_, sendTo, channel) => {
+  const send = (text: string, to: string) => sendTo(text, to, 't1');
+  setChatMirrorProjects(() => [{ icon: 'P', displayName: 'web', terminals: [{ id: 't1', name: 'one', discordChannelId: '100000000000000001', slackChannelId: 'C0000001' }] }]);
   mocks.invoke.mockResolvedValueOnce(undefined);
   expect(await send('hi', channel)).toBe(true);
   for (const error of [{ kind: 'busy', message: 'x' }, { kind: 'failed', message: 'x' }, { kind: 'rate_limited', retry_after_ms: 1, global: false, message: 'x' }]) {

@@ -223,7 +223,8 @@ import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type 
 import { chatPacerByToken, startChatPolling } from './terminal/chatPollPacer';
 import { chatLimitToast, onChatLimitNotice, reportChatReadHeld } from './terminal/chatLimitNotice';
 import { reportChatSendFailure } from './terminal/chatSendFailure';
-import { setChatMirrorProjects } from './terminal/chatMirror';
+import { acknowledgeChatMirror, setChatMirrorProjects, stopChatMirror } from './terminal/chatMirror';
+import { chatMirrorToast, onChatMirrorNotice } from './terminal/chatMirrorNotice';
 import { chatLinksFromSaved, chatLinksToSave, linkChatToTab, oneTabPerChat, tabsByChat } from './terminal/chatLinks';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
@@ -2523,7 +2524,9 @@ function App() {
     return () => { cancelled = true; };
   }, [applyRestoredProjects]);
   useEffect(() => { projectsRef.current = projects; }, [projects]);
-  useEffect(() => { setChatMirrorProjects(() => projectsRef.current); }, []);
+  useEffect(() => {
+    if (!isHarnessWindowRef.current) setChatMirrorProjects(() => projectsRef.current);
+  }, []);
   useEffect(() => { activeProjectIdLatestRef.current = activeProjectId; }, [activeProjectId]);
   const confirmActionRef = useRef<null | (() => void | Promise<void>)>(null);
   const [confirmModal, setConfirmModal] = useState<null | {
@@ -5858,6 +5861,10 @@ Office project scaffold created by BBARIT Terminal.
     /** blocked = OSC 7501 입력 대기 알림(완료 말풍선 재사용). info = 종류 표시 없음. 없으면 완료 토스트. */
     kind?: 'done' | 'blocked' | 'info';
     leaving?: boolean;
+    /** A button in the bubble; it closes the bubble too. */
+    action?: { label: string; run: () => void };
+    /** Closed with ×, not by time. */
+    onClose?: () => void;
   };
   type CompletedTaskTarget = Pick<TaskToast, 'id' | 'projectId' | 'terminalId' | 'title'>;
   const [taskToasts, setTaskToasts] = useState<TaskToast[]>([]);
@@ -5883,6 +5890,14 @@ Office project scaffold created by BBARIT Terminal.
   useEffect(() => onChatLimitNotice((notice) => {
     const { showMs, ...toast } = chatLimitToast(notice, tLatestRef.current);
     setTaskToasts((prev) => [...prev.filter((t) => t.id !== toast.id), toast].slice(-4));
+    window.clearTimeout(taskToastTimersRef.current[toast.id]);
+    taskToastTimersRef.current[toast.id] = window.setTimeout(() => dismissTaskToast(toast.id), showMs);
+  }), [dismissTaskToast]);
+  // A tab's screen goes to a Discord or Slack channel: say so, with the button that stops it. Comes
+  // again with every message, so it stays where it is instead of jumping to the end.
+  useEffect(() => onChatMirrorNotice((notice) => {
+    const { showMs, ...toast } = chatMirrorToast(notice, tLatestRef.current, { stop: stopChatMirror, seen: acknowledgeChatMirror });
+    setTaskToasts((prev) => (prev.some((t) => t.id === toast.id) ? prev.map((t) => (t.id === toast.id ? toast : t)) : [...prev, toast].slice(-4)));
     window.clearTimeout(taskToastTimersRef.current[toast.id]);
     taskToastTimersRef.current[toast.id] = window.setTimeout(() => dismissTaskToast(toast.id), showMs);
   }), [dismissTaskToast]);
@@ -25857,11 +25872,17 @@ Office project scaffold created by BBARIT Terminal.
                     <LucideIcons.ArrowRightToLine size={12} />
                   </button>
                 )}
+                {toast.action && (
+                  <button
+                    className="task-bubble-action"
+                    onClick={(e) => { e.stopPropagation(); toast.action?.run(); dismissTaskToast(toast.id); }}
+                  >{toast.action.label}</button>
+                )}
                 <button
                   className="task-bubble-close"
                   title="Dismiss"
                   aria-label="Dismiss"
-                  onClick={(e) => { e.stopPropagation(); dismissTaskToast(toast.id); }}
+                  onClick={(e) => { e.stopPropagation(); toast.onClose?.(); dismissTaskToast(toast.id); }}
                 >×</button>
               </div>
             </div>

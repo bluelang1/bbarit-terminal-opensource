@@ -92,7 +92,7 @@ export const readTerminalScreen =(term: Terminal): string => {
 export interface RemotePlatformConfig {
   maxChunkSize: number;        // Telegram: 3900, Discord: 1950
   /** A promise of false: the text did not go out. */
-  sendFn: (text: string, channelId?: string) => void | Promise<boolean>;
+  sendFn: (text: string, channelId?: string, terminalId?: string) => void | Promise<boolean>;
   stateKey: 'telegram' | 'discord' | 'slack';
   /** Where the terminal mirrors to right now. Without it, what is stored on the terminal's state. */
   link?: (terminalId: string) => PlatformState | undefined;
@@ -199,7 +199,8 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
   const st = getStates().get(terminalId);
   if (!st || !st.term) return;
 
-  const { stateKey, maxChunkSize, sendFn, format = joined } = config;
+  const { stateKey, maxChunkSize, format = joined } = config;
+  const sendFn = (text: string, to: string | undefined) => config.sendFn(text, to, terminalId);
   setScreenTimer(st, stateKey, null);
   setScreenFirstDirtyAt(st, stateKey, null);
   setScreenDirty(st, stateKey, false);
@@ -357,5 +358,5 @@ export const enqueueRemoteCommand = (terminalId: string, data: string, config: R
   // Secrets first: a cut could leave the value without its name.
   const cmd = redactSecrets(data.trim()).slice(-(config.maxChunkSize - label.length - 2));
   if (!cmd) return;
-  void config.sendFn((config.format ?? joined)(label, `$ ${cmd}`), getPlatformChannel(ps));
+  void config.sendFn((config.format ?? joined)(label, `$ ${cmd}`), getPlatformChannel(ps), terminalId);
 };
