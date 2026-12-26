@@ -11183,6 +11183,8 @@ Office project scaffold created by BBARIT Terminal.
           }
 
           if (lower === '/disconnect' || lower === '!disconnect') {
+            // Later messages of this batch must not reach the tab that was just unlinked.
+            boundByChat.delete(chatId);
             let found = false;
             setProjects(prev => prev.map(p => ({
               ...p,
@@ -11458,6 +11460,8 @@ Office project scaffold created by BBARIT Terminal.
               }
 
               if (lower === '/disconnect' || lower === '!disconnect') {
+                // Later messages of this batch must not reach the tab that was just unlinked.
+                boundByChannel.delete(channelId);
                 let found = false;
                 setProjects(prev => prev.map(p => ({
                   ...p,
@@ -11784,6 +11788,8 @@ Office project scaffold created by BBARIT Terminal.
               }
 
               if (lower === '/disconnect' || lower === '!disconnect') {
+                // Later messages of this batch must not reach the tab that was just unlinked.
+                boundByChannel.delete(channelId);
                 let found = false;
                 setProjects(prev => prev.map(p => ({
                   ...p,

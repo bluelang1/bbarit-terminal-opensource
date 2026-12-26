@@ -202,6 +202,13 @@ describe('App.tsx', () => {
     expect(save).not.toMatch(FIELD);
   });
 
+  it('keeps the map of one poll batch in step with a link made or removed in that batch', () => {
+    // A new link: later messages of the batch go to the new tab (4 setters).
+    expect(app.match(/boundByCh(at|annel)\.set\((chatId|channelId), \{ project: matchedProject, terminal: newTerm \}\);/g)).toHaveLength(4);
+    // A removed link: later messages of the batch reach no tab (3 services).
+    expect(app.match(/'!disconnect'\) \{\n\s*\/\/[^\n]*\n\s*boundByCh(at|annel)\.delete\((chatId|channelId)\);/g)).toHaveLength(3);
+  });
+
   it('loads them, for a project after the spread of the saved one', () => {
     const load = between('async function loadProjects(', '// FileIcon, FileTreeContextMenu');
     expect(load).toMatch(/startupMode,\n\s*\.\.\.chatLinksFromSaved\(t\),/);
