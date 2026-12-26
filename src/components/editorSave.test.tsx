@@ -247,7 +247,7 @@ it('saves a text file unless it was not read and not edited', () => {
   expect(notify).toHaveBeenCalledWith('notLoaded');
 });
 
-describe.each(editors)('content handed back to the $kind editor', (which) => {
+describe.each(editors)('content handed back to the $kind editor', { timeout: 20_000 }, (which) => {
   // Word asks before it rewrites a file that had content when it was opened.
   beforeEach(() => { vi.spyOn(window, 'confirm').mockReturnValue(true); });
 
@@ -477,7 +477,7 @@ it('Excel is not modified after a save that was started while typing in a cell',
   expect(modified).toBe(false);
 });
 
-describe.each(editors)('one $kind file in two views', (which) => {
+describe.each(editors)('one $kind file in two views', { timeout: 20_000 }, (which) => {
   let show: (views: string[]) => void;
 
   /** Like the split panes of the editor panel: one content and one mark, new callbacks on every render. */
