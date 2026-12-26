@@ -116,12 +116,14 @@ const setMayHold = (terminalId: string, mayHoldText: boolean) => {
   // Also when it is marked already: another window may have saved since that it is empty.
   if (mayHoldText) saveEmpty(terminalId, false);
   const box = boxOf(terminalId);
-  if (box.mayHoldText === mayHoldText) return;
+  const isNew = box.mayHoldText !== mayHoldText;
   box.mayHoldText = mayHoldText;
-  notify();
+  saveKnownText(terminalId);
+  if (isNew) notify();
 };
 const setEmpty = (terminalId: string) => {
   Object.assign(boxOf(terminalId), emptyText());
+  save(TEXT_KEY + terminalId, null);
   saveEmpty(terminalId, true);
   couldType.delete(terminalId);
   setMayHold(terminalId, false);
@@ -203,6 +205,7 @@ export function noteEnter(terminalId: string, isApps = false): void {
   box.typed = digest ? startDigest() : null;
   box.back = [];
   box.breaks = 0;
+  saveKnownText(terminalId);
 }
 
 export interface ReportedPrompt {
@@ -240,6 +243,7 @@ export function noteMouseReport(terminalId: string, data: string): void {
   const box = boxOf(terminalId);
   // In an empty box there is nowhere else to go.
   addText(box, box.typed?.length === 0 ? '' : null);
+  saveKnownText(terminalId);
 }
 
 export const inputBoxMayHoldText = (terminalId: string): boolean => boxes.get(terminalId)?.mayHoldText ?? false;
@@ -269,6 +273,7 @@ export function automaticTextComes(terminalId: string, text: string): void {
   addText(box, text.replace(/\r\n?/g, '\n'));
   // If the app goes away before the Enter, the text is still there after the restart.
   if (isSavedEmpty(terminalId)) { box.wasEmpty = true; saveEmpty(terminalId, false); }
+  saveKnownText(terminalId);
 }
 
 /**
@@ -278,7 +283,8 @@ export function automaticTextComes(terminalId: string, text: string): void {
 export function automaticTextGone(terminalId: string, isSent = true): void {
   const box = boxOf(terminalId);
   if (box.mayHoldText || leftovers.has(terminalId)) return;
-  if (box.wasEmpty && isSent) saveEmpty(terminalId, true);
+  // The host may have begun a draft in another window meanwhile.
+  if (box.wasEmpty && isSent && !isTextSaved(terminalId)) saveEmpty(terminalId, true);
   Object.assign(box, emptyText());
 }
 
@@ -386,11 +392,37 @@ const EMPTY_KEY = 'octo-input-box-empty:';
 function saveEmpty(terminalId: string, isEmpty: boolean): void { save(EMPTY_KEY + terminalId, isEmpty ? '1' : null); }
 const isSavedEmpty = (terminalId: string) => saved(EMPTY_KEY + terminalId) !== null;
 
+/** Terminals with text in the box that is known to be there (`knownTextOf`). Only that, not the text. */
+const TEXT_KEY = 'octo-input-box-text:';
+const isTextSaved = (terminalId: string) => saved(TEXT_KEY + terminalId) !== null;
+/**
+ * After each change here. It writes only when it differs: every write is news for the other windows. A
+ * window without a mark has nothing to say: the text may be one that is typed in another one just now.
+ */
+function saveKnownText(terminalId: string): void {
+  if (!inputBoxMayHoldText(terminalId)) return;
+  const isKnown = knownTextOf(terminalId) !== null;
+  if (isKnown !== isTextSaved(terminalId)) save(TEXT_KEY + terminalId, isKnown ? '1' : null);
+}
+
+/**
+ * Takes over what is saved about a box in which something was typed that this window did not see. That
+ * decides, not the news about it, which may be older than what was written since.
+ */
+function takeOverSaved(terminalId: string): void {
+  const isText = isTextSaved(terminalId);
+  if (isSavedEmpty(terminalId) && !isText && saved(leftoverKey(terminalId)) === null) { setEmpty(terminalId); return; }
+  const box = boxOf(terminalId);
+  addText(box, null);
+  if (isText) box.left = 'mixed';
+  setMayHold(terminalId, true);
+}
+
 /** Attached again, after a restart of the app or from another window: nobody here saw what was typed. */
 export function attachInputBox(terminalId: string): void {
-  if (isSavedEmpty(terminalId) && saved(leftoverKey(terminalId)) === null) { couldType.delete(terminalId); return; }
   boxOf(terminalId).sent = null;
-  markInputBox(terminalId);
+  takeOverSaved(terminalId);
+  if (!inputBoxMayHoldText(terminalId)) return;
   const isUnknown = couldType.delete(terminalId) && isMainWindow();
   if (leftovers.has(terminalId)) return;
   const leftover = savedLeftover(terminalId);
@@ -398,11 +430,18 @@ export function attachInputBox(terminalId: string): void {
 }
 
 /**
- * A tab can be shown in a window of its own, and the host clears the box there: the mark ends in
+ * A tab can be shown in a window of its own, and the host types and clears the box there: the marks end in
  * every window, and one set there counts here. Returns what stops it.
  */
 export function followOtherWindows(): () => void {
   const onStorage = ({ key, newValue }: StorageEvent) => {
+    const ofBox = [EMPTY_KEY, TEXT_KEY].find((start) => key?.startsWith(start));
+    if (key && ofBox) {
+      const terminalId = key.slice(ofBox.length);
+      // Known here and there: this window may know more of it.
+      if (!isTextSaved(terminalId) || !knownTextOf(terminalId)) takeOverSaved(terminalId);
+      return;
+    }
     if (!key?.startsWith(LEFTOVER_KEY)) return;
     const terminalId = key.slice(LEFTOVER_KEY.length);
     // The news may be older than what this window has written since: what is saved now decides.

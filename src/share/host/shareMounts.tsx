@@ -9,6 +9,7 @@ import {
 } from '../../terminal/agentPresence';
 import { useTranslation } from '../../i18n';
 import { COLLAB_BAR_HEIGHT, CollabBar } from './CollabBar';
+import { LeftoverBar } from './CollabHoldNotice';
 import type { ShareNotice } from './shareApi';
 import { useBriefly } from './useShareAction';
 import { guestStatus, PUBLISH_RETRY_MS } from './sharePublisher';
@@ -31,6 +32,15 @@ export function SharedTerminalBar({ terminalId, store }: { terminalId: string; s
   return (
     <CollabBar terminalId={terminalId} tabName={tab.name} cliType={tab.cliType} language={locale} onManage={openShareDialog} store={store} />
   );
+}
+
+/**
+ * Below the notice of a tab that is in a window of its own: automatic input waits in the main window, so only
+ * that one can say so. The rest of the bar is in the other window.
+ */
+export function DetachedInputBar({ terminalId }: { terminalId: string }) {
+  const { locale } = useTranslation();
+  return <LeftoverBar terminalId={terminalId} language={locale} height={COLLAB_BAR_HEIGHT} />;
 }
 
 /** Items of the tab's context menu; nothing for a plain shell. Looks like its neighbours there. */

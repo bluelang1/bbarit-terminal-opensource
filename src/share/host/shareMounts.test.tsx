@@ -8,7 +8,8 @@ import { COLLAB_BAR_HEIGHT } from './CollabBar';
 import { createFakeShareApi, fakeInvite, fakeShare } from './fakeShareApi';
 import type { ShareHostView } from './shareApi';
 import { ShareHostRoot } from './ShareHostRoot';
-import { PoppedOutShareBar, SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './shareMounts';
+import { markLeftover } from '../../terminal/inputBox';
+import { DetachedInputBar, PoppedOutShareBar, SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './shareMounts';
 import { createShareStore } from './shareStore';
 import { resetShareUi } from './shareUi';
 import { SHARE_STRINGS } from './strings';
@@ -134,6 +135,15 @@ describe('bar and status bar', () => {
     expect(classes()).toEqual(['has-share-bar', '']);
     act(() => api.setView({ shares: [] }));
     expect(classes()).toEqual(['', '']);
+  });
+
+  it('says below the notice of a popped-out tab that text is left in its box, until the host says that it is gone', () => {
+    const { container } = render(<DetachedInputBar terminalId="t1" />);
+    expect(container.childElementCount).toBe(0);
+    act(() => markLeftover('t1', '민수', 0, false));
+    expect(screen.getByRole('alert').textContent).toContain('민수');
+    act(() => { fireEvent.click(screen.getByText(s.holdBoxEmpty)); });
+    expect(container.childElementCount).toBe(0);
   });
 
   it('shows the status item while a share is live and opens its dialog', async () => {

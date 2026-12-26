@@ -245,7 +245,7 @@ import { dropRequestHistory } from './terminal/requestHistory';
 import { runInNewTab } from './share/host/installTab';
 import { ShareHostRoot } from './share/host/ShareHostRoot';
 import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
-import { SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
+import { DetachedInputBar, SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
 import { watchAgentQuit } from './terminal/agentPresence';
 import { resendPrompt } from './terminal/historyResend';
@@ -1115,14 +1115,17 @@ function MainGridTerminal({ detached, onShowWindow, onReattach, ...termProps }: 
     );
   }
   return (
-    <div className="terminal-detached-notice">
-      <LucideIcons.PictureInPicture2 size={28} />
-      <div className="terminal-detached-text">Popped out to a separate window</div>
-      <div className="terminal-detached-actions">
-        <button type="button" onClick={onShowWindow}>Show Window</button>
-        <button type="button" onClick={onReattach}>Bring Back</button>
+    <>
+      <div className="terminal-detached-notice">
+        <LucideIcons.PictureInPicture2 size={28} />
+        <div className="terminal-detached-text">Popped out to a separate window</div>
+        <div className="terminal-detached-actions">
+          <button type="button" onClick={onShowWindow}>Show Window</button>
+          <button type="button" onClick={onReattach}>Bring Back</button>
+        </div>
       </div>
-    </div>
+      <DetachedInputBar terminalId={termProps.terminalId} />
+    </>
   );
 }
 

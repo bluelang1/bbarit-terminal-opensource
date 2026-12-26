@@ -272,6 +272,103 @@ describe('the mark in two windows', () => {
     expect(box.leftoverOf(T)).toBeUndefined();
   });
 
+  describe('for text of the host, while the tab is in a window of its own', () => {
+    const EMPTY = `octo-input-box-empty:${T}`;
+    const TEXT = `octo-input-box-text:${T}`;
+    const human = (...keys: string[]) => keys.forEach((key) => gate.writeHumanInput(T, key, write));
+    const here = () => [box.inputBoxMayHoldText(T), box.knownTextOf(T)];
+    const own = async () => {
+      const result = gate.queueAutoInput(T, 'note', { source: 'agent', origin: 'own' });
+      await settle(gate.MAX_WAIT_MS + 1_000);
+      return result;
+    };
+    beforeEach(() => {
+      gate.setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true }));
+      box.confirmInputBoxEmpty(T);
+    });
+
+    it('ends here when the box was emptied there', async () => {
+      human('abc');
+      expect(await own()).toEqual(TYPING);
+      localStorage.removeItem(TEXT);
+      elsewhere(EMPTY, '1');
+      expect([...here(), localStorage.getItem(EMPTY), localStorage.getItem(TEXT)]).toEqual([false, null, '1', null]);
+      expect((await own()).ok).toBe(true);
+      // What is typed here now is known again.
+      human('abc');
+      expect(here()).toEqual([true, 'mixed']);
+    });
+
+    it('comes here with a draft that is typed there, and lets go when that was sent or edited there', async () => {
+      elsewhere(EMPTY, null);
+      expect(here()).toEqual([true, null]);
+      elsewhere(TEXT, '1');
+      expect(here()).toEqual([true, 'mixed']);
+      expect(await own()).toEqual(TYPING);
+      elsewhere(TEXT, null);
+      expect(here()).toEqual([true, null]);
+      expect((await own()).ok).toBe(true);
+      elsewhere(EMPTY, '1');
+      expect(here()).toEqual([false, null]);
+    });
+
+    it('is told to the other window: a draft, its Enter, a click into it, the button', () => {
+      const told = () => [localStorage.getItem(EMPTY), localStorage.getItem(TEXT)];
+      expect(told()).toEqual(['1', null]);
+      human('a');
+      expect(told()).toEqual([null, '1']);
+      human('\r');
+      expect(told()).toEqual([null, null]);
+      human('b');
+      expect(told()).toEqual([null, '1']);
+      gate.noteMouse(T, '\x1b[<0;5;5M');
+      expect(told()).toEqual([null, null]);
+      box.confirmInputBoxEmpty(T);
+      expect(told()).toEqual(['1', null]);
+    });
+
+    it('is decided by what is saved now, not by late news', () => {
+      human('abc');
+      window.dispatchEvent(new StorageEvent('storage', { key: EMPTY, newValue: '1' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: TEXT, newValue: null }));
+      expect(here()).toEqual([true, 'mixed']);
+      box.confirmInputBoxEmpty(T);
+      window.dispatchEvent(new StorageEvent('storage', { key: EMPTY, newValue: null }));
+      window.dispatchEvent(new StorageEvent('storage', { key: TEXT, newValue: '1' }));
+      expect(here()).toEqual([false, null]);
+    });
+
+    it('is not called empty by input of the app that goes out here while a draft is begun there', async () => {
+      const sent = gate.queueAutoInput(T, 'note', { source: 'agent', origin: 'own' });
+      await settle(100);
+      expect(written).toBe('note');
+      // The news of it has not come yet.
+      localStorage.setItem(TEXT, '1');
+      await settle();
+      expect((await sent).ok).toBe(true);
+      expect(localStorage.getItem(EMPTY)).toBeNull();
+    });
+
+    it('ends when the tab comes back with an empty box, and holds on to a draft that is still there', async () => {
+      const back = () => window.dispatchEvent(new CustomEvent('octo-pty-replayed', { detail: { terminalId: T } }));
+      human('abc');
+      localStorage.removeItem(TEXT);
+      localStorage.setItem(EMPTY, '1');
+      back();
+      expect(here()).toEqual([false, null]);
+      human('abc');
+      back();
+      expect([...here(), localStorage.getItem(TEXT)]).toEqual([true, 'mixed', '1']);
+      // Also after a restart, until the host sends it or changes it.
+      await restart();
+      gate.setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true }));
+      recovered();
+      expect(await own()).toEqual(TYPING);
+      human('\r');
+      expect((await own()).ok).toBe(true);
+    });
+  });
+
   it('is not listened for any more after the end', () => {
     const add = vi.spyOn(window, 'addEventListener');
     const stop = box.followOtherWindows();
