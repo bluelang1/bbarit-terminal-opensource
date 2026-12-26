@@ -25,6 +25,7 @@ import { useConfig, getConfigSnapshot } from '../config/ConfigContext';
 import { keepTelegramAccess } from '../terminal/telegramAccess';
 import { keepChatAccess } from '../terminal/chatAccess';
 import { HINT_SIZES, HINT_STYLES, normalizeHintsConfig } from '../config/schema';
+import { SlackChannelField } from './SlackChannelField';
 import { useTranslation } from '../i18n';
 import type { TranslationKey } from '../i18n/en';
 import { LATEST_OPENAI_STT_MODEL, effectiveKeepRunningOnQuit, effectivePtyHolder } from '../config/schema';
@@ -4621,15 +4622,10 @@ export function SettingsPanel({
                             ))}
                           </select>
                         ) : (
-                          <input
-                            type="text"
-                            defaultValue={proj.slackChannelId || ''}
+                          <SlackChannelField
+                            value={proj.slackChannelId}
                             placeholder={kvSlackChannelId || t('settings.integrations.linear.useDefault')}
-                            style={{ flex: 1 }}
-                            onBlur={(e) => {
-                              const v = e.target.value.trim();
-                              onProjectUpdate?.(proj.id, { slackChannelId: v || undefined });
-                            }}
+                            onSave={(slackChannelId) => onProjectUpdate?.(proj.id, { slackChannelId })}
                           />
                         )}
                       </div>

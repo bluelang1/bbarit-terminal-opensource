@@ -38,6 +38,7 @@ A PR with a user-visible change adds a Korean line to CHANGELOG.md and the same 
 - Saving a Word, Excel, PowerPoint or PDF file again could bring back the content from before the last save: for PDF when you pressed save twice quickly, for the others when you had switched to another tab and back in between. This no longer happens. A file edited while it is being saved stays marked as unsaved, and holding the save key saves only once.
 - Pressing the save shortcut outside the PDF editor, such as in the chat input, also saved an open PDF file. It no longer does.
 - Closing all editors with Cmd+Option+W (Ctrl+Alt+W on Windows and Linux) or from the command palette also closed unsaved files without asking, and the changes were lost. It now asks about each unsaved file before closing it without saving, like the "Close all" button. If the question cannot be shown, the file stays open.
+- Messenger links were lost when the app restarted. The Slack channel linked to a project in Settings, and the Discord or Slack channel linked to a tab with a command from the channel, were not saved and had to be linked again after every start (a tab's Telegram link was already kept). Sending `/project` again from a channel moves its link to the new tab, and the commands after it run there. A kept link does not let a channel in: commands from a channel that is not allowed are still ignored.
 
 ### Security
 

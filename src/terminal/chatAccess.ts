@@ -108,6 +108,11 @@ function idText(raw: unknown, shape: RegExp): string {
   return shape.test(id) ? id : '';
 }
 
+/** Is this a channel id of that service? A `#name` is not one. */
+export function isChatChannelId(service: ChatService, id: string): boolean {
+  return idText(id, SERVICES[service].channelId) !== '';
+}
+
 /** Read a list from the config file: bad rows and ids are dropped, and only an explicit `true` allows commands. */
 export function normalizeAllowedChannels(service: ChatService, raw: unknown): ChatAllowedChannel[] {
   const { channelId: channelShape, userId: userShape } = SERVICES[service];

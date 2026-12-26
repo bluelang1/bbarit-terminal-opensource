@@ -220,6 +220,7 @@ import { isProtectedConfigPath, protectedConfigRefusal, readBoardModeSetting } f
 import { applyConfigPatch, readConfigForAgent } from './config/configSecrets';
 import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
 import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type SlackGetMessagesOutput } from './terminal/chatAccess';
+import { chatLinksFromSaved, chatLinksToSave, linkChatToTab, oneTabPerChat, tabsByChat } from './terminal/chatLinks';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
@@ -1960,6 +1961,7 @@ function saveProjects(projects: Project[], activeId: string | null, agentLinks?:
       fontIndex: p.fontIndex,
       customFontFamily: p.customFontFamily || undefined,
       githubAccount: p.githubAccount || undefined,
+      ...chatLinksToSave(p),
       terminalLayout: p.terminalLayout || undefined,
       terminalTiling: p.terminalTiling ? {
         leftIds: Array.isArray(p.terminalTiling.leftIds) ? p.terminalTiling.leftIds : [],
@@ -1975,7 +1977,7 @@ function saveProjects(projects: Project[], activeId: string | null, agentLinks?:
         shellType: t.shellType || undefined,
         autoAccept: !!t.autoAccept,
         startupMode: t.startupMode || undefined,
-        telegramChatId: (t.telegramChatId || '').trim(),
+        ...chatLinksToSave(t),
         lastWorkDir: t.lastWorkDir || '',
         claudeSessionId: t.claudeSessionId || undefined,
         claudeSessionSource: t.claudeSessionId ? (t.claudeSessionSource || undefined) : undefined,
@@ -2029,7 +2031,7 @@ async function loadProjects(): Promise<{ projects: Project[]; activeProjectId: s
               shellType,
               autoAccept: !!t?.autoAccept,
               startupMode,
-              telegramChatId: typeof t?.telegramChatId === 'string' ? t.telegramChatId : '',
+              ...chatLinksFromSaved(t),
               lastWorkDir,
               claudeSessionId: isClaudeSessionId(t?.claudeSessionId) ? t.claudeSessionId : undefined,
               claudeSessionSource: isClaudeSessionId(t?.claudeSessionId) ? (t?.claudeSessionSource === 'hook' ? 'hook' : 'app') : undefined,
@@ -2087,13 +2089,14 @@ async function loadProjects(): Promise<{ projects: Project[]; activeProjectId: s
         fontIndex: (typeof p.fontIndex === 'number' && p.fontIndex >= 0 && p.fontIndex < FONTS.length) ? p.fontIndex : 0,
         customFontFamily: typeof p.customFontFamily === 'string' && p.customFontFamily.trim() ? p.customFontFamily.trim() : undefined,
         githubAccount: typeof p.githubAccount === 'string' && p.githubAccount.trim() ? p.githubAccount.trim() : undefined,
+        ...chatLinksFromSaved(p),
         terminals,
         activeTerminalId,
         terminalLayout,
         terminalTiling: tiling,
       };
     });
-    return { projects, activeProjectId: parsed.activeProjectId || (projects[0]?.id || null), agentLinks: parsed.agentLinks };
+    return { projects: oneTabPerChat(projects), activeProjectId: parsed.activeProjectId || (projects[0]?.id || null), agentLinks: parsed.agentLinks };
   } catch {
     projectsLoadDegraded = true;
     return { projects: [], activeProjectId: null };
@@ -9938,13 +9941,7 @@ Office project scaffold created by BBARIT Terminal.
       setTelegramLinkError(tLatestRef.current('app.telegram.chatIdInvalid'));
       return;
     }
-    setProjects((prev) => prev.map((p) => {
-      if (p.id !== telegramLinkTarget.projectId) return p;
-      return {
-        ...p,
-        terminals: (p.terminals || []).map((t) => t.id !== telegramLinkTarget.terminalId ? t : { ...t, telegramChatId: chatId }),
-      };
-    }));
+    setProjects((prev) => linkChatToTab(prev, 'telegramChatId', chatId, telegramLinkTarget.terminalId));
     // Picking a chat here, at the computer, is what allows it (private: commands on, group: off);
     // the tab's old link saved as it stands is not a pick (saveTelegramLinkChat).
     const seen = telegramLinkCandidates.find((c) => String(c.chat_id) === chatId);
@@ -11069,15 +11066,7 @@ Office project scaffold created by BBARIT Terminal.
           ? res.next_offset
           : telegramOffsetRef.current;
 
-        const boundByChat = new Map<string, { project: Project; terminal: TerminalInstance }>();
-        for (const proj of projects) {
-          for (const term of (proj.terminals || [])) {
-            const chat = String(term.telegramChatId || '').trim();
-            if (!chat) continue;
-            if (boundByChat.has(chat)) continue;
-            boundByChat.set(chat, { project: proj, terminal: term });
-          }
-        }
+        const boundByChat = tabsByChat(projects, 'telegramChatId');
 
         // 자동 입력 게이트(terminal/inputGate.ts)로 보낸다: 여러 줄도 한 번의 bracketed
         // paste + Enter 하나. 사람이 치는 중이면 기다리고, 에이전트가 승인 대기면 거부한다.
@@ -11182,17 +11171,20 @@ Office project scaffold created by BBARIT Terminal.
             }
             const count = (matchedProject.terminals || []).length + 1;
             const newTerm = createTerminal(`Remote ${count}`, cliType);
-            newTerm.telegramChatId = chatId;
-            setProjects(prev => prev.map(p => {
+            setProjects(prev => linkChatToTab(prev.map(p => {
               if (p.id !== matchedProject.id) return p;
               return { ...p, terminals: [...(p.terminals || []), newTerm], activeTerminalId: newTerm.id };
-            }));
+            }), 'telegramChatId', chatId, newTerm.id));
+            // For the messages after this one in the same batch.
+            boundByChat.set(chatId, { project: matchedProject, terminal: newTerm });
             setActiveProjectId(matchedProject.id);
             telegramSend(`✅ Terminal "${newTerm.name}" (${cliType}) created in ${matchedProject.displayName}`, chatId);
             continue;
           }
 
           if (lower === '/disconnect' || lower === '!disconnect') {
+            // Later messages of this batch must not reach the tab that was just unlinked.
+            boundByChat.delete(chatId);
             let found = false;
             setProjects(prev => prev.map(p => ({
               ...p,
@@ -11362,6 +11354,16 @@ Office project scaffold created by BBARIT Terminal.
     telegramBotToken,
   ]);
 
+  // Discord and Slack: before typing into a linked tab. A restored tab starts only when it is shown.
+  const showLinkedTab = useCallback(({ project, terminal }: { project: Project; terminal: TerminalInstance }) => {
+    setActiveProjectId(project.id);
+    setProjects((prev) => (
+      prev.some((p) => p.id === project.id && p.activeTerminalId !== terminal.id)
+        ? prev.map((p) => (p.id === project.id ? { ...p, activeTerminalId: terminal.id } : p))
+        : prev
+    ));
+  }, []);
+
   // Discord remote control (polling)
   useEffect(() => {
     // The Broker Harness window mounts this App too (see Telegram above).
@@ -11401,20 +11403,9 @@ Office project scaffold created by BBARIT Terminal.
             const messages = await discordCursorsRef.current.read(channelId, () => getConfigSnapshot().agent, (cursor) => (
               invoke<DiscordGetMessagesOutput>('discord_get_messages', { botToken: discordBotToken, channelId, afterMessageId: cursor })
             ));
-            // From refs, so that a project change does not restart the polling.
+            // From a ref, so that a project change does not restart the polling.
             const projects = projectsRef.current;
-            const activeProjectId = activeProjectIdLatestRef.current;
-
-            // Build channel->binding map
-            const boundByChannel = new Map<string, { project: Project; terminal: TerminalInstance }>();
-            for (const proj of projects) {
-              for (const term of (proj.terminals || [])) {
-                const ch = String(term.discordChannelId || '').trim();
-                if (!ch) continue;
-                if (boundByChannel.has(ch)) continue;
-                boundByChannel.set(ch, { project: proj, terminal: term });
-              }
-            }
+            const boundByChannel = tabsByChat(projects, 'discordChannelId');
 
             for (const msg of messages) {
               const raw = (msg.content || '').trim();
@@ -11457,17 +11448,20 @@ Office project scaffold created by BBARIT Terminal.
                 }
                 const count = (matchedProject.terminals || []).length + 1;
                 const newTerm = createTerminal(`Remote ${count}`, cliType);
-                newTerm.discordChannelId = channelId;
-                setProjects(prev => prev.map(p => {
+                setProjects(prev => linkChatToTab(prev.map(p => {
                   if (p.id !== matchedProject.id) return p;
                   return { ...p, terminals: [...(p.terminals || []), newTerm], activeTerminalId: newTerm.id };
-                }));
+                }), 'discordChannelId', channelId, newTerm.id));
+                // For the messages after this one in the same batch.
+                boundByChannel.set(channelId, { project: matchedProject, terminal: newTerm });
                 setActiveProjectId(matchedProject.id);
                 discordSend(`✅ Terminal "${newTerm.name}" (${cliType}) created in ${matchedProject.displayName}`, channelId);
                 continue;
               }
 
               if (lower === '/disconnect' || lower === '!disconnect') {
+                // Later messages of this batch must not reach the tab that was just unlinked.
+                boundByChannel.delete(channelId);
                 let found = false;
                 setProjects(prev => prev.map(p => ({
                   ...p,
@@ -11534,6 +11528,7 @@ Office project scaffold created by BBARIT Terminal.
               // Special keys
               if (compact === 'ctrl+c' || compact === '!ctrlc' || compact === '^c') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
+                showLinkedTab(binding);
                 void queueAutoInput(binding.terminal.id, '\x03', { source: 'discord', submit: false, force: true }).then((res) => {
                   discordSend(res.ok ? '✅ sent Ctrl+C' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
@@ -11541,6 +11536,7 @@ Office project scaffold created by BBARIT Terminal.
               }
               if (compact === 'esc' || compact === 'escape' || compact === '!esc') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
+                showLinkedTab(binding);
                 void queueAutoInput(binding.terminal.id, '\x1b', { source: 'discord', submit: false, force: true }).then((res) => {
                   discordSend(res.ok ? '✅ sent Esc' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
@@ -11548,6 +11544,7 @@ Office project scaffold created by BBARIT Terminal.
               }
               if (compact === 'enter' || compact === '!enter') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
+                showLinkedTab(binding);
                 void queueAutoInput(binding.terminal.id, '\r', { source: 'discord', submit: false, force: true }).then((res) => {
                   discordSend(res.ok ? '✅ sent Enter' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
@@ -11562,11 +11559,7 @@ Office project scaffold created by BBARIT Terminal.
               else cmd = normalized;
               if (!cmd) continue;
 
-              if (activeProjectId !== binding.project.id) setActiveProjectId(binding.project.id);
-              if (binding.project.activeTerminalId !== binding.terminal.id) {
-                setProjects(prev => prev.map(p => p.id !== binding!.project.id ? p : { ...p, activeTerminalId: binding!.terminal.id }));
-              }
-
+              showLinkedTab(binding);
               // 자동 입력 게이트: 사람 입력 대기, blocked 면 거부, Enter 는 따로.
               const sentCmd = cmd;
               void queueAutoInput(binding.terminal.id, sentCmd, { source: 'discord', submit: true, submitDelayMs: gateSubmitDelayFor(binding.terminal.cliType) }).then((res) => {
@@ -11645,11 +11638,10 @@ Office project scaffold created by BBARIT Terminal.
       const count = (matchedProject.terminals || []).length + 1;
       const label = cliType === 'shell' ? 'Remote' : cliType[0].toUpperCase() + cliType.slice(1);
       const newTerm = createTerminal(`${label} ${count}`, cliType);
-      newTerm.slackChannelId = channelId;
-      setProjects(prev => prev.map(p => {
+      setProjects(prev => linkChatToTab(prev.map(p => {
         if (p.id !== matchedProject.id) return p;
         return { ...p, terminals: [...(p.terminals || []), newTerm], activeTerminalId: newTerm.id };
-      }));
+      }), 'slackChannelId', channelId, newTerm.id));
       setActiveProjectId(matchedProject.id);
       if (prompt?.trim()) queuePromptLibraryCommand(newTerm.id, prompt.trim());
       return newTerm;
@@ -11683,19 +11675,9 @@ Office project scaffold created by BBARIT Terminal.
             const messages = await slackCursorsRef.current.read(channelId, () => getConfigSnapshot().agent, (cursor) => (
               invoke<SlackGetMessagesOutput>('slack_get_messages', { botToken: slackBotToken, channel: channelId, oldestTs: cursor })
             ));
-            // From refs, so that a project change does not restart the polling.
+            // From a ref, so that a project change does not restart the polling.
             const projects = projectsRef.current;
-            const activeProjectId = activeProjectIdLatestRef.current;
-
-            const boundByChannel = new Map<string, { project: Project; terminal: TerminalInstance }>();
-            for (const proj of projects) {
-              for (const term of (proj.terminals || [])) {
-                const ch = String(term.slackChannelId || '').trim();
-                if (!ch) continue;
-                if (boundByChannel.has(ch)) continue;
-                boundByChannel.set(ch, { project: proj, terminal: term });
-              }
-            }
+            const boundByChannel = tabsByChat(projects, 'slackChannelId');
 
             for (const msg of messages) {
               const raw = (msg.text || '').trim();
@@ -11748,6 +11730,8 @@ Office project scaffold created by BBARIT Terminal.
                     continue;
                   }
                   const newTerm = createSlackLinkedTerminal(matchedProject, agent, channelId, prompt);
+                  // For the messages after this one in the same batch.
+                  boundByChannel.set(channelId, { project: matchedProject, terminal: newTerm });
                   slackSend(`${agent} task started in ${matchedProject.displayName} / ${newTerm.name}\nPrompt queued: ${prompt}`, channelId);
                   continue;
                 } else if (octoLower === 'disconnect') {
@@ -11797,11 +11781,15 @@ Office project scaffold created by BBARIT Terminal.
                   continue;
                 }
                 const newTerm = createSlackLinkedTerminal(matchedProject, cliType, channelId);
+                // For the messages after this one in the same batch.
+                boundByChannel.set(channelId, { project: matchedProject, terminal: newTerm });
                 slackSend(`Terminal "${newTerm.name}" (${cliType}) created in ${matchedProject.displayName}`, channelId);
                 continue;
               }
 
               if (lower === '/disconnect' || lower === '!disconnect') {
+                // Later messages of this batch must not reach the tab that was just unlinked.
+                boundByChannel.delete(channelId);
                 let found = false;
                 setProjects(prev => prev.map(p => ({
                   ...p,
@@ -11875,6 +11863,7 @@ Office project scaffold created by BBARIT Terminal.
 
               if (compact === 'ctrl+c' || compact === '!ctrlc' || compact === '^c') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
+                showLinkedTab(binding);
                 void queueAutoInput(binding.terminal.id, '\x03', { source: 'slack', submit: false, force: true }).then((res) => {
                   slackSend(res.ok ? 'sent Ctrl+C' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
@@ -11882,6 +11871,7 @@ Office project scaffold created by BBARIT Terminal.
               }
               if (compact === 'esc' || compact === 'escape' || compact === '!esc') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
+                showLinkedTab(binding);
                 void queueAutoInput(binding.terminal.id, '\x1b', { source: 'slack', submit: false, force: true }).then((res) => {
                   slackSend(res.ok ? 'sent Esc' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
@@ -11889,6 +11879,7 @@ Office project scaffold created by BBARIT Terminal.
               }
               if (compact === 'enter' || compact === '!enter') {
                 // 명시적 키 명령: blocked 여도 보낸다(원격 승인). 게이트로 직렬화만 한다.
+                showLinkedTab(binding);
                 void queueAutoInput(binding.terminal.id, '\r', { source: 'slack', submit: false, force: true }).then((res) => {
                   slackSend(res.ok ? 'sent Enter' : `⚠️ ${autoInputRefusalMessage(res.reason)}`, channelId);
                 });
@@ -11902,11 +11893,7 @@ Office project scaffold created by BBARIT Terminal.
               else cmd = normalized;
               if (!cmd) continue;
 
-              if (activeProjectId !== binding.project.id) setActiveProjectId(binding.project.id);
-              if (binding.project.activeTerminalId !== binding.terminal.id) {
-                setProjects(prev => prev.map(p => p.id !== binding!.project.id ? p : { ...p, activeTerminalId: binding!.terminal.id }));
-              }
-
+              showLinkedTab(binding);
               // 자동 입력 게이트: 사람 입력 대기, blocked 면 거부, Enter 는 따로.
               const sentCmd = cmd;
               void queueAutoInput(binding.terminal.id, sentCmd, { source: 'slack', submit: true, submitDelayMs: gateSubmitDelayFor(binding.terminal.cliType) }).then((res) => {
