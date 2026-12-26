@@ -2533,6 +2533,8 @@ struct TelegramMessage {
     chat: TelegramChat,
     #[serde(default)]
     from: Option<TelegramUser>,
+    #[serde(default)]
+    date: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2577,6 +2579,9 @@ struct TelegramIncoming {
     from_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     from_name: Option<String>,
+    /// When it was sent, in Unix seconds; telegramAccess.ts leaves out commands that are too old.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2779,6 +2784,7 @@ fn parse_telegram_updates(
             chat_type: msg.chat.chat_type.clone(),
             from_id: msg.from.as_ref().map(|f| f.id),
             from_name,
+            date: msg.date,
         });
     }
 
@@ -2841,6 +2847,17 @@ mod telegram_updates_tests {
         assert!(updates[1].get("from_id").is_none());
         assert!(updates[1].get("from_name").is_none());
         assert_eq!(out["next_offset"], 4);
+    }
+
+    #[test]
+    fn the_date_is_passed_on_and_does_not_decide_the_offset() {
+        let out = parse(json!([
+            { "update_id": 1, "message": { "text": "old", "date": 1_600_000_000, "chat": { "id": 11, "type": "private" } } },
+            { "update_id": 2, "message": { "text": "no date", "chat": { "id": 11, "type": "private" } } }
+        ]));
+        assert_eq!(out["updates"][0]["date"], 1_600_000_000);
+        assert!(out["updates"][1].get("date").is_none());
+        assert_eq!(out["next_offset"], 3);
     }
 }
 

@@ -11125,7 +11125,8 @@ Office project scaffold created by BBARIT Terminal.
         // not allowed to command never reaches this loop, so it gets no reply either. The snapshot is
         // this window's config: a change made in this window counts from the next poll result, one made
         // in the config file or by another window only after a restart.
-        for (const u of telegramCommandUpdates(getConfigSnapshot().agent, res?.updates)) {
+        // Messages sent more than 2 minutes ago are left out too; the offset above is already past them.
+        for (const u of telegramCommandUpdates(getConfigSnapshot().agent, res?.updates, Date.now())) {
           const raw = (u?.text || '').trim();
           if (!raw) continue;
 

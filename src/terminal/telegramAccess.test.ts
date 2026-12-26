@@ -5,6 +5,7 @@ import {
   DEFAULT_TELEGRAM_ACCESS,
   allowTelegramChat,
   isAllowedSender,
+  isStaleTelegramMessage,
   isTelegramChatId,
   keepTelegramAccess,
   migrateTelegramAccess,
@@ -20,6 +21,7 @@ import {
 const priv = (over: Partial<TelegramAllowedChat> = {}): TelegramAllowedChat => ({ chatId: '11', label: '', commands: true, ...over });
 const group = (over: Partial<TelegramAllowedChat> = {}): TelegramAllowedChat => ({ chatId: '-22', label: '', commands: true, allowedUserIds: ['11'], ...over });
 const NONE = { mirror: false, commands: false };
+const NOW = 1_700_000_000_000;
 
 describe('isAllowedSender', () => {
   it('an unlisted chat gets nothing, whatever the type', () => {
@@ -71,9 +73,28 @@ describe('telegramCommandUpdates / telegramMirrorTarget', () => {
       { update_id: 5, chat_id: -22, from_id: 11, chat_type: 'group', text: '!keys' },
       { update_id: 6, chat_id: -22, chat_type: 'group', text: 'ls' },
     ];
-    expect(telegramCommandUpdates(agent, updates).map((u) => u.update_id)).toEqual([2, 5]);
-    expect(telegramCommandUpdates({ telegramAllowedChats: [], telegramAllowGroups: false }, updates)).toEqual([]);
-    expect(telegramCommandUpdates(agent, undefined)).toEqual([]);
+    expect(telegramCommandUpdates(agent, updates, NOW).map((u) => u.update_id)).toEqual([2, 5]);
+    expect(telegramCommandUpdates({ telegramAllowedChats: [], telegramAllowGroups: false }, updates, NOW)).toEqual([]);
+    expect(telegramCommandUpdates(agent, undefined, NOW)).toEqual([]);
+  });
+
+  it('leaves out what was sent more than 2 minutes ago, such as a backlog after downtime', () => {
+    const sent = (update_id: number, secondsAgo: number) => (
+      { update_id, chat_id: 11, from_id: 11, chat_type: 'private', date: NOW / 1000 - secondsAgo }
+    );
+    const updates = [sent(1, 86_400), sent(2, 121), sent(3, 120), sent(4, 0)];
+    expect(telegramCommandUpdates(agent, updates, NOW).map((u) => u.update_id)).toEqual([3, 4]);
+    // Handled later, the same messages are too old.
+    expect(telegramCommandUpdates(agent, updates, NOW + 121_000)).toEqual([]);
+    // Being recent gives a chat no rights.
+    expect(telegramCommandUpdates(agent, [{ ...sent(5, 0), chat_id: 99 }], NOW)).toEqual([]);
+  });
+
+  it('a message without a date, or dated ahead of this clock, is kept', () => {
+    expect(isStaleTelegramMessage(undefined, NOW)).toBe(false);
+    expect(isStaleTelegramMessage(null, NOW)).toBe(false);
+    expect(isStaleTelegramMessage(NOW / 1000 + 600, NOW)).toBe(false);
+    expect(isStaleTelegramMessage(NOW / 1000 - 121, NOW)).toBe(true);
   });
 
   it('the mirror target is the chat id, or empty (nothing is sent) when it is not allowed', () => {
@@ -140,7 +161,7 @@ describe('migrateTelegramAccess', () => {
       ],
     });
     const rules = { telegramAllowedChats: change!.telegramAllowedChats, telegramAllowGroups: true };
-    expect(telegramCommandUpdates(rules, [{ chat_id: 11, from_id: 11, chat_type: 'private' }])).toEqual([]);
+    expect(telegramCommandUpdates(rules, [{ chat_id: 11, from_id: 11, chat_type: 'private' }], NOW)).toEqual([]);
     expect(['11', '12', '-22'].map((id) => telegramMirrorTarget(rules, id))).toEqual(['', '', '']);
   });
 
@@ -276,7 +297,11 @@ describe('App.tsx wiring', () => {
     expect(end).toBeGreaterThan(start);
     const poller = app.slice(start, end);
     expect(poller.match(/for \(const u of /g)).toHaveLength(1);
-    expect(poller).toContain('for (const u of telegramCommandUpdates(getConfigSnapshot().agent, res?.updates)) {');
+    expect(poller).toContain('for (const u of telegramCommandUpdates(getConfigSnapshot().agent, res?.updates, Date.now())) {');
+    // The offset moves first, so an update left out is not delivered again.
+    const offsetMoved = poller.indexOf('telegramOffsetRef.current = typeof res?.next_offset');
+    expect(offsetMoved).toBeGreaterThan(0);
+    expect(offsetMoved).toBeLessThan(poller.indexOf('for (const u of '));
     expect(poller).not.toContain('telegramAllowedChats');
   });
 
