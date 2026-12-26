@@ -3042,6 +3042,8 @@ export const es: Record<TranslationKey, string> = {
   'terminal.pathShowInFileManager': "Mostrar en el gestor de archivos",
   'terminal.pathOpenInEditor': "Abrir en el editor",
   'terminal.pathCopy': "Copiar ruta",
+  'terminal.inputHold.waiting': "Hay entrada automática en espera ({count}): puede haber texto tuyo en el cuadro de entrada. Si está vacío, pulsa el botón y se escribirá",
+  'terminal.inputHold.isEmpty': "El cuadro de entrada está vacío",
   'pm2.autoRefreshOn': "Actualización automática activada (5 s)",
   'pm2.autoRefreshOff': "Actualización automática desactivada",
   'pm2.noProcesses': "No hay procesos PM2",

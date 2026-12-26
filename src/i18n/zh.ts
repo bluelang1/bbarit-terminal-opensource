@@ -3042,6 +3042,8 @@ export const zh: Record<TranslationKey, string> = {
   'terminal.pathShowInFileManager': "在文件管理器中显示",
   'terminal.pathOpenInEditor': "在编辑器中打开",
   'terminal.pathCopy': "复制路径",
+  'terminal.inputHold.waiting': "自动输入正在等待（{count} 条）：输入框中可能有您正在写的文字。如果输入框是空的，请按按钮，随后就会输入",
+  'terminal.inputHold.isEmpty': "输入框是空的",
   'pm2.autoRefreshOn': "自动刷新已开启（5秒）",
   'pm2.autoRefreshOff': "自动刷新已关闭",
   'pm2.noProcesses': "没有 PM2 进程",

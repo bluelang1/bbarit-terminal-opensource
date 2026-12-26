@@ -3042,6 +3042,8 @@ export const fr: Record<TranslationKey, string> = {
   'terminal.pathShowInFileManager': "Afficher dans le gestionnaire de fichiers",
   'terminal.pathOpenInEditor': "Ouvrir dans l'éditeur",
   'terminal.pathCopy': "Copier le chemin",
+  'terminal.inputHold.waiting': "Saisie automatique en attente ({count}) : votre propre texte est peut-être dans la zone de saisie. Si elle est vide, appuyez sur le bouton pour lancer la saisie",
+  'terminal.inputHold.isEmpty': "La zone de saisie est vide",
   'pm2.autoRefreshOn': "Actualisation auto activée (5 s)",
   'pm2.autoRefreshOff': "Actualisation auto désactivée",
   'pm2.noProcesses': "Aucun processus PM2",

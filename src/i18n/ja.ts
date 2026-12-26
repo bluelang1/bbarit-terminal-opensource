@@ -3042,6 +3042,8 @@ export const ja: Record<TranslationKey, string> = {
   'terminal.pathShowInFileManager': "ファイルマネージャーで表示",
   'terminal.pathOpenInEditor': "エディターで開く",
   'terminal.pathCopy': "パスをコピー",
+  'terminal.inputHold.waiting': "自動入力が待機中です（{count}件）。入力欄に書きかけの文字があるかもしれません。空ならボタンを押すと入力されます",
+  'terminal.inputHold.isEmpty': "入力欄は空です",
   'pm2.autoRefreshOn': "自動更新 ON（5秒）",
   'pm2.autoRefreshOff': "自動更新 OFF",
   'pm2.noProcesses': "PM2 プロセスがありません",

@@ -3098,6 +3098,9 @@ export const en = {
   'terminal.pathShowInFileManager': "Show in file manager",
   'terminal.pathOpenInEditor': "Open in editor",
   'terminal.pathCopy': "Copy path",
+  // The bar under a terminal whose automatic input waits (src/share/host/CollabHoldNotice.tsx).
+  'terminal.inputHold.waiting': "Automatic input is waiting ({count}): your own text may be in the input box. If the box is empty, press the button and it is typed",
+  'terminal.inputHold.isEmpty': "The input box is empty",
   'pm2.autoRefreshOn': "Auto-refresh ON (5s)",
   'pm2.autoRefreshOff': "Auto-refresh OFF",
   'pm2.noProcesses': "No PM2 processes",

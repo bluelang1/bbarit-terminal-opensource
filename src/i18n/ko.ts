@@ -3100,6 +3100,8 @@ export const ko: Record<TranslationKey, string> = {
   'terminal.pathShowInFileManager': "파일 관리자에서 보기",
   'terminal.pathOpenInEditor': "에디터에서 열기",
   'terminal.pathCopy': "경로 복사",
+  'terminal.inputHold.waiting': "자동 입력 {count}건이 기다리는 중입니다. 입력창에 쓰던 글이 있을 수 있습니다. 비어 있으면 버튼을 누르세요. 그러면 바로 입력합니다",
+  'terminal.inputHold.isEmpty': "입력창이 비어 있음",
   'pm2.autoRefreshOn': "자동 새로고침 켜짐 (5초)",
   'pm2.autoRefreshOff': "자동 새로고침 꺼짐",
   'pm2.noProcesses': "PM2 프로세스 없음",

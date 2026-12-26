@@ -7,12 +7,11 @@ import { fr } from './fr';
 import { de } from './de';
 import { it } from './it';
 import { es } from './es';
-import { inputHold, type InputHoldTextKey } from './inputHold';
 import { shareEn, shareKo, type ShareTextKey } from './share';
 import { useConfig } from '../config/ConfigContext';
 
 export type Locale = 'en' | 'ko' | 'ja' | 'zh' | 'fr' | 'de' | 'it' | 'es';
-export type TranslationKey = TableKey | ShareTextKey | InputHoldTextKey;
+export type TranslationKey = TableKey | ShareTextKey;
 
 export const LOCALE_LABELS: Record<Locale, string> = {
   en: 'English',
@@ -27,9 +26,7 @@ export const LOCALE_LABELS: Record<Locale, string> = {
 
 // share.ts has no other language yet: a key a table does not have falls back to English below.
 const translations: Record<Locale, Partial<Record<TranslationKey, string>>> & { en: Record<TranslationKey, string> } = {
-  en: { ...en, ...shareEn, ...inputHold.en }, ko: { ...ko, ...shareKo, ...inputHold.ko },
-  ja: { ...ja, ...inputHold.ja }, zh: { ...zh, ...inputHold.zh }, fr: { ...fr, ...inputHold.fr },
-  de: { ...de, ...inputHold.de }, it: { ...it, ...inputHold.it }, es: { ...es, ...inputHold.es },
+  en: { ...en, ...shareEn }, ko: { ...ko, ...shareKo }, ja, zh, fr, de, it, es,
 };
 
 /** React hook for translations — reads language from OctoConfig */
