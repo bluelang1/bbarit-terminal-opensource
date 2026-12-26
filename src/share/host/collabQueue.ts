@@ -20,6 +20,11 @@ export const TYPING_LIMIT_MS = 120_000;
 export const AGE_LIMIT_MS = 600_000;
 /** Between two looks at a tab whose input box is in use. */
 export const RETRY_MS = 500;
+/**
+ * Longer than this between two looks: the timers came late (a hidden window, a computer that slept),
+ * so nobody knows what was there meanwhile. Then a limit that is over counts after one more look.
+ */
+export const LATE_LOOK_MS = 5_000;
 /** For a tab that this window does not show: it may just be drawing its saved output again. */
 export const AWAY_LIMIT_MS = 7_000;
 /** How old the answer of `share_request_gate` may be when the first character is written. */
@@ -91,6 +96,10 @@ interface Item {
   over: boolean;
   firstTryAt?: number;
   awaySince?: number;
+  /** It got its one more look for the terminal. */
+  awayAgain?: boolean;
+  /** When the last look ended. */
+  lookedAt?: number;
 }
 
 interface Line {
@@ -99,6 +108,10 @@ interface Line {
   /** The last one that was sent, until the agent's turn is over. `worked`: it has reported work since. */
   inAgent: { at: number; worked: boolean } | null;
   hold: HoldKind | null;
+  /** The agent has reported that it is free since the last look began. */
+  isFreed: boolean;
+  /** Ends the wait for the next look. It only comes earlier: it asks the same questions. */
+  wake?: () => void;
 }
 
 const GATE_REASON = {
@@ -182,15 +195,20 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     const { terminalId, shareId, requestId } = request;
     const stop = notNow(request);
     if (stop) return refused(stop);
+    const isLate = deps.now() - (item.lookedAt ?? deps.now()) >= LATE_LOOK_MS;
     // The gate still owes an Enter: whatever is typed now would go out together with that text.
     if (deps.hasUnsent(terminalId)) return null;
 
     const presence = deps.presence(terminalId);
     if (presence === undefined) {
       item.awaySince ??= deps.now();
-      return deps.now() - item.awaySince >= AWAY_LIMIT_MS ? refused('no-writer') : null;
+      if (deps.now() - item.awaySince < AWAY_LIMIT_MS) return null;
+      if (!isLate || item.awayAgain) return refused('no-writer');
+      item.awayAgain = true;
+      return null;
     }
     item.awaySince = undefined;
+    item.awayAgain = false;
     if (presence !== 'running') { line.inAgent = null; return refused('no-agent'); }
     const state = deps.agentState(terminalId);
     // Then it is the agent it waits for, not the host. Only AGE_LIMIT_MS counts on.
@@ -204,11 +222,13 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
 
     item.firstTryAt ??= deps.now();
     // Also when it is only other automatic input that keeps getting in before this.
-    if (deps.now() - item.firstTryAt >= TYPING_LIMIT_MS) return refused('typing');
+    const isOver = deps.now() - item.firstTryAt >= TYPING_LIMIT_MS;
+    if (isOver && !isLate) return refused('typing');
+    const inUse = isOver ? refused('typing') : null;
     // The bar shows what is left of a guest by itself.
-    if (deps.hasLeftover(terminalId)) return null;
-    if (deps.boxMayHoldText(terminalId)) { line.hold = 'box'; return null; }
-    if (deps.isHumanTyping(terminalId)) return null;
+    if (deps.hasLeftover(terminalId)) return inUse;
+    if (deps.boxMayHoldText(terminalId)) { line.hold = 'box'; return inUse; }
+    if (deps.isHumanTyping(terminalId)) return inUse;
     if (await deps.atShellPrompt(terminalId)) return refused('no-agent');
     const typed = typedLine(deps.guestWord(), request.author.name, text);
     if (typed === null) return refused('no-agent');
@@ -286,6 +306,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       endOld(line);
       if (item.over) continue;
       line.hold = null;
+      line.isFreed = false;
       let end: End | null;
       try {
         end = await attempt(line, item);
@@ -296,7 +317,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       // That one is about a request that is over, and stays for the host to read.
       const isNews = line.hold === 'noSubmitKey';
       deps.setHold(terminalId, item.over && !isNews ? null : line.hold);
-      if (!item.over) await deps.sleep(RETRY_MS);
+      item.lookedAt = deps.now();
+      if (!item.over && !line.isFreed) await Promise.race([deps.sleep(RETRY_MS), new Promise<void>((done) => { line.wake = done; })]);
     }
     line.running = false;
     if (line.hold !== 'noSubmitKey') deps.setHold(terminalId, null);
@@ -333,7 +355,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       if (seen.size > 500) seen.delete(seen.values().next().value!);
 
       const checked = checkCollabText(request.text, REQUEST_TEXT_MAX);
-      const line = lines.get(terminalId) ?? { items: [], running: false, inAgent: null, hold: null };
+      const line = lines.get(terminalId) ?? { items: [], running: false, inAgent: null, hold: null, isFreed: false };
       const waiting = line.items.filter((item) => item.request.author.id === author.id).length;
       const full = waiting >= MAX_WAITING_PER_GUEST || line.items.length >= MAX_WAITING_PER_TAB;
       const why = notNow(request, true) ?? ('problem' in checked ? checked.problem : full ? 'queue-full' : null);
@@ -375,10 +397,13 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     },
     onAgentState(terminalId, state) {
       const line = lines.get(terminalId);
-      if (!line?.inAgent) return;
-      if (state === 'working') line.inAgent.worked = true;
+      if (!line) return;
       // blocked: it asks something in the middle of its turn.
-      else if (state !== 'blocked' && line.inAgent.worked) { line.inAgent = null; forget(terminalId, line); }
+      const isFree = state !== 'working' && state !== 'blocked';
+      if (line.inAgent && state === 'working') line.inAgent.worked = true;
+      else if (line.inAgent?.worked && isFree) { line.inAgent = null; forget(terminalId, line); }
+      // Without this the next look waits for a timer, which can take 20 seconds in a hidden window.
+      if (isFree) { line.isFreed = true; line.wake?.(); }
     },
     goOn(terminalId) {
       const line = lines.get(terminalId);

@@ -124,6 +124,8 @@ The switch goes off by itself, and you have to turn it on again, when
   a guest can ask it to start other agents like anything else.
 - It waits while you type, and while text of yours may be in the input box. If that takes 2 minutes, it
   is refused. If it was not typed within 10 minutes of arriving for any reason, it is dropped.
+- While the window of the app is hidden, the system slows its timers down, and requests can be typed later
+  than otherwise. A look that comes late checks the tab once more before it refuses a request.
 - If the agent is waiting for an approval, it is refused at once. A guest's text never answers such a
   question.
 - The guest sees whether a request waits, was sent or was refused, and why. Everybody in the share sees

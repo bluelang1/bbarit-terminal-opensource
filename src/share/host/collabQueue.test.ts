@@ -792,3 +792,72 @@ describe('Claude Code with a key for sending that the app cannot press', () => {
     expect(collabHoldOf('t1')).toBeUndefined();
   });
 });
+
+describe('a window whose timers come late', () => {
+  /** The computer slept, or the window was hidden: the clock went on, and no timer came. */
+  const sleepFor = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  it('types as soon as the agent reports the end of its turn, not at the next look', async () => {
+    agent = 'working';
+    const { ask } = await setup();
+    ask(MINSU, 'a');
+    await settle(1_050);
+    report('done');
+    await settle(50);
+    expect(unsent()).toBe('a');
+  });
+
+  it('does not forget a report that comes during a look', async () => {
+    const { ask, prepare } = await setup();
+    prepare.mockImplementationOnce(async () => { type('x'); report('idle'); });
+    ask(MINSU, 'a');
+    await settle(50);
+    expect(collabHoldOf('t1')?.kind).toBe('box');
+  });
+
+  it('types nothing on a report while the box is in use', async () => {
+    agent = 'working';
+    const { ask } = await setup();
+    ask(MINSU, 'a');
+    type('x');
+    await settle(4_050);
+    report('done');
+    await settle(50);
+    expect([written, collabHoldOf('t1')?.kind]).toEqual(['x', 'box']);
+  });
+
+  it('looks at the box once more before it says that it was in use all the time', async () => {
+    const { ask } = await setup();
+    type('x');
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(1_000);
+    sleepFor(TYPING_LIMIT_MS + 10_000);
+    await settle(600);
+    expect(history().at(-1)).toEqual(['a', 'refused', 'typing']);
+    written = '';
+    sleepFor(TYPING_LIMIT_MS + 10_000);
+    confirmInputBoxEmpty('t1');
+    await settle();
+    expect(prompts()).toEqual(['b']);
+  });
+
+  it('looks once more for the terminal before it says that it is not there', async () => {
+    const { ask } = await setup();
+    presence = undefined;
+    ask(MINSU, 'a');
+    await settle(100);
+    sleepFor(AWAY_LIMIT_MS + 10_000);
+    await settle(500);
+    expect(history()).toEqual([['a', 'queued']]);
+    presence = 'running';
+    await settle();
+    expect(prompts()).toEqual(['a']);
+    presence = undefined;
+    ask(MINSU, 'b');
+    await settle(100);
+    sleepFor(AWAY_LIMIT_MS + 10_000);
+    await settle(1_000);
+    expect(history()[0]).toEqual(['b', 'refused', 'no-writer']);
+  });
+});
