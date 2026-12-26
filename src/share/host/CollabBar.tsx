@@ -9,6 +9,7 @@ import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from 
 import { CollabHoldNotice, LeftoverBar } from './CollabHoldNotice';
 import { GuestRow } from './GuestRow';
 import { ShareConfirm } from './ShareConfirm';
+import { shareCountText } from './ShareMark';
 import { useBriefly, useShareAction } from './useShareAction';
 import './share-host.css';
 
@@ -32,7 +33,7 @@ export interface CollabBarProps {
    * are typed by the main window, which cannot see whether that agent waits for an approval.
    */
   guestRow?: boolean;
-  /** Opens the chat of this tab. Left out: no chat button. */
+  /** Opens the chat of this tab. Left out: the Chat tab of the prompt panel. */
   onChat?(terminalId: string): void;
   store?: ShareStore;
 }
@@ -50,15 +51,14 @@ export function CollabBar({ store = shareStore, guestRow = true, onChat, ...prop
 }
 
 function barText(share: SharedTab, s: ShareStrings): { label: string; detail: string } {
-  const invites = activeInvites(share);
-  if (share.state === 'live') {
-    return { label: s.stateLive, detail: fill(s.barCount, { connected: share.guests, invited: invites.length }) };
-  }
+  if (share.state === 'live') return { label: s.stateLive, detail: shareCountText(share, s) };
   const paused = share.pausedBy === 'agentQuit' ? s.statePausedQuit
     : share.pausedBy === 'agentUnknown' ? s.statePausedUnknown
       : share.pausedBy === 'addressGone' ? fill(s.statePausedAddress, { address: share.privateAddress ?? '' })
         : share.pausedBy === 'host' ? s.statePausedHost : s.statePaused;
-  return { label: share.state === 'lost' ? s.stateLost : paused, detail: invites.map((i) => i.name).join(', ') };
+  const invited = activeInvites(share).map((i) => i.name);
+  if (share.common) invited.push(s.commonTitle);
+  return { label: share.state === 'lost' ? s.stateLost : paused, detail: invited.join(', ') };
 }
 
 interface BarButtonProps extends React.ComponentPropsWithRef<'button'> {
