@@ -1889,6 +1889,7 @@ async fn discord_send_message(
         let request = client
             .post(format!("{}/channels/{}/messages", DISCORD_API_BASE_URL, channel))
             .header("Authorization", format!("Bot {}", token))
+            .timeout(Duration::from_secs(15))
             .json(&discord_message_body(&chunk));
         async move {
             let res = request.send().await.map_err(|e| e.to_string())?;
@@ -2167,6 +2168,7 @@ async fn slack_send_message(
             .post(format!("{}/chat.postMessage", SLACK_API_BASE_URL))
             .header("Authorization", format!("Bearer {}", token))
             .header("Content-Type", "application/json; charset=utf-8")
+            .timeout(Duration::from_secs(15))
             .json(&slack_message_body(&ch, &chunk));
         async move {
             let res = request.send().await.map_err(|e| e.to_string())?;

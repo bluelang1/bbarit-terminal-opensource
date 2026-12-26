@@ -18,8 +18,10 @@ const MAX_RETRY_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
 const SEND_MAX_WAIT_MS: u64 = 10_000;
 const SEND_MAX_RETRIES: u32 = 3;
 
-/// Messages that may wait for the one being sent to the same channel.
-const QUEUE_MAX_WAITING: usize = 5;
+/// Messages that may wait for the one being sent to the same channel. TOTAL_MAX_WAIT_MS is what
+/// normally ends the waiting; this only bounds the memory. A busy tab sends two halves of a screen
+/// every 1.5 s, 20 in those 15 s, so this is three such tabs, or one with many commands and replies.
+const QUEUE_MAX_WAITING: usize = 60;
 /// Waiting in the queue and for retries, together.
 const TOTAL_MAX_WAIT_MS: u64 = 15_000;
 
@@ -490,13 +492,27 @@ mod tests {
 
     #[test]
     fn a_long_queue_refuses_the_next_message() {
-        let texts = ["1", "2", "3", "4", "5", "6", "7"];
-        let mut messages: Vec<Message> = texts.iter().map(|t| message(10, "C0000001", t, vec![])).collect();
-        messages.insert(0, message(0, "C0000001", "0", vec![(5_000, Ok(()))]));
+        let mut messages = vec![message(0, "C0000001", "sending", vec![(5_000, Ok(()))])];
+        messages.extend((0..QUEUE_MAX_WAITING).map(|_| message(10, "C0000001", "waiting", vec![])));
+        messages.extend((0..2).map(|_| message(20, "C0000001", "too many", vec![])));
         let (posts, results) = run_queue(messages);
         let refused: Vec<_> = results.iter().filter(|(_, _, r)| matches!(r, Err(ChatError::Busy { .. }))).map(|(at, t, _)| (*at, *t)).collect();
-        assert_eq!(refused, [(10, "6"), (10, "7")]);
-        assert_eq!(posts.iter().map(|(_, t)| *t).collect::<Vec<_>>(), ["0", "1", "2", "3", "4", "5"]);
+        assert_eq!(refused, [(20, "too many"), (20, "too many")]);
+        assert_eq!(posts.len(), 1 + QUEUE_MAX_WAITING);
+        assert!(posts.iter().all(|(_, t)| *t != "too many"));
+    }
+
+    #[test]
+    fn a_busy_tab_loses_nothing_while_a_message_waits_for_the_limit() {
+        // A long screen goes out as two messages, every 1.5 s at most (src/terminal/remoteMirror.ts).
+        let mut messages = vec![message(0, "C0000001", "limited", vec![(0, limited(SEND_MAX_WAIT_MS))])];
+        for at in (1_500..=9_000).step_by(1_500) {
+            messages.extend((0..2).map(|_| message(at, "C0000001", "half a screen", vec![])));
+            messages.push(message(at, "C0000001", "command", vec![]));
+        }
+        let (_, results) = run_queue(messages);
+        assert_eq!(results.len(), 19);
+        assert!(results.iter().all(|(_, _, r)| r.is_ok()));
     }
 
     #[test]
@@ -536,6 +552,8 @@ mod tests {
             let body = main.split(command).nth(1).unwrap().split("\n}").next().unwrap().to_string() + "\n}";
             assert!(body.contains(call), "{command}");
             assert_eq!(body.matches(".send()").count(), 1, "{command}");
+            // A request that hangs holds up its channel's queue; the shared client would wait 60 s.
+            assert!(body.contains(".timeout(Duration::from_secs(15))"), "{command}");
         }
     }
 }

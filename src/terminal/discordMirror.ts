@@ -13,17 +13,20 @@ import { getConfigSnapshot } from '../config/ConfigContext';
 import { chatSendTarget } from './chatAccess';
 import { reportChatSendFailure } from './chatSendFailure';
 
-/** Sends only to an allowed channel (chatAccess.ts). */
-export const discordSendBestEffort = (text: string, channelId?: string) => {
+/** Sends only to an allowed channel (chatAccess.ts). False when the message should have gone out and did not. */
+export const discordSendBestEffort = async (text: string, channelId?: string): Promise<boolean> => {
   const t = (text || '').trim();
-  if (!t) return;
+  if (!t) return true;
   const channel = chatSendTarget('discord', getConfigSnapshot().agent, channelId);
-  if (!channel) return;
-  kvGet('octo-discord-bot-token').then(raw => {
-    const botToken = (raw || '').trim();
-    if (!botToken) return;
-    invoke('discord_send_message', { botToken, channelId: channel, text: t }).catch((e) => reportChatSendFailure('discord', e));
-  }).catch(() => {});
+  if (!channel) return true;
+  try {
+    const botToken = ((await kvGet('octo-discord-bot-token')) || '').trim();
+    if (botToken) await invoke('discord_send_message', { botToken, channelId: channel, text: t });
+    return true;
+  } catch (e) {
+    reportChatSendFailure('discord', e);
+    return false;
+  }
 };
 
 const discordConfig: RemotePlatformConfig = {

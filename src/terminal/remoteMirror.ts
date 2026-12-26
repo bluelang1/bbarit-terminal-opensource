@@ -86,7 +86,8 @@ export const readTerminalScreen =(term: Terminal): string => {
 
 export interface RemotePlatformConfig {
   maxChunkSize: number;        // Telegram: 3900, Discord: 1950
-  sendFn: (text: string, channelId?: string) => void;
+  /** A promise of false: the text did not go out. */
+  sendFn: (text: string, channelId?: string) => void | Promise<boolean>;
   stateKey: 'telegram' | 'discord' | 'slack';
 }
 
@@ -224,6 +225,7 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
   const channel = ps ? getPlatformChannel(ps) : undefined;
   const maxChunk = maxChunkSize - label.length;
 
+  const sends: Array<void | Promise<boolean>> = [];
   if (payload.length > maxChunk) {
     const bottomPayload = '...\n' + payload.slice(-maxChunk + 4);
     const topPayload = payload.slice(0, maxChunk);
@@ -231,17 +233,46 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
     const bottomMsg = label + bottomPayload;
     if (ss.lastSent !== bottomMsg) {
       setLastSent(st, stateKey, bottomMsg);
-      sendFn(bottomMsg, channel);
+      sends.push(sendFn(bottomMsg, channel));
     }
     if (topPayload.trim() && topPayload.trim() !== bottomPayload.trim()) {
-      sendFn(label + topPayload + '\n...', channel);
+      sends.push(sendFn(label + topPayload + '\n...', channel));
     }
   } else {
     const msg = label + payload;
     if (ss.lastSent === msg) return;
     setLastSent(st, stateKey, msg);
-    sendFn(msg, channel);
+    sends.push(sendFn(msg, channel));
   }
+  void Promise.all(sends).then((results) => afterSend(terminalId, st, config, !results.includes(false)));
+};
+
+/** A tab that prints nothing more is looked at again after this long, this many times in a row. */
+const SCREEN_RESEND_MS = 30_000;
+const SCREEN_MAX_RESENDS = 5;
+const failedInARow = new WeakMap<TerminalState, Partial<Record<PlatformKey, number>>>();
+
+/**
+ * The snapshot was recorded when the send started. If it did not arrive, forget it: the next flush
+ * then sends the whole screen as it is by then, not only what changed since the lost one.
+ */
+const afterSend = (terminalId: string, st: TerminalState, config: RemotePlatformConfig, ok: boolean) => {
+  const key = config.stateKey;
+  const failures = failedInARow.get(st) ?? {};
+  failedInARow.set(st, failures);
+  if (ok) {
+    failures[key] = 0;
+    return;
+  }
+  setScreenSnapshot(st, key, '');
+  setLastSent(st, key, '');
+  failures[key] = (failures[key] ?? 0) + 1;
+  // With a timer set, new output is about to send the screen anyway.
+  if (failures[key] > SCREEN_MAX_RESENDS || getScreenState(st, key).timer || getStates().get(terminalId) !== st) return;
+  setScreenTimer(st, key, window.setTimeout(() => {
+    setScreenTimer(st, key, null);
+    enqueueRemoteOutput(terminalId, '', config);
+  }, SCREEN_RESEND_MS));
 };
 
 // ── Enqueue output (debounced screen snapshot) ──
