@@ -314,6 +314,10 @@ describe('last command: which writes count', () => {
     expect(entered('\x12\r')).toBe(1);
     expect(entered('codex\x03\r')).toBe(0);
     expect(entered(`codex${SHIFT_ENTER}`)).toBe(0); // a shell does not run it
+    // A pasted command that ends in a line break, run with Enter: nothing follows the break.
+    expect(entered('\x1b[200~codex\r\x1b[201~')).toBe(0);
+    expect(entered('\r')).toBe(1);
+    expect(entered('\r')).toBe(0);
     // An agent that was killed without a word: its Enter was a newline, the text before it stays.
     noteAgentStatus(T, 'done');
     expect(entered('codex\r')).toBe(1);

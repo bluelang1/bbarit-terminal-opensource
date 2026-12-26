@@ -228,8 +228,10 @@ const wordEndAfter = (p: Pending): number => {
 /** Enter 변형 하나. CSI-u 이면 `csiU`. 커밋했으면 true. */
 const enter = (id: string, p: Pending, csiU: boolean): boolean => {
   const plain = !csiU && !p.inPaste;
-  // `chars` may still hold earlier lines of an agent's input.
-  const entered = plain && (p.recalled || p.chars.slice(p.chars.lastIndexOf('\n') + 1).some((ch) => ch.trim() !== ''));
+  // `chars` may still hold earlier lines of an agent's input. A line break that came in a paste is
+  // part of this line: a pasted command that ends in one leaves nothing after it.
+  const from = Math.min(p.uncheckedFrom, p.chars.lastIndexOf('\n') + 1);
+  const entered = plain && (p.recalled || p.chars.slice(from).some((ch) => ch.trim() !== ''));
   if (plain) p.recalled = false;
   const changed = enterKey(id, p, csiU);
   if (entered) host?.lineEntered?.(id);

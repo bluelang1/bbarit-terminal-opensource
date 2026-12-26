@@ -62,7 +62,7 @@ export function reportShellCommand(terminalId: string): void {
   window.dispatchEvent(new CustomEvent(SHELL_COMMAND_EVENT, { detail: { terminalId } }));
 }
 
-type Lookup =(terminalId: string) => AgentPresence | undefined;
+type Lookup = (terminalId: string) => AgentPresence | undefined;
 let host: Lookup = () => undefined;
 /** Terminals that are popped out into a window of their own, as that window told. */
 const elsewhere = new Map<string, AgentPresence>();
