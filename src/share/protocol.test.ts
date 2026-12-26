@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parseServerMsg, textLength } from './protocol';
+import { parseServerMsg, removeInvisible, textLength } from './protocol';
 import { GUEST_STRINGS } from './guest/strings';
 import fixture from './protocolFixture.json';
 
@@ -134,6 +135,23 @@ describe('parseServerMsg', () => {
     expect(parseServerMsg('{"t":"out"')).toBeNull();
     expect(parseServerMsg('')).toBeNull();
     expect(parseServerMsg(new ArrayBuffer(4))).toBeNull();
+  });
+});
+
+describe('removeInvisible', () => {
+  it('takes out exactly what the server takes out (is_hidden in words.rs)', () => {
+    const rust = readFileSync('src-tauri/src/share/words.rs', 'utf8');
+    const body = /fn is_hidden\(c: char\) -> bool \{([\s\S]*?)\n\}/.exec(rust)![1];
+    const ranges = [...body.matchAll(/'\\u\{([0-9a-f]+)\}'(?:\.\.='\\u\{([0-9a-f]+)\}')?/g)]
+      .map(([, from, to = from]) => [parseInt(from, 16), parseInt(to, 16)]);
+    expect(ranges.length).toBeGreaterThan(20);
+    const different: string[] = [];
+    for (let code = 0; code <= 0x10ffff; code++) {
+      if (code >= 0xd800 && code <= 0xdfff) continue;
+      const hidden = ranges.some(([from, to]) => code >= from && code <= to);
+      if ((removeInvisible(String.fromCodePoint(code)) === '') !== hidden) different.push(code.toString(16));
+    }
+    expect(different).toEqual([]);
   });
 });
 

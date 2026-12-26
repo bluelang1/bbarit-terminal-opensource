@@ -59,7 +59,8 @@ export interface ChatItem {
 
 /**
  * `slow`: this guest could not keep up with the output. `busy`: it connected too often, or there
- * are too many guests; worth trying again in a minute. `closing`: the host paused or quit, and the
+ * are too many guests, or the token for several people takes nobody new now; worth trying again in a
+ * minute. `closing`: the host paused or quit, and the
  * token stays valid. `name`: the token is for several guests and needs a name; it stays valid too.
  */
 export type EndReason = 'ended' | 'revoked' | 'replaced' | 'closing' | 'slow' | 'refused' | 'busy' | 'name';
@@ -107,9 +108,16 @@ export const MAX_ROOM_CHATS = 200;
 /** As the server counts: an emoji is one character here, and two in `text.length`. */
 export const textLength = (text: string): number => Array.from(text).length;
 
-// Variation selectors, format characters (direction marks and joiners among them), blank letters,
-// marks around notes and music, tags.
-const INVISIBLE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}\u180b-\u180d\u180f\p{Cf}\u2800\u3164\u115f\u1160\uffa0\ufff9-\ufffb\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}]/gu;
+// The same as `is_hidden` in src-tauri/src/share/words.rs (a test compares them): variation selectors
+// and other marks without a shape (first, or the linter takes them for part of the letter before),
+// blank letters, Unicode's format characters. Written out and not \p{Cf}: what that holds depends on
+// the age of the browser.
+const INVISIBLE = new RegExp(`[${[
+  '\\u034f\\u17b4\\u17b5\\u180b-\\u180f\\ufe00-\\ufe0f',
+  '\\u115f\\u1160\\u2800\\u3164\\uffa0',
+  '\\u00ad\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890\\u0891\\u08e2\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u206f\\ufeff',
+  '\\ufff9-\\ufffb\\u{110bd}\\u{110cd}\\u{13430}-\\u{1343f}\\u{1bca0}-\\u{1bca3}\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e0fff}',
+].join('')}]`, 'gu');
 
 /** What the server takes out of names, requests and chat: it can make a text read like another one. */
 export const removeInvisible = (text: string): string => text.replace(INVISIBLE, '');
