@@ -107,16 +107,65 @@ describe('after a 429', () => {
   });
 });
 
+describe('the length of a hold', () => {
+  it('a refused channel is held at least 1 s, however little the service asked for', async () => {
+    for (const wait of [0, 5]) {
+      const r = run('discord', (_, at) => { if (at < 2500) throw limited(wait); });
+      await r.until(3500, ['a']);
+      expect(r.times('a')).toEqual([0, 1000, 2000, 3000]);
+    }
+  });
+
+  it('at most 15 minutes, then the service is asked again', async () => {
+    const day = 24 * 3600_000;
+    const slack = run('slack', () => { throw limited(day); });
+    await slack.until(31 * 60_000, ['a']);
+    expect(slack.times('a')).toEqual([0, 900_000, 1_800_000]);
+    const discord = run('discord', () => ({ read_again_after_ms: day }));
+    await discord.until(16 * 60_000, ['a']);
+    expect(discord.times('a')).toEqual([0, 900_000]);
+  });
+
+  it('over 60 s it is reported once, until a read worked again', async () => {
+    const waits = [60_000, 60_001, 3600_000, 3600_000, 0, 120_000];
+    let clock = 0;
+    const seen: Array<[ChatService, number]> = [];
+    const pacer = createChatPollPacer('slack', () => clock, (service, waitMs) => seen.push([service, waitMs]));
+    for (const wait of waits) {
+      await pacer.call('a', async () => { if (wait) throw limited(wait); }).catch(() => {});
+      clock += 900_000;
+    }
+    expect(seen).toEqual([['slack', 60_001], ['slack', 120_000]]);
+  });
+
+  it('Discord: each held channel is reported, and so is one whose calls are used up', async () => {
+    const seen: number[] = [];
+    const pacer = createChatPollPacer('discord', () => 0, (_, waitMs) => seen.push(waitMs));
+    await pacer.call('a', async () => { throw limited(70_000); }).catch(() => {});
+    await pacer.call('b', async () => ({ read_again_after_ms: 80_000 }));
+    expect(seen).toEqual([70_000, 80_000]);
+  });
+});
+
+it('a turn that is not used costs nothing, so a poller that restarts skips no channel', async () => {
+  const pacer = createChatPollPacer('slack', () => 0);
+  for (const channel of pacer.turns(['a', 'b'])) if (channel) break;
+  expect([...pacer.turns(['a'])]).toEqual(['a']);
+  await pacer.call('a', async () => ({}));
+  expect([...pacer.turns(['a', 'b'])]).toEqual([]);
+});
+
 it('the wait is looked at again within 3 s, for a channel linked meanwhile', () => {
   const pacer = createChatPollPacer('discord', () => 0);
   expect(pacer.waitMs([])).toBe(3000);
   void pacer.call('a', async () => ({ read_again_after_ms: 60_000 }));
   expect([...pacer.turns(['b'])]).toEqual(['b']);
+  void pacer.call('b', async () => ({}));
   expect(pacer.waitMs(['b'])).toBe(3000);
 });
 
 it('a restart with the same bot keeps the wait; another bot starts fresh', async () => {
-  const byToken = chatPacerByToken('slack', () => 0);
+  const byToken = chatPacerByToken('slack', () => {}, () => 0);
   const pacer = byToken('tok-of-t1');
   await pacer.call('a', async () => { throw limited(60_000); }).catch(() => {});
   expect(byToken('tok-of-t1')).toBe(pacer);
@@ -140,6 +189,16 @@ it('App.tsx reads channels only through the pacer', () => {
 describe('startChatPolling', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it('goes on after 3 s when the wait cannot be told', async () => {
+    const poll = vi.fn(async () => {});
+    const stop = startChatPolling(poll, () => { throw new Error('config'); });
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(poll).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3001);
+    expect(poll).toHaveBeenCalledTimes(3);
+    stop();
+  });
 
   it('polls at once, waits after each poll ends, never spins, and stops', async () => {
     const ends: Array<() => void> = [];

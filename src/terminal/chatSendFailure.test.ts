@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { onChatSendLimited, reportChatSendFailure } from './chatSendFailure';
+import { onChatLimitNotice } from './chatLimitNotice';
+import { reportChatSendFailure } from './chatSendFailure';
 
 const limited = { kind: 'rate_limited', retry_after_ms: 30_000, global: false, message: 'Not sent (0 of 1 parts went out).' };
 
@@ -11,7 +12,7 @@ describe('a message that was not sent because of a rate limit', () => {
     vi.useFakeTimers();
     vi.advanceTimersByTime(120_000);
     seen.length = 0;
-    off = onChatSendLimited((service) => seen.push(service));
+    off = onChatLimitNotice((notice) => seen.push(notice.service));
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
   afterEach(() => {
@@ -29,6 +30,13 @@ describe('a message that was not sent because of a rate limit', () => {
     vi.setSystemTime(Date.UTC(2026, 0, 1, 0, 1, 1));
     reportChatSendFailure('slack', limited);
     expect(seen).toEqual(['slack', 'discord', 'slack']);
+  });
+
+  it('so is one that the full queue refused', () => {
+    vi.setSystemTime(Date.UTC(2026, 0, 3));
+    reportChatSendFailure('slack', { kind: 'busy', message: 'Not sent: too many Slack messages are waiting for this channel.' });
+    expect(seen).toEqual(['slack']);
+    expect(console.warn).toHaveBeenCalledTimes(1);
   });
 
   it('other failures stay silent, as before', () => {

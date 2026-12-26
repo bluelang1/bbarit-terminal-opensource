@@ -221,8 +221,9 @@ import { applyConfigPatch, readConfigForAgent } from './config/configSecrets';
 import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegramChatNeedsReview, telegramCommandUpdates, telegramMigrationDue, telegramMirrorTarget, type TelegramAllowedChat, type TelegramIncoming } from './terminal/telegramAccess';
 import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type SlackGetMessagesOutput } from './terminal/chatAccess';
 import { chatPacerByToken, startChatPolling } from './terminal/chatPollPacer';
-import { onChatSendLimited, reportChatSendFailure } from './terminal/chatSendFailure';
-import { chatLinksFromSaved,chatLinksToSave, linkChatToTab, oneTabPerChat, tabsByChat } from './terminal/chatLinks';
+import { chatLimitToast, onChatLimitNotice, reportChatReadHeld } from './terminal/chatLimitNotice';
+import { reportChatSendFailure } from './terminal/chatSendFailure';
+import { chatLinksFromSaved, chatLinksToSave, linkChatToTab, oneTabPerChat, tabsByChat } from './terminal/chatLinks';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
 import type { ScheduledJob } from './scheduler/scheduler';
 import { loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler/scheduler';
@@ -2933,10 +2934,10 @@ function App() {
   const telegramOffsetRef = useRef<number>(0);
   const telegramPollInFlightRef = useRef<boolean>(false);
   const discordCursorsRef = useRef(createChatCursors('discord'));
-  const discordPacerRef = useRef(chatPacerByToken('discord'));
+  const discordPacerRef = useRef(chatPacerByToken('discord', reportChatReadHeld));
   const discordPollInFlightRef = useRef<boolean>(false);
   const slackCursorsRef = useRef(createChatCursors('slack'));
-  const slackPacerRef = useRef(chatPacerByToken('slack'));
+  const slackPacerRef = useRef(chatPacerByToken('slack', reportChatReadHeld));
   const slackPollInFlightRef = useRef<boolean>(false);
   const [terminalHeight, setTerminalHeight] = useState(450);
   const [isResizing, setIsResizing] = useState(false);
@@ -5876,16 +5877,12 @@ Office project scaffold created by BBARIT Terminal.
     const tm = taskToastTimersRef.current[id];
     if (tm) { window.clearTimeout(tm); delete taskToastTimersRef.current[id]; }
   }, []);
-  // A reply or mirrored text that Discord or Slack refused because of their rate limit.
-  useEffect(() => onChatSendLimited((service) => {
-    const text = (key: 'chat.sendLimited.title' | 'chat.sendLimited.desc') => (
-      tLatestRef.current(key).replace('{service}', service === 'slack' ? 'Slack' : 'Discord')
-    );
-    const id = `chat-send-limited:${service}`;
-    setTaskToasts((prev) => [...prev.filter((t) => t.id !== id), {
-      id, terminalId: '', title: text('chat.sendLimited.title'), prompt: text('chat.sendLimited.desc'), duration: '',
-    }].slice(-4));
-    taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 12000);
+  // Discord or Slack refused a message, or lets no commands be read for a while (rate limits).
+  useEffect(() => onChatLimitNotice((notice) => {
+    const { showMs, ...toast } = chatLimitToast(notice, tLatestRef.current);
+    setTaskToasts((prev) => [...prev.filter((t) => t.id !== toast.id), toast].slice(-4));
+    window.clearTimeout(taskToastTimersRef.current[toast.id]);
+    taskToastTimersRef.current[toast.id] = window.setTimeout(() => dismissTaskToast(toast.id), showMs);
   }), [dismissTaskToast]);
   // 프로젝트 폴더가 외부에서 삭제/이동된 경우: 활성화 시 감지해 경고 토스트 (프로젝트당 1회).
   // PTY는 resolve_shell_work_dir이 홈으로 fallback하므로 유령 폴더를 재생성하지 않는다.
