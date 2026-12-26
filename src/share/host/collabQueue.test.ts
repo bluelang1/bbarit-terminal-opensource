@@ -728,6 +728,20 @@ describe('the history', () => {
     recordHostPrompt('t1', LINE);
     expect(requestHistoryOf('t1')).toHaveLength(3);
   });
+  it('knows a long request in the wrapper of Claude Code, and nothing else in one', async () => {
+    const { ask } = await setup();
+    ask(MINSU, 'a\nb');
+    await settle(10_000);
+    const wrapped = (text: string, id = '008a', end = id) => `<pasted_content id="${id}">\n${text}\n</pasted_content id="${end}">\n`;
+    recordHostPrompt('t1', wrapped(LINE));
+    expect(history()).toEqual([['a\nb', 'sent']]);
+    const others = [
+      wrapped('[손님 민수] a / c [/손님]'), wrapped(`${LINE}\nmine`), `${wrapped(LINE)}mine`, `mine ${wrapped(LINE)}`,
+      wrapped(LINE) + wrapped(LINE, '008b'), wrapped(LINE, '008a', '008b'), wrapped(wrapped(LINE).trim(), '008b'),
+    ];
+    others.forEach((text) => recordHostPrompt('t1', text));
+    expect(requestHistoryOf('t1').map((r) => r.author.kind)).toEqual([...others.map(() => 'host'), 'guest']);
+  });
   it('does not take text of a guest for the host’s when the host sends what was left in the box', async () => {
     const { api, ask } = await setup();
     onWrite = (data) => { if (data.includes('201~')) void api.allowRequests({ shareId: S, on: false }); };

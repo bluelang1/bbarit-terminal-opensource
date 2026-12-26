@@ -236,8 +236,12 @@ export function noteGuestLine(terminalId: string, line: string): void {
   h.guestLines = [...h.guestLines.filter((l) => l.text !== text), { text, at: Date.now() }].slice(-MAX_GUEST_LINES);
 }
 
+/** How Claude Code (2.1.358) reports a long paste. Only one line, with nothing before or after it. */
+const PASTED_LINE_RE = /^<pasted_content id="([\w-]+)">\n([^\n]*)\n<\/pasted_content id="\1">$/;
+
 const isGuestLine = (h: TerminalHistory, text: string): boolean => {
-  const reported = comparable(text);
+  const whole = comparable(text);
+  const reported = PASTED_LINE_RE.exec(whole)?.[2] ?? whole;
   return h.guestLines.some((l) => l.text === reported && Date.now() - l.at <= GUEST_LINE_MS);
 };
 
