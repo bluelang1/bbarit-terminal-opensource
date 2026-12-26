@@ -241,7 +241,7 @@ export const shareEn = {
   'share.host.errorClosing': 'The app is quitting.',
   'share.host.errorInternal': 'That did not work. Try again in a moment.',
   'share.host.errorAgentGone': 'A tab can be shared only while an agent is running in it. Start the agent, then try again.',
-  'share.host.errorAgentUnknown': 'The app cannot tell whether an agent is running in this tab, because the agent does not report its state. Sharing needs Claude Code 2.1.295 or newer. If you use that already, send it a message and try again.',
+  'share.host.errorAgentUnknown': 'The app cannot tell whether an agent is running in this tab, because the agent does not report its state. Sharing needs Claude Code 2.1.295 or newer. If you use that already, quit Claude Code in this tab and start it again, then try again. After the app was restarted, one that kept running may never report again.',
 
   'share.host.missingTitle': 'cloudflared must be installed',
   'share.host.missingText': 'It makes the internet address your guests use. Guests do not need to install anything.',
@@ -288,6 +288,8 @@ export const shareEn = {
   'share.host.holdBoxEmpty': 'The input box is empty',
   'share.host.holdNoReaction': 'The agent did not react to the last request',
   'share.host.holdGoOn': 'Go on',
+  'share.host.holdNoSubmitKey': 'A request was refused: the app has no key that sends in this Claude Code. In its keybindings.json, bind chat:submit to enter, shift+enter or cmd+enter',
+  'share.host.holdSeen': 'OK',
   // screens
   // The question before guests may type
   'share.host.allowWarning': 'People you allow can make the agent do anything it may do on this computer: change files, run commands, use your accounts and your quota. If approvals are off in this tab, nothing asks you first. They can ask it to show secrets, and everyone watching sees the answer. This goes on while you are away. A request the agent already took is not recalled when you switch this off.',
@@ -554,7 +556,7 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.errorClosing': '앱이 종료되는 중입니다.',
   'share.host.errorInternal': '하지 못했습니다. 잠시 후 다시 시도하세요.',
   'share.host.errorAgentGone': '에이전트가 실행 중일 때만 공유할 수 있습니다. 에이전트를 실행한 뒤 다시 시도하세요.',
-  'share.host.errorAgentUnknown': '이 탭에서 에이전트가 실행 중인지 알 수 없습니다. 에이전트가 자기 상태를 알려 주지 않기 때문입니다. 공유하려면 Claude Code 2.1.295 이상이 필요합니다. 이미 그 버전이면 에이전트에게 메시지를 하나 보낸 뒤 다시 시도하세요.',
+  'share.host.errorAgentUnknown': '이 탭에서 에이전트가 실행 중인지 알 수 없습니다. 에이전트가 자기 상태를 알려 주지 않기 때문입니다. 공유하려면 Claude Code 2.1.295 이상이 필요합니다. 이미 그 버전이면 이 탭에서 Claude Code를 끝내고 다시 시작한 뒤 다시 시도하세요. 앱을 다시 켠 뒤에는 계속 실행 중이던 Claude Code가 상태를 다시 알려 주지 않을 수 있습니다.',
 
   'share.host.missingTitle': 'cloudflared 를 설치해야 합니다',
   'share.host.missingText': '손님이 인터넷으로 들어올 주소를 만드는 프로그램입니다. 손님은 아무것도 설치하지 않아도 됩니다.',
@@ -600,6 +602,8 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.holdBoxEmpty': '입력창이 비어 있음',
   'share.host.holdNoReaction': '에이전트가 지난 요청에 반응하지 않았습니다',
   'share.host.holdGoOn': '계속 진행',
+  'share.host.holdNoSubmitKey': '요청을 거부했습니다. 이 Claude Code에서 글을 보내는 키를 앱이 누를 수 없습니다. keybindings.json에서 chat:submit을 enter, shift+enter, cmd+enter 가운데 하나에 지정하세요',
+  'share.host.holdSeen': '확인',
   // screens
   'share.host.allowWarning': '허용한 사람은 에이전트가 이 컴퓨터에서 할 수 있는 일이면 무엇이든 시킬 수 있습니다. 파일을 바꾸고, 명령을 실행하고, 내 계정과 사용량을 쓸 수 있습니다. 이 탭의 승인이 꺼져 있으면 실행하기 전에 나에게 묻지 않습니다. 비밀번호나 토큰을 보여 달라고 할 수도 있고, 그 답은 보고 있는 모두에게 보입니다. 내가 자리를 비운 동안에도 계속됩니다. 이 스위치를 꺼도 에이전트가 이미 받은 요청은 취소되지 않습니다.',
   'share.host.allowApprovalsOff': '이 탭은 승인을 묻지 않는 방식으로 실행 중입니다. 손님이 시킨 일은 나에게 묻지 않고 바로 실행됩니다.',

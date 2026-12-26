@@ -1,8 +1,8 @@
 // Why the line of guests' requests of a terminal stands still until the host does something, for the
 // bar under it. Text of a guest that is left in the input box is not here: the input gate knows.
 
-/** box: the host's own text may be in the input box. */
-export type CollabHold = { kind: 'box' } | { kind: 'noReaction'; goOn(): void };
+/** box: the host's own text may be in the input box. noSubmitKey: the last request was refused for that. */
+export type CollabHold = { kind: 'box' | 'noSubmitKey' } | { kind: 'noReaction'; goOn(): void };
 
 const holds = new Map<string, CollabHold>();
 const listeners = new Set<() => void>();

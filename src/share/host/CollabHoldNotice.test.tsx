@@ -80,6 +80,14 @@ describe('the bar of a tab whose line stands still', () => {
     expect(goOn).toHaveBeenCalledTimes(1);
   });
 
+  it('says that no key sends in this Claude Code, until the host has seen it', async () => {
+    await setup();
+    act(() => setCollabHold('t1', { kind: 'noSubmitKey' }));
+    expect(screen.getByRole('alert').textContent).toContain('keybindings.json');
+    act(() => { fireEvent.click(screen.getByText(s.holdSeen)); });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('is there for text that is left after the share has ended', async () => {
     const { bar, scope } = await setup(false);
     expect(bar()).toBeNull();

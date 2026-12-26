@@ -8,15 +8,16 @@ vi.mock('../../hooks/useKV', () => ({
 
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
 import { setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
+import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from '../../terminal/claudeSubmitKey';
 import { confirmInputBoxEmpty, leftoverOf } from '../../terminal/inputBox';
 import {
   BEFORE_SUBMIT_LIMIT_MS, cancelPendingUnsent, noteHumanInput, pendingUnsentText, queueAutoInput, resetInputGate, setInputGateHost,
-  writeHumanInput,
+  setInputGateSubmitKeyResolver, writeHumanInput,
 } from '../../terminal/inputGate';
 import { dropLastCommand } from '../../terminal/lastCommand';
 import type { AgentTabState } from '../../terminal/programStatus';
 import { dropRequestHistory, GUEST_LINE_MS, recordHostPrompt, requestHistoryOf } from '../../terminal/requestHistory';
-import { collabHoldOf } from './collabHold';
+import { collabHoldOf, setCollabHold } from './collabHold';
 import { AGE_LIMIT_MS, AWAY_LIMIT_MS, MAX_WAITING_PER_TAB, REACT_LIMIT_MS, TYPING_LIMIT_MS } from './collabQueue';
 import { startCollabQueue } from './collabQueueHost';
 import { checkCollabText, REQUEST_TEXT_MAX, typedLine } from './collabText';
@@ -750,5 +751,44 @@ describe('the history', () => {
     type('\r');
     recordHostPrompt('t1', LINE);
     expect(history()).toEqual([['a\nb', 'refused', 'not-allowed']]);
+  });
+});
+
+describe('Claude Code with a key for sending that the app cannot press', () => {
+  const bind = (chat: Record<string, string>) => refreshClaudeSubmitKey(async () => ({ chat }), { force: true });
+  beforeEach(async () => {
+    setInputGateSubmitKeyResolver((_id, text) => submitKeyForTerminal({
+      cliType: 'claude', state: agent, agentRunning: presence === 'running', text,
+    }));
+    await bind({ enter: 'chat:newline', 'ctrl+s': 'chat:submit' });
+  });
+  afterEach(() => { resetClaudeSubmitKey(); setCollabHold('t1', null); });
+
+  it('gets no request, and the host is told why until they have seen it', async () => {
+    const { api, ask } = await setup();
+    const requestId = ask(MINSU, 'a');
+    await settle();
+    expect(written).toBe('');
+    expect(history()).toEqual([['a', 'refused', 'no-writer']]);
+    expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'no-writer' });
+    expect(collabHoldOf('t1')?.kind).toBe('noSubmitKey');
+    ask(JIYOUNG, 'b');
+    await settle();
+    expect(collabHoldOf('t1')?.kind).toBe('noSubmitKey');
+    // Changed in keybindings.json since.
+    await bind({ enter: 'chat:newline', 'shift+enter': 'chat:submit' });
+    ask(MINSU, 'c');
+    await settle();
+    expect(written).toBe('\x1b[200~[손님 민수] c [/손님]\x1b[201~\x1b[13;2u');
+    expect(collabHoldOf('t1')).toBeUndefined();
+  });
+
+  it('still refuses for the reason that is true when a dialog opens meanwhile', async () => {
+    const { ask, prepare } = await setup();
+    prepare.mockImplementation(async () => { agent = 'blocked'; });
+    ask(MINSU, 'a');
+    await settle();
+    expect([written, history()]).toEqual(['', [['a', 'refused', 'blocked']]]);
+    expect(collabHoldOf('t1')).toBeUndefined();
   });
 });

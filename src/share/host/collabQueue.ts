@@ -29,8 +29,8 @@ export const REACT_LIMIT_MS = 10_000;
 
 /** The questions of the input gate: before the first character, and before Enter. */
 export type TypeQuestions = Required<Pick<AutoInputOptions, 'stillWanted' | 'beforeSubmit'>>;
-/** Why the line stands still and only the host can help. */
-export type HoldKind = 'box' | 'noReaction';
+/** Why the line stands still and only the host can help. noSubmitKey: why the last request was refused. */
+export type HoldKind = 'box' | 'noReaction' | 'noSubmitKey';
 
 export interface CollabQueueDeps {
   /** The host's own last known state. */
@@ -59,6 +59,11 @@ export interface CollabQueueDeps {
   guestWord(): string;
   /** Before the last look, for example to learn which key sends the text. */
   prepare(terminalId: string): Promise<void>;
+  /**
+   * The app knows a key that sends in this terminal. Otherwise it would press Enter, the agent would
+   * make a line break of it, and the next text would go out behind this one. Asked after `prepare`.
+   */
+  canSubmit(terminalId: string): boolean;
   /** Through the input gate. */
   type(terminalId: string, text: string, author: CollabRequest['author'], questions: TypeQuestions): Promise<AutoInputResult>;
   /** This is written now, and the agent will report it as a prompt. */
@@ -208,6 +213,13 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     const typed = typedLine(deps.guestWord(), request.author.name, text);
     if (typed === null) return refused('no-agent');
     await deps.prepare(terminalId);
+    if (!deps.canSubmit(terminalId)) {
+      // Nor is a key known while a dialog is open or without an agent, which may be so since the look above.
+      if (deps.agentState(terminalId) === 'blocked') return refused('blocked');
+      if (deps.presence(terminalId) !== 'running') return refused('no-agent');
+      line.hold = 'noSubmitKey';
+      return refused('no-writer');
+    }
     const gate = await deps.api.requestGate({ shareId, requestId });
     if (!gate.ok) return refused(GATE_REASON[gate.reason ?? 'unknown']);
     const lookedAt = deps.now();
@@ -281,11 +293,13 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
         end = refused('no-writer');
       }
       if (end) finish(item, end);
-      deps.setHold(terminalId, item.over ? null : line.hold);
+      // That one is about a request that is over, and stays for the host to read.
+      const isNews = line.hold === 'noSubmitKey';
+      deps.setHold(terminalId, item.over && !isNews ? null : line.hold);
       if (!item.over) await deps.sleep(RETRY_MS);
     }
     line.running = false;
-    deps.setHold(terminalId, null);
+    if (line.hold !== 'noSubmitKey') deps.setHold(terminalId, null);
     forget(terminalId, line);
   };
 

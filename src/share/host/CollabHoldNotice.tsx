@@ -2,7 +2,7 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { queueButtonInput } from '../../terminal/buttonInput';
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, subscribeInputBox } from '../../terminal/inputBox';
-import { collabHoldOf, subscribeCollabHold } from './collabHold';
+import { collabHoldOf, setCollabHold, subscribeCollabHold } from './collabHold';
 import { fill, shownName, useShareStrings } from './strings';
 
 interface NoticeProps {
@@ -36,6 +36,7 @@ export function CollabHoldNotice({ terminalId, language }: NoticeProps) {
     }, clearing);
   }
   if (hold?.kind === 'noReaction') return notice(s.holdNoReaction, s.holdGoOn, hold.goOn);
+  if (hold?.kind === 'noSubmitKey') return notice(s.holdNoSubmitKey, s.holdSeen, () => setCollabHold(terminalId, null));
   if (hold?.kind === 'box' && boxInUse) return notice(s.holdBox, s.holdBoxEmpty, () => confirmInputBoxEmpty(terminalId));
   return null;
 }
