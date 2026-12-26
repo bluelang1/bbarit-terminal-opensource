@@ -82,11 +82,11 @@ describe('shortcutKeysFor', () => {
   it('follows the chosen preset', () => {
     expect(shortcutKeysFor('split.horizontal', 'vscode', true)).toBe('cmd+\\');
     expect(shortcutKeysFor('settings.open', 'intellij', false)).toBe('ctrl+alt+s');
-    // Shift+\ arrives as "|", so this binding never matches and is not advertised.
+    // Shift+\ arrives as "|": the binding matches the key itself, so the tooltip may promise it.
     const press = { key: '|', code: 'Backslash', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true };
-    expect(matchesEvent(parseKeybinding('cmd+shift+\\'), press as KeyboardEvent)).toBe(false);
-    expect(shortcutKeysFor('split.vertical', 'vscode', true)).toBeUndefined();
-    expect(shortcutKeysFor('terminal.new', 'vscode', false)).toBeUndefined();
+    expect(matchesEvent(parseKeybinding('cmd+shift+\\'), press as KeyboardEvent)).toBe(true);
+    expect(shortcutKeysFor('split.vertical', 'vscode', true)).toBe('cmd+shift+\\');
+    expect(shortcutKeysFor('terminal.new', 'vscode', false)).toBe('ctrl+shift+`');
     expect(shortcutKeysFor('no.such-command', 'default', true)).toBeUndefined();
     expect(presetOverrides('default', true)).toEqual([]);
   });

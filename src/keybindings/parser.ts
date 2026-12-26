@@ -118,8 +118,11 @@ export function matchesEvent(binding: KeyBinding, event: KeyboardEvent): boolean
   if (binding.shift !== event.shiftKey) return false;
 
   const normalizedKey = normalizeEventKeyForShortcut(event);
+  if (normalizedKey === binding.key) return true;
 
-  return normalizedKey === binding.key;
+  // With Shift held the reported character is the shifted one ("|" for the "\" key, "}" for "]",
+  // "~" for "`"), while a binding names the key itself.
+  return event.shiftKey && codeToKey(event.code) === binding.key;
 }
 
 /**

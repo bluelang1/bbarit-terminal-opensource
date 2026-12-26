@@ -25,6 +25,19 @@ describe('keybinding parser', () => {
     }))).toBe(true);
   });
 
+  it('matches the key itself when Shift changes the reported character', () => {
+    const press = (key: string, code: string, shiftKey = true) => keyboardEvent({ key, code, metaKey: true, shiftKey });
+
+    expect(matchesEvent(parseKeybinding('cmd+shift+\\'), press('|', 'Backslash'))).toBe(true);
+    expect(matchesEvent(parseKeybinding('cmd+shift+]'), press('}', 'BracketRight'))).toBe(true);
+    expect(matchesEvent(parseKeybinding('cmd+shift+`'), press('~', 'Backquote'))).toBe(true);
+    // The same key without Shift is another shortcut, and Shift with another key is none.
+    expect(matchesEvent(parseKeybinding('cmd+shift+\\'), press('\\', 'Backslash', false))).toBe(false);
+    expect(matchesEvent(parseKeybinding('cmd+\\'), press('|', 'Backslash'))).toBe(false);
+    expect(matchesEvent(parseKeybinding('cmd+shift+\\'), press('}', 'BracketRight'))).toBe(false);
+    expect(matchesEvent(parseKeybinding('cmd+shift+p'), press('P', 'KeyP'))).toBe(true);
+  });
+
   it('detects exact shortcut conflicts', () => {
     const entries = parseKeybindings([
       { id: 'a', keys: 'cmd+shift+p' },
