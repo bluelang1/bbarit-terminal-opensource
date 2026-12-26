@@ -209,6 +209,46 @@ describe('text of a guest without its Enter', () => {
     await settle();
     expect([written, leftoverOf(T)?.name]).toEqual(['hellox', 'Bob']);
   });
+  /** The dialog is closed, and the last question before the owed Enter stays open. */
+  const askAgain = async () => {
+    let asked = 0;
+    const result = await owe(() => ((asked += 1) === 1 ? true : new Promise(() => {})));
+    state = 'idle';
+    await settle(800);
+    expect(asked).toBe(2);
+    return result;
+  };
+  it('is not marked when the host’s Ctrl+C has cleared it while the owed Enter was asked for', async () => {
+    const result = await askAgain();
+    human('\x03');
+    human('hi');
+    human('\r');
+    await settle();
+    expect(!result.ok && await result.pending).toEqual({ outcome: 'dropped', why: 'cancelled' });
+    expect([written, leftoverOf(T)]).toEqual(['hello\x03hi\r', undefined]);
+    expect(Object.keys(localStorage)).toEqual([]);
+  });
+  it('is marked when that Ctrl+C went to another dialog, and the next one is not told of an old Ctrl+C', async () => {
+    await askAgain();
+    state = 'blocked';
+    human('\x03');
+    state = 'idle';
+    human('hi\r');
+    await settle();
+    expect([written, leftoverOf(T)?.name]).toEqual(['hello\x03hi', 'Bob']);
+    human('\x03');
+    await settle();
+    // A Ctrl+C that cleared the text of one request says nothing about the text of the next.
+    await askAgain();
+    human('\x03');
+    await settle();
+    expect(leftoverOf(T)).toBeUndefined();
+    written = '';
+    await askAgain();
+    human('hi\r');
+    await settle();
+    expect([written, leftoverOf(T)?.name]).toEqual(['hellohi', 'Bob']);
+  });
 
   it('waits no longer than a moment for the last question', async () => {
     const result = guest({ beforeSubmit: () => new Promise(() => {}) });

@@ -648,7 +648,9 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
       // The text of a guest stays in the box, unless the box went away with the agent or the tab.
       const { guestName } = fields.opts;
       if (guestName !== undefined) {
-        if (o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed') markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon);
+        // Only the Ctrl+C of the write that runs now counts: `clearedByHuman` is kept after it.
+        const isCleared = g.writing && g.clearedByHuman;
+        if (o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed' && !isCleared) markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon);
         else guestTextGone(terminalId);
       }
       settle(o);
@@ -711,6 +713,7 @@ function agentEndedWhy(terminalId: string): 'gone' | 'unknown' | null {
 async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent): Promise<'sent' | 'blocked' | 'stopped'> {
   g.writing = true;
   g.cancelled = false;
+  g.clearedByHuman = false;
   try {
     while (rec.presses > 0) {
       const allowed = !rec.opts.beforeSubmit || await maySubmit(rec.opts.beforeSubmit);
@@ -737,7 +740,7 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
     g.cancelled = false;
     // Dropped, by the last question or from outside, while the text is still in the box.
     const why = g.pending !== rec && rec.presses > 0 ? await rec.outcome.then((o) => (o.outcome === 'dropped' ? o.why : null)) : null;
-    flushHeld(terminalId, why === 'cancelled' || why === 'unknown' || why === 'human');
+    flushHeld(terminalId, !g.clearedByHuman && (why === 'cancelled' || why === 'unknown' || why === 'human'));
   }
 }
 
