@@ -1841,6 +1841,12 @@ struct DiscordVerifyOutput {
     username: String,
 }
 
+/// The body of a Discord message. Without `allowed_mentions` Discord notifies everyone the text
+/// names (`@everyone`, a role, a person), and the text can be terminal output.
+fn discord_message_body(text: &str) -> serde_json::Value {
+    serde_json::json!({ "content": text, "allowed_mentions": { "parse": [] } })
+}
+
 #[tauri::command]
 async fn discord_send_message(
     bot_token: String,
@@ -1877,7 +1883,7 @@ async fn discord_send_message(
         let res = client
             .post(url)
             .header("Authorization", format!("Bot {}", token))
-            .json(&serde_json::json!({ "content": chunk }))
+            .json(&discord_message_body(&chunk))
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -2287,7 +2293,7 @@ fn parse_slack_history(
 
 #[cfg(test)]
 mod chat_messages_tests {
-    use super::{parse_discord_messages, parse_slack_history};
+    use super::{discord_message_body, parse_discord_messages, parse_slack_history};
     use serde_json::{json, Value};
 
     fn slack(messages: Value, oldest: &str) -> Value {
@@ -2337,6 +2343,17 @@ mod chat_messages_tests {
         let texts: Vec<&str> = out.messages.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(texts, ["old", "ls"]);
         assert_eq!(parse_discord_messages(&[], "5".into()).last_message_id, "5");
+    }
+
+    #[test]
+    fn discord_text_never_pings_anyone() {
+        assert_eq!(
+            discord_message_body("@everyone <@200000000000000001> <@&300000000000000001>"),
+            json!({
+                "content": "@everyone <@200000000000000001> <@&300000000000000001>",
+                "allowed_mentions": { "parse": [] }
+            })
+        );
     }
 }
 
