@@ -2096,7 +2096,7 @@ async function loadProjects(): Promise<{ projects: Project[]; activeProjectId: s
         terminalTiling: tiling,
       };
     });
-    return { projects: oneTabPerChat(projects), activeProjectId: parsed.activeProjectId ||(projects[0]?.id || null), agentLinks: parsed.agentLinks };
+    return { projects: oneTabPerChat(projects), activeProjectId: parsed.activeProjectId || (projects[0]?.id || null), agentLinks: parsed.agentLinks };
   } catch {
     projectsLoadDegraded = true;
     return { projects: [], activeProjectId: null };
