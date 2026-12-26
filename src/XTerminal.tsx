@@ -94,7 +94,8 @@ import { dropLineWatch } from './terminal/lineWatch';
 import { dropRequestHistory } from './terminal/requestHistory';
 import { parseOsc133 } from './terminal/shellIntegration';
 import {
-  agentPresenceOf, agentQuitToShell, PTY_REPLAYED_EVENT, reportAgentGone, setAgentPresenceHost, SHELL_COMMAND_EVENT, subscribeAgentQuit,
+  agentPresenceOf, agentQuitToShell, noteShellCommandEntered, PTY_REPLAYED_EVENT, reportAgentGone, reportShellCommand,
+  setAgentPresenceHost, subscribeAgentQuit,
 } from './terminal/agentPresence';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
 import { applyLaunchDecision, claudeLaunchDecision, noteModelLimitStatus, registerModelLimitTab, setModelLimitHost } from './terminal/modelLimitRuntime';
@@ -459,6 +460,7 @@ interface TerminalState {
   lastCommandStartAt?: number;
   lastCommandExitCode?: number | null;
   agentLeft?: 'prompt' | 'command';      // 셸 프롬프트·프로세스 종료 뒤 에이전트 보고 없음 (terminal/agentPresence.ts)
+  enteredAfterQuit?: boolean;            // 에이전트가 끝난 뒤 사람이 명령을 실행함 (terminal/agentPresence.ts)
 }
 const terminalStates = new Map<string, TerminalState>();
 
@@ -521,7 +523,7 @@ const handleShellIntegrationOsc = (terminalId: string, data: string): boolean =>
   });
   const mark = st.replayingOutput ? undefined : parseOsc133(data)?.mark;
   if (mark === 'A') reportAgentGone(terminalId);
-  else if (mark === 'C') window.dispatchEvent(new CustomEvent(SHELL_COMMAND_EVENT, { detail: { terminalId } }));
+  else if (mark === 'C') reportShellCommand(terminalId);
   return handled;
 };
 
@@ -547,6 +549,7 @@ const notifyPtyExited = (terminalId: string) => {
   if (!state || state._ptyExitDispatched) return;
   state._ptyExitDispatched = true;
   state.agentLeft = 'prompt';
+  state.enteredAfterQuit = false;
   dropProgramStatusOnExit(terminalId);
   window.dispatchEvent(new CustomEvent(PTY_EXITED_EVENT, { detail: { terminalId } }));
   reportAgentGone(terminalId);
@@ -622,6 +625,11 @@ setLastCommandHost({
   agentExited: (terminalId) => {
     const status = terminalStates.get(terminalId)?.programStatus;
     return !!status?.reported && !agentProgramRunning(status);
+  },
+  lineEntered: (terminalId) => {
+    const state = terminalStates.get(terminalId);
+    if (state?._ptyExitDispatched) return; // no shell reads it
+    if (noteShellCommandEntered(state)) reportShellCommand(terminalId);
   },
 });
 

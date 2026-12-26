@@ -33,6 +33,8 @@ export interface ProgramStatusHost {
    * agentPresenceOf(agentPresence.ts)가 레코드보다 먼저 본다.
    */
   agentLeft?: 'prompt' | 'command';
+  /** 에이전트가 끝난 뒤 사람이 명령을 실행했다(noteShellCommandEntered). 재생이 아닌 다음 보고나 프롬프트가 지운다. */
+  enteredAfterQuit?: boolean;
 }
 
 export interface ProgramStatusChange {
@@ -69,6 +71,7 @@ export function handleProgramStatusOsc(
 ): boolean {
   const parsed = parseProgramStatus(data);
   if (!parsed) return true; // 잘못된 보고는 조용히 삼킨다
+  if (!host.replayingOutput) host.enteredAfterQuit = false;
   if ('query' in parsed) {
     host.agentLeft = undefined;
     if (host.programStatus?.reported) {
@@ -127,6 +130,7 @@ export function handleShellIntegrationOsc(
     case 'A': {
       host.lastPromptAt = now;
       host.agentLeft = 'prompt';
+      if (!host.replayingOutput) host.enteredAfterQuit = false;
       const store = host.programStatus;
       if (!store?.reported) return true;
       const prev = rollupAgentState(store);

@@ -132,6 +132,40 @@ describe('Edit input in editor button', () => {
     await until(() => expect(button()).toBeDefined());
   });
 
+  /** Keys as xterm hands them over: typed text in one write, Enter in the next. */
+  const type = (...writes: string[]) => act(async () => {
+    const helper = [...host.querySelectorAll('textarea')].find((t) => !t.classList.contains('xterm-helper-textarea'))!;
+    for (const data of writes) {
+      if (data === '\r') {
+        helper.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+      } else {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(helper, data);
+        helper.dispatchEvent(new InputEvent('input', { bubbles: true, data, inputType: 'insertText' }));
+      }
+    }
+  });
+
+  it('comes back when a command is entered by hand after Claude quit, in a shell without prompt marks', async () => {
+    await open('claude');
+    await output('7501;?', '7501;state=idle:app=claude', '7501;state=clear');
+    await until(() => expect(button()).toBeUndefined());
+    await type('\r'); // an empty line runs nothing
+    await settle();
+    expect(button()).toBeUndefined();
+    await type('codex', '\r');
+    await until(() => expect(button()).toBeDefined());
+    // A Claude that starts and quits again is known once more.
+    await output('7501;?', '7501;state=idle:app=claude', '7501;state=clear');
+    await until(() => expect(button()).toBeUndefined());
+  });
+
+  it('stays away on a shell tab after a command', async () => {
+    await open('shell');
+    await type('codex', '\r');
+    await settle();
+    expect(button()).toBeUndefined();
+  });
+
   it('is not there on a shell tab', async () => {
     await open('shell');
     expect(host.querySelectorAll('button[title]').length).toBeGreaterThan(0); // the strip itself is
