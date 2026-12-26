@@ -76,6 +76,8 @@ export interface FakeShareApi extends ShareApi {
   join(shareId: string, name: string): ShareParticipant;
   leave(shareId: string, participantId: string): void;
   typing(shareId: string, ids: string[]): void;
+  /** Another program is in front in the tab: the server turns requests off. */
+  agentChanged(shareId: string): void;
   /** Returns the id of the request. Sent even when requests are off, unlike the real server. */
   request(shareId: string, participantId: string, text: string, more?: Partial<CollabRequest>): string;
   chat(shareId: string, participantId: string, text: string, room?: HostChatItem['room']): HostChatItem;
@@ -385,7 +387,17 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     async allowChat({ shareId, on }) { find(shareId); change(shareId, (s) => ({ ...s, allowChat: on })); },
     async commonOpen({ shareId, open }) {
       if (!find(shareId).common) throw refusal('commonOff');
+      if (open) {
+        forgotten.delete(shareId);
+        commonTokens.set(shareId, `tok-of-common-${++made}`);
+      }
       change(shareId, (s) => ({ ...s, common: s.common && { ...s.common, open } }));
+    },
+    agentChanged(shareId) {
+      const requestIds = [...authors].filter(([, author]) => author.shareId === shareId).map(([id]) => id);
+      requestIds.forEach((id) => authors.delete(id));
+      change(shareId, (s) => ({ ...s, allowRequests: false, participants: s.participants.map((p) => ({ ...p, waiting: 0 })) }));
+      withdrawals.tell({ shareId, requestIds, why: 'changed' });
     },
     onChatReload: chatReloads.on,
     reloadChat: (shareId) => chatReloads.tell({ shareId }),

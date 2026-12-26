@@ -301,6 +301,17 @@ describe('notices', () => {
     expect(JSON.stringify(toast.mock.calls)).not.toMatch(/bbs_|token=/);
   });
 
+  it('says that requests went off because the agent changed, once for each share, and not what the host did', async () => {
+    const { api, toast } = await setup({ shares: [fakeShare({ invites: guests, allowRequests: true })] });
+    await act(async () => { await api.allowRequests({ shareId: 'share-t1', on: false }); });
+    expect(toast).not.toHaveBeenCalled();
+    await act(async () => { await api.allowRequests({ shareId: 'share-t1', on: true }); });
+    act(() => { api.agentChanged('share-t1'); api.agentChanged('gone'); });
+    expect(toast.mock.calls).toEqual([[{
+      id: 'share-requests-off:share-t1', terminalId: 't1', title: '타인 타이핑 허용 꺼짐: Claude', text: s.requestsOffChanged,
+    }]]);
+  });
+
   it.each([['agentQuit', s.quitText], ['agentUnknown', s.unknownText], ['addressGone', s.addressGoneText]] as const)(
     'says why sharing was paused, whatever this window knows itself: %s', async (reason, text) => {
       const { api, toast } = await setup({ shares: [fakeShare({ invites: guests })] });

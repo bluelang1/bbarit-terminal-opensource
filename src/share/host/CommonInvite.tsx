@@ -65,7 +65,13 @@ export function CommonInvite({ s, api, share, hasOthers, canCreate, needsLive, c
         <div className="share-host-missing" role="status">
           <p>{s.commonClosed}</p>
           <div className="share-host-row">
-            <button type="button" className="ui-button" disabled={cutting.busy} onClick={() => { void cutting.run(() => api.commonOpen({ shareId, open: true })); }}>
+            <button
+              type="button"
+              className="ui-button"
+              disabled={cutting.busy}
+              // With a new token: the one shown here would let nobody in.
+              onClick={() => { void cutting.run(() => api.commonOpen({ shareId, open: true })).then((done) => { if (done) setMade(null); }); }}
+            >
               {s.commonReopen}
             </button>
           </div>

@@ -117,6 +117,18 @@ describe('the common invite', () => {
     expect(section().queryByText(s.commonClosed)).toBeNull();
   });
 
+  it('shows the old token no more after new people are let in again: the server has made a new one', async () => {
+    const { api } = await setup();
+    await click(button(s.commonCreate));
+    const old = section().getByText(/^tok-of-common-/).textContent!;
+    await act(async () => { await api.participantKick({ shareId: S, participantId: api.join(S, '지영').id }); });
+    await click(button(s.commonReopen));
+    expect(section().queryByText(old)).toBeNull();
+    await click(button(s.copyBoth));
+    expect(h.writeText.mock.calls[0][0]).toMatch(/#token=tok-of-common-/);
+    expect(h.writeText.mock.calls[0][0]).not.toContain(old);
+  });
+
   it('does not show a token from before a restart, and gives no new one while the share is paused', async () => {
     await setup({ common: fakeCommon(), state: 'paused' }, { restarted: true });
     expect(section().getByText(s.commonSecretGone)).toBeTruthy();

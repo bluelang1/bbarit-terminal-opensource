@@ -125,6 +125,25 @@ export function ShareHostRoot(props: ShareHostRootProps) {
     return store.subscribeNotices(onNotice);
   }, [store]);
 
+  // The host did everything else that takes requests back.
+  useEffect(() => {
+    const listening = store.api.onWithdrawn(({ shareId, why }) => {
+      const share = why === 'changed' && store.getSnapshot().shares.find((one) => one.shareId === shareId);
+      if (!share) return;
+      const { toast, s: texts } = latest.current;
+      toast({
+        id: `share-requests-off:${shareId}`,
+        terminalId: share.terminalId,
+        title: fill(texts.requestsOffTitle, { tab: share.tabName }),
+        text: texts.requestsOffChanged,
+      });
+    }).catch(() => {
+      if (isTauri()) console.error('[Share] cannot listen for withdrawn requests');
+      return () => {};
+    });
+    return () => { void listening.then((stop) => stop()); };
+  }, [store]);
+
   useEffect(() => startAgentQuitPause(store), [store]);
 
   const canType = !!props.typing;
