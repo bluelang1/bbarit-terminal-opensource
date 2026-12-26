@@ -243,6 +243,7 @@ export const ja: Record<TranslationKey, string> = {
   'editor.saveComplete': '保存完了',
   'editor.saveFailed': '保存に失敗しました',
   'editor.saveFailedNotLoaded': '保存に失敗しました: ファイルがまだ読み込まれていません',
+  'editor.otherViewEditsDropped': 'このファイルは2つの画面で編集されていました。片方の画面の未保存の変更だけを残し、もう片方の変更は破棄しました。',
   'editor.fileSave': 'ファイルを保存 (Cmd+S)',
   'editor.loading': '読み込み中...',
   'editor.loadingEditor': 'エディタを読み込み中...',

@@ -243,6 +243,7 @@ export const es: Record<TranslationKey, string> = {
   'editor.saveComplete': 'Guardado',
   'editor.saveFailed': 'Error al guardar',
   'editor.saveFailedNotLoaded': 'Error al guardar: el archivo no se ha cargado',
+  'editor.otherViewEditsDropped': 'Este archivo se editó en dos vistas. Solo se conservaron los cambios sin guardar de una de ellas; los de la otra se descartaron.',
   'editor.fileSave': 'Guardar archivo (Cmd+S)',
   'editor.loading': 'Cargando...',
   'editor.loadingEditor': 'Cargando editor...',

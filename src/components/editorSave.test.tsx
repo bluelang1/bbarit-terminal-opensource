@@ -886,7 +886,7 @@ describe.each(editors)('unsaved edits of a $kind file that is not shown', { time
     await show('other');
     expect(dropped).not.toHaveBeenCalled();
     await save('other', 1);
-    expect(dropped.mock.calls).toEqual([[`/w/a.${which.kind}`]]);
+    expect(dropped.mock.calls).toEqual([[`/w/a.${which.kind}`, 'saved']]);
     expect(await editsOnDisk()).toEqual([2]);
     expect(app.file()!.modified).toBe(false);
     await show();
@@ -905,13 +905,70 @@ describe.each(editors)('unsaved edits of a $kind file that is not shown', { time
     await save('other', 1);
     expect(app.file()!.modified).toBe(true); // `main` still has its own edits
     await show('other');
-    expect(dropped.mock.calls).toEqual([[`/w/a.${which.kind}`]]);
+    expect(dropped.mock.calls).toEqual([[`/w/a.${which.kind}`, 'saved']]);
     expect(app.file()!.modified).toBe(false);
     await save('other', 2);
     await show();
     await show('main');
     await save('main', 3);
     expect(await editsOnDisk()).toEqual([2, 2, 2]);
+  });
+
+  it.each(['together', 'one by one'])('of one of two panes stay when both are left (%s), and the user is told about the others', async (left) => {
+    await openApp();
+    await show('main', 'other');
+    await editIn('main', 1);
+    await editIn('other', 1);
+    await editIn('other', 2);
+    if (left === 'one by one') await show('other');
+    expect(dropped).not.toHaveBeenCalled();
+    await show();
+    expect(dropped.mock.calls).toEqual([[`/w/a.${which.kind}`, 'edited']]);
+    expect(heldDrafts()).toBe(1);
+    expect(app.file()!.modified).toBe(true);
+    await show('main');
+    await save('main', 1);
+    expect(await editsOnDisk()).toEqual([2]);
+    expect(app.file()!.modified).toBe(false);
+    expect(dropped).toHaveBeenCalledTimes(1);
+  });
+
+  it('of two panes are gone without a notice when the file is closed', async () => {
+    await openApp();
+    await show('main', 'other');
+    await editIn('main', 1);
+    await editIn('other', 1);
+    await editIn('other', 2);
+    act(() => app.close());
+    await settled();
+    expect(app.file()).toBeUndefined();
+    expect(heldDrafts()).toBe(0);
+    expect(dropped).not.toHaveBeenCalled();
+  });
+
+  it('stay unsaved when the file could not be written', async () => {
+    await openApp();
+    await edit(1);
+    const write = invoke.getMockImplementation()!;
+    let failed = 0;
+    invoke.mockImplementation(async (cmd: string, args: never) => {
+      if (cmd !== 'write_file_base64') return write(cmd, args);
+      failed += 1;
+      throw new Error('disk full');
+    });
+    act(() => key());
+    await act(async () => { await vi.waitFor(() => expect(failed).toBe(1), { timeout: 4000 }); });
+    await settled();
+    expect(app.file()!.modified).toBe(true);
+    await show();
+    expect(heldDrafts()).toBe(1);
+    await show('main');
+    expect(app.file()!.modified).toBe(true);
+    invoke.mockImplementation(write);
+    act(() => key());
+    await settle(1);
+    expect(await editsOnDisk()).toEqual([1]);
+    expect(app.file()!.modified).toBe(false);
   });
 
   it.each(['after', 'before'])('stay when another pane without edits saves and is edited meanwhile (left %s the save)', async (left) => {
@@ -1113,7 +1170,7 @@ describe('a tab left in the middle of something', { timeout: 20_000 }, () => {
     expect(await textsOnDisk(1)).not.toContain('secret');
     await showPanes('left');
     expect(text('A1') + text('B2')!).toBe('');
-    expect(dropped.mock.calls).toEqual([['/w/a.xlsx']]);
+    expect(dropped.mock.calls).toEqual([['/w/a.xlsx', 'saved']]);
     expect(app.file()!.modified).toBe(false);
     await saveInPane('left', 3);
     expect(await textsOnDisk(2)).not.toMatch(/secret|mine/);

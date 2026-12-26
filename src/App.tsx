@@ -13569,10 +13569,12 @@ Office project scaffold created by BBARIT Terminal.
     },
   ), [showTabLimitToast, t, locale]);
 
-  useDroppedDraftNotice(useCallback((path: string) => showTabLimitToast(locale === 'ko'
-    ? `${basenameFsPath(path)}: 같은 파일을 다른 화면에서 저장해, 닫힌 화면에서 저장하지 않은 내용은 버렸습니다.`
-    : `${basenameFsPath(path)}: saved from another view, so unsaved edits in the view you left were dropped.`),
-  [showTabLimitToast, basenameFsPath, locale]));
+  useDroppedDraftNotice(useCallback((path: string, why: 'saved' | 'edited') => showTabLimitToast(why === 'edited'
+    ? `${basenameFsPath(path)}: ${t('editor.otherViewEditsDropped')}`
+    : locale === 'ko'
+      ? `${basenameFsPath(path)}: 같은 파일을 다른 화면에서 저장해, 닫힌 화면에서 저장하지 않은 내용은 버렸습니다.`
+      : `${basenameFsPath(path)}: saved from another view, so unsaved edits in the view you left were dropped.`),
+  [showTabLimitToast, basenameFsPath, t, locale]));
 
   // Keybindings (Default / VSCode / IntelliJ presets)
   useEffect(() => {

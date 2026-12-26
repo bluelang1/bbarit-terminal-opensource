@@ -7,7 +7,8 @@ import { createElement, useEffect, useLayoutEffect, useRef, useState, type Compo
  * again, saved or closed.
  *
  * A draft only brings back edits that would be lost otherwise. It never replaces what another
- * view saved: such a draft is dropped, and the user is told (`useDroppedDraftNotice`).
+ * view saved: such a draft is dropped, and the user is told (`useDroppedDraftNotice`). A file has
+ * one draft: of two views left with edits of their own, the later one's stay, and the user is told.
  */
 
 /** Edits that build on each other: those of a view, and of the view that starts from its draft. */
@@ -68,11 +69,14 @@ interface DraftHost {
   take: (draft?: Draft) => void;
 }
 
+/** Edits were dropped because another view `saved` the file, or left newer edits of its own (`edited`). */
+type DroppedListener = (path: string, why: 'saved' | 'edited') => void;
+
 export const editorViews = new Set<EditorView>();
 export const editorDrafts = new Map<string, Draft>();
 const hosts = new Set<DraftHost>();
 const leftBy = new WeakMap<object, ViewId>();
-const droppedListeners = new Set<(path: string) => void>();
+const droppedListeners = new Set<DroppedListener>();
 
 const idOf = (view: EditorView): ViewId => (
   view.id ??= { line: (view.draft && leftBy.get(view.draft)?.line) ?? {} }
@@ -93,10 +97,25 @@ function dropDraft(path: string): void {
   draft.dispose?.(draft.path, draft.document);
 }
 
-const tellDropped = (path: string) => { for (const listener of droppedListeners) listener(path); };
+const tellDropped: DroppedListener = (path, why) => { for (const listener of droppedListeners) listener(path, why); };
+
+/**
+ * Whether two documents are equal, by value. When in doubt they are not: one notice too many is
+ * better than edits lost without one. (So Word documents with images always differ: each view has
+ * its own URLs for them.)
+ */
+function sameContent(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const type = Object.getPrototypeOf(a);
+  if (type !== Object.getPrototypeOf(b) || (type !== Object.prototype && type !== Array.prototype)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length
+    && keys.every((key) => Object.hasOwn(b, key) && sameContent(a[key as never], b[key as never]));
+}
 
 /** For the app: `notify` tells the user that unsaved edits of a view that is gone were dropped. */
-export function useDroppedDraftNotice(notify: (path: string) => void): void {
+export function useDroppedDraftNotice(notify: DroppedListener): void {
   useEffect(() => {
     droppedListeners.add(notify);
     return () => { droppedListeners.delete(notify); };
@@ -129,13 +148,18 @@ export function leaveDraft(view: EditorView, path = view.path, saving = false): 
   if (isOutdated(view) && !saving) {
     view.modified = false;
     view.pending = false;
-    tellDropped(path);
+    tellDropped(path, 'saved');
     view.onModifiedChange?.(hasUnsavedEdits(path) || hasUnsavedEdits(view.path));
     return;
   }
   const document = view.snapshot?.(true);
   if (!document) return;
   view.left = true;
+  const other = editorDrafts.get(path);
+  if (other && other.from.line !== idOf(view).line && !sameContent(other.document, document)) {
+    // Later, because the file may be closing, and then the user gave up all its edits.
+    queueMicrotask(() => { if (hasUnsavedEdits(path)) tellDropped(path, 'edited'); });
+  }
   dropDraft(path);
   editorDrafts.set(path, { document, from: idOf(view), path: view.path, dispose: view.disposeDraft });
   leftBy.set(document, idOf(view));
@@ -197,7 +221,7 @@ export function fileWritten(self: EditorView, path: string, unchanged: boolean, 
   const draft = editorDrafts.get(path);
   if (draft && draft.from.line !== line) {
     dropDraft(path);
-    tellDropped(path);
+    tellDropped(path, 'saved');
   }
   for (const view of editorViews) {
     if (view !== self && view.path === path && isDirty(view) && idOf(view).line !== line) idOf(view).line.outdated = true;
@@ -208,7 +232,7 @@ export function fileWritten(self: EditorView, path: string, unchanged: boolean, 
 export function dropOutdatedDraft(path: string): boolean {
   if (!editorDrafts.get(path)?.from.line.outdated) return false;
   dropDraft(path);
-  tellDropped(path);
+  tellDropped(path, 'saved');
   return true;
 }
 
@@ -266,7 +290,8 @@ export function renameOpenFiles<T extends { path: string; name: string }>(
 
 /** For the app: a draft lives as long as its file is open, whatever closed it. */
 export function useEditorDrafts(openFiles: Array<{ path: string }>): void {
-  useEffect(() => { releaseEditorDrafts(openFiles.map((file) => file.path)); }, [openFiles]);
+  // A layout effect: it must run before the notice that `leaveDraft` puts off for closed files.
+  useLayoutEffect(() => { releaseEditorDrafts(openFiles.map((file) => file.path)); }, [openFiles]);
 }
 
 /** How many files have a draft. */
