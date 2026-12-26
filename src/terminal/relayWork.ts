@@ -4,7 +4,7 @@
 // goes to work on them.
 import { enqueueNote, type AgentLink, type PendingNotes } from './agentRelay';
 import { queueAutoInput } from './appInput';
-import { isFromForeignWork, noteForeignWork, noteRelayWork } from './autoApproveHost';
+import { hasForeignWork, noteForeignWork, noteRelayWork } from './autoApproveHost';
 import type { AutoInputOptions, AutoInputResult } from './inputGate';
 
 /** `agent run`. Without a parent nobody knows where it was started from. */
@@ -23,8 +23,9 @@ export function sendRelayText(caller: string | undefined, terminalId: string, te
 const foreignNotes = new Set<string>();
 const keyOf = (parentId: string, note: string) => `${parentId}\n${note}`;
 
-export function enqueueChildNote(queue: PendingNotes, { childId, parentId }: Pick<AgentLink, 'childId' | 'parentId'>, note: string): void {
-  if (isFromForeignWork(childId)) foreignNotes.add(keyOf(parentId, note));
+/** `wasForeign`: hasForeignWork(childId) from before the note was put together, if that took time. */
+export function enqueueChildNote(queue: PendingNotes, { childId, parentId }: Pick<AgentLink, 'childId' | 'parentId'>, note: string, wasForeign = false): void {
+  if (wasForeign || hasForeignWork(childId)) foreignNotes.add(keyOf(parentId, note));
   enqueueNote(queue, parentId, note);
 }
 

@@ -198,7 +198,9 @@ in SECURITY.md ("Automatic approval").
 - `src/terminal/relayWork.ts`: passes the mark on with `agent run`, `agent send` and the notes of a child to its
   parent. `src/scheduler/scheduleCtl.ts`: the `schedule.*` commands; a job keeps `bySecretary` / `fromMarked` and
   marks the tab when it is typed. App passes a caller to them, and to `noteRelayWork` for `terminal.write`, only
-  if its token was checked (`verified === true`). No caller: the target is marked while any tab has the mark.
+  if its token was checked (`verified === true`). No caller: the target is marked while any tab has the mark. A
+  checked caller that is no open tab (`setOpenTabs`): marked always. `noteReading` marks a checked caller that
+  reads a marked tab (`terminal.read`, `agent.status`, `agent.list`).
 - `src/terminal/recentAnswer.ts`: clicks and forced writes that count as an answer, like keys do in the gate.
   `src/terminal/appInput.ts` is the gate as App has to use it: it notes every forced write.
 - `src/terminal/autoApproveDialog.ts`: the three known questions and the yes/no shape, read from the bottom of the

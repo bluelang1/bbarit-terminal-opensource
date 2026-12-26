@@ -5,7 +5,7 @@ import { AGENT_GONE_EVENT, setAgentPresenceHost, type AgentPresence } from './ag
 import type { AgentLink, PendingNotes } from './agentRelay';
 import { queueAutoInput } from './appInput';
 import {
-  autoApproveRefusal, dropAutoApproveTab, noteAgentSession, noteAutoApproveStatus, noteForeignWork, setAutoApproveTerminals,
+  autoApproveRefusal, dropAutoApproveTab, hasForeignWork, noteAgentSession, noteAutoApproveStatus, noteForeignWork, setAutoApproveTerminals,
   setChatDrivenTabs, startAutoApprove,
 } from './autoApproveHost';
 import { liveAgentStatus, reportsClaude } from './autoApproveTerminal';
@@ -123,12 +123,17 @@ describe('the writes of a chat in App.tsx', () => {
     expect(app).toMatch(/const callerTab = async [^\n]*\n\s*const check = await checkAgentCaller\(r, cmd\);\n\s*return check\.ok && check\.verified === true \? check\.caller : undefined;/);
     expect(app).toMatch(/noteRelayWork\(callerVerified === true \? caller : undefined, terminalId\);/);
     expect(app).toMatch(/sendRelayText\(callerCheck\.verified === true \? caller : undefined, terminalId, wrapped, \{/);
-    expect(readFileSync('scripts/bbarit-ctl.mjs', 'utf8')).toMatch(/\^\(terminal\\\.write\|schedule\\\..*callerToken/s);
+    expect(readFileSync('scripts/bbarit-ctl.mjs', 'utf8')).toMatch(/\^\(terminal\\\.\(read\|write\)\|schedule\\\..*callerToken/s);
     expect(app).toMatch(/noteRelayWork\(await callerTab\(request\), terminalId\);\n\s*const result = await queueAutoInput\(terminalId, text, \{\n\s*source: 'ctl'/);
     expect(app).toMatch(/scheduleOrigin\(!!fromSecretary, await callerTab\(request\)\)/);
     expect(app).toMatch(/typeJob\(job, terminalId, \{ source: 'scheduler'/);
     expect(app).toMatch(/sendChildNote\(parentId, note, \{/);
-    expect(app).toMatch(/enqueueChildNote\(agentNoteQueueRef\.current, link, note\)/);
+    // The child can be closed while its last lines are read.
+    expect(app).toMatch(/const wasForeign = hasForeignWork\(link\.childId\);\n\s*const tail = [^\n]*await readTerminalTail\(link\.childId/);
+    expect(app).toMatch(/enqueueChildNote\(agentNoteQueueRef\.current, link, note, wasForeign\)/);
+    // What a tab reads of another one.
+    expect(app).toMatch(/noteReading\(await callerTab\(request\), terminalId\);\n\s*return \{ ok: true, terminalId, text: await readTerminalTail/);
+    expect(app).toMatch(/if \(callerCheck\.verified === true\) ids\.forEach\(\(id\) => noteReading\(caller, id\)\);\n\s*const agents = await/);
     expect(app).toMatch(/await sendRelayText\(parentId, terminalId, text, \{/);
     expect(app).toMatch(/noteTabSession\(terminal\.id, terminal\.claudeSessionId\)/);
     expect(app).toMatch(/gatewayUiHandlerRef\.current\(request \|\| \{\}, true\)/);
@@ -204,5 +209,15 @@ describe('the note of a child', () => {
   it('marks nothing when the child has none', async () => {
     await send(() => {});
     expect(written).toEqual([['parent', null]]);
+  });
+
+  it('keeps the mark of a child that is closed while its last lines are read', async () => {
+    const queue: PendingNotes = new Map();
+    noteForeignWork('child', 'guests');
+    const wasForeign = hasForeignWork('child');
+    dropAutoApproveTab('child');
+    enqueueChildNote(queue, link, 'read late', wasForeign);
+    await sendChildNote('parent', 'read late', { source: 'agent', submit: false });
+    expect(written).toEqual([['parent', 'relay']]);
   });
 });

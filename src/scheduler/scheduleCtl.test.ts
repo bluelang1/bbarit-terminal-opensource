@@ -38,8 +38,8 @@ describe('where a job comes from', () => {
 });
 
 describe('the schedule commands', () => {
-  const apply = (cmd: string, request: Record<string, unknown>, origin: ReturnType<typeof scheduleOrigin>) => {
-    let jobs = [mine];
+  const apply = (cmd: string, request: Record<string, unknown>, origin: ReturnType<typeof scheduleOrigin>, job = mine) => {
+    let jobs = [job];
     const run = vi.fn((_job: ScheduledJob) => ({ ok: true }));
     const result = writeSchedule(cmd, request, origin, { jobs, setJobs: (update) => { jobs = update(jobs); }, run });
     return { jobs, run, result };
@@ -48,9 +48,21 @@ describe('the schedule commands', () => {
   it.each([{ bySecretary: true }, { fromMarked: true }] as const)('keep %o on the job', (origin) => {
     expect(apply('schedule.add', { command: '매일 9시에 npm run build', terminalId: 't' }, origin).jobs[1]).toMatchObject({ ...origin, terminalId: 't' });
     expect(apply('schedule.toggle', { jobId: 'j1', enabled: true }, origin).jobs[0]).toMatchObject({ ...origin, enabled: true });
+  });
+
+  it.each([{ bySecretary: true }, { fromMarked: true }] as const)('run a job of the user once with %o, and it stays the user\'s', (origin) => {
     const ran = apply('schedule.run', { jobId: 'j1' }, origin);
-    expect(ran.run).toHaveBeenCalledWith(expect.objectContaining(origin));
-    expect(ran.jobs[0]).toMatchObject(origin);
+    expect(ran.run).toHaveBeenCalledWith({ ...mine, ...origin });
+    expect(ran.jobs).toEqual([{ ...mine, lastRun: expect.any(String) }]);
+    // One that has an origin of its own keeps that.
+    const theirs = apply('schedule.run', { jobId: 'j1' }, {}, { ...mine, fromMarked: true });
+    expect(theirs.run).toHaveBeenCalledWith({ ...mine, fromMarked: true });
+    expect(theirs.jobs[0]).toMatchObject({ fromMarked: true });
+  });
+
+  it('leave a job alone that is on already', () => {
+    const on = { ...mine, enabled: true };
+    expect(apply('schedule.toggle', { jobId: 'j1', enabled: true }, { fromMarked: true }, on).jobs[0]).not.toHaveProperty('fromMarked');
   });
 
   it('leave a job of the user alone when they come from the user, or switch it off', () => {

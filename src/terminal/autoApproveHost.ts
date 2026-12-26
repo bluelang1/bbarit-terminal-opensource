@@ -101,17 +101,30 @@ export const noteSecretaryTyped = (terminalId: string): void => foreignWork.note
 /** Forgets the tabs that are not among these. */
 export const keepForeignWork = foreignWork.keepOnly;
 
+/** Somebody else can give this tab work now, or did. */
+export const hasForeignWork = (terminalId: string): boolean => foreignReason(terminalId, followed) !== null;
+
+let isOpenTab: (terminalId: string) => boolean = () => true;
+/** The tabs of all projects. */
+export function setOpenTabs(lookup: typeof isOpenTab): void { isOpenTab = lookup; }
+
 /**
- * What this tab writes counts as from somebody else. A command that does not say which tab it comes
- * from may come from any: it counts as long as one tab has the mark.
+ * What this tab writes counts as from somebody else. A process can outlive its tab and still has the
+ * token, but the mark went with the tab: a closed one counts too. A command that does not say which
+ * tab it comes from may come from any: it counts as long as one tab has the mark.
  */
 export const isFromForeignWork = (from: string | undefined): boolean => (
-  from ? foreignReason(from, followed) !== null : foreignWork.hasAny()
+  from ? !isOpenTab(from) || hasForeignWork(from) : foreignWork.hasAny()
 );
 
-/** Before a tab gives another one work: `agent run` and `send`, `term write`, a note to its parent. */
+/** Before a tab gives another one work: `agent run` and `send`, `term write`. */
 export function noteRelayWork(from: string | undefined, to: string): void {
   if (isFromForeignWork(from)) foreignWork.note(to, 'relay');
+}
+
+/** Before a tab gets the output of another one: its agent may act on it. A reader that is not known cannot be marked. */
+export function noteReading(reader: string | undefined, of: string): void {
+  if (reader && reader !== of && isOpenTab(reader) && hasForeignWork(of)) foreignWork.note(reader, 'relay');
 }
 
 /** The app starts this conversation in a new tab. */

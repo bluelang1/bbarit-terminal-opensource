@@ -48,7 +48,7 @@ import { equalizeLayoutRatios } from './terminal/terminalLayoutEqualize';
 import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, setInputGateTailReader, type AutoInputResult } from './terminal/inputGate';
 import { queueAutoInput } from './terminal/appInput';
 import { scheduleOrigin, typeJob, writeSchedule } from './scheduler/scheduleCtl';
-import { noteForeignWork, noteRelayWork, noteTabSession } from './terminal/autoApproveHost';
+import { hasForeignWork, noteForeignWork, noteReading, noteRelayWork, noteTabSession } from './terminal/autoApproveHost';
 import { addRelayChild, enqueueChildNote, sendChildNote, sendRelayText } from './terminal/relayWork';
 import { claudeSubmitKey, claudeSubmitSpec, refreshClaudeSubmitKey, submitKeyForTerminal, type ClaudeKeybindings } from './terminal/claudeSubmitKey';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
@@ -6793,6 +6793,8 @@ Office project scaffold created by BBARIT Terminal.
       now: Date.now(),
     })) return;
     const child = findTerminalAnywhere(link.childId);
+    // The child can be closed while its last lines are read, and its mark goes then.
+    const wasForeign = hasForeignWork(link.childId);
     const tail = state === 'stopped' || (state === 'blocked' && snap?.msg) ? '' : await readTerminalTail(link.childId, 40).catch(() => '');
     const note = formatAgentNote({
       childId: link.childId,
@@ -6804,7 +6806,7 @@ Office project scaffold created by BBARIT Terminal.
       tail,
       branch: link.branch,
     });
-    enqueueChildNote(agentNoteQueueRef.current, link, note);
+    enqueueChildNote(agentNoteQueueRef.current, link, note, wasForeign);
     await flushAgentNotes(link.parentId);
   };
   agentBudgetDepsRef.current = {
@@ -8649,6 +8651,7 @@ Office project scaffold created by BBARIT Terminal.
         if (!readers?.[terminalId] && !projects.some((p) => p.terminals.some((tt) => tt.id === terminalId))) {
           return { ok: false, error: `terminal not mounted: ${terminalId || '(none)'}` };
         }
+        noteReading(await callerTab(request), terminalId);
         return { ok: true, terminalId, text: await readTerminalTail(terminalId, lines) };
       }
       case 'terminal.activate': {
@@ -9097,6 +9100,7 @@ Office project scaffold created by BBARIT Terminal.
           : [...agentLinksRef.current.values()]
             .filter((l) => (caller ? l.parentId === caller : !!l.parentId))
             .map((l) => l.childId);
+        if (callerCheck.verified === true) ids.forEach((id) => noteReading(caller, id));
         const agents = await Promise.all(ids.map((id) => describeAgentTerminal(id, cmd === 'agent.status')));
         return { ok: true, agents };
       }

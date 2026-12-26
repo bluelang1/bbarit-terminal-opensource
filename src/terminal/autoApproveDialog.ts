@@ -67,7 +67,9 @@ export function readPermissionDialog(screen: string): PermissionDialog | null {
   const isYesNo = last >= 1 && options.every(({ marked, text }, i) => (
     marked === (i === 0) && (i === 0 ? text === 'Yes' : (i === last ? NO : /^Yes, /).test(text))
   ));
-  // Right above the options, with nothing in between.
+  // Right above the options, with nothing in between. And on a row of its own: below other text it can
+  // be the end of a longer question that did not fit on its line.
   const question = lines[above]?.trim() ?? '';
-  return isYesNo && QUESTIONS.some((known) => known.test(question)) ? { question } : null;
+  const isWhole = above > 0 && RULE.test(lines[above - 1]);
+  return isYesNo && isWhole && QUESTIONS.some((known) => known.test(question)) ? { question } : null;
 }

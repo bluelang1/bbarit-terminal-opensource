@@ -153,9 +153,9 @@ function wsCommand(ws, cmd, payload = {}) {
 
 /** Dispatch to the app UI bus — awaits __BBARIT_CTL__.dispatch(request) and returns parsed JSON. */
 async function dispatch(request) {
-  // What these type counts as the tab's own only with its token (automatic approval). Without one
-  // they work all the same. agent.* requests bring their token themselves.
-  if (request.caller && /^(terminal\.write|schedule\.)/.test(request.cmd) && process.env.BBARIT_TERM_TOKEN) {
+  // What these type or read counts as the tab's own only with its token (automatic approval). Without
+  // one they work all the same. agent.* requests bring their token themselves.
+  if (request.caller && /^(terminal\.(read|write)|schedule\.)/.test(request.cmd) && process.env.BBARIT_TERM_TOKEN) {
     request = { ...request, callerToken: process.env.BBARIT_TERM_TOKEN };
   }
   const { ws, port } = await connectBridge();

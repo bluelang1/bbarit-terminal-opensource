@@ -13,7 +13,7 @@ import { lastHumanInputAt, pendingUnsentText, queueAutoInput, resetInputGate, se
 import { noteAnswer } from './recentAnswer';
 
 const T = 't1';
-const DIALOG = ' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n';
+const DIALOG = '\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n';
 
 let isClaude = true;
 

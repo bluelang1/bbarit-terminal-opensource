@@ -46,13 +46,15 @@ export function writeSchedule(cmd: string, request: Record<string, unknown> | un
       return { ok: true, jobId };
     case 'schedule.toggle': {
       const enabled = request?.enabled != null ? request.enabled !== false : !target.enabled;
-      change(enabled ? { enabled, nextRun: computeNextRun(target.schedule), ...origin } : { enabled });
+      // Whoever switches it on has it typed from now on. One that is on already would be typed anyway.
+      change(enabled ? { enabled, nextRun: computeNextRun(target.schedule), ...(target.enabled ? {} : origin) } : { enabled });
       return { ok: true, jobId, enabled };
     }
     case 'schedule.run': {
+      // For this run alone: the job itself stays whose it is.
       const res = run({ ...target, ...origin });
       if (!res.ok) return { ok: false, error: res.error };
-      change({ lastRun: new Date().toISOString(), ...origin });
+      change({ lastRun: new Date().toISOString() });
       return { ok: true, jobId, command: target.command };
     }
     default:

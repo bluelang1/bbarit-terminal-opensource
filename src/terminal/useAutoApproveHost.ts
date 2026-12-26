@@ -7,7 +7,8 @@ import { isMainWindow } from '../mainWindow';
 import type { ScheduledJob } from '../scheduler/scheduler';
 import { secretaryJobTabs } from '../scheduler/secretaryJobs';
 import {
-  keepForeignWork, noteAgentSession, setChatDrivenTabs, setClaudeSessionLookup, setRelayParents, setSecretaryJobTabs, startAutoApprove,
+  keepForeignWork, noteAgentSession, setChatDrivenTabs, setClaudeSessionLookup, setOpenTabs, setRelayParents, setSecretaryJobTabs,
+  startAutoApprove,
 } from './autoApproveHost';
 import { chatDrivenTabs, type ChatDrivenConfig } from './chatDriven';
 import { CLAUDE_SESSION_REPORTED_EVENT, type ClaudeSessionReport } from './claudeSessionReport';
@@ -31,6 +32,7 @@ export function useAutoApproveHost({ projects, chats, jobs, isLoaded, parentOf }
   useEffect(() => {
     setRelayParents((id) => latest.current.parentOf(id));
     setClaudeSessionLookup((id) => tabsOf(latest.current.projects).find((tab) => tab.id === id)?.claudeSessionId);
+    setOpenTabs((id) => tabsOf(latest.current.projects).some((tab) => tab.id === id));
     const stop = startAutoApprove();
     const listening = isTauri() && isMainWindow()
       ? listen<ClaudeSessionReport>(CLAUDE_SESSION_REPORTED_EVENT, (e) => noteAgentSession(e.payload)) : null;
