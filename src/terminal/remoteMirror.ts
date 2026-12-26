@@ -122,6 +122,8 @@ export interface RemotePlatformConfig {
   /** A promise of false: the text did not go out. */
   sendFn: (text: string, channelId?: string, terminalId?: string) => void | Promise<boolean>;
   stateKey: 'telegram' | 'discord' | 'slack';
+  /** A chat gets one screen in this time at most, the newest one. None by default. */
+  minGapMs?: number;
   /** Where the terminal mirrors to right now. Without it, what is stored on the terminal's state. */
   link?: (terminalId: string) => PlatformState | undefined;
   /** The message made of label and text; one after the other by default. May add a few characters to maxChunkSize. */
@@ -299,7 +301,17 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
     setLastSent(st, stateKey, msg);
     sends.push(sendFn(msg, channel));
   }
+  lastScreenAt.set(`${stateKey}:${channel}`, Date.now());
   void Promise.all(sends).then((results) => afterSend(terminalId, st, config, !results.includes(false)));
+};
+
+/** When each chat last got a screen, by service and chat: a link can move to another tab. */
+const lastScreenAt = new Map<string, number>();
+
+/** How long that chat must still wait for its next screen. A clock that was set back does not count. */
+const gapLeft = (config: RemotePlatformConfig, channel: string | undefined, now: number): number => {
+  const since = now - (lastScreenAt.get(`${config.stateKey}:${channel}`) ?? -Infinity);
+  return since < 0 ? 0 : Math.max(0, (config.minGapMs ?? 0) - since);
 };
 
 /** A tab that prints nothing more is looked at again after this long, this many times in a row. */
@@ -353,13 +365,14 @@ export const enqueueRemoteOutput = (terminalId: string, _chunk: string, config: 
 
   const firstDirty = getScreenState(state, config.stateKey).firstDirtyAt || now;
   const elapsed = now - firstDirty;
-  if (elapsed >= SCREEN_MAX_WAIT_MS) {
+  const gap = gapLeft(config, getPlatformChannel(ps), now);
+  if (elapsed >= SCREEN_MAX_WAIT_MS && gap === 0) {
     flushRemoteScreen(terminalId, config);
     return;
   }
 
   const remaining = Math.max(0, SCREEN_MAX_WAIT_MS - elapsed);
-  const waitMs = Math.min(SCREEN_IDLE_FLUSH_MS, remaining);
+  const waitMs = Math.max(Math.min(SCREEN_IDLE_FLUSH_MS, remaining), gap);
   setScreenTimer(state, config.stateKey, window.setTimeout(() => flushRemoteScreen(terminalId, config), waitMs));
 };
 

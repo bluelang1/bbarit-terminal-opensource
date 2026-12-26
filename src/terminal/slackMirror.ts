@@ -19,6 +19,7 @@ const slackConfig: RemotePlatformConfig = {
   maxChunkSize: 3880, // with the code block still under the 3900 where the host splits a message
   sendFn: slackSendBestEffort,
   stateKey: 'slack',
+  minGapMs: 30_000, // people read the channel: a program that repaints must not fill it
   link: (terminalId) => currentChatMirrorLink('slack', terminalId),
   format: inCodeBlock,
 };

@@ -54,7 +54,8 @@ describe.each(SERVICES)('$service', ({ service, output, command, limit }) => {
     setChatMirrorProjects(() => [{ icon: 'P', displayName: 'web', terminals: [link] }]);
     return {
       state, states, link,
-      show: async () => { output('t1', ''); await vi.advanceTimersByTimeAsync(2000); },
+      // Longer than the 30 s between two screens (chatMirrorPace.test.ts).
+      show: async () => { output('t1', ''); await vi.advanceTimersByTimeAsync(40_000); },
       sent: () => mocks.invoke.mock.calls.map(([, args]) => ({ to: args.channelId ?? args.channel, text: args.text as string })),
     };
   }

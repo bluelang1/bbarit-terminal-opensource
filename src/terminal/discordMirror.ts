@@ -19,6 +19,7 @@ const discordConfig: RemotePlatformConfig = {
   maxChunkSize: 1950, // with the code block still under the 2000 where Discord's limit and the host's split are
   sendFn: discordSendBestEffort,
   stateKey: 'discord',
+  minGapMs: 30_000, // people read the channel: a program that repaints must not fill it
   link: (terminalId) => currentChatMirrorLink('discord', terminalId),
   format: inCodeBlock,
 };
