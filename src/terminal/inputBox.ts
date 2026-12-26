@@ -40,6 +40,8 @@ interface Box {
    * key. `isApps`: the app pressed it.
    */
   sent: { digest: TextDigest; touched: boolean; isApps: boolean } | null;
+  /** It was saved as empty (`isSavedEmpty`) until the text of the app that is being written came. */
+  wasEmpty: boolean;
 }
 
 // ── Ctrl+U. Measured in Claude Code 2.1.358, and in no other agent: one press removes what is before
@@ -62,7 +64,7 @@ const leftovers = new Map<string, Leftover>();
 const listeners = new Set<() => void>();
 const notify = () => { listeners.forEach((fn) => fn()); };
 
-const emptyText = () => ({ typed: startDigest(), breaks: 0, sent: null }) satisfies Partial<Box>;
+const emptyText = () => ({ typed: startDigest(), breaks: 0, sent: null, wasEmpty: false }) satisfies Partial<Box>;
 const boxOf = (terminalId: string): Box => {
   let box = boxes.get(terminalId);
   if (!box) {
@@ -84,6 +86,8 @@ const addText = (box: Box, text: string | null) => {
   }
 };
 const setMayHold = (terminalId: string, mayHoldText: boolean) => {
+  // Also when it is marked already: another window may have saved since that it is empty.
+  if (mayHoldText) saveEmpty(terminalId, false);
   const box = boxOf(terminalId);
   if (box.mayHoldText === mayHoldText) return;
   box.mayHoldText = mayHoldText;
@@ -91,12 +95,16 @@ const setMayHold = (terminalId: string, mayHoldText: boolean) => {
 };
 const setEmpty = (terminalId: string) => {
   Object.assign(boxOf(terminalId), emptyText());
+  saveEmpty(terminalId, true);
   couldType.delete(terminalId);
   setMayHold(terminalId, false);
   endLeftover(terminalId);
 };
 
 const ESCAPE_RE = /\x1b(?:\[[0-9;?<=>]*[ -/]*[@-~]|O[@-~]|[\s\S])?/y;
+
+/** One key that answers a dialog: a digit, y or n, Enter, Tab, Shift+Tab, Esc, an arrow. Not a longer text. */
+const DIALOG_KEY_RE = /^(?:[0-9ynYN\r\t\x1b]|\x1b\[Z|\x1b[[O][A-D])$/;
 
 export interface TypedInput {
   /** What sends in this terminal, when it is not Enter. null: not known. */
@@ -134,7 +142,7 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
       i += 1;
       continue;
     }
-    mayHold = true;
+    if (!blocked || !DIALOG_KEY_RE.test(data)) mayHold = true;
     ESCAPE_RE.lastIndex = i;
     const escape = ESCAPE_RE.exec(data);
     const isEnterEscaped = box.afterBackslash;
@@ -186,8 +194,11 @@ export function promptReported(terminalId: string, { text, truncated = false, is
 
 const MOUSE_REPORT_RE = /\x1b\[(?:<(\d+);\d+;\d+M|M([\s\S])[\s\S]{2})/g;
 
-/** What the terminal tells the program about the mouse. A press puts the cursor where the mouse is. */
-export function noteMouseReport(terminalId: string, data: string, needsReport: boolean): void {
+/**
+ * What the terminal tells the program about the mouse. A press puts the cursor where the mouse is, so the
+ * text is not known any more. It adds none, so it sets no mark.
+ */
+export function noteMouseReport(terminalId: string, data: string): void {
   const isPress = [...data.matchAll(MOUSE_REPORT_RE)].some(([, sgr, old]) => {
     const button = sgr === undefined ? old.charCodeAt(0) - 32 : Number(sgr);
     // 32: moved, 64: wheel, and 3 is the release in the old way.
@@ -197,7 +208,6 @@ export function noteMouseReport(terminalId: string, data: string, needsReport: b
   const box = boxOf(terminalId);
   // In an empty box there is nowhere else to go.
   addText(box, box.typed?.length === 0 ? '' : null);
-  if (needsReport) setMayHold(terminalId, true);
 }
 
 export const inputBoxMayHoldText = (terminalId: string): boolean => boxes.get(terminalId)?.mayHoldText ?? false;
@@ -213,13 +223,21 @@ export const confirmInputBoxEmpty = (terminalId: string): void => { setEmpty(ter
 
 /** Automatic input comes into the box. */
 export function automaticTextComes(terminalId: string, text: string): void {
-  addText(boxOf(terminalId), text.replace(/\r\n?/g, '\n'));
+  const box = boxOf(terminalId);
+  addText(box, text.replace(/\r\n?/g, '\n'));
+  // If the app goes away before the Enter, the text is still there after the restart.
+  if (isSavedEmpty(terminalId)) { box.wasEmpty = true; saveEmpty(terminalId, false); }
 }
 
-/** It was sent, or went away with the box. If there was a mark before, that stays. */
-export function automaticTextGone(terminalId: string): void {
+/**
+ * It was sent, or went away with the box. If there was a mark before, that stays. `isSent` false: it was
+ * written without an Enter, as asked for, and that is not held against anybody until a restart.
+ */
+export function automaticTextGone(terminalId: string, isSent = true): void {
   const box = boxOf(terminalId);
-  if (!box.mayHoldText && !leftovers.has(terminalId)) Object.assign(box, emptyText());
+  if (box.mayHoldText || leftovers.has(terminalId)) return;
+  if (box.wasEmpty && isSent) saveEmpty(terminalId, true);
+  Object.assign(box, emptyText());
 }
 
 /** It is still there, and nobody will press its Enter. */
@@ -303,8 +321,17 @@ export function setGuestsMayType(terminalIds: readonly string[]): void {
   save(GUESTS_TYPE_KEY, terminalIds.length > 0 ? JSON.stringify(terminalIds) : null);
 }
 
+/**
+ * Terminals whose box had no mark. Removed before anything is written there, so after a restart it says
+ * that the box is empty; when it is not there, nobody knows.
+ */
+const EMPTY_KEY = 'octo-input-box-empty:';
+function saveEmpty(terminalId: string, isEmpty: boolean): void { save(EMPTY_KEY + terminalId, isEmpty ? '1' : null); }
+const isSavedEmpty = (terminalId: string) => saved(EMPTY_KEY + terminalId) !== null;
+
 /** Attached again, after a restart of the app or from another window: nobody here saw what was typed. */
 export function attachInputBox(terminalId: string): void {
+  if (isSavedEmpty(terminalId) && saved(leftoverKey(terminalId)) === null) { couldType.delete(terminalId); return; }
   boxOf(terminalId).sent = null;
   markInputBox(terminalId);
   const isUnknown = couldType.delete(terminalId) && isMainWindow();
@@ -335,10 +362,11 @@ export function followOtherWindows(): () => void {
   return () => { window.removeEventListener('storage', onStorage); };
 }
 
-/** The terminal was closed, or a new shell has its id. */
-export function dropInputBox(terminalId: string): void {
+/** The terminal was closed, or a new shell has its id (`isNewShell`): then the box is known to be empty. */
+export function dropInputBox(terminalId: string, isNewShell = false): void {
   setEmpty(terminalId);
   boxes.delete(terminalId);
+  if (!isNewShell) saveEmpty(terminalId, false);
 }
 
 /** For tests: all that is kept in memory about a box. */

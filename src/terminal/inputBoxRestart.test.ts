@@ -157,7 +157,7 @@ describe('a new shell under the id of a terminal that is gone', () => {
     expect(await recovery.createShellUnlessAlive(T, async () => {})).toBe('created');
     recovered();
     expect(box.leftoverOf(T)).toBeUndefined();
-    expect(Object.keys(localStorage)).toEqual([]);
+    expect(Object.keys(localStorage)).toEqual([`octo-input-box-empty:${T}`]);
     expect((await note()).ok).toBe(true);
   });
 
@@ -181,6 +181,51 @@ describe('a new shell under the id of a terminal that is gone', () => {
     recovered();
     expect(box.leftoverOf(T)).toMatchObject({ name: 'Bob' });
     expect(await note()).toEqual(TYPING);
+  });
+});
+
+describe('the mark for text of the host after a restart', () => {
+  const human = (...keys: string[]) => keys.forEach((key) => gate.writeHumanInput(T, key, write));
+  const restarted = async () => { await restart(); recovered(); return box.inputBoxMayHoldText(T); };
+  const created = () => recovery.createShellUnlessAlive(T, async () => {});
+
+  it('is not set when the box was empty before, also after a second restart', async () => {
+    await created();
+    expect(await restarted()).toBe(false);
+    expect(await restarted()).toBe(false);
+    human('draft');
+    box.confirmInputBoxEmpty(T);
+    expect(await restarted()).toBe(false);
+    expect((await note()).ok).toBe(true);
+    expect(await restarted()).toBe(false);
+  });
+
+  it('is not set for a guest either then, though guests could type', async () => {
+    await created();
+    box.setGuestsMayType([T]);
+    expect(await restarted()).toBe(false);
+    expect(box.leftoverOf(T)).toBeUndefined();
+  });
+
+  it.each([
+    ['nothing is known about it', async () => {}],
+    ['the host had written something', async () => { await created(); human('d'); }],
+    ['text of the app was on its way', async () => {
+      await created();
+      void gate.queueAutoInput(T, 'note', { source: 'agent' });
+      await settle(100);
+      expect(written).toBe('note');
+    }],
+    ['the host wrote after another window had emptied it', async () => {
+      await created();
+      human('d');
+      localStorage.setItem(`octo-input-box-empty:${T}`, '1');
+      human('e');
+    }],
+    ['the terminal was closed since', async () => { await created(); gate.disposeInputGate(T); }],
+  ])('is set when %s', async (_when, act) => {
+    await act();
+    expect(await restarted()).toBe(true);
   });
 });
 

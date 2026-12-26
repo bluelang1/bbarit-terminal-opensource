@@ -12,7 +12,7 @@ import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } fr
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf } from './inputBox';
 import {
   MAX_WAIT_MS, noteMouse, queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, subscribeWaitingInput,
-  waitingInputCount, writeHumanInput, type AutoInputOptions, type AutoInputResult,
+  waitingInputChanged, waitingInputCount, writeHumanInput, type AutoInputOptions, type AutoInputResult,
 } from './inputGate';
 import type { AgentTabState } from './programStatus';
 import { dropRequestHistory } from './requestHistory';
@@ -52,8 +52,7 @@ describe('a request of a guest is not pasted', () => {
     ['!ls and Ctrl+U', () => human('!ls', '\x15')],
     ['a draft and Ctrl+C while the agent works', () => { state = 'working'; human('draft', '\x03'); state = 'idle'; }],
     ['a draft, a click into it and Ctrl+U', () => { human('draft', CLICK, '\x15'); }],
-    ['a click, also into an empty box', () => human(CLICK)],
-    ['a click that the terminal view writes by itself', () => { noteMouse(T, CLICK); }],
+    ['a draft and a click that the terminal view writes by itself', () => { human('draft'); noteMouse(T, CLICK); human('\x15'); }],
     ['a draft and Esc, Backspace', () => human('d', '\x1b', '\x7f')],
     ['the Enter of a draft without its report', () => human('draft', '\r')],
   ])('after %s', async (_what, act) => {
@@ -105,7 +104,11 @@ describe('the click on Clear', () => {
     noteMouse(T, CLICK);
     await settle();
     expect((await cleared).ok).toBe(true);
-    expect([leftoverOf(T)?.name, mayHold()]).toEqual(['Bob', true]);
+    expect(leftoverOf(T)?.name).toBe('Bob');
+    // Where the cursor was is not known: what the host sends now is not known to be all.
+    human('\r');
+    report('hello');
+    expect(leftoverOf(T)?.name).toBe('Bob');
   });
 
   it('stops when the host says in the middle of it that the box is empty', async () => {
@@ -203,7 +206,74 @@ describe('the report of a prompt', () => {
   });
 });
 
+describe('what puts no text into an empty box sets no mark', () => {
+  const goesOut = async () => {
+    written = '';
+    void auto('note');
+    await settle();
+    expect([written, mayHold()]).toEqual(['note\r', false]);
+  };
+
+  it.each([['of the host', () => human(CLICK)], ['written by the terminal view', () => { noteMouse(T, CLICK); }]])('a click %s', async (_whose, click) => {
+    click();
+    await goesOut();
+    // The next prompt is still known, and a click into it is not forgotten.
+    human('draft', '\r');
+    report('draft');
+    expect(mayHold()).toBe(false);
+    human('draft');
+    click();
+    human('\r');
+    report('draft');
+    expect(mayHold()).toBe(true);
+  });
+
+  it.each(['1', '9', 'y', 'n', 'Y', 'N', '\x1b[A', '\x1b[B', '\x1b[C', '\x1b[D', '\x1bOA', '\t', '\x1b[Z', '\x1b', '\r'])(
+    'the key %j that answers a dialog', async (key) => {
+      state = 'blocked';
+      human(key, key);
+      state = 'idle';
+      expect(mayHold()).toBe(false);
+      await settle();
+      await goesOut();
+      // It leaves a mark that is there.
+      human('draft');
+      state = 'blocked';
+      human(key);
+      state = 'idle';
+      expect(mayHold()).toBe(true);
+    },
+  );
+
+  it.each(['a', '12', '1a', ' ', '\x7f', '\x03', '\x1b[200~1\x1b[201~', '\x1b[H', 'yes'])('but any other key does while a dialog is open: %j', (key) => {
+    state = 'blocked';
+    human(key);
+    expect(mayHold()).toBe(true);
+  });
+
+  it('nor do those keys when no dialog is open: there they do', () => {
+    human('\x1b[A');
+    expect(mayHold()).toBe(true);
+  });
+});
+
 describe('automatic input in a Claude tab', () => {
+  it('is counted for all that its sender holds back behind it', async () => {
+    human('draft');
+    let held = 3;
+    const told = vi.fn();
+    const stop = subscribeWaitingInput(told);
+    void auto('one', { waitForBox: true, waitingCount: () => held });
+    void auto('two', { waitForBox: true });
+    await settle();
+    expect(waitingInputCount(T)).toBe(4);
+    told.mockClear();
+    held = 5;
+    waitingInputChanged();
+    expect([waitingInputCount(T), told.mock.calls.length]).toEqual([6, 1]);
+    stop();
+  });
+
   it.each([
     ['a relay note', { source: 'agent' }], ['a scheduled run', { source: 'scheduler' }], ['term write', { source: 'ctl' }],
     ['a remote message', { source: 'telegram' }], ['raw bytes', { source: 'ctl', submit: false }],

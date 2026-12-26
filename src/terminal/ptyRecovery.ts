@@ -227,7 +227,7 @@ export async function createShellUnlessAlive(id: string, create: () => Promise<u
     if (!isAliveInHolderError(err)) throw err;
     return 'alive';
   }
-  dropInputBox(id);
+  dropInputBox(id, true);
   return 'created';
 }
 

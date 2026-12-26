@@ -53,6 +53,8 @@ export interface AutoInputOptions {
    * only `maxWaitMs`. For what nobody waits for an answer to: a note, a scheduled run.
    */
   waitForBox?: boolean;
+  /** For the notice: how many the sender has, with this one, when it hands them over one by one. */
+  waitingCount?: () => number;
   /** 본문과 Enter 사이 간격. 기본 max(200, terminalSubmitDelayMs(text)) — 에이전트 TUI 용. 셸은 200. */
   submitDelayMs?: number;
   source: AutoInputSource;
@@ -173,7 +175,7 @@ interface GateState {
    * Requests that wait for the input box, in order. Not in the chain: a click must not wait behind
    * them, least of all the one that clears the box.
    */
-  lane: { job: string | undefined }[];
+  lane: { job: string | undefined; count: AutoInputOptions['waitingCount'] }[];
 }
 
 let host: InputGateHost | null = null;
@@ -504,7 +506,7 @@ function isBlocked(terminalId: string): boolean {
 const isReportNeeded = (terminalId: string): boolean => !!submitKeyFor(terminalId).needsReport;
 
 /** What the terminal view tells the program about the mouse: a press may move the cursor of the box. */
-export const noteMouse = (terminalId: string, data: string): void => { noteMouseReport(terminalId, data, isReportNeeded(terminalId)); };
+export const noteMouse = noteMouseReport;
 
 /**
  * The app has pressed the key that sends, and no dialog got it. Text that it wrote into an empty box
@@ -524,11 +526,12 @@ const isBoxHeld = (terminalId: string): boolean => (
 );
 
 const waitingListeners = new Set<() => void>();
-const notifyWaiting = () => { waitingListeners.forEach((fn) => fn()); };
+/** Also for a sender whose `waitingCount` has changed. */
+export const waitingInputChanged = (): void => { waitingListeners.forEach((fn) => fn()); };
 
 /** How much automatic input waits for the input box of this terminal (docs/AGENT_INPUT_GATE.md). */
 export const waitingInputCount = (terminalId: string): number => (
-  isBoxHeld(terminalId) ? gates.get(terminalId)?.lane.length ?? 0 : 0
+  isBoxHeld(terminalId) ? (gates.get(terminalId)?.lane ?? []).reduce((sum, { count }) => sum + (count?.() ?? 1), 0) : 0
 );
 
 /** Told when the number of those that wait changes. The mark itself: `subscribeInputBox`. */
@@ -673,7 +676,7 @@ async function runAutoInput(
       if (endsWithEnter && !intoDialog && (!raw.uncertain || raw.needsReport)) noteOwnEnter(terminalId);
       // A click that puts text there without sending it: from now on it is the host's.
       if (!submit && CLICKED_SOURCES.has(opts.source) && !/[\r\x03\x15\x1b]$/.test(text)) automaticTextStays(terminalId);
-      else if (!submit) automaticTextGone(terminalId);
+      else if (!submit) automaticTextGone(terminalId, endsWithEnter);
     }
     // 5. Enter 는 따로
     if (submit) {
@@ -902,7 +905,7 @@ export async function queueAutoInput(terminalId: string, text: string, opts: Aut
     }
     return res;
   };
-  const me = { job: opts.source === 'scheduler' ? text : undefined };
+  const me = { job: opts.source === 'scheduler' ? text : undefined, count: opts.waitingCount };
   // A scheduled run waits as long as it takes, but the next one of the same job does not wait beside it.
   const waitForBox = opts.waitForBox ?? me.job !== undefined;
   // It gets into the lane before the next one in the chain runs, which keeps the order.
@@ -911,7 +914,7 @@ export async function queueAutoInput(terminalId: string, text: string, opts: Aut
     if (res !== 'held') return res;
     if (me.job !== undefined && g.lane.some(({ job }) => job === me.job)) return { ok: false, reason: 'typing' } as const;
     g.lane.push(me);
-    notifyWaiting();
+    waitingInputChanged();
     return res;
   });
   if (first !== 'held') return first;
@@ -927,7 +930,7 @@ export async function queueAutoInput(terminalId: string, text: string, opts: Aut
     }
   } finally {
     g.lane.splice(g.lane.indexOf(me), 1);
-    notifyWaiting();
+    waitingInputChanged();
   }
 }
 

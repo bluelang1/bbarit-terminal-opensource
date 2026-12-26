@@ -362,11 +362,12 @@ export function parentAcceptsNotes(p: { cliType?: string; state?: AgentTabState;
 export async function flushNotes(
   queue: PendingNotes,
   parentId: string,
-  send: (note: string) => Promise<{ ok: true } | { ok: false; reason: string }>,
+  /** `left`: how many of those taken are not sent yet, with this one. */
+  send: (note: string, left: number) => Promise<{ ok: true } | { ok: false; reason: string }>,
 ): Promise<{ sent: number; stoppedBy?: string }> {
   const notes = takeNotes(queue, parentId);
   for (let i = 0; i < notes.length; i++) {
-    const res = await send(notes[i]);
+    const res = await send(notes[i], notes.length - i);
     if (res.ok) continue;
     if (res.reason === 'disposed') return { sent: i, stoppedBy: res.reason };
     // The gate pasted this note, then the parent went blocked before Enter: it sits unsent in
