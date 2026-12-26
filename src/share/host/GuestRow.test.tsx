@@ -42,6 +42,23 @@ const question = () => screen.getByRole('alertdialog');
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+describe('the list of people when everybody has gone', () => {
+  it('closes, and does not open by itself for the next one', async () => {
+    const { api } = await setup();
+    const [share] = (await api.state()).shares;
+    const withPeople = (participants: SharedTab['participants']) => act(async () => { api.setView({ shares: [{ ...share, participants }] }); });
+    await click(button(/▾/));
+    expect(screen.queryByRole('dialog')).toBeTruthy();
+    await withPeople([]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await withPeople([jiyoung]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    await click(button(/▾/));
+    expect(screen.queryByRole('dialog')).toBeTruthy();
+  });
+});
+
 describe('the switch for guests who type', () => {
   it('is off at first, and asks every time before it is turned on', async () => {
     const { api, row } = await setup();

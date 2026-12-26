@@ -60,6 +60,9 @@ export function GuestRow({ share, store, language, onChat = openShareChat }: Gue
 
   // The question is about a share that is live.
   useEffect(() => { if (!live) setAsking(false); }, [live]);
+  // Or it would open by itself, and take the focus, as soon as somebody comes.
+  const isEmpty = participants.length === 0;
+  useEffect(() => { if (isEmpty) setShowsPeople(false); }, [isEmpty]);
 
   const allowTitle = !canAllow ? s.allowNotOnWindows
     : !live ? s.allowNeedsLive
