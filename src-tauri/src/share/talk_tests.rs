@@ -524,15 +524,19 @@ fn chat_can_be_switched_off_and_a_guest_muted() {
     desk.registry.mute(&desk.share_id, &juno.who.participant_id, false).unwrap();
     assert_eq!(shut(&asked[0]), Some(GateReason::Withdrawn));
 
-    // Nor does a new key help who came with the common token. One with an invite has no other.
+    // Nor does a new key help who came with the common token, or who has it besides an invite.
     let open = || desk.view().common.unwrap().open;
     let again = |key: Option<&str>| desk.join_as(key, Some("Juno")).is_err();
     assert!(!open() && again(Some(&key(2))) && again(None));
     desk.registry.set_common_open(&desk.share_id, true);
     let sora = desk.invited("Sora");
     desk.registry.mute(&desk.share_id, &sora.who.participant_id, true).unwrap();
-    desk.registry.mute(&desk.share_id, &juno.who.participant_id, false).unwrap();
-    assert!(open());
+    assert!(!open() && again(Some(&key(2))) && again(None));
+    for guest in [&sora, &juno] {
+        desk.registry.mute(&desk.share_id, &guest.who.participant_id, false).unwrap();
+    }
+    assert!(!open(), "only the host opens it");
+    desk.registry.set_common_open(&desk.share_id, true);
 
     // One agent has twenty requests to work off, whoever they are from.
     desk.registry.allow_requests(&desk.share_id, true).unwrap();
