@@ -247,6 +247,7 @@ import { ShareHostRoot } from './share/host/ShareHostRoot';
 import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
 import { SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
+import { watchAgentQuit } from './terminal/agentPresence';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -5259,7 +5260,15 @@ Office project scaffold created by BBARIT Terminal.
   }, [schedulerJobs]);
 
   // Scheduler tick: 매 15초 due 작업을 터미널에 타이핑해 실행한다.
-  const runSchedulerJob = useCallback((job: ScheduledJob): { ok: boolean; error?: string } => {
+  const notifySchedule = useCallback(async (title: string, body: string) => {
+    try {
+      let granted = await notifIsPermissionGranted();
+      if (!granted) granted = (await notifRequestPermission()) === 'granted';
+      if (granted) notifSend({ title, body });
+    } catch { /* notifications unavailable */ }
+  }, []);
+  /** `onSent`: the command was typed, maybe long after this returned (a draft was in the input box). */
+  const runSchedulerJob = useCallback((job: ScheduledJob, onSent?: () => void): { ok: boolean; error?: string } => {
     const project = projectsRef.current.find(p => p.id === activeProjectIdLatestRef.current);
     const terminalId = job.terminalId && terminalWritersRef.current[job.terminalId]
       ? job.terminalId
@@ -5268,26 +5277,26 @@ Office project scaffold created by BBARIT Terminal.
     if (!write) return { ok: false, error: 'no live terminal to run the command in' };
     // 게이트에 맡긴다(사람 입력 대기·blocked 거부). 결과는 비동기라 거부는 콘솔에만 남긴다.
     const cliType = projectsRef.current.flatMap((p) => p.terminals).find((t) => t.id === terminalId)?.cliType;
-    void queueAutoInput(terminalId, job.command, { source: 'scheduler', submit: true, submitDelayMs: gateSubmitDelayFor(cliType) }).then(async (res) => {
-      if (res.ok) return;
+    // As with the agent notes: meant for an agent, it must not land in the shell that is left.
+    const hasQuit = watchAgentQuit(terminalId);
+    void queueAutoInput(terminalId, job.command, {
+      source: 'scheduler', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(cliType), stillWanted: () => !hasQuit(),
+    }).then(async (res) => {
+      if (res.ok) { onSent?.(); return; }
       console.warn('[scheduler] not sent:', job.command, res.reason, res.unsent ? '(pending)' : '');
-      const notify = async (title: string, body: string) => {
-        try {
-          let granted = await notifIsPermissionGranted();
-          if (!granted) granted = (await notifRequestPermission()) === 'granted';
-          if (granted) notifSend({ title, body });
-        } catch { /* notifications unavailable */ }
-      };
       // Text left behind an approval dialog is queued, not failed: the gate submits it once the
-      // dialog is answered. Report the final outcome only when it was not sent.
-      if (followUnsent(res, (o) => { if (o.outcome === 'dropped') void notify('⏰ 스케줄 실행 실패', `${job.command} — ${unsentOutcomeMessage(o)}`); })) {
-        await notify('⏰ 스케줄 대기', `${job.command} — ${autoInputResultMessage(res)}`);
+      // dialog is answered. Report the final outcome then.
+      if (followUnsent(res, (o) => {
+        if (o.outcome === 'dropped') void notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${unsentOutcomeMessage(o)}`); else onSent?.();
+      })) {
+        await notifySchedule('⏰ 스케줄 대기', `${job.command} — ${autoInputResultMessage(res)}`);
         return;
       }
-      await notify('⏰ 스케줄 실행 실패', `${job.command} — ${autoInputRefusalMessage(res.reason)}`);
+      const why = res.reason === 'cancelled' && hasQuit() ? '에이전트가 끝나 보내지 않았습니다' : autoInputRefusalMessage(res.reason);
+      await notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${why}`);
     });
     return { ok: true };
-  }, []);
+  }, [notifySchedule]);
   const runSchedulerJobRef = useRef(runSchedulerJob);
   runSchedulerJobRef.current = runSchedulerJob;
   useEffect(() => {
@@ -5297,18 +5306,8 @@ Office project scaffold created by BBARIT Terminal.
         if (!prev.some(j => j.enabled && j.nextRun <= now)) return prev;
         return prev.map(job => {
           if (!job.enabled || job.nextRun > now) return job;
-          const res = runSchedulerJobRef.current(job);
-          void (async () => {
-            try {
-              let granted = await notifIsPermissionGranted();
-              if (!granted) granted = (await notifRequestPermission()) === 'granted';
-              if (!granted) return;
-              notifSend({
-                title: res.ok ? '⏰ 스케줄 실행' : '⏰ 스케줄 실행 실패',
-                body: res.ok ? job.command : `${job.command} — ${res.error}`,
-              });
-            } catch { /* notifications unavailable */ }
-          })();
+          const res = runSchedulerJobRef.current(job, () => { void notifySchedule('⏰ 스케줄 실행', job.command); });
+          if (!res.ok) void notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${res.error}`);
           const done = job.schedule.kind === 'once';
           return {
             ...job,
@@ -6758,10 +6757,11 @@ Office project scaffold created by BBARIT Terminal.
         const isStopped = () => !!agentLinksRef.current.get(parentId)?.stopped;
         if (isStopped()) return { ok: false, reason: 'disposed' };
         // It may wait for hours behind a draft. If the agent has quit meanwhile, a shell would run it.
-        const wasRunning = isTerminalAgentRunning(parentId);
-        const isUseless = () => !isTeamOn() || isStopped() || (wasRunning && !isTerminalAgentRunning(parentId));
+        const hasQuit = watchAgentQuit(parentId);
+        const isUseless = () => !isTeamOn() || isStopped() || hasQuit();
         const r = await queueAutoInput(parentId, note, {
           source: 'agent',
+          origin: 'own',
           submit: true,
           submitDelayMs: gateSubmitDelayFor(parent.cliType),
           fallbackWrite: agentPtyFallbackWrite(parentId),
@@ -6841,6 +6841,7 @@ Office project scaffold created by BBARIT Terminal.
       if (term.cliType === 'claude') await refreshClaudeSubmitKey(loadClaudeChatBindings);
       const r = await queueAutoInput(c.id, text, {
         source: 'agent',
+        origin: 'own',
         submit: true,
         force: false,
         submitDelayMs: gateSubmitDelayFor(term.cliType),
@@ -6996,6 +6997,7 @@ Office project scaffold created by BBARIT Terminal.
         if (agentLinksRef.current.get(terminalId)?.stopped) return { ok: false, reason: 'stopped' };
         const r = await queueAutoInput(terminalId, text, {
           source: 'agent',
+          origin: 'own',
           submit: true,
           force: false,
           // Readiness may come from the welcome screen before any 7501 report, so the brief
@@ -7080,6 +7082,7 @@ Office project scaffold created by BBARIT Terminal.
         sendKey: async (id, key) => {
           const r = await queueAutoInput(id, key, {
             source: 'agent',
+          origin: 'own',
             submit: false,
             force: true,
             quietMs: 0,
@@ -8608,6 +8611,7 @@ Office project scaffold created by BBARIT Terminal.
         const targetTerminal = projects.flatMap((p) => p.terminals).find((tt) => tt.id === terminalId);
         const result = await queueAutoInput(terminalId, text, {
           source: 'ctl',
+          origin: 'own',
           submit: request?.submit !== false,
           submitDelayMs: gateSubmitDelayFor(targetTerminal?.cliType),
           force: request?.force === true,
@@ -8815,6 +8819,7 @@ Office project scaffold created by BBARIT Terminal.
         const sentWhileBlocked = getTerminalAgentState(terminalId) === 'blocked';
         const result = await queueAutoInput(terminalId, wrapped, {
           source: 'agent',
+          origin: 'own',
           submit: true,
           force: request?.force === true,
           submitDelayMs: gateSubmitDelayFor(target.cliType),

@@ -1,6 +1,7 @@
 // What may be in the input box of a terminal without having been sent. Two marks:
 // - text of the host, or of the app when its Enter did not come (`mayHoldText`). In an agent tab the
-//   input gate writes no automatic input behind it, and no guest's request in any tab.
+//   input gate writes nothing behind it that another person wrote, and no guest's request in any tab. The
+//   app's own input waits only behind text that the app knows of (`knownTextOf`).
 // - text of a guest whose Enter was refused (`leftover`). Whoever writes next would send it along,
 //   so the input gate keeps every automatic writer waiting, clicks too.
 // In a Claude tab the app never concludes from keys that the box is empty. Two things end the marks:
@@ -47,6 +48,11 @@ interface Box {
   sent: { digest: TextDigest; touched: boolean; isApps: boolean } | null;
   /** It was saved as empty (`isSavedEmpty`) until the text of the app that is being written came. */
   wasEmpty: boolean;
+  /**
+   * Text was left in the box, which is known even when `typed` is not. `app`: only the app wrote there.
+   * Ends with the key that sends, and when nothing is known any more.
+   */
+  left: 'app' | 'mixed' | null;
 }
 
 // ── Ctrl+U. Measured in Claude Code 2.1.358, and in no other agent: one press removes what is before
@@ -69,7 +75,7 @@ const leftovers = new Map<string, Leftover>();
 const listeners = new Set<() => void>();
 const notify = () => { listeners.forEach((fn) => fn()); };
 
-const emptyText = () => ({ typed: startDigest(), back: [], breaks: 0, sent: null, wasEmpty: false }) satisfies Partial<Box>;
+const emptyText = () => ({ typed: startDigest(), back: [], breaks: 0, sent: null, wasEmpty: false, left: null }) satisfies Partial<Box>;
 const boxOf = (terminalId: string): Box => {
   let box = boxes.get(terminalId);
   if (!box) {
@@ -92,7 +98,7 @@ const PART_OF_LETTER_RE = /[\p{M}\p{Cf}\p{Cs}\u0e33\u0eb3\u1100-\u11ff\ud7b0-\ud
 const addText = (box: Box, text: string | null, isKey = false) => {
   if (box.sent) box.sent.touched = true;
   const before = box.typed;
-  if (text === null || /[\x00-\x09\x0b-\x1f\x7f]/.test(text)) { box.typed = null; box.back = []; } else if (before && text) {
+  if (text === null || /[\x00-\x09\x0b-\x1f\x7f]/.test(text)) { Object.assign(box, { typed: null, back: [], left: null }); } else if (before && text) {
     box.typed = addToDigest(before, text);
     box.breaks += text.split('\n').length - 1;
     if (!isKey) box.back = [];
@@ -180,6 +186,7 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     else if (!needsReport || submitKey === null || (isEnterEscaped && key === '\n')) addText(box, null);
     else if (!box.inPaste && (key === '\x7f' || key === '\b')) takeLetter(box);
     else addText(box, key, !box.inPaste);
+    if (!blocked && box.left) box.left = 'mixed';
   }
   if (emptied && !mayHold) setEmpty(terminalId);
   else { if (emptied) { couldType.delete(terminalId); endLeftover(terminalId); } setMayHold(terminalId, mayHold); }
@@ -188,6 +195,7 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
 /** The key that sends was pressed, by a person or by the app, in a tab that reports its prompts. */
 export function noteEnter(terminalId: string, isApps = false): void {
   const box = boxOf(terminalId);
+  box.left = null;
   // It is pressed again, or behind nothing.
   if (box.typed?.length === 0) return;
   const digest = box.sent ? undefined : digestOf(box.typed);
@@ -236,6 +244,16 @@ export function noteMouseReport(terminalId: string, data: string): void {
 
 export const inputBoxMayHoldText = (terminalId: string): boolean => boxes.get(terminalId)?.mayHoldText ?? false;
 
+/**
+ * Text that is there as far as the app knows, not only may be: null when there is none, or when the mark
+ * is set and nothing is known. `app`: nobody else wrote there.
+ */
+export function knownTextOf(terminalId: string): 'app' | 'mixed' | null {
+  const box = boxes.get(terminalId);
+  if (!box?.mayHoldText) return null;
+  return box.left ?? (box.typed && box.typed.length > 0 ? 'mixed' : null);
+}
+
 /** Something else than typing may have put text there, or changed it. */
 export function markInputBox(terminalId: string): void {
   addText(boxOf(terminalId), null);
@@ -264,8 +282,23 @@ export function automaticTextGone(terminalId: string, isSent = true): void {
   Object.assign(box, emptyText());
 }
 
-/** It is still there, and nobody will press its Enter. */
-export const automaticTextStays = (terminalId: string): void => { setMayHold(terminalId, true); };
+/** It is still there, and nobody will press its Enter. `isKnown` false: it only may be. */
+export function automaticTextStays(terminalId: string, isKnown = true): void {
+  const box = boxOf(terminalId);
+  if (isKnown) box.left = box.mayHoldText && box.left !== 'app' ? 'mixed' : 'app';
+  setMayHold(terminalId, true);
+}
+
+/**
+ * Bytes of the app that send nothing, in an agent tab. Its keys count like those of the host: an Esc or a
+ * Ctrl+C that interrupts the agent may bring the prompt back.
+ */
+export function automaticBytesStay(terminalId: string, bytes: string, { blocked, isKeys }: { blocked: boolean; isKeys: boolean }): void {
+  if (blocked) { if (!DIALOG_KEY_RE.test(bytes)) automaticTextStays(terminalId, false); return; }
+  // Ctrl+U adds nothing.
+  if (/^\x15+$/.test(bytes)) automaticTextGone(terminalId, false);
+  else automaticTextStays(terminalId, !isKeys && !/[\x03\x15\x1b]$/.test(bytes));
+}
 
 /**
  * How often one click on Clear presses Ctrl+U: more often than the text has rows, and as often as it ever

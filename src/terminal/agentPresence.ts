@@ -65,6 +65,16 @@ export const agentPresenceHere: Lookup = (terminalId) => host(terminalId);
 
 export const agentPresence = (terminalId: string): AgentPresence => host(terminalId) ?? elsewhere.get(terminalId) ?? 'unknown';
 
+/**
+ * For input that may wait for hours: has the agent that runs here now quit by the time of the answer? Then
+ * a shell would run the text. Not when nothing is known, as after an old report was dropped or while the
+ * tab moves to a window of its own.
+ */
+export function watchAgentQuit(terminalId: string): () => boolean {
+  const wasRunning = agentPresence(terminalId) === 'running';
+  return () => wasRunning && ['shell', 'left'].includes(agentPresence(terminalId));
+}
+
 const EVENTS = [AGENT_STATUS_EVENT, AGENT_GONE_EVENT, PTY_REPLAYED_EVENT];
 
 /** Called when an answer may have changed. */
