@@ -12,7 +12,12 @@ export type ChatBindings = Record<string, string | null | undefined>;
 export interface ClaudeKeybindings { chat?: ChatBindings; autocomplete?: ChatBindings }
 
 /** Bytes for one submit and how many presses (2 when the first only closes autocomplete). */
-export interface SubmitSpec { key: string; presses?: number }
+export interface SubmitSpec {
+  key: string;
+  presses?: number;
+  /** It is the best there is, but nobody knows that it sends. So it proves nothing about the input box. */
+  uncertain?: true;
+}
 
 export const CLAUDE_SUBMIT_BYTES = { enter: '\r', 'shift+enter': '\x1b[13;2u', 'cmd+enter': '\x1b[13;9u' } as const;
 export type ClaudeSubmitVia = keyof typeof CLAUDE_SUBMIT_BYTES;
@@ -81,13 +86,16 @@ export function opensAutocomplete(text: string): boolean {
 
 /** Submit spec for this pick and text: twice when the first press only closes the menu. */
 export function submitSpecFor(pick: ClaudeSubmitPick, text: string): SubmitSpec {
-  return pick.dismissesAutocomplete && opensAutocomplete(text) ? { key: pick.key, presses: 2 } : { key: pick.key, presses: 1 };
+  const presses = pick.dismissesAutocomplete && opensAutocomplete(text) ? 2 : 1;
+  return { key: pick.key, presses, ...(pick.reason ? { uncertain: true } : {}) };
 }
 
 // ── cache ──────────────────────────────────────────────────────────────────
 const DEFAULT_PICK: ClaudeSubmitPick = { key: CLAUDE_SUBMIT_BYTES.enter, via: 'enter' };
 export const REFRESH_MIN_INTERVAL_MS = 2000;
 let current: ClaudeSubmitPick = DEFAULT_PICK;
+/** The bindings were read at least once. Until then `current` is a guess. */
+let isLoaded = false;
 let lastLoadAt = Number.NEGATIVE_INFINITY;
 let inflight: Promise<void> | null = null;
 
@@ -97,6 +105,7 @@ export function claudeSubmitKey(): ClaudeSubmitPick {
 
 export function resetClaudeSubmitKey(): void {
   current = DEFAULT_PICK;
+  isLoaded = false;
   lastLoadAt = Number.NEGATIVE_INFINITY;
   inflight = null;
 }
@@ -114,7 +123,7 @@ export function refreshClaudeSubmitKey(
   if (!opts.force && now - lastLoadAt < REFRESH_MIN_INTERVAL_MS) return Promise.resolve();
   lastLoadAt = now;
   inflight = load()
-    .then((b) => { current = pickClaudeSubmitKey(b?.chat, b?.autocomplete); })
+    .then((b) => { current = pickClaudeSubmitKey(b?.chat, b?.autocomplete); isLoaded = true; })
     .catch(() => { /* keep the last pick */ })
     .finally(() => { inflight = null; });
   return inflight;
@@ -129,9 +138,17 @@ export function claudeSubmitSpec(text = ''): SubmitSpec {
  * What presses "submit" in this terminal. Only a Claude tab where Claude Code is running now
  * (`agentRunning`: an OSC 7501 record is held — see agentProgramRunning; Claude clears it on
  * exit) uses the configured key. A tab where Claude exited or has not started is a zsh prompt
- * and gets CR, and so does a permission/question dialog (blocked: not the Chat context).
+ * and gets CR, and so does a permission/question dialog (blocked: not the Chat context). That CR is
+ * `uncertain`: Claude Code may run there without a report (after a restart of the app, or when an old
+ * report was dropped), and take it as a line break or as the answer to a dialog.
  */
 export function submitKeyForTerminal(t: { cliType?: string; state?: AgentTabState; agentRunning?: boolean; text?: string }): SubmitSpec {
-  if (t.cliType !== 'claude' || !t.agentRunning || t.state === 'blocked') return { key: CLAUDE_SUBMIT_BYTES.enter, presses: 1 };
-  return claudeSubmitSpec(t.text || '');
+  const enter: SubmitSpec = { key: CLAUDE_SUBMIT_BYTES.enter, presses: 1 };
+  if (t.cliType === 'claude') {
+    if (!t.agentRunning || t.state === 'blocked') return { ...enter, uncertain: true };
+    return { ...claudeSubmitSpec(t.text || ''), ...(isLoaded ? {} : { uncertain: true }) };
+  }
+  // The agent that somebody started in another tab may be Claude Code as well.
+  const isEnterSure = !t.agentRunning || (isLoaded && current.via === 'enter' && !current.reason);
+  return isEnterSure ? enter : { ...enter, uncertain: true };
 }

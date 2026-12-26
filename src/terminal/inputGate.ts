@@ -171,8 +171,11 @@ let fallbackWriterResolver: ((terminalId: string) => PtyWriter | null | undefine
 /** Last rows of a terminal as plain text (App's readTerminalTail), for the shell-prompt check. */
 type TailReader = (terminalId: string) => Promise<string> | string;
 let tailReader: TailReader | null = null;
-/** Bytes for one submit press and how many presses (2: the first only closes a menu). */
-export interface SubmitSpec { key: string; presses?: number }
+/**
+ * Bytes for one submit press and how many presses (2: the first only closes a menu). `uncertain`: it
+ * may not send there, so it does not prove that the input box is empty (claudeSubmitKey.ts).
+ */
+export interface SubmitSpec { key: string; presses?: number; uncertain?: true }
 type SubmitKeyResolver = (terminalId: string, text: string) => string | SubmitSpec | null | undefined;
 let submitKeyResolver: SubmitKeyResolver | null = null;
 /** Gap between two submit presses (Claude Code redraws after closing its autocomplete menu). */
@@ -213,7 +216,7 @@ export function setInputGateSubmitKeyResolver(resolver: SubmitKeyResolver | null
 function toSpec(value: string | SubmitSpec | null | undefined): SubmitSpec {
   if (!value) return { key: '\r', presses: 1 };
   if (typeof value === 'string') return { key: value, presses: 1 };
-  return { key: value.key || '\r', presses: Math.max(1, Math.min(2, Math.floor(value.presses ?? 1))) };
+  return { key: value.key || '\r', presses: Math.max(1, Math.min(2, Math.floor(value.presses ?? 1))), ...(value.uncertain ? { uncertain: true } : {}) };
 }
 
 /** The submit for a terminal and the text just typed (CR once unless the resolver says otherwise). */
@@ -464,8 +467,10 @@ function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap, type
     // 질의 응답·마우스·포커스 보고는 사람이 친 글이 아니다(마지막 명령에 섞이지 않게).
     if (isNonTypingInput(data)) { write(data); return; }
     if (typed) {
+      const { key, uncertain } = submitKeyFor(terminalId);
+      const blocked = isBlocked(terminalId);
       feedInputBox(terminalId, data, {
-        submitKey: submitKeyFor(terminalId).key, blocked: isBlocked(terminalId), columns: host?.getColumns?.(terminalId),
+        submitKey: uncertain && !blocked ? null : key, blocked, columns: host?.getColumns?.(terminalId),
       });
     }
     feedTerminalInput(terminalId, data, tap);
@@ -591,8 +596,8 @@ async function runAutoInput(
     if (!submit) noteAutomaticInput(terminalId, text, opts.source);
     if (text) {
       // Bytes that end with the key that sends leave nothing there, and a dialog gets all of them.
-      const key = submit ? '' : submitKeyFor(terminalId).key;
-      const isSentRaw = !submit && ((text.endsWith(key) && !text.endsWith(`\x1b${key}`)) || text.endsWith('\x03'));
+      const raw = submit ? null : submitKeyFor(terminalId);
+      const isSentRaw = !!raw && ((!raw.uncertain && text.endsWith(raw.key) && !text.endsWith(`\x1b${raw.key}`)) || text.endsWith('\x03'));
       const noteText = () => { if (isSentRaw) automaticTextGone(terminalId); else automaticTextComes(terminalId, text); };
       if (submit || !isBlocked(terminalId)) noteText();
       if (!submit || isKeyInput(text) || isCommandToken(text)) {
@@ -640,7 +645,9 @@ async function runAutoInput(
         noteAutomaticInput(terminalId, text, opts.source);
         enter(spec.key);
       }
-      if (!isBlocked(terminalId)) automaticTextGone(terminalId);
+      // A line break, maybe.
+      if (spec.uncertain) automaticTextComes(terminalId, spec.key);
+      else if (!isBlocked(terminalId)) automaticTextGone(terminalId);
     }
     unsent = false;
   } finally {

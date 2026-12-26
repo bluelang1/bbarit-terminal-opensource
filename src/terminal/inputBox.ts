@@ -96,8 +96,8 @@ export function isEmptiedByCtrlU(terminalId: string, columns: number | undefined
 }
 
 export interface TypedInput {
-  /** What sends in this terminal, when it is not Enter. */
-  submitKey?: string;
+  /** What sends in this terminal, when it is not Enter. null: not known, so no key proves that it did. */
+  submitKey?: string | null;
   /** A dialog is open and gets the keys: none of them says that the box is empty. */
   blocked?: boolean;
   /** The width of the terminal. Not known: Ctrl+U proves nothing. */
@@ -116,7 +116,7 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
   for (let i = 0; i < data.length;) {
     if (data.startsWith(BRACKETED_PASTE_START, i)) { box.inPaste = true; i += BRACKETED_PASTE_START.length; continue; }
     if (data.startsWith(BRACKETED_PASTE_END, i)) { box.inPaste = false; i += BRACKETED_PASTE_END.length; continue; }
-    const sends = data.startsWith(submitKey, i) && !box.afterBackslash;
+    const sends = submitKey !== null && data.startsWith(submitKey, i) && !box.afterBackslash;
     if (!box.inPaste && (sends || data[i] === '\x03' || data[i] === '\x15')) {
       if (!blocked && (data[i] !== '\x15' || isEmptiedByCtrlU(terminalId, columns))) { mayHold = false; emptied = true; setEmptySize(box); }
       box.afterBackslash = false;

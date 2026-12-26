@@ -6,7 +6,9 @@ import { useCallback, useMemo, useState, useEffect, useRef } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import Editor from '@monaco-editor/react';
-import { XTerminal } from '../XTerminal';
+import { getTerminalAgentState, isTerminalAgentRunning, XTerminal } from '../XTerminal';
+import { refreshClaudeSubmitKey, submitKeyForTerminal, type ClaudeKeybindings } from '../terminal/claudeSubmitKey';
+import { setInputGateSubmitKeyResolver } from '../terminal/inputGate';
 import { PoppedOutShareBar } from '../share/host/shareMounts';
 import { resolveTerminalClickPath } from '../terminal/openTerminalPath';
 import { getSubWindowContext } from './windowUtils';
@@ -44,6 +46,22 @@ export default function AgentTerminalPage() {
   );
   useEffect(() => { getSubWindowContext().then(setCtx).catch(() => {}); }, []);
   const { style, font, project } = ctx;
+
+  // Like in App.tsx, which does not run in this window: without it, every Enter counts as one that
+  // sent the text, and that ends the mark of a guest's text in all windows.
+  useEffect(() => {
+    setInputGateSubmitKeyResolver((id, text) => submitKeyForTerminal({
+      cliType, state: getTerminalAgentState(id), agentRunning: isTerminalAgentRunning(id), text,
+    }));
+    const load = () => invoke<ClaudeKeybindings>('claude_chat_keybindings');
+    void refreshClaudeSubmitKey(load, { force: true });
+    const onFocus = () => { void refreshClaudeSubmitKey(load); };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      setInputGateSubmitKeyResolver(null);
+    };
+  }, [cliType]);
 
   // Cmd/Ctrl+클릭한 경로를 이 창 안에서 문서 뷰로 전환해 보여준다.
   // (octo-open-terminal-path는 창별 window 이벤트라 메인 창이 대신 받지 못한다)

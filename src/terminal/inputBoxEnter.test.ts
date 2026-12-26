@@ -1,0 +1,97 @@
+// The host's Enter in a Claude tab: what has to be known before it counts as having sent the text in
+// the input box. With the real input gate and the real choice of the submit key.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal, type ChatBindings } from './claudeSubmitKey';
+import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markLeftover } from './inputBox';
+import { resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from './inputGate';
+import type { AgentTabState } from './programStatus';
+
+const T = 'term-1';
+let cliType = 'claude';
+let state: AgentTabState | undefined = 'idle';
+let running = true;
+const human = (...keys: string[]) => keys.forEach((data) => writeHumanInput(T, data, () => {}));
+const mayHold = () => inputBoxMayHoldText(T);
+const bind = (chat: ChatBindings) => refreshClaudeSubmitKey(async () => ({ chat }), { force: true });
+
+beforeEach(async () => {
+  resetInputGate();
+  resetClaudeSubmitKey();
+  cliType = 'claude'; state = 'idle'; running = true;
+  setInputGateHost({ getWriter: () => () => {}, getAgentState: () => state, isAgentRunning: () => running, getColumns: () => 100 });
+  setInputGateSubmitKeyResolver((_id, text) => submitKeyForTerminal({ cliType, state, agentRunning: running, text }));
+  await bind({});
+});
+afterEach(() => { resetInputGate(); resetClaudeSubmitKey(); });
+
+describe('Enter of the host in a Claude tab', () => {
+  it('has sent the text when Claude Code is known to run, and Enter is its key for that', () => {
+    human('draft', '\r');
+    expect(mayHold()).toBe(false);
+    state = 'working';
+    human('more', '\r');
+    expect(mayHold()).toBe(false);
+  });
+
+  it('proves nothing while nobody reports, as after a restart of the app', () => {
+    state = undefined; running = false;
+    human('draft', '\r');
+    expect(mayHold()).toBe(true);
+    markLeftover(T, 'Bob', 1);
+    human('\r');
+    expect(leftoverOf(T)?.name).toBe('Bob');
+    human('\x03');
+    expect([mayHold(), leftoverOf(T)]).toEqual([false, undefined]);
+  });
+
+  it('proves nothing when it answers a dialog whose report was dropped as too old', () => {
+    human('draft');
+    state = 'blocked';
+    human('\r');
+    // XTerminal forgets the state after 10 minutes without a report and without output.
+    state = undefined; running = false;
+    human('\r');
+    state = 'idle'; running = true;
+    expect(mayHold()).toBe(true);
+    human('\r');
+    expect(mayHold()).toBe(false);
+  });
+
+  it.each([
+    ['another key sends', { enter: 'chat:newline', 'shift+enter': 'chat:submit' }],
+    ['a key sends that the app does not know', { enter: 'chat:newline', 'ctrl+s': 'chat:submit' }],
+    ['nothing does', { enter: null }],
+  ] as [string, ChatBindings][])('is a line break when %s', async (_what, chat) => {
+    await bind(chat);
+    human('draft', '\r');
+    expect(mayHold()).toBe(true);
+    human('\x15');
+    expect(mayHold()).toBe(true);
+    human('\x1b[13;2u');
+    expect(mayHold()).toBe(!('shift+enter' in chat));
+    confirmInputBoxEmpty(T);
+    expect(mayHold()).toBe(false);
+  });
+
+  it('proves nothing before the key bindings could be read', () => {
+    resetClaudeSubmitKey();
+    human('draft', '\r');
+    expect(mayHold()).toBe(true);
+  });
+
+  it('counts as before in other tabs, unless an agent runs there and Enter was changed in Claude Code', async () => {
+    cliType = 'shell'; state = undefined; running = false;
+    human('ls', '\r');
+    expect(mayHold()).toBe(false);
+    state = 'idle'; running = true;
+    human('hi', '\r');
+    expect(mayHold()).toBe(false);
+    await bind({ enter: 'chat:newline', 'shift+enter': 'chat:submit' });
+    human('hi', '\r');
+    expect(mayHold()).toBe(true);
+    human('\x03');
+    running = false;
+    human('ls', '\r');
+    expect(mayHold()).toBe(false);
+  });
+});
