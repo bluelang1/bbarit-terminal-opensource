@@ -11,7 +11,7 @@ const CHROME_KEYS = [
 
 describe('GUIDE_STEPS', () => {
   it('steps in spec order', () => {
-    expect(GUIDE_STEPS.map(s => s.id)).toEqual(['project', 'ai-terminal', 'status', 'approvals', 'keep-running', 'git-keys', 'hints', 'window-pin', 'team-status', 'share-tab', 'share-requests', 'pet']);
+    expect(GUIDE_STEPS.map(s => s.id)).toEqual(['project', 'ai-terminal', 'status', 'approvals', 'auto-approve', 'keep-running', 'git-keys', 'hints', 'window-pin', 'team-status', 'share-tab', 'share-requests', 'pet']);
   });
 
   it('team-status hidden while the agent team is off (Settings → Agent team in tabs)', () => {
@@ -65,6 +65,7 @@ describe('GUIDE_STEPS', () => {
     expect(byId.approvals.target?.selector).toBe('[data-guide="approvals"]');
     expect(byId.approvals.macOnly).toBeUndefined();
     expect(visibleSteps(false, false).map(s => s.id)).toContain('approvals');
+    expect(byId['auto-approve'].target?.selector).toBe('[data-guide="auto-approve"]');
     expect(byId.status.target).toBeUndefined();
     expect(byId.status.action).toBeUndefined();
     expect(byId.hints.target).toBeUndefined();

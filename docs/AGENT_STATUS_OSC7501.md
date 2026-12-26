@@ -184,6 +184,33 @@ tmux 안에서는 tmux 가 지원해야만 보고한다. 백그라운드 세션�
   done 도 알림이 간다.
 - 실기 확인(macOS + Claude Code)은 하지 않았다. 단위 테스트, `npm run build`, `npm run lint` 만 통과.
 
+## Automatic approval
+
+A live `state=blocked:kind=permission` report can be answered by the app. What it may and may not do is
+in SECURITY.md ("Automatic approval").
+
+- `src/terminal/autoApprove.ts`: the switches, one press for each `blocked` episode, counts and records. Pure.
+- `src/terminal/foreignWork.ts`: the saved mark of a tab that somebody else gave work. It goes with
+  `allowAgain` after the user confirmed (not if more work came meanwhile, `workRevision`), or when an agent was
+  seen after the mark, quit (OSC 133 `A` or the end of the PTY) and a `startup` session with a clean id is
+  reported. `useAutoApproveHost.ts` feeds it from App. Whatever types text of somebody else into a tab calls
+  `noteForeignWork` before the write.
+- `src/terminal/relayWork.ts`: passes the mark on with `agent run`, `agent send` and the notes of a child to its
+  parent. `src/scheduler/scheduleCtl.ts`: the `schedule.*` commands; a job keeps `bySecretary` / `fromMarked` and
+  marks the tab when it is typed. App passes a caller to them, and to `noteRelayWork` for `terminal.write`, only
+  if its token was checked (`verified === true`). No caller: the target is marked while any tab has the mark. A
+  checked caller that is no open tab (`setOpenTabs`): marked always. `noteReading` marks a checked caller that
+  reads a marked tab (`terminal.read`, `agent.status`, `agent.list`).
+- `src/terminal/recentAnswer.ts`: clicks and forced writes that count as an answer, like keys do in the gate.
+  `src/terminal/appInput.ts` is the gate as App has to use it: it notes every forced write.
+- `src/terminal/autoApproveDialog.ts`: the three known questions and the yes/no shape, read from the bottom of the
+  screen. Not known: null, and the request stays with the user. Extend it only with a text of Claude Code itself.
+- `src/terminal/autoApproveHost.ts`: the instance of the main window, `autoApproveRefusal` (who else may drive the
+  tab) and the press: one CR through the input gate, forced, 400 ms after the report. `stillWanted` checks
+  everything again in the step that writes it. An Enter the gate owes is still pressed after the dialog.
+- `src/terminal/chatDriven.ts`, `src/scheduler/secretaryJobs.ts`: the tabs of chats and of the remote secretary. A
+  new way to type into a tab from outside this computer has to be added to `autoApproveRefusal`.
+
 ## Model limit fallback
 
 `state=error` reports whose msg is the primary model's limit text (`You've hit your Fable limit ·

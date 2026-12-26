@@ -153,6 +153,11 @@ function wsCommand(ws, cmd, payload = {}) {
 
 /** Dispatch to the app UI bus — awaits __BBARIT_CTL__.dispatch(request) and returns parsed JSON. */
 async function dispatch(request) {
+  // What these type or read counts as the tab's own only with its token (automatic approval). Without
+  // one they work all the same. agent.* requests bring their token themselves.
+  if (request.caller && /^(terminal\.(read|write)|schedule\.)/.test(request.cmd) && process.env.BBARIT_TERM_TOKEN) {
+    request = { ...request, callerToken: process.env.BBARIT_TERM_TOKEN };
+  }
   const { ws, port } = await connectBridge();
   try {
     const script = `(async () => {
@@ -1637,11 +1642,14 @@ async function main() {
           ['id', 'command', 'schedule', 'enabled', 'nextRun'],
         );
       }
-      if (sub === 'add') return out((await dispatch({ cmd: 'schedule.add', command: args.join(' ') })).parsed);
+      // The tab it is run in: a job of a tab that somebody else gave work is typed as such.
+      const { caller } = agentCallerFields([], process.env);
+      const by = caller ? { caller } : {};
+      if (sub === 'add') return out((await dispatch({ cmd: 'schedule.add', command: args.join(' '), ...by })).parsed);
       if (sub === 'rm') return out((await dispatch({ cmd: 'schedule.delete', jobId: args[0] })).parsed);
-      if (sub === 'on') return out((await dispatch({ cmd: 'schedule.toggle', jobId: args[0], enabled: true })).parsed);
+      if (sub === 'on') return out((await dispatch({ cmd: 'schedule.toggle', jobId: args[0], enabled: true, ...by })).parsed);
       if (sub === 'off') return out((await dispatch({ cmd: 'schedule.toggle', jobId: args[0], enabled: false })).parsed);
-      if (sub === 'run') return out((await dispatch({ cmd: 'schedule.run', jobId: args[0] })).parsed);
+      if (sub === 'run') return out((await dispatch({ cmd: 'schedule.run', jobId: args[0], ...by })).parsed);
       if (sub === 'panel') return out((await dispatch({ cmd: 'schedule.panel' })).parsed);
       throw new Error('usage: sched list | add <natural line…> | rm <jobId> | on <jobId> | off <jobId> | run <jobId> | panel');
     }

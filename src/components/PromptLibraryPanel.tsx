@@ -25,6 +25,7 @@ import {
 import type { ApprovalRequest } from '../terminal/approvalRequests';
 import { loadRequestHistory, requestHistoryOf, subscribeRequestHistory } from '../terminal/requestHistory';
 import { ApprovalRequestList } from './ApprovalRequestList';
+import { AutoApproveGlobalSwitch } from './AutoApproveControls';
 import { RequestHistoryList, type RequestHistoryListProps } from './RequestHistoryList';
 
 export interface PromptEntry {
@@ -113,8 +114,8 @@ function getPathLabel(path?: string): string {
 
 export function PromptLibraryPanel({
   isOpen, onClose, onSend, projectPath, projectName, terminalId, historyBlock = 'not-running', onSendHistory, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest,
-  approvalsFocusRequest = 0, onApprovalsFocusHandled, approvalsShortcut, onShownTabChange, shares = shareStore,
-}: PromptLibraryPanelProps & { /** For tests: where the chat of shared tabs comes from. */ shares?: ShareStore }) {
+  approvalsFocusRequest = 0, onApprovalsFocusHandled, approvalsShortcut, onShownTabChange, shares = shareStore, autoApprovals,
+}: PromptLibraryPanelProps & { /** Below the approval requests: what was approved automatically. */ autoApprovals?: React.ReactNode; /** For tests: where the chat of shared tabs comes from. */ shares?: ShareStore }) {
   const { t, locale } = useTranslation();
   const [entries, setEntries] = useState<PromptEntry[]>([]);
   const [filterFav, setFilterFav] = useState(false);
@@ -408,6 +409,7 @@ export function PromptLibraryPanel({
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', padding: '3px 5px' }}>
+        {showApprovals && <AutoApproveGlobalSwitch />}
         {showApprovals && onOpenApprovalRequest && (
           <ApprovalRequestList
             items={approvalRequests}
@@ -418,6 +420,7 @@ export function PromptLibraryPanel({
             kindLabel={kind => t(`promptLib.approvals.kind.${kind}` as const)}
           />
         )}
+        {showApprovals && autoApprovals}
         {showHistory && (
           <RequestHistoryList items={history} onSend={text => onSendHistory?.(text)} block={historyBlock} meLabel={t('promptLib.history.me')} />
         )}
