@@ -222,9 +222,10 @@ describe('the list of people', () => {
     const mute = vi.spyOn(api, 'participantMute');
     await open();
     const blockButton = () => button(`지영: ${s.blockInput}`);
-    // Somebody with the common token could come back as somebody else, so the server lets nobody new in.
+    // Whoever is blocked could come back as somebody else with the common token, also somebody with a
+    // personal invite, so the server lets nobody new in.
     expect(blockButton().title).toBe(`${s.blockInputHint}\n${s.closesDoor}`);
-    expect(button(`민수: ${s.blockInput}`).title).toBe(s.blockInputHint);
+    expect(button(`민수: ${s.blockInput}`).title).toBe(`${s.blockInputHint}\n${s.closesDoor}`);
     await click(blockButton());
     expect(blockButton().title).toBe(s.blockInputHint);
     expect(blockButton().getAttribute('aria-pressed')).toBe('true');

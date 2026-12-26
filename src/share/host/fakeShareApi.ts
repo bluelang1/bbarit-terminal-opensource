@@ -252,7 +252,9 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     if (options.tlsFails) throw refusal(options.tlsFails);
     return { expiresAt: CERT_ENDS };
   };
-  const noCommon = (s: SharedTab): SharedTab => ({ ...s, participants: s.participants.filter((p) => p.invite !== 'common') });
+  /** `cut_common` in registry.rs: a yes to everyone was for those people. */
+  const noCommon = (s: SharedTab): SharedTab =>
+    ({ ...s, participants: s.participants.filter((p) => p.invite !== 'common'), requestsFrom: 'personal' });
   /** Nobody new gets in with the common token any more: `throw_out` and `mute` in talk.rs. */
   const closeDoor = (shareId: string) => change(shareId, (s) => ({ ...s, common: s.common && { ...s.common, open: false } }));
   const inviteRevoke = async ({ inviteId }: { inviteId: string }) => {
@@ -330,7 +332,7 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       const way = { reach, privateAddress, privateTls };
       await start(way);
       const { shareId, link } = addTo({ terminalId, tabName, cliType }, way, (s) => ({
-        participants: noCommon(s).participants, common: fakeCommon({ createdAt: Date.now(), max }),
+        participants: noCommon(s).participants, requestsFrom: 'personal', common: fakeCommon({ createdAt: Date.now(), max }),
       }));
       forgotten.delete(shareId);
       commonTokens.set(shareId, `tok-of-common-${++made}`);
@@ -392,8 +394,10 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     async allowChat({ shareId, on }) { find(shareId); change(shareId, (s) => ({ ...s, allowChat: on })); },
     async commonOpen({ shareId, open }) {
       if (!find(shareId).common) throw refusal('commonOff');
-      // The token stays the same.
-      change(shareId, (s) => ({ ...s, common: s.common && { ...s.common, open } }));
+      // The token stays the same, but others may come with it than those who were allowed to ask.
+      change(shareId, (s) => ({
+        ...s, common: s.common && { ...s.common, open }, requestsFrom: open && !s.common?.open ? 'personal' : s.requestsFrom,
+      }));
     },
     agentChanged(shareId) {
       const requestIds = [...authors].filter(([, author]) => author.shareId === shareId).map(([id]) => id);
@@ -407,7 +411,7 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     async participantMute({ shareId, participantId, muted }) {
       const person = find(shareId).participants.find((p) => p.id === participantId);
       if (!person) throw refusal('participantNotFound');
-      if (muted && person.invite === 'common') closeDoor(shareId);
+      if (muted) closeDoor(shareId);
       // What this person has waiting is taken back.
       changePerson(shareId, participantId, (p) => ({ ...p, chatMuted: muted, waiting: muted ? 0 : p.waiting }));
     },

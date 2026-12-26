@@ -53,9 +53,9 @@ export function ParticipantsPopover({ share, store, language, anchor, onClose }:
     if (isLast(p)) return s.revokeLastText;
     return share.common?.open ? `${s.removePersonalText} ${s.closesDoor}` : s.removePersonalText;
   };
-  /** Blocking a guest of the common invite closes it to new people; letting go does not open it. */
+  /** Blocking anybody closes the common invite to new people; letting go does not open it. */
   const blockHint = (p: ShareParticipant) =>
-    (p.invite === 'common' && !p.chatMuted && share.common?.open ? `${s.blockInputHint}\n${s.closesDoor}` : s.blockInputHint);
+    (!p.chatMuted && share.common?.open ?`${s.blockInputHint}\n${s.closesDoor}` : s.blockInputHint);
 
   return (
     <div ref={rootRef} className="share-people-layer" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>

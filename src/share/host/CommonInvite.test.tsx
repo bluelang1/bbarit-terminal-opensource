@@ -131,14 +131,12 @@ describe('the common invite', () => {
     expect(section().queryByText(token)).toBeNull();
   });
 
-  it('closes when a guest of it is blocked, not when one with a personal invite is', async () => {
+  it.each(['지영', '민수'])('closes when somebody is blocked, whatever invite they have, and stays closed after that: %s', async (name) => {
     const people = [fakeParticipant('지영', { invite: 'common' }), fakeParticipant('민수')];
     const { api, now } = await setup({ common: fakeCommon(), invites: [fakeInvite('민수')], participants: people });
-    await act(async () => { await api.participantMute({ shareId: S, participantId: 'p-민수', muted: true }); });
-    expect(now()!.common!.open).toBe(true);
-    await act(async () => { await api.participantMute({ shareId: S, participantId: 'p-지영', muted: true }); });
+    await act(async () => { await api.participantMute({ shareId: S, participantId: `p-${name}`, muted: true }); });
     expect(section().getByText(s.commonClosed)).toBeTruthy();
-    await act(async () => { await api.participantMute({ shareId: S, participantId: 'p-지영', muted: false }); });
+    await act(async () => { await api.participantMute({ shareId: S, participantId: `p-${name}`, muted: false }); });
     expect(now()!.common!.open).toBe(false);
   });
 

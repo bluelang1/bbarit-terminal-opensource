@@ -144,6 +144,28 @@ export function ShareHostRoot(props: ShareHostRootProps) {
     return () => { void listening.then((stop) => stop()); };
   }, [store]);
 
+  // The switch stays on, so nothing else shows that the server took "everyone" back. The host cannot
+  // do that with the switch: who may ask is only chosen when it goes on.
+  useEffect(() => {
+    const openToAll = () => new Set(store.getSnapshot().shares
+      .filter((share) => share.allowRequests && share.requestsFrom === 'all').map((share) => share.shareId));
+    let before = openToAll();
+    return store.subscribe(() => {
+      const now = openToAll();
+      const narrowed = store.getSnapshot().shares.filter(({ shareId, allowRequests }) => allowRequests && before.has(shareId) && !now.has(shareId));
+      before = now;
+      const { toast, s: texts } = latest.current;
+      for (const { shareId, terminalId, tabName } of narrowed) {
+        toast({
+          id: `share-requests-narrowed:${shareId}`,
+          terminalId,
+          title: fill(texts.requestsNarrowedTitle, { tab: tabName }),
+          text: texts.requestsNarrowed,
+        });
+      }
+    });
+  }, [store]);
+
   useEffect(() => startAgentQuitPause(store), [store]);
 
   const canType = !!props.typing;
