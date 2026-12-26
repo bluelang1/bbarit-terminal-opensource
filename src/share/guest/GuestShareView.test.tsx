@@ -714,7 +714,7 @@ describe('texts', () => {
   });
 
   it('does not tell whether the share exists when refused', () => {
-    expect(GUEST_STRINGS.en.end.refused).toBe('Could not connect. Check the link and the token.');
+    expect(GUEST_STRINGS.en.end.refused).toBe('Could not connect. Check the link and the token. If both are right, the host may not be letting new people in: ask the host.');
   });
 
   it('adds the date to requests of another day', () => {

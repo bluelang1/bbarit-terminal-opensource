@@ -1,8 +1,8 @@
 // The parts of requests and chat that need no page.
 
 import { describe, expect, it } from 'vitest';
-import type { ChatItem, HistoryItem } from '../protocol';
-import { chatDisconnected, EMPTY_CHAT, markRead, splitLinks, unreadIn, withChat, withChatAnswer, withChats, withOutgoing } from './chat';
+import { removeInvisible, type ChatItem, type HistoryItem } from '../protocol';
+import { chatDisconnected, EMPTY_CHAT, markRead, unreadIn, withChat, withChatAnswer, withChats, withOutgoing } from './chat';
 import { asDraft, putIn } from './draft';
 import { afterDisconnect, ownRequests, withAnswer, type SentRequest } from './requests';
 
@@ -97,26 +97,16 @@ describe('the chat log', () => {
   });
 });
 
-describe('splitLinks', () => {
-  const links = (text: string) => splitLinks(text).flatMap(({ url }) => (url ? [url.href] : []));
-
-  it('finds web addresses, without what ends the sentence', () => {
-    expect(splitLinks('보세요: https://x.example/a?b=1. 끝')).toEqual([
-      { text: '보세요: ' }, { text: 'https://x.example/a?b=1', url: new URL('https://x.example/a?b=1') }, { text: '. 끝' },
-    ]);
-    expect(links('(http://x.example/a), HTTPS://X.example/b! https://x.example/c_(d)')).toEqual([
-      'http://x.example/a', 'https://x.example/b', 'https://x.example/c_(d)',
-    ]);
+describe('characters that nobody sees', () => {
+  it('are known: format characters, blank letters, variation selectors, tags', () => {
+    expect(removeInvisible('\u200ba\u00ad\u2800b\u3164\ufe0f\u061c\u202e\u{e0041}\u{1d173}\u{e0100}\n\tc 손님')).toBe('ab\n\tc 손님');
   });
 
-  it('leaves everything else as text, and loses none of it', () => {
-    for (const text of ['', 'javascript:alert(1)', 'data:text/html,x file:///etc ftp://x.example', 'https:// http://', 'x.example www.x.example']) {
-      expect(links(text)).toEqual([]);
-      expect(splitLinks(text).map(part => part.text).join('')).toBe(text);
-    }
-  });
-
-  it('shows letters that look like others for what they are', () => {
-    expect(links('https://\u0430pple.com/')).toEqual(['https://xn--pple-43d.com/']);
+  it('do not keep a text from being found again after the server took them out', () => {
+    const arrived: HistoryItem = { id: 'rq1', at: 1, name: '민수', host: false, text: 'ab', from: 'p1', status: 'sent' };
+    const sent = afterDisconnect([{ id: 'c1', text: 'a\u200db', seen: [] }]);
+    expect(ownRequests(sent, [arrived], 'p1').map(({ state }) => state)).toEqual(['sent']);
+    const lost = chatDisconnected(withOutgoing(EMPTY_CHAT, 'c2', 'all', 'a\ufe0fb'));
+    expect(withChats(lost, [{ id: 'm1', at: 1, room: 'all', from: { id: 'p1', name: '민수' }, text: 'ab' }], 'p1').outgoing).toEqual([]);
   });
 });

@@ -107,6 +107,13 @@ export const MAX_ROOM_CHATS = 200;
 /** As the server counts: an emoji is one character here, and two in `text.length`. */
 export const textLength = (text: string): number => Array.from(text).length;
 
+// Variation selectors, format characters (direction marks and joiners among them), blank letters,
+// marks around notes and music, tags.
+const INVISIBLE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}\u180b-\u180d\u180f\p{Cf}\u2800\u3164\u115f\u1160\uffa0\ufff9-\ufffb\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}]/gu;
+
+/** What the server takes out of names, requests and chat: it can make a text read like another one. */
+export const removeInvisible = (text: string): string => text.replace(INVISIBLE, '');
+
 const AGENT_STATES: readonly string[] = ['working', 'blocked', 'done', 'idle'];
 const END_REASONS: readonly string[] = ['ended', 'revoked', 'replaced', 'closing', 'slow', 'refused', 'busy', 'name'];
 const REQUEST_STATES: readonly string[] = ['queued', 'sent', 'refused'];

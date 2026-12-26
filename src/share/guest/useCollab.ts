@@ -59,7 +59,9 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
       case 'chat': {
         const { item } = msg;
         setChat(old => withChat(old, item, youRef.current));
-        if (item.from.id !== youRef.current) speak(stringsRef.current.newChat(item.from.name, item.text));
+        const { id, name, common } = item.from;
+        const { newChat, commonMark } = stringsRef.current;
+        if (id !== youRef.current) speak(newChat(common ? `${name} (${commonMark})` : name, item.text));
         break;
       }
     }

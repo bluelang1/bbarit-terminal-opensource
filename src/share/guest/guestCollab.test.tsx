@@ -1,7 +1,8 @@
 // Requests, chat, names and people on the guest page.
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { shareEn } from '../../i18n/share';
 import type { HistoryItem, ServerMsg } from '../protocol';
 import fixture from '../protocolFixture.json';
 import { GuestShareView } from './GuestShareView';
@@ -415,33 +416,31 @@ describe('the chat', () => {
     const { from, message, spoken } = open();
     expect(spoken()).toBe('');
     from('m5', 'hi');
-    expect(spoken()).toBe(ko.newChat('지영', 'hi'));
+    // Who only hears it must know as well that nobody checked the name.
+    const heard = ko.newChat(`지영 (${ko.commonMark})`, 'hi');
+    expect(spoken()).toBe(heard);
     message({ t: 'chat', item: { ...chat.item, id: 'm8', text: 'mine', from: { id: 'p1', name: '민수' } } });
-    expect(spoken()).toBe(ko.newChat('지영', 'hi'));
+    expect(spoken()).toBe(heard);
   });
 
-  it('shows markup as text, and opens an address only after the reader has seen it', async () => {
+  it('says under the field that the own name is self-chosen', () => {
+    const { tab, message, find } = open();
+    message({ ...hello, common: true });
+    message(perm);
+    message({ ...people, list: [{ id: 'p1', name: '민수', common: true }] });
+    fireEvent.click(tab);
+    expect(find('.share-chat-note')!.textContent).toBe(`${ko.chatNote} ${ko.sendAs('민수')} ${ko.commonMark}`);
+  });
+
+  it('shows markup and addresses as plain text: nothing in a message can be clicked', () => {
     const { tab, from, container, texts } = open();
     fireEvent.click(tab);
     const html = '<img src=x onerror="alert(1)"><a href="https://x.example/">y</a>';
+    const address = '보세요 https://x.example@evil.example/a. javascript:alert(1)';
     from('m5', html);
-    from('m6', '보세요 https://x.example@evil.example/a. javascript:alert(1)');
-    expect(texts().slice(1)).toEqual([html, '보세요 https://x.example@evil.example/a. javascript:alert(1)']);
-    expect(container.querySelector('img, .share-chats a')).toBeNull();
-    const link = button('https://x.example@evil.example/a');
-    link.focus();
-    fireEvent.click(link);
-    const dialog = screen.getByRole('alertdialog', { name: ko.linkTitle });
-    expect(dialog.textContent).toContain('https://x.example@evil.example/a');
-    expect(dialog.textContent).toContain(ko.linkHost('evil.example'));
-    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: ko.cancel }));
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
-    expect([screen.queryByRole('alertdialog'), document.activeElement]).toEqual([null, link]);
-    fireEvent.click(link);
-    const go = screen.getByRole('link', { name: ko.linkOpen });
-    expect(['href', 'target', 'rel'].map(name => go.getAttribute(name))).toEqual(['https://x.example@evil.example/a', '_blank', 'noopener noreferrer']);
-    fireEvent.click(go);
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    from('m6', address);
+    expect(texts().slice(1)).toEqual([html, address]);
+    expect(container.querySelector('.share-chats :is(img, a, button)')).toBeNull();
   });
 
   it('takes the place of the request box on a phone', () => {
@@ -496,17 +495,41 @@ describe('the keys of the page', () => {
     expect(view.panel.hidden).toBe(true);
   });
 
-  it('do nothing while the name is asked for or an address is shown', () => {
+  it('do nothing while the name is asked for', () => {
     const view = setup();
-    view.message({ ...chat, item: { ...chat.item, text: 'https://x.example/' } });
-    fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${ko.chat}`) }));
-    fireEvent.click(button('https://x.example/'));
-    fireEvent.keyDown(document.activeElement!, { key: 'h' });
     expect(view.panel.hidden).toBe(false);
     view.state({ phase: 'name' });
     fireEvent.keyDown(screen.getByLabelText(ko.nameLabel), { key: 'h' });
     fireEvent.keyDown(document.body, { key: 'h' });
     expect(view.panel.hidden).toBe(false);
+  });
+});
+
+describe('what the page says about requests', () => {
+  it('how they are typed, under the box and only while one can be sent', () => {
+    const view = setup();
+    const said = view.box()!.getAttribute('aria-describedby')!.split(' ').map(id => document.getElementById(id)?.textContent);
+    expect(said).toContain(ko.requestAsTyped);
+    expect(view.note()).not.toContain(ko.requestAsTyped); // that line is read out with every change
+    view.message({ ...perm, request: false });
+    expect(view.find('.share-ask')!.textContent).not.toContain(ko.requestAsTyped);
+  });
+
+  it('why the box is locked for a guest of the invite for several people, until the host allows those too', () => {
+    const view = setup({ allow: null });
+    view.message({ ...hello, common: true });
+    view.message({ ...perm, request: false });
+    expect(view.box()).toBeNull();
+    expect(view.note()).toContain(ko.requestLockedCommon);
+    expect(view.note()).not.toContain(ko.requestLocked);
+    view.message(perm);
+    expect([!!view.box(), view.note()?.includes(ko.requestLockedCommon)]).toEqual([true, false]);
+    view.message({ ...perm, request: false });
+    expect([view.box()!.readOnly, view.note()?.includes(ko.requestLockedCommon)]).toEqual([true, true]);
+  });
+
+  it('the same as the host when there was no agent to take one', () => {
+    expect(GUEST_STRINGS.en.refused['no-agent'].toLowerCase()).toBe(`${shareEn['share.host.reasonNoAgent']}.`);
   });
 });
 

@@ -1,7 +1,7 @@
 // What became of the requests of this guest. The server answers each one once (`result`); what
 // happens after that is in the history, where the request has the id the answer called `ref`.
 
-import type { HistoryItem, RefusedReason, RequestState, ServerMsg } from '../protocol';
+import { removeInvisible, type HistoryItem, type RefusedReason, type RequestState, type ServerMsg } from '../protocol';
 
 export interface SentRequest {
   id: string;
@@ -35,10 +35,10 @@ export const withAnswer = (sent: SentRequest[], msg: Extract<ServerMsg, { t: 're
 export const afterDisconnect = (sent: SentRequest[]): SentRequest[] =>
   (sent.every(request => request.before) ? sent : sent.map(request => ({ ...request, before: true as const })));
 
-// The server removes these; the end may be cut off.
+// The server removes what nobody sees; the end may be cut off.
 const sameText = (text: string, item: HistoryItem): boolean => {
-  const plain = text.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
-  const shown = item.text.trim();
+  const plain = removeInvisible(text).trim();
+  const shown = removeInvisible(item.text).trim();
   return item.truncated ? plain.startsWith(shown) : plain === shown;
 };
 

@@ -167,21 +167,22 @@ export interface GuestStrings {
   /** Read out by a screen reader. */
   newChat(name: string, text: string): string;
 
-  linkTitle: string;
-  linkWarning: string;
-  linkHost(host: string): string;
-  linkOpen: string;
-  cancel: string;
+  /** In place of `requestLocked` for a guest with a self-chosen name: those are allowed separately. */
+  requestLockedCommon: string;
+  /** Under the box: what is not typed as it is written. */
+  requestAsTyped: string;
 }
 
 const koRefused: Record<RefusedReason, string> = {
   'not-allowed': '주인이 요청을 허용하지 않았습니다.',
   blocked: 'AI 가 승인을 기다리는 중이라 받지 못했습니다. 잠시 후 다시 보내세요.',
-  typing: '주인이 계속 입력하는 중이라 넣지 못했습니다.',
+  typing: '주인이 입력란을 2분 동안 쓰는 중이라 넣지 못했습니다.',
   'no-writer': '주인의 앱이 요청을 받지 못했습니다. 잠시 후 다시 보내세요.',
-  cancelled: '기다리는 동안 주인이 공유나 요청 허용을 멈췄습니다.',
-  'queue-full': '이미 3건이 대기 중입니다. 하나가 끝나면 다시 보내세요.',
-  'no-agent': '이 터미널에서 실행 중인 AI 가 없습니다.',
+  // Also when the program in the tab changed, and after ten minutes.
+  cancelled: '기다리는 동안 취소되어 전달되지 않았습니다. 주인이 공유나 요청을 멈췄거나, 너무 오래 기다린 요청입니다.',
+  'queue-full': '기다리는 요청이 너무 많습니다. 앞의 요청이 끝나면 다시 보내세요.',
+  // The host reads the same (share.host.reasonNoAgent).
+  'no-agent': '탭에 실행 중인 AI 가 없거나, 상태를 알리지 않는 AI 라 요청을 입력할 수 없습니다.',
   invalid: '보낼 수 없는 글자가 들어 있거나 내용이 비어 있습니다.',
   'too-long': '글이 너무 깁니다. 줄여서 보내세요.',
   rate: '너무 빨리 보냈습니다. 잠시 후 다시 보내세요.',
@@ -189,11 +190,11 @@ const koRefused: Record<RefusedReason, string> = {
 const enRefused: Record<RefusedReason, string> = {
   'not-allowed': 'The host does not allow requests.',
   blocked: 'The agent is waiting for an approval and could not take it. Send it again in a moment.',
-  typing: 'The host kept typing, so it could not be entered.',
+  typing: 'The host was using the input box for 2 minutes, so it could not be entered.',
   'no-writer': "The host's app could not take the request. Send it again in a moment.",
-  cancelled: 'While it waited, the host stopped the sharing or the requests.',
-  'queue-full': '3 requests are waiting already. Send it again when one is through.',
-  'no-agent': 'No agent is running in this terminal.',
+  cancelled: 'It was taken back while it waited, and not sent: the host stopped the sharing or the requests, or it waited too long.',
+  'queue-full': 'Too many requests are waiting. Send it again when some are through.',
+  'no-agent': 'No agent was running in the tab, or it does not report its status, so requests cannot be typed.',
   invalid: 'It has characters that cannot be sent, or it is empty.',
   'too-long': 'The text is too long. Make it shorter.',
   rate: 'That was too fast. Send it again in a moment.',
@@ -214,10 +215,11 @@ const ko: GuestStrings = {
   end: {
     ended: '공유가 끝났습니다. 다시 보려면 주인에게 새 초대를 요청하세요.',
     revoked: '이 초대는 더 이상 쓸 수 없습니다. 새 토큰을 받았다면 입력하세요.',
-    replaced: '같은 토큰으로 다른 곳에서 접속해 이 연결이 끊겼습니다. 여기서 보려면 다시 연결하세요.',
+    // Not "the same token": several people have the one of a common invite.
+    replaced: '다른 탭이나 다른 곳에서 같은 손님으로 접속해 이 연결이 끊겼습니다. 여기서 보려면 다시 연결하세요.',
     closing: '주인이 공유를 멈췄습니다. 다시 시작하면 자동으로 연결됩니다.',
     slow: '네트워크가 느려 화면을 따라가지 못해 연결을 끊었습니다. 다시 연결해 보세요.',
-    refused: '접속할 수 없습니다. 링크와 토큰을 확인하세요.',
+    refused: '접속할 수 없습니다. 링크와 토큰을 확인하세요. 맞는데도 안 되면 주인이 새 손님을 받지 않는 중일 수 있으니 주인에게 물어보세요.',
     busy: '지금은 연결할 수 없습니다. 잠시 후 자동으로 다시 연결합니다.',
     name: '이름을 적으면 들어갈 수 있습니다.',
   },
@@ -354,11 +356,8 @@ const ko: GuestStrings = {
   newMessages: '새 글',
   newChat: (name, text) => `새 대화, ${name}: ${text}`,
 
-  linkTitle: '이 주소를 열까요?',
-  linkWarning: '대화에 적힌 주소입니다. 아는 곳인지 확인하고 여세요.',
-  linkHost: host => `연결되는 곳: ${host}`,
-  linkOpen: '새 탭에서 열기',
-  cancel: '취소',
+  requestLockedCommon: '보기 전용입니다. 여러 사람이 함께 쓰는 초대로 들어오면 주인이 따로 허용해야 요청을 보낼 수 있습니다.',
+  requestAsTyped: '줄을 바꾼 곳은 " / " 로 바뀌어 전달됩니다. @파일 로 파일을 넣을 수는 없습니다.',
 };
 
 const en: GuestStrings = {
@@ -376,10 +375,10 @@ const en: GuestStrings = {
   end: {
     ended: 'The sharing has ended. To watch again, ask the host for a new invitation.',
     revoked: 'This invitation is no longer valid. If you received a new token, enter it.',
-    replaced: 'The same token connected from another place, so this connection was closed. Reconnect to watch here.',
+    replaced: 'The same guest connected from another tab or place, so this connection was closed. Reconnect to watch here.',
     closing: 'The host has stopped sharing for now. This page reconnects by itself when it starts again.',
     slow: 'The network was too slow to keep up with the screen, so the connection was closed. Try to reconnect.',
-    refused: 'Could not connect. Check the link and the token.',
+    refused: 'Could not connect. Check the link and the token. If both are right, the host may not be letting new people in: ask the host.',
     busy: 'Cannot connect right now. This page tries again by itself in a moment.',
     name: 'Enter a name to come in.',
   },
@@ -516,11 +515,8 @@ const en: GuestStrings = {
   newMessages: 'New messages',
   newChat: (name, text) => `New message, ${name}: ${text}`,
 
-  linkTitle: 'Open this address?',
-  linkWarning: 'Somebody wrote it in the chat. Open it only if you know the place.',
-  linkHost: host => `It leads to: ${host}`,
-  linkOpen: 'Open in a new tab',
-  cancel: 'Cancel',
+  requestLockedCommon: 'View only: with an invitation for several people you can send requests only if the host allows that too.',
+  requestAsTyped: 'Line breaks are sent as " / ", and @file does not work.',
 };
 
 export type GuestLanguage = 'ko' | 'en';

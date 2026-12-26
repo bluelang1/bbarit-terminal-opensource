@@ -1,6 +1,6 @@
 // The chat as this page knows it: what the server sent, what is on its way, what was not read yet.
 
-import { MAX_ROOM_CHATS, type ChatItem, type ChatRoom, type RefusedReason, type ServerMsg } from '../protocol';
+import { MAX_ROOM_CHATS, removeInvisible, type ChatItem, type ChatRoom, type RefusedReason, type ServerMsg } from '../protocol';
 
 export interface OutgoingChat {
   id: string;
@@ -29,12 +29,13 @@ export function withChats(log: ChatLog, items: readonly ChatItem[], you: string 
   const known = new Set(log.items.map(({ id }) => id));
   const unread = items.filter(({ id, from }) => log.unread.has(id) || (log.loaded && !known.has(id) && from.id !== you));
   const arrived = items.filter(({ from }) => from.id === you);
+  const plain = (text: string) => removeInvisible(text).trim();
   return {
     items,
     unread: new Set(unread.map(({ id }) => id)),
     // The answer was lost, the message was not.
     outgoing: log.outgoing.filter(({ failed, room, text, seen }) => (
-      failed !== 'lost' || !arrived.some(item => item.room === room && !seen.includes(item.id) && item.text.trim() === text.trim())
+      failed !== 'lost' || !arrived.some(item => item.room === room && !seen.includes(item.id) && plain(item.text) === plain(text))
     )),
     loaded: true,
   };
@@ -71,29 +72,4 @@ export function withChatAnswer(log: ChatLog, { id, ok, reason }: Extract<ServerM
 export function chatDisconnected(log: ChatLog): ChatLog {
   if (log.outgoing.every(({ failed }) => failed)) return log;
   return { ...log, outgoing: log.outgoing.map(message => (message.failed ? message : { ...message, failed: 'lost' as const })) };
-}
-
-export type TextPart = { text: string; url?: URL };
-
-/** `text` in pieces; those with a `url` are web addresses. Nothing but http and https ever is one. */
-export function splitLinks(text: string): TextPart[] {
-  const parts: TextPart[] = [];
-  let end = 0;
-  for (const found of text.matchAll(/https?:\/\/[^\s<>"]+/gi)) {
-    // What ends a sentence is not part of the address.
-    let address = found[0].replace(/[.,;:!?'…。、」』》〉\]]+$/, '');
-    if (address.endsWith(')') && !address.includes('(')) address = address.replace(/[).,]+$/, '');
-    let url: URL;
-    try {
-      url = new URL(address);
-    } catch {
-      continue;
-    }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
-    if (found.index > end) parts.push({ text: text.slice(end, found.index) });
-    parts.push({ text: address, url });
-    end = found.index + address.length;
-  }
-  if (end < text.length) parts.push({ text: text.slice(end) });
-  return parts;
 }

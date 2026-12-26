@@ -23,7 +23,6 @@ import {
   DEFAULT_HISTORY, HEADER_SHRINKS_AFTER, historyOpenAtFirst, historyWidth, layoutFor, loadPrefs, maxHistory, MIN_HISTORY,
   roomAboveFor, savePrefs, type GuestPrefs,
 } from './layout';
-import { LinkDialog } from './LinkDialog';
 import { FontMenu, Menu, SettingsMenu } from './Menus';
 import { NameForm } from './NameForm';
 import { PeopleList } from './Names';
@@ -142,8 +141,6 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const setDraft = (place: keyof Drafts, next: Draft) => setDrafts(old => ({ ...old, [place]: next }));
   const [tab, setTab] = useState<PanelTab>('history');
   const [room, setRoom] = useState<ChatRoom>('all');
-  /** An address of the chat that the reader is asked about. */
-  const [link, setLink] = useState<URL | null>(null);
 
   const [prefs, setPrefs] = useState(loadPrefs);
   const choose = useCallback((next: Partial<GuestPrefs>) => setPrefs(old => ({ ...old, ...next })), []);
@@ -234,7 +231,6 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
           setHello(null);
           setHistory([]);
           setMenu(null);
-          setLink(null);
           setDrafts(NO_DRAFTS);
           setTab('history');
           setRoom('all');
@@ -329,7 +325,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const font = view.font || theme.fontSize;
   const pressRef = useRef<(event: KeyboardEvent) => void>(() => {});
   pressRef.current = event => {
-    const key = asksToken || link ? null : guestKey(event, rootRef.current);
+    const key = asksToken ? null : guestKey(event, rootRef.current);
     if (!key) return;
     event.preventDefault();
     switch (key) {
@@ -607,7 +603,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
             <ChatPanel
               strings={strings} visible={chatVisible} live={live} allowed={collab.canChat} log={collab.chat} you={collab.you} me={collab.me}
               room={room} onRoom={setRoom} draft={drafts[room]} onDraft={next => setDraft(room, next)} onSend={sendChat} fieldRef={chatRef}
-              onLeave={() => chatTabRef.current?.focus()} onLink={setLink}
+              onLeave={() => chatTabRef.current?.focus()}
               onPutBack={message => {
                 setDraft(message.room, putIn(drafts[message.room], message.text, MAX_CHAT_CHARS, null));
                 collab.dismissChat(message.id);
@@ -620,7 +616,6 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
         {/* The words are a new element every time, or the same ones twice would be read once. */}
         <div className="share-spoken" aria-live="polite">{collab.spoken.text && <p key={collab.spoken.n}>{collab.spoken.text}</p>}</div>
       </div>
-      {link && <LinkDialog url={link} strings={strings} onClose={() => setLink(null)} />}
       {state.phase === 'token' && (
         <TokenForm
           strings={strings}

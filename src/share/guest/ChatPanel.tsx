@@ -1,9 +1,10 @@
 // Chat between the people of a share: with everyone, or with the host alone. It never goes to the
-// agent; the box for that is under the terminal (RequestBox.tsx).
+// agent; the box for that is under the terminal (RequestBox.tsx). What others write is plain text in
+// a bordered block of its own, also a web address: nothing in it can be clicked.
 
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { MAX_CHAT_CHARS, type ChatRoom } from '../protocol';
-import { splitLinks, unreadIn, type ChatLog, type OutgoingChat } from './chat';
+import { unreadIn, type ChatLog, type OutgoingChat } from './chat';
 import { Composer } from './Composer';
 import type { Draft } from './draft';
 import { historyTime } from './historyList';
@@ -33,24 +34,11 @@ export interface ChatPanelProps {
   onLeave(): void;
   onPutBack(message: OutgoingChat): void;
   onDismiss(message: OutgoingChat): void;
-  onLink(url: URL): void;
   fieldRef: RefObject<HTMLTextAreaElement | null>;
 }
 
-function MessageText({ text, onLink }: { text: string; onLink(url: URL): void }) {
-  return (
-    <div className="share-chat-text">
-      {splitLinks(text).map((part, i) => {
-        const { url } = part;
-        // A button, not a link: nothing of the browser (middle click, drag, preview) opens it unasked.
-        return url ? <button type="button" className="share-link" key={i} onClick={() => onLink(url)}>{part.text}</button> : part.text;
-      })}
-    </div>
-  );
-}
-
 export function ChatPanel({
-  strings, visible, live, allowed, log, you, me, room, onRoom, draft, onDraft, onSend, onLeave, onPutBack, onDismiss, onLink, fieldRef,
+  strings, visible, live, allowed, log, you, me, room, onRoom, draft, onDraft, onSend, onLeave, onPutBack, onDismiss, fieldRef,
 }: ChatPanelProps) {
   const noteId = useId();
   const listRef = useRef<HTMLOListElement>(null);
@@ -110,7 +98,7 @@ export function ChatPanel({
                 <PersonName {...item.from} you={item.from.id === you} strings={strings} />
                 <time title={new Date(item.at).toLocaleString()}>{historyTime(item.at)}</time>
               </div>
-              <MessageText text={item.text} onLink={onLink} />
+              <div className="share-chat-text">{item.text}</div>
             </li>
           ))}
           {outgoing.map(message => {
@@ -147,7 +135,11 @@ export function ChatPanel({
           />
         )}
         {!open && <p className="share-chat-locked" aria-live="polite">{live ? strings.chatLocked : strings.notConnected}</p>}
-        <p className="share-chat-note" id={noteId}>{strings.chatNote}{open && me && ` ${strings.sendAs(me.name)}`}</p>
+        <p className="share-chat-note" id={noteId}>
+          {strings.chatNote}
+          {open && me && ` ${strings.sendAs(me.name)}`}
+          {open && me?.common && <> <span className="share-common" title={strings.commonHint}>{strings.commonMark}</span></>}
+        </p>
       </div>
     </>
   );

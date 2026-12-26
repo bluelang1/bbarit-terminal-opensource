@@ -51,7 +51,8 @@ export function RequestBox({
   if (open && !opened) setOpened(true);
   const waiting = rows.filter(isWaiting).length;
   const full = waiting >= MAX_WAITING;
-  const locked = opened && !live ? strings.notConnected : strings.requestLocked;
+  const locked = opened && !live ? strings.notConnected : me?.common ? strings.requestLockedCommon : strings.requestLocked;
+  const asTyped = open && <p className="share-ask-hint" id={`${noteId}-typed`}>{strings.requestAsTyped}</p>;
 
   return (
     <section className="share-ask" data-locked={!open || undefined} aria-label={strings.requestLabel} hidden={hidden}>
@@ -75,11 +76,13 @@ export function RequestBox({
       <TypingNote writers={writers} strings={strings} />
       {opened && (
         <Composer
-          label={strings.requestLabel} placeholder={strings.requestPlaceholder} max={MAX_REQUEST_CHARS} describedBy={noteId}
+          label={strings.requestLabel} placeholder={strings.requestPlaceholder} max={MAX_REQUEST_CHARS}
+          describedBy={open ? `${noteId} ${noteId}-typed` : noteId}
           draft={draft} onDraft={onDraft} locked={!open} full={full}
           onSend={onSend} onLeave={onLeave} onWriting={onWriting} fieldRef={fieldRef} strings={strings}
         />
       )}
+      {asTyped}
       <p className="share-ask-note" id={noteId} aria-live="polite">
         {!open && <svg className="share-lock" viewBox="0 0 16 18" width="14" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.500" strokeLinejoin="round"><path d="M2 8.500 14 8l-.5 8L2.500 16.500ZM4.500 8c-.5-8 7-8 6.500 0" /></svg>}
         {/* The name as the host has it: a number can have been added to it. */}
