@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_VIEW, type SharedTab } from '../share/host/shareApi';
 import { setAgentPresenceHost, type AgentPresence } from './agentPresence';
 import { AUTO_APPROVE_DELAY_MS, type LiveAgentStatus } from './autoApprove';
-import { autoApprove, autoApproveRefusal, noteAutoApproveStatus, setAutoApproveTerminals, setChatDrivenTabs } from './autoApproveHost';
+import {
+  autoApprove, autoApproveRefusal, noteAutoApproveStatus, noteSecretaryTyped, setAutoApproveTerminals, setChatDrivenTabs, setSecretaryJobTabs,
+} from './autoApproveHost';
 import { markLeftover } from './inputBox';
 import { lastHumanInputAt, pendingUnsentText, queueAutoInput, resetInputGate, setInputGateHost, writeHumanInput } from './inputGate';
 
@@ -70,6 +72,28 @@ describe('autoApproveRefusal', () => {
     expect(autoApproveRefusal(T, store(null), true)).toBeNull();
     setChatDrivenTabs(['other', T]);
     expect(autoApproveRefusal(T, store(null), true)).toBe('chat');
+  });
+
+  it('refuses a tab that has a job of the secretary', () => {
+    setSecretaryJobTabs(['other', T]);
+    expect(autoApproveRefusal(T, store(null), true)).toBe('secretary');
+    setSecretaryJobTabs(['other']);
+    expect(autoApproveRefusal(T, store(null), true)).toBeNull();
+  });
+
+  it('refuses a tab from the moment the secretary types into it, and tells the switches', async () => {
+    const heard = vi.fn();
+    const stop = autoApprove.subscribe(heard);
+    noteSecretaryTyped('typed');
+    expect(autoApproveRefusal('typed', store(null), true)).toBe('secretary');
+    expect(autoApproveRefusal(T, store(null), true)).toBeNull();
+    // Not at once: a job can start inside a state update of React.
+    expect(heard).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(heard).toHaveBeenCalledTimes(1);
+    setSecretaryJobTabs([]);
+    expect(autoApproveRefusal('typed', store(null), true)).toBe('secretary');
+    stop();
   });
 
   it('refuses as long as the shares or the chats are not known', () => {

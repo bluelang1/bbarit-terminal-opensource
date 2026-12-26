@@ -16,10 +16,10 @@ export const MAX_AUTO_APPROVALS = 50;
 export type AutoApproveChoice = 'follow' | 'on' | 'off';
 
 /**
- * Why a tab cannot have it. noReport: nothing in it reports over OSC 7501. guests, chat: somebody
- * other than the user at this computer may give the agent work. starting: that is not known yet.
+ * Why a tab cannot have it. noReport: nothing in it reports over OSC 7501. guests, chat, secretary:
+ * the agent may have its work from somewhere else than this computer. starting: not known yet.
  */
-export type AutoApproveRefusal = 'noReport' | 'guests' | 'chat' | 'starting';
+export type AutoApproveRefusal = 'noReport' | 'guests' | 'chat' | 'secretary' | 'starting';
 
 export interface LiveAgentStatus { state: AgentTabState; kind?: string }
 

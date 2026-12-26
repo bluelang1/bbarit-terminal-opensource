@@ -3940,6 +3940,14 @@ export const en = {
   'autoApprove.why.guests': "Guests of the shared tab may send requests to it",
   'autoApprove.why.chat': "A linked chat may send commands to this tab",
   'autoApprove.why.starting': "The app is still starting",
+  'autoApprove.why.secretary': "The secretary has a scheduled job for this tab or has typed into it",
+  'autoApprove.list.title': "Approved automatically",
+  'autoApprove.list.empty': "Nothing was approved automatically yet",
+  'autoApprove.list.closedTab': "(closed tab)",
+  'guide.step.auto-approve.title': "Say Yes to approval requests automatically",
+  'guide.step.auto-approve.body': "The app can press Yes for you whenever Claude Code asks whether it may go on. Turn on \"Approve automatically in all tabs\" at the top of the side panel's Approval requests tab, and it applies to the AI tabs of every project. The shield button in the strip at the right of a terminal switches it on or off for that tab alone; press it once more to follow the switch for all tabs again. The shield is orange while it is on. The app does not know what it approves, it only presses Yes. A command that deletes files runs too, so turn it on only for work you would let run unwatched. It does not answer questions, sign-ins, plans or requests that already wait, and it never picks \"don't ask again\". It is not available in a shared tab whose guests may send requests, in a tab that takes commands from a chat, or in a tab the secretary gave work. What was approved is listed further down in the same tab, with the time. After a restart of the app everything is off again.",
+  'guide.step.auto-approve.caption': "Turn this on to say Yes in all tabs automatically",
+  'guide.step.auto-approve.missing': "Open the side panel with the ‹ button on the right edge of the window and choose Approval requests. The switch is at the top.",
 };
 
 export type TranslationKey = keyof typeof en;

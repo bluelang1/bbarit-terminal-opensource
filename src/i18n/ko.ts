@@ -3942,4 +3942,12 @@ export const ko: Record<TranslationKey, string> = {
   'autoApprove.why.guests': "공유 손님이 이 탭에 요청을 보낼 수 있습니다",
   'autoApprove.why.chat': "연결된 채팅에서 이 탭에 명령을 보낼 수 있습니다",
   'autoApprove.why.starting': "앱이 아직 시작하는 중입니다",
+  'autoApprove.why.secretary': "비서가 이 탭에 예약 작업을 넣었거나 글을 입력했습니다",
+  'autoApprove.list.title': "자동으로 승인한 요청",
+  'autoApprove.list.empty': "아직 자동으로 승인한 요청이 없습니다",
+  'autoApprove.list.closedTab': "(닫힌 탭)",
+  'guide.step.auto-approve.title': "승인 요청에 자동으로 '예' 누르기",
+  'guide.step.auto-approve.body': "Claude Code가 '진행할까요?' 하고 물을 때마다 앱이 대신 Yes를 누르게 할 수 있어요. 옆 패널의 '승인 요청' 탭 맨 위에 있는 '모든 탭 자동 승인'을 켜면 모든 프로젝트의 AI 탭에 적용돼요. 터미널 오른쪽 버튼 줄의 방패 버튼으로는 그 탭만 켜거나 끌 수 있고, 한 번 더 누르면 다시 전체 설정을 따라요. 켜져 있는 탭의 방패는 주황색이에요. 앱은 무엇을 승인하는지 모르고 Yes만 눌러요. 파일을 지우는 명령도 그대로 실행되니, 맡겨도 되는 일에만 켜세요. 질문, 로그인, 계획 확인, 이미 기다리던 요청에는 답하지 않고, '다시 묻지 않기'도 고르지 않아요. 손님이 요청을 보낼 수 있는 공유 탭, 채팅에서 명령을 받는 탭, 비서가 일을 맡긴 탭에서는 쓸 수 없어요. 자동으로 승인한 요청은 같은 탭 아래쪽에 시각과 함께 나와요. 앱을 다시 켜면 모두 꺼져 있어요.",
+  'guide.step.auto-approve.caption': "켜면 모든 탭의 승인 요청에 자동으로 Yes를 눌러요",
+  'guide.step.auto-approve.missing': "창 오른쪽 가장자리의 ‹ 버튼으로 옆 패널을 열고 '승인 요청' 탭을 고르세요. 스위치는 맨 위에 있어요.",
 };

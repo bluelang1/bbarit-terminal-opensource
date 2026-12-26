@@ -22,6 +22,7 @@ export function AutoApproveGlobalSwitch() {
         type="button"
         role="switch"
         aria-checked={isOn}
+        data-guide="auto-approve"
         data-hint="off"
         title={t('autoApprove.globalTip')}
         onClick={(e) => { if (isUserClick(e)) autoApprove.setGlobal(!isOn); }}

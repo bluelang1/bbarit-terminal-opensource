@@ -247,7 +247,9 @@ import { ShareHostRoot } from './share/host/ShareHostRoot';
 import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
 import { SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
-import { setChatDrivenTabs, startAutoApprove } from './terminal/autoApproveHost';
+import { noteSecretaryTyped, setChatDrivenTabs, setSecretaryJobTabs, startAutoApprove } from './terminal/autoApproveHost';
+import { secretaryJobTabs } from './scheduler/secretaryJobs';
+import { AutoApprovals } from './components/AutoApprovalList';
 import { chatDrivenTabs } from './terminal/chatDriven';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
@@ -5268,6 +5270,8 @@ Office project scaffold created by BBARIT Terminal.
       : project?.activeTerminalId || '';
     const write = terminalWritersRef.current[terminalId];
     if (!write) return { ok: false, error: 'no live terminal to run the command in' };
+    // Before the text: what the agent then asks for is not approved automatically.
+    if (job.bySecretary) noteSecretaryTyped(terminalId);
     // 게이트에 맡긴다(사람 입력 대기·blocked 거부). 결과는 비동기라 거부는 콘솔에만 남긴다.
     const cliType = projectsRef.current.flatMap((p) => p.terminals).find((t) => t.id === terminalId)?.cliType;
     void queueAutoInput(terminalId, job.command, { source: 'scheduler', submit: true, submitDelayMs: gateSubmitDelayFor(cliType) }).then(async (res) => {
@@ -7503,6 +7507,8 @@ Office project scaffold created by BBARIT Terminal.
     slackAllowedChannels: appConfig.agent.slackAllowedChannels,
   })), [projects, agentSettings, appConfig.agent]);
   useEffect(() => setChatDrivenTabs(JSON.parse(chatDrivenKey) as string[]), [chatDrivenKey]);
+  const secretaryJobKey = useMemo(() => JSON.stringify(secretaryJobTabs(schedulerJobs)), [schedulerJobs]);
+  useEffect(() => setSecretaryJobTabs(JSON.parse(secretaryJobKey) as string[]), [secretaryJobKey]);
   const approvalsShortcut = useMemo(() => {
     try { return approvalsShortcutLabel(navigator.platform.toUpperCase().includes('MAC')); } catch { return approvalsShortcutLabel(false); }
   }, []);
@@ -8295,8 +8301,10 @@ Office project scaffold created by BBARIT Terminal.
   // drive the desktop UI — create/switch projects, change views, spawn terminals,
   // patch config, open the image/design/cowork panels. Kept in a ref so the tauri
   // listener registers once but always sees fresh state, mirroring the editor bridge.
-  const gatewayUiHandlerRef = useRef<(request: any) => Promise<any>>(async () => ({ ok: false, error: 'gateway ui not ready' }));
-  gatewayUiHandlerRef.current = async (request: any) => {
+  // `fromSecretary`: over the gateway. bbarit-ctl, a local program, comes here without it.
+  const gatewayUiHandlerRef = useRef<(request: any, fromSecretary?: boolean) => Promise<any>>(async () => ({ ok: false, error: 'gateway ui not ready' }));
+  gatewayUiHandlerRef.current = async (request: any, fromSecretary = false) => {
+    const bySecretary = fromSecretary ? { bySecretary: true } : {};
     // Resolve a note reference (absolute path, file name, title, or alias) to its path
     const resolveNotePathForBus = async (input: string): Promise<string | null> => {
       const raw = input.trim();
@@ -9318,7 +9326,7 @@ Office project scaffold created by BBARIT Terminal.
         const command = parsed.command || commandArg;
         if (!command) return { ok: false, error: 'could not extract the command part' };
         const terminalId = request?.terminalId ? String(request.terminalId) : undefined;
-        const job = createSchedulerJob(command, parsed.schedule, text, terminalId);
+        const job = { ...createSchedulerJob(command, parsed.schedule, text, terminalId), ...bySecretary };
         setSchedulerJobs((prev) => [...prev, job]);
         return { ok: true, jobId: job.id, command, schedule: describeSchedule(job.schedule), nextRun: new Date(job.nextRun).toISOString() };
       }
@@ -9334,7 +9342,7 @@ Office project scaffold created by BBARIT Terminal.
         if (!target) return { ok: false, error: `job not found: ${jobId}` };
         const enabled = request?.enabled != null ? request.enabled !== false : !target.enabled;
         setSchedulerJobs((prev) => prev.map((j) => j.id === jobId
-          ? { ...j, enabled, nextRun: enabled ? computeNextRun(j.schedule) : j.nextRun }
+          ? { ...j, enabled, nextRun: enabled ? computeNextRun(j.schedule) : j.nextRun, ...(enabled ? bySecretary : {}) }
           : j));
         return { ok: true, jobId, enabled };
       }
@@ -9342,9 +9350,9 @@ Office project scaffold created by BBARIT Terminal.
         const jobId = String(request?.jobId || '').trim();
         const target = schedulerJobs.find((j) => j.id === jobId);
         if (!target) return { ok: false, error: `job not found: ${jobId}` };
-        const res = runSchedulerJob(target);
+        const res = runSchedulerJob({ ...target, ...bySecretary });
         if (!res.ok) return { ok: false, error: res.error };
-        setSchedulerJobs((prev) => prev.map((j) => j.id === jobId ? { ...j, lastRun: new Date().toISOString() } : j));
+        setSchedulerJobs((prev) => prev.map((j) => j.id === jobId ? { ...j, lastRun: new Date().toISOString(), ...bySecretary } : j));
         return { ok: true, jobId, command: target.command };
       }
       case 'schedule.panel': {
@@ -9413,7 +9421,7 @@ Office project scaffold created by BBARIT Terminal.
       const { requestId, request } = event.payload || ({} as { requestId: string; request: any });
       let result: any;
       try {
-        result = await gatewayUiHandlerRef.current(request || {});
+        result = await gatewayUiHandlerRef.current(request || {}, true);
       } catch (e: any) {
         result = { ok: false, error: String(e?.message || e) };
       }
@@ -25204,6 +25212,16 @@ Office project scaffold created by BBARIT Terminal.
               }}
               approvalRequests={approvalRequests}
               onOpenApprovalRequest={openApprovalRequest}
+              autoApprovals={(
+                <AutoApprovals
+                  tabName={(id) => {
+                    const project = projects.find((p) => p.terminals.some((tm) => tm.id === id));
+                    return project && [project.displayName || project.name, project.terminals.find((tm) => tm.id === id)?.name].filter(Boolean).join(' · ');
+                  }}
+                  // Like a click on a request; only the id of the tab is read there.
+                  onOpen={(id) => openApprovalRequest({ terminalId: id } as ApprovalRequest, { focus: false, commit: true })}
+                />
+              )}
               approvalsFocusRequest={approvalsFocusRequest}
               onApprovalsFocusHandled={clearApprovalsFocusRequest}
               approvalsShortcut={approvalsShortcut}

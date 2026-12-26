@@ -26,6 +26,8 @@ export interface ScheduledJob {
   lastRun?: string;
   /** 실행 대상 터미널 (없으면 실행 시점의 활성 터미널) */
   terminalId?: string;
+  /** The remote secretary made this job, switched it on or started it (secretaryJobs.ts). */
+  bySecretary?: boolean;
 }
 
 const STORAGE_KEY = 'octo-scheduler-jobs-v1';

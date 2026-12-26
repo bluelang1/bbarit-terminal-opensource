@@ -32,6 +32,21 @@ export function setChatDrivenTabs(ids: readonly string[] | null): void {
   autoApprove.changed();
 }
 
+let secretaryJobTabs: ReadonlySet<string> = new Set();
+/** The tabs that have a scheduled job of the remote secretary (scheduler/secretaryJobs.ts). */
+export function setSecretaryJobTabs(ids: readonly string[]): void {
+  secretaryJobTabs = new Set(ids);
+  autoApprove.changed();
+}
+
+/** Until the app restarts: nobody can tell when the agent is done with what it was given. */
+const typedBySecretary = new Set<string>();
+/** Before a job of the secretary is typed into a tab. Listeners hear of it a moment later. */
+export function noteSecretaryTyped(terminalId: string): void {
+  typedBySecretary.add(terminalId);
+  queueMicrotask(autoApprove.changed);
+}
+
 export function autoApproveRefusal(
   terminalId: string,
   { getSnapshot }: Pick<ShareStore, 'getSnapshot'> = shareStore,
@@ -42,6 +57,7 @@ export function autoApproveRefusal(
   const { ready, shares } = getSnapshot();
   if (shares.some((share) => share.terminalId === terminalId && share.state === 'live' && share.allowRequests)) return 'guests';
   if (chatTabs?.has(terminalId)) return 'chat';
+  if (typedBySecretary.has(terminalId) || secretaryJobTabs.has(terminalId)) return 'secretary';
   return chatTabs === null || (sharesCount && !ready) ? 'starting' : null;
 }
 
