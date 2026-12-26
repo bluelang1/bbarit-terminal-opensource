@@ -6,6 +6,7 @@ import type { AgentPresence } from '../../terminal/agentPresence';
 import type { AutoInputOptions, AutoInputResult, UnsentOutcome } from '../../terminal/inputGate';
 import type { AgentTabState } from '../../terminal/programStatus';
 import type { SharedRequest } from '../../terminal/requestHistory';
+import { removeInvisible } from '../protocol';
 import { checkCollabText, REQUEST_TEXT_MAX, typedLine } from './collabText';
 import type { CollabRequest, RefusedReason, RequestGate, ShareApi, SharedTab, WithdrawnRequests } from './shareApi';
 
@@ -307,8 +308,10 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
   };
 
   return {
-    onRequest(request) {
-      const { requestId, terminalId, author } = request;
+    onRequest(raw) {
+      const { requestId, terminalId } = raw;
+      const author = { ...raw.author, name: removeInvisible(raw.author.name) };
+      const request = { ...raw, author };
       if (stopped || seen.has(requestId)) return;
       seen.add(requestId);
       if (seen.size > 500) seen.delete(seen.values().next().value!);

@@ -2,7 +2,7 @@
 // the guest chose. Both stay in localStorage, per share, so that a reload or another day is the
 // same person again. The token is never kept here (token.ts). Never log the key.
 
-import { MAX_NAME_CHARS, textLength } from '../protocol';
+import { MAX_NAME_CHARS, removeInvisible, textLength } from '../protocol';
 
 export interface GuestIdentity {
   /** The same one every time. */
@@ -20,13 +20,11 @@ export function newGuestKey(random: (bytes: Uint8Array<ArrayBuffer>) => Uint8Arr
   return Array.from(random(new Uint8Array(32)), byte => KEY_LETTERS[byte & 63]).join('');
 }
 
-// Direction marks: invisible, and they can make a name read like another one.
-const DIRECTION_MARKS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const BLANKS = /[\s\u0000-\u001f\u007f-\u009f]+/g;
 
 /** The same rules as cleanName in ../host/guestName.ts, which the web page cannot load. */
 export const cleanGuestName = (raw: string): string =>
-  raw.normalize('NFC').replace(DIRECTION_MARKS, '').replace(BLANKS, ' ').trim();
+  removeInvisible(raw).normalize('NFC').replace(BLANKS, ' ').trim();
 
 /** What is wrong with a cleaned name. */
 export function guestNameProblem(name: string): 'empty' | 'tooLong' | null {

@@ -96,6 +96,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** R10: tags, Arabic letter mark, zero width, blank letters, variation selectors, directions, notes. */
+const INVISIBLE = [
+  '\u{e0001}', '\u{e0041}', '\u{e007f}', '\u061c', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad', '\u2800', '\u3164', '\u115f',
+  '\u1160', '\uffa0', '\ufe00', '\ufe0f', '\u{e0100}', '\u{e01ef}', '\u202e', '\u2066', '\ufff9', '\ufffb', '\u{1d173}', '\u{1d17a}',
+];
+
 describe('the text of a request', () => {
   it('may be ordinary text only', () => {
     expect(checkCollabText('a\r\nb\rc\td\u202e', 10)).toEqual({ text: 'a\nb\nc\td' });
@@ -104,6 +110,18 @@ describe('the text of a request', () => {
     }
     expect(checkCollabText('😀'.repeat(10), 10)).toEqual({ text: '😀'.repeat(10) });
     expect(checkCollabText('😀'.repeat(11), 10)).toEqual({ problem: 'too-long' });
+  });
+  it.each(INVISIBLE)('has nothing invisible in it: %j', (ch) => {
+    expect(checkCollabText(`a${ch}b\n${ch}c`, 5)).toEqual({ text: 'ab\nc' });
+    expect(checkCollabText(ch, 100)).toEqual({ problem: 'invalid' });
+  });
+  it('is typed and kept without anything invisible, and so is the name', async () => {
+    const { api } = await setup();
+    const hidden = INVISIBLE.join('');
+    api.request(S, MINSU, `[gu${hidden}est A] @${hidden}x`, { author: { id: MINSU, name: `민${hidden}수`, invite: 'personal' } });
+    await settle();
+    expect(written).toBe('\x1b[200~[손님 민수] (guest A] @ x [/손님]\x1b[201~\r');
+    expect(requestHistoryOf('t1').map(({ text, author }) => [text, author.name])).toEqual([['[guest A] @x', '민수']]);
   });
   it.each(['a\x1b[201~\r!rm', 'x'.repeat(REQUEST_TEXT_MAX + 1)])('is refused before anything is kept', async (text) => {
     const { api, ask } = await setup();
@@ -454,6 +472,9 @@ describe('the typed line', () => {
     ['[손님 b] [/손님]', '(손님 b] (/손님]'], ['[ guest b] [ / guest]', '( guest b] ( / guest]'], ['[손님'.normalize('NFD'), '(손님'], ['a[0]', 'a[0]'],
   ])('has no label of somebody else in it: %j', (text, typed) => {
     expect(typedLine('손님', 'A', text)).toBe(`[손님 A] ${typed} [/손님]`);
+  });
+  it.each(INVISIBLE)('has nothing invisible in the name or the text: %j', (ch) => {
+    expect(typedLine('guest', `Jose${ch}\u0301`, `x${ch} [${ch}guest] @${ch}y`)).toBe('[guest Jos\u00e9] x (guest] @ y [/guest]');
   });
   it.each(['\x00', '\x1b', '\x08', '\x7f', '\x9b'])('is not typed at all with a control character: %j', (ch) => {
     expect(typedLine('guest', 'A', `a${ch}b`)).toBeNull();

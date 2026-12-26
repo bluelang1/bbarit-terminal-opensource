@@ -52,6 +52,15 @@ describe('names', () => {
     expect(raws.map(raw => guestNameProblem(cleanGuestName(raw)))).toEqual([null, null, null, null, 'empty', 'empty', null, 'tooLong']);
   });
 
+  it('have nothing invisible in them, so that two names cannot look the same', () => {
+    const hidden = '\u{e0041}\u061c\u200b\u200d\ufeff\u2800\u3164\ufe0f\u{e0100}\u202e';
+    for (const clean of [cleanGuestName, cleanName]) {
+      expect(clean(`${hidden}Jos${hidden}e${hidden}\u0301 `)).toBe('Jos\u00e9');
+      expect(clean(hidden)).toBe('');
+    }
+    expect(hostNameProblem('민수', [{ name: `민${hidden}수`, revokedAt: null }])).toBe('nameTaken');
+  });
+
   it('are needed only for a token for several people', () => {
     expect([isCommonToken('bbg_tok-of-t1'), isCommonToken('bbs_tok-of-t1'), isCommonToken('tok-of-t1')]).toEqual([true, false, false]);
   });
