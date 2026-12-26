@@ -286,6 +286,7 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
   const label = labelOf(ps);
   const maxChunk = maxChunkSize - label.length;
 
+  const chat = `${stateKey}:${channel}`;
   const sends: Array<void | Promise<boolean>> = [];
   if (payload.length > maxChunk && config.split) {
     const parts = config.split(payload, maxChunk).map((part) => format(label, part));
@@ -293,10 +294,10 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
     if (ss.lastSent === whole) return;
     setLastSent(st, stateKey, whole);
     // One after the other, so that they arrive in reading order.
-    sends.push((async () => {
+    sends.push(afterEarlierScreens(chat, async () => {
       for (const part of parts) if ((await sendFn(part, channel)) === false) return false;
       return true;
-    })());
+    }));
   } else if (payload.length > maxChunk) {
     const bottomPayload = '...\n' + payload.slice(-maxChunk + 4);
     const topPayload = payload.slice(0, maxChunk);
@@ -313,10 +314,23 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
     const msg = format(label, payload);
     if (ss.lastSent === msg) return;
     setLastSent(st, stateKey, msg);
-    sends.push(sendFn(msg, channel));
+    sends.push(afterEarlierScreens(chat, async () => (await sendFn(msg, channel)) !== false));
   }
-  lastScreenAt.set(`${stateKey}:${channel}`, Date.now());
+  lastScreenAt.set(chat, Date.now());
   void Promise.all(sends).then((results) => afterSend(terminalId, st, config, !results.includes(false)));
+};
+
+/** The last screen on its way to each chat. */
+const screensOnTheWay = new Map<string, Promise<boolean>>();
+
+/** A screen of two messages takes a while; the next one must not land between them. */
+const afterEarlierScreens = (chat: string, send: () => Promise<boolean>): Promise<boolean> => {
+  const earlier = screensOnTheWay.get(chat);
+  const sending = earlier ? earlier.then(send, send) : send();
+  screensOnTheWay.set(chat, sending);
+  const done = () => { if (screensOnTheWay.get(chat) === sending) screensOnTheWay.delete(chat); };
+  void sending.then(done, done);
+  return sending;
 };
 
 /** When each chat last got a screen, by service and chat: a link can move to another tab. */

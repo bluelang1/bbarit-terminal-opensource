@@ -166,7 +166,37 @@ describe.each(SERVICES)('$service', ({ service, output, command, limit }) => {
     expect(t.sent()).toHaveLength(2);
   });
 
-  it('a submitted command goes out in a code block, cut to one message, its secrets hidden first', async () => {
+  it('a newer screen waits until both parts of the long one before it are out', async () => {
+    const rows = Array.from({ length: 90 }, (_, i) => `${i} ${'x'.repeat(100)}`);
+    const t = tab(rows);
+    let arrived = () => {};
+    mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { arrived = resolve; }));
+    await t.show();
+    rows.splice(0, rows.length, 'newer');
+    await t.show();
+    expect(t.sent()).toHaveLength(1);
+    arrived();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.sent()).toHaveLength(3);
+    expect(t.sent()[1].text).toContain('\n89 x');
+    expect(t.sent()[2].text).toContain('\nnewer\n');
+  });
+
+  it('a screen that was lost does not hold up the next one', async () => {
+    const rows = Array.from({ length: 90 }, (_, i) => `${i} ${'x'.repeat(100)}`);
+    const t = tab(rows);
+    let lost = () => {};
+    mocks.invoke.mockImplementationOnce(() => new Promise<void>((_, reject) => { lost = () => reject(new Error('x')); }));
+    await t.show();
+    rows.splice(0, rows.length, 'newer');
+    await t.show();
+    lost();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.sent()).toHaveLength(2);
+    expect(t.sent()[1].text).toContain('\nnewer\n');
+  });
+
+  it('a submitted command goes out ina code block, cut to one message, its secrets hidden first', async () => {
     const t = tab(['$']);
     command('t1', 'ls *.ts *.js');
     command('t1', `export OPENAI_API_KEY=${'k'.repeat(9000)}`);

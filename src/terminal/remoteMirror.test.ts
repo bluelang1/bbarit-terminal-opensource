@@ -70,10 +70,11 @@ describe('flushRemoteScreen hides secrets in the mirrored screen', () => {
     expect(sent.map((m) => m.text).join('\n')).not.toContain('tok-of');
   });
 
-  it('hides them in a message that carries only the changed lines', () => {
+  it('hides them in a message that carries only the changed lines', async () => {
     const before = ['a', 'b', 'c', 'd', 'e', 'f', '$ '];
     const { state } = flush('telegram', before);
     const { sent } = flush('telegram', [...before.slice(0, 6), '$ echo TELEGRAM_TOKEN=tok-of-t1'], 3900, state);
+    await new Promise((resolve) => { setTimeout(resolve); }); // the screen before it goes first
     expect(sent.map((m) => m.text)).toEqual(['$ echo TELEGRAM_TOKEN=***']);
   });
 });
