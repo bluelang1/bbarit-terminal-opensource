@@ -75,6 +75,11 @@ who sent a request, make an invite for each person instead.
 | **Turn off** | The same, without a new token. Personal invites stay. If there are none, the share ends. |
 | **Let new people in again** | Shown after somebody was removed or blocked, see [below](#blocking-and-removing-somebody). |
 
+If everyone may send requests, each of these three changes that to **Only people with a personal
+invite**, and so does making a common invite where there was none: other people can come in than when
+you allowed it. Requests of common guests that still wait are not typed. To allow everyone again, turn
+**Allow others to type** off and on.
+
 ## Letting guests send requests
 
 A request is text that a guest writes on the page and that the app types into the agent of the shared
@@ -113,6 +118,10 @@ The switch goes off by itself, and you have to turn it on again, when
   "손님" when the app is in Korean. The request history shows the text without the label.
 - Requests are typed one at a time, in the order they came, and only while the agent is idle. The next
   one waits until the agent has finished its turn. One guest can have 3 waiting, all guests together 20.
+  The last 6 of these places are kept for people with a personal invite.
+- The app does not react to the phrase that makes an agent the lead of a team
+  ([AGENT_RELAY.md](AGENT_RELAY.md), "Lead mode") when it is in a request. The agent still reads it, and
+  a guest can ask it to start other agents like anything else.
 - It waits while you type, and while text of yours may be in the input box. If that takes 2 minutes, it
   is refused. If it was not typed within 10 minutes of arriving for any reason, it is dropped.
 - If the agent is waiting for an approval, it is refused at once. A guest's text never answers such a
@@ -141,20 +150,22 @@ Press **N connected** in the row below the terminal for the list of participants
 | The person | still watches, but cannot chat or send requests | is disconnected right away |
 | Their waiting requests | not typed | not typed |
 | Coming back | press the button again to allow input | personal invite: its token stops working. Common invite: that browser is refused until the share ends |
-| The common invite | closes to new people if the person came with it | closes to new people |
-| After a restart of the app | **forgotten** | still holds |
+| The common invite | closes to new people | closes to new people |
+| After a restart of the app | **forgotten**, but the common invite stays closed | still holds |
 
 **Disconnect** next to a personal invite does the same as **Remove**.
 
 The common invite closes because anybody who has the token could come in again from another browser, as
-somebody new. While it is closed, people who were here since the app was started can still come back,
+somebody new. That goes for people with a personal invite too: they may have the common token as well.
+Allowing input again does not open it. While it is closed, people who were here since the app was started can still come back,
 and new ones are told to try later. After a restart the app knows none of them any more, so nobody gets
 in with the common token until you open it again. To do that, in **Manage invites**:
 
 - **Let new people in again** keeps the same token. The person you removed or blocked still has it and
-  **can come back from another browser**.
-- **New token** prevents that. Everybody else with the common invite is disconnected too and needs the
-  new token.
+  **can come back from another browser**. So if everyone could send requests, only people with a personal
+  invite can from then on, until you allow everyone again.
+- **New token** keeps that person out. Everybody else with the common invite is disconnected too and
+  needs the new token. Requests go back to personal invites here as well.
 
 ## Chat
 
@@ -163,7 +174,8 @@ everyone or to one person. Guests can write to everyone or to you alone, not to 
 
 - Chat goes to people. It is never typed into the terminal.
 - It works at first, also while requests are off. **Allow chat** in the Chat tab turns it off for
-  everybody, you included.
+  everybody, you included. **That is not saved**: after a restart of the app chat is on again as soon as
+  you start the share again.
 - A message has at most 2,000 characters and is shown as plain text. Links in it cannot be clicked.
 - The last 200 messages are kept for everyone's chat and for each private one, fewer if they are very
   long. They are in memory only: they stay when you pause, and are gone when the share ends or the app
@@ -440,7 +452,7 @@ of them are paused start them again. This was not tried with this app either.
 | "The web page for guests is not built" | Development builds only: run `npm run build:share` once. Release builds contain the page. |
 | "No agent is running in this tab now, so guests cannot type into it" | The shell is in front of the tab. Start the agent, then turn on **Allow others to type** again. |
 | "Requests turned off" | The agent in the tab ended or changed. Look at the tab, then turn the switch on again if you still want it. |
-| A guest with the common invite cannot send requests | Only people with a personal invite may. Turn the switch off and on again and choose everyone. |
+| A guest with the common invite cannot send requests | Only people with a personal invite may. That is also so after **Let new people in again**, **New token** and a new common invite, even if everyone could before. Turn the switch off and on again and choose everyone. |
 | New people cannot come in with the common invite | Somebody was removed or blocked, or the invite is full. See [Blocking and removing somebody](#blocking-and-removing-somebody). |
 
 ## Where it lives in the code
@@ -459,7 +471,7 @@ Commands of the app's windows for this part:
 | `share_allow_requests` | switches requests on (`who`: `personal` or `all`) or off. Fails with `noLook` where the system cannot say what runs in the tab, with `noAgent` when the shell is in front, and with `cancelled` when a later choice counts |
 | `share_request_ack`, `share_request_gate`, `share_request_done` | the window takes a request, asks right before typing and before Enter whether it still may, and says how it ended |
 | `share_participant_mute`, `share_participant_kick` | **Block input** and **Remove** |
-| `share_common_create`, `share_common_secret`, `share_common_set_max`, `share_common_open`, `share_common_off` | the common invite. `create` on one that exists makes a new token; `open` keeps the token |
+| `share_common_create`, `share_common_secret`, `share_common_set_max`, `share_common_open`, `share_common_off` | the common invite. `create` on one that exists makes a new token; `open` keeps the token. `create`, `off` and opening a closed one set `requestsFrom` from `all` to `personal` |
 | `share_allow_chat`, `share_chat_send`, `share_chat_list` | chat |
 
 Events: `share-request` and `share-request-withdrawn` (main window only), `share-typing`, and `share-chat`
