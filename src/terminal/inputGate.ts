@@ -449,7 +449,7 @@ export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyW
     if (data.includes('\x03')) {
       g.held = [];
       g.cancelled = true;
-      g.clearedByHuman = isCtrlCSure(terminalId);
+      g.clearedByHuman = reachesInputBox(terminalId);
       write(data);
       return;
     }
@@ -470,7 +470,7 @@ function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap, type
       const { key, uncertain } = submitKeyFor(terminalId);
       const blocked = isBlocked(terminalId);
       feedInputBox(terminalId, data, {
-        submitKey: uncertain && !blocked ? null : key, blocked, isCtrlCSure: isCtrlCSure(terminalId), columns: host?.getColumns?.(terminalId),
+        submitKey: uncertain && !blocked ? null : key, blocked, isCtrlCSure: reachesInputBox(terminalId), columns: host?.getColumns?.(terminalId),
       });
     }
     feedTerminalInput(terminalId, data, tap);
@@ -493,10 +493,10 @@ function isBlocked(terminalId: string): boolean {
 }
 
 /**
- * Does a Ctrl+C now empty the input box? Not when a dialog gets it, and in a Claude tab without a
- * report nobody knows whether one is open: an old report is dropped after 10 minutes.
+ * Does the input box surely get a Ctrl+C or Ctrl+U now? Not when a dialog gets it, and in a Claude
+ * tab without a report nobody knows whether one is open: an old report is dropped after 10 minutes.
  */
-function isCtrlCSure(terminalId: string): boolean {
+function reachesInputBox(terminalId: string): boolean {
   return !isBlocked(terminalId) && !(submitKeyFor(terminalId).uncertain && !host?.isAgentRunning?.(terminalId));
 }
 
@@ -563,9 +563,10 @@ async function runAutoInput(
   }
 
   // 2c. Text of a guest whose Enter was refused: whatever is written now would go out with it. All
-  // wait like behind a typing person, but for the click that clears the box (not into a dialog).
+  // wait like behind a typing person, but for the click that clears the box (not into a dialog, also
+  // not into one that may be open unseen).
   const clears = opts.source === 'button' && !submit && text === '\x15';
-  if (clears && leftoverOf(terminalId) && isBlocked(terminalId)) return { ok: false, reason: 'blocked' };
+  if (clears && leftoverOf(terminalId) && !reachesInputBox(terminalId)) return { ok: false, reason: 'blocked' };
 
   // 3. 사람이 조용할 때까지 대기
   const quietStart = clock.now();
@@ -680,7 +681,7 @@ async function pressClear(terminalId: string, g: GateState, opts: AutoInputOptio
   const { presses, empties } = planClear(terminalId, host?.getColumns?.(terminalId));
   for (let i = 0; i <= presses; i += 1) {
     if (g.cancelled) return 'cancelled';
-    if (isBlocked(terminalId)) return 'blocked';
+    if (!reachesInputBox(terminalId)) return 'blocked';
     if (i === presses) break;
     const press = resolveWriter(terminalId, opts);
     if (!press) return 'disposed';

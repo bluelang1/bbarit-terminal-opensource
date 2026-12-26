@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal, type ChatBindings } from './claudeSubmitKey';
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markLeftover } from './inputBox';
-import { queueAutoInput, resetInputGate, setInputGateHost,setInputGateSubmitKeyResolver, writeHumanInput } from './inputGate';
+import { queueAutoInput, resetInputGate, setInputGateHost,setInputGateSubmitKeyResolver, writeHumanInput, type AutoInputOptions } from './inputGate';
 import type { AgentTabState } from './programStatus';
 
 const T = 'term-1';
@@ -136,5 +136,43 @@ describe('Ctrl+C of the host in a Claude tab', () => {
     cliType = 'shell'; state = undefined; running = false;
     human('ls', '\x03');
     expect(mayHold()).toBe(false);
+  });
+});
+
+describe('a dialog that may be open unseen, because the report of it was dropped as too old', () => {
+  let written = '';
+  const write = (data: string) => { written += data; };
+  const lose = () => { state = undefined; running = false; };
+  const clear = () => queueAutoInput(T, '\x15', { source: 'button', submit: false, force: true, quietMs: 0 });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    written = '';
+    setInputGateHost({ getWriter: () => write, getAgentState: () => state, isAgentRunning: () => running, getColumns: () => 100 });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('gets no Ctrl+U from the click that clears a guest’s text, and the mark stays', async () => {
+    markLeftover(T, 'Bob', 1);
+    lose();
+    const refused = clear();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await refused).toEqual({ ok: false, reason: 'blocked' });
+    expect([written, leftoverOf(T)?.name]).toEqual(['', 'Bob']);
+    state = 'idle'; running = true;
+    void clear();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(written).toMatch(/^\x15+$/);
+    expect(leftoverOf(T)).toBeUndefined();
+  });
+
+  it('ends the presses when the report goes away in the middle of them', async () => {
+    markLeftover(T, 'Bob', 1);
+    const stopped = clear();
+    await vi.advanceTimersByTimeAsync(50);
+    lose();
+    const before = written;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await stopped).toEqual({ ok: false, reason: 'blocked' });
+    expect([written, leftoverOf(T)?.name]).toEqual([before, 'Bob']);
   });
 });
