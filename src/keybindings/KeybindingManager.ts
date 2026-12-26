@@ -247,6 +247,11 @@ export class KeybindingManager {
         // Mod+Shift+K is Delete Line in Monaco and CodeMirror; prompts.open-approvals
         // (same key) stands down while an editor has the focus.
         if (k === 'k' && e.shiftKey) return;
+        // Ctrl+Shift+[ and ] fold and unfold, and Mod+Shift+\ jumps to the matching bracket, in Monaco
+        // and CodeMirror: project.next / project.previous and split.vertical (same keys) stand down
+        // while an editor has the focus. Cmd+Shift+[ and ] are free there and keep switching projects.
+        if (e.shiftKey && e.ctrlKey && !e.metaKey && (k === '{' || k === '}')) return;
+        if (e.shiftKey && k === '|') return;
       }
       const allowInInputs = inTerminal || inEditor;
 

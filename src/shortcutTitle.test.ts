@@ -12,8 +12,11 @@ describe('shortcutTitle', () => {
     expect(shortcutTitle('Split right', 'split.horizontal', 'vscode', true)).toBe('Split right (⌘+\\)');
   });
 
-  it('is the bare label for a command without a working shortcut', () => {
-    expect(shortcutTitle('Split down', 'split.vertical', 'vscode', true)).toBe('Split down');
+  it('names a shortcut that takes Shift and a symbol key', () => {
+    expect(shortcutTitle('Split down', 'split.vertical', 'vscode', true)).toBe('Split down (⌘+Shift+\\)');
+  });
+
+  it('is the bare label for a command without a shortcut', () => {
     expect(shortcutTitle('Files', 'no.such-command', 'default', true)).toBe('Files');
   });
 });

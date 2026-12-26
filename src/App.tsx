@@ -31,6 +31,7 @@ import { deriveBrokerHarnessName, lifecycleFromBrokerStatus, normalizeBrokerSess
 import { BrokerHarnessModal, type BrokerHarness } from './components/BrokerHarnessModal';
 import { SettingsPanel, getAgentSettings, getEditorSettings, getTerminalSettings, getNoteTemplates, type EditorSettings, type TerminalSettings } from './components/SettingsPanel';
 import { OPEN_FOLDER_FAILED_EVENT } from './components/openFolderPath';
+import { TERMINAL_NOTICE_EVENT } from './terminal/editInEditor';
 import { RELEASE_REPO_MAC, RELEASE_REPO_WIN } from './config/endpoints';
 
 import { CommandPaletteLite, type PaletteCommand } from './components/CommandPaletteLite';
@@ -13073,11 +13074,13 @@ Office project scaffold created by BBARIT Terminal.
     }
   }, [normalizeFsPath, basenameFsPath, showTabLimitToast]);
 
-  // Settings has no toast of its own (src/components/openFolderPath.ts).
+  // Settings (src/components/openFolderPath.ts) and terminals (src/terminal/editInEditor.ts) have no
+  // toast of their own.
   useEffect(() => {
-    const onFailed = (ev: Event) => showTabLimitToast(String((ev as CustomEvent).detail));
-    window.addEventListener(OPEN_FOLDER_FAILED_EVENT, onFailed);
-    return () => window.removeEventListener(OPEN_FOLDER_FAILED_EVENT, onFailed);
+    const onNotice = (ev: Event) => showTabLimitToast(String((ev as CustomEvent).detail));
+    const names = [OPEN_FOLDER_FAILED_EVENT, TERMINAL_NOTICE_EVENT];
+    names.forEach((name) => window.addEventListener(name, onNotice));
+    return () => names.forEach((name) => window.removeEventListener(name, onNotice));
   }, [showTabLimitToast]);
 
   const revealActiveFileLocation = useCallback(() => {

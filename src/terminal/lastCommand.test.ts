@@ -295,6 +295,35 @@ describe('last command: which writes count', () => {
     expect(writes.join('')).toBe('ls\x1bP1$r0 q\x1b\\\r');
   });
 
+  it('tells the host about each entered line that has something in it', () => {
+    const lineEntered = vi.fn();
+    setLastCommandHost({ term: () => null, lineEntered });
+    setLastCommandMode(T, 'agent');
+    const entered = (data: string) => {
+      lineEntered.mockClear();
+      feedTerminalInput(T, data);
+      return lineEntered.mock.calls.length;
+    };
+    expect(entered('\r')).toBe(0);
+    expect(entered('  \r')).toBe(0);
+    expect(entered('codex')).toBe(0);
+    expect(entered('\r')).toBe(1);
+    expect(entered('\r')).toBe(0);
+    expect(entered('\x1b[A\r')).toBe(1); // recalled from the history: ↑, Ctrl+P, Ctrl+R
+    expect(entered('\x10\r')).toBe(1);
+    expect(entered('\x12\r')).toBe(1);
+    expect(entered('codex\x03\r')).toBe(0);
+    expect(entered(`codex${SHIFT_ENTER}`)).toBe(0); // a shell does not run it
+    // A pasted command that ends in a line break, run with Enter: nothing follows the break.
+    expect(entered('\x1b[200~codex\r\x1b[201~')).toBe(0);
+    expect(entered('\r')).toBe(1);
+    expect(entered('\r')).toBe(0);
+    // An agent that was killed without a word: its Enter was a newline, the text before it stays.
+    noteAgentStatus(T, 'done');
+    expect(entered('codex\r')).toBe(1);
+    expect(entered('\r')).toBe(0);
+  });
+
   it('returns to shell tracking when the agent clears its status (exited to the shell)', () => {
     noteAgentStatus(T, 'idle');
     feedTerminalInput(T, 'draft\r');

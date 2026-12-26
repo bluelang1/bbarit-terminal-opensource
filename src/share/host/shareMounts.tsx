@@ -7,6 +7,7 @@ import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/
 import {
   agentPresenceHere, PTY_REPLAYED_EVENT, subscribeAgentPresence, type AgentPresence,
 } from '../../terminal/agentPresence';
+import { TERMINAL_NOTICE_EVENT } from '../../terminal/editInEditor';
 import { useTranslation } from '../../i18n';
 import { COLLAB_BAR_HEIGHT, CollabBar } from './CollabBar';
 import type { ShareNotice } from './shareApi';
@@ -179,6 +180,22 @@ const toastStyle: CSSProperties = {
   borderRadius: 6, border: '1px solid var(--border-color, #444)', background: 'var(--bg-secondary, #1e1e1e)',
   color: 'var(--text-primary, #ccc)', fontSize: 12, lineHeight: 1.5, pointerEvents: 'none',
 };
+
+const TERMINAL_NOTICE_MS = 5_000;
+
+/** What App.tsx shows as a toast in the main window. At the top: QuitToast may be up at the same time. */
+export function TerminalNoticeToast() {
+  const [notice, show] = useBriefly<string>(TERMINAL_NOTICE_MS);
+  const showRef = useRef(show);
+  showRef.current = show;
+  useEffect(() => {
+    const onNotice = (e: Event) => showRef.current(String((e as CustomEvent).detail));
+    window.addEventListener(TERMINAL_NOTICE_EVENT, onNotice);
+    return () => window.removeEventListener(TERMINAL_NOTICE_EVENT, onNotice);
+  }, []);
+  if (notice === null) return null;
+  return createPortal(<div role="alert" style={{ ...toastStyle, bottom: undefined, top: 48 }}>{notice}</div>, document.body);
+}
 
 /** The popped-out window has none of the app's toasts, so it brings the one about its share. */
 function QuitToast({ terminalId, language, store }: { terminalId: string; language: string; store: ShareStore }) {

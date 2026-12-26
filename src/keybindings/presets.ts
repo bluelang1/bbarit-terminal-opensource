@@ -25,13 +25,8 @@ export function presetOverrides(preset: KeybindingPresetId, isMac: boolean): Arr
   return [];
 }
 
-/**
- * The keys a command has right now under `preset`; undefined when it has none, or when they
- * cannot match: with Shift held the browser reports "|" for "\" and "~" for "`", and
- * matchesEvent compares the reported character. A tooltip must not promise such a key.
- */
+/** The keys a command has right now under `preset`; undefined when it has none. */
 export function shortcutKeysFor(id: string, preset: KeybindingPresetId, isMac: boolean): string | undefined {
-  const keys = (presetOverrides(preset, isMac).find((b) => b.id === id)
+  return (presetOverrides(preset, isMac).find((b) => b.id === id)
     ?? KeybindingManager.defaultBindings().find((b) => b.id === id))?.keys;
-  return keys && /shift\+[^a-z0-9]$/.test(keys) ? undefined : keys;
 }

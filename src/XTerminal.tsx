@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { advanceImeAnchor, shouldResyncImeAnchor } from './terminal/imeAnchor';
 import { tmuxAutoStartCommand } from './terminal/tmuxAutoStart';
 import { TERMINAL_CTRL_CODES, isImeKeyEvent, routeKeyDuringComposition, type KeyChord } from './terminal/imeEscape';
-import { HELD_JAMO_MS, heldJamoInput, heldJamoKey, isLoneJamo } from './terminal/heldJamo';
+import { HELD_JAMO_MS, heldJamoInput, heldJamoKey, isJamoEcho, isLoneJamo } from './terminal/heldJamo';
 import { attachImeTrace } from './terminal/imeTrace';
 import { applyWheelToScrollPin } from './terminal/scrollPin';
 import { wheelToTicks } from './terminal/wheelTicks';
@@ -74,7 +74,10 @@ import { detectCliLaunchFailure, buildCliInstallGuide, type CliLaunchFailureKind
 import { AGENT_INSTALL_COMMAND } from './config/endpoints';
 import { Delete, Eraser, ListX, SquarePen } from 'lucide-react';
 import { withShortcut } from './shortcutLabel';
-import { EDIT_IN_EDITOR_SHORTCUT, canEditInputInEditor, sendEditInEditor } from './terminal/editInEditor';
+import {
+  EDIT_IN_EDITOR_REPEAT_MS, EDIT_IN_EDITOR_SHORTCUT, TERMINAL_NOTICE_EVENT, canEditInputInEditor, lookInFront,
+  sendEditInEditor,
+} from './terminal/editInEditor';
 import * as LucideIcons from 'lucide-react';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { quickCommandColumn, quickCommandDisplayName } from './terminal/quickCommandColumn';
@@ -94,7 +97,8 @@ import { dropLineWatch } from './terminal/lineWatch';
 import { dropRequestHistory } from './terminal/requestHistory';
 import { parseOsc133 } from './terminal/shellIntegration';
 import {
-  agentPresenceOf, agentQuitToShell, PTY_REPLAYED_EVENT, reportAgentGone, setAgentPresenceHost, SHELL_COMMAND_EVENT, subscribeAgentQuit,
+  agentPresenceOf, agentQuitToShell, noteShellCommandEntered, noteShellInFront, PTY_REPLAYED_EVENT, reportAgentGone, reportShellCommand,
+  setAgentPresenceHost, subscribeAgentQuit,
 } from './terminal/agentPresence';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
 import { applyLaunchDecision, claudeLaunchDecision, noteModelLimitStatus, registerModelLimitTab, setModelLimitHost } from './terminal/modelLimitRuntime';
@@ -459,6 +463,7 @@ interface TerminalState {
   lastCommandStartAt?: number;
   lastCommandExitCode?: number | null;
   agentLeft?: 'prompt' | 'command';      // 셸 프롬프트·프로세스 종료 뒤 에이전트 보고 없음 (terminal/agentPresence.ts)
+  enteredAfterQuit?: boolean;            // 에이전트가 끝난 뒤 사람이 명령을 실행함 (terminal/agentPresence.ts)
 }
 const terminalStates = new Map<string, TerminalState>();
 
@@ -521,7 +526,7 @@ const handleShellIntegrationOsc = (terminalId: string, data: string): boolean =>
   });
   const mark = st.replayingOutput ? undefined : parseOsc133(data)?.mark;
   if (mark === 'A') reportAgentGone(terminalId);
-  else if (mark === 'C') window.dispatchEvent(new CustomEvent(SHELL_COMMAND_EVENT, { detail: { terminalId } }));
+  else if (mark === 'C') reportShellCommand(terminalId);
   return handled;
 };
 
@@ -547,6 +552,7 @@ const notifyPtyExited = (terminalId: string) => {
   if (!state || state._ptyExitDispatched) return;
   state._ptyExitDispatched = true;
   state.agentLeft = 'prompt';
+  state.enteredAfterQuit = false;
   dropProgramStatusOnExit(terminalId);
   window.dispatchEvent(new CustomEvent(PTY_EXITED_EVENT, { detail: { terminalId } }));
   reportAgentGone(terminalId);
@@ -622,6 +628,11 @@ setLastCommandHost({
   agentExited: (terminalId) => {
     const status = terminalStates.get(terminalId)?.programStatus;
     return !!status?.reported && !agentProgramRunning(status);
+  },
+  lineEntered: (terminalId) => {
+    const state = terminalStates.get(terminalId);
+    if (state?._ptyExitDispatched) return; // no shell reads it
+    if (noteShellCommandEntered(state)) reportShellCommand(terminalId);
   },
 });
 
@@ -1517,6 +1528,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   const imeBridgePendingEnterRef = useRef<'enter' | 'shift-enter' | 'cmd-enter' | false>(false);
   const imeBridgeLastCommittedRef = useRef('');
   const imeBridgeLastCommittedAtRef = useRef(0);
+  /** The last key pressed since that commit, without Ctrl or Cmd. */
+  const imeKeySinceCommitRef = useRef({ key: '', code: '' });
   // 재동기화 게이트용 타임스탬프 — imeBridgeLastCommittedAtRef는 compositionstart가
   // 0으로 리셋하므로(중복 커밋 dedup 용도) 별도로 둔다.
   const imeLastPtySendAtRef = useRef(0);
@@ -5180,6 +5193,13 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     setImePreeditText(next);
   }, []);
 
+  /** The input method may send `text` again after this; see handleImeBridgeInput. */
+  const noteImeCommit = useCallback((text: string, at: number) => {
+    imeBridgeLastCommittedRef.current = text;
+    imeBridgeLastCommittedAtRef.current = at;
+    imeKeySinceCommitRef.current = { key: '', code: '' };
+  }, []);
+
   const commitImeBridgeText = useCallback((raw: string) => {
     const finalText = raw ? raw.replace(/\r?\n/g, '').normalize('NFC') : '';
     const now = Date.now();
@@ -5194,10 +5214,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       return;
     }
 
-    imeBridgeLastCommittedRef.current = finalText;
-    imeBridgeLastCommittedAtRef.current = now;
+    noteImeCommit(finalText, now);
     if (finalText) sendImeText(finalText);
-  }, [sendImeText]);
+  }, [noteImeCommit, sendImeText]);
 
   const resolveImeCommitText = useCallback((el: HTMLTextAreaElement, eventData?: string | null) => {
     const current = (el.value || '').toString();
@@ -5237,10 +5256,18 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     discardImeBridgeComposition(el);
   }, [commitImeBridgeText, discardImeBridgeComposition, resolveImeCommitText]);
 
+  // Throw away the text being composed together with the line it belongs to.
+  const dropOpenImeComposition = useCallback((el: HTMLTextAreaElement) => {
+    // An input event may still bring the syllable after compositionend; it is known, not new.
+    noteImeCommit(resolveImeCommitText(el).normalize('NFC'), Date.now());
+    discardImeBridgeComposition(el);
+  }, [discardImeBridgeComposition, noteImeCommit, resolveImeCommitText]);
+
   const handleImeBridgeKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // While composing, let the IME handle most keys. If Enter is pressed, we defer sending it to
     // the terminal until the composition commits.
     let nativeIsComposing = isImeKeyEvent(e.nativeEvent);
+    if (!e.ctrlKey && !e.metaKey) imeKeySinceCommitRef.current = { key: e.key, code: e.code };
     const isJisYen = jisYenRef.current && !e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'IntlYen' || e.key === '¥');
     if (heldJamoRef.current && !imeBridgeComposingRef.current) {
       const action = isJisYen ? 'send' : heldJamoKey(e.key, keyChord(e), nativeIsComposing);
@@ -5309,14 +5336,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       if (route === 'ctrl') {
         // A Hangul syllable is entered first, as in a native terminal, and then the key goes out
         // like without a composition. Before ^C it is dropped: the interrupt discards the line.
-        if (isCtrlC) {
-          // An input event may still bring the syllable after compositionend; it is known, not new.
-          imeBridgeLastCommittedRef.current = resolveImeCommitText(e.currentTarget).normalize('NFC');
-          imeBridgeLastCommittedAtRef.current = Date.now();
-          discardImeBridgeComposition(e.currentTarget);
-        } else {
-          enterOpenImeComposition(e.currentTarget);
-        }
+        if (isCtrlC) dropOpenImeComposition(e.currentTarget);
+        else enterOpenImeComposition(e.currentTarget);
       }
     }
 
@@ -5525,7 +5546,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       sendToPty(fKeys[key]);
       return;
     }
-  }, [copyForCtrlC, discardImeBridgeComposition, enterOpenImeComposition, holdJamo, resolveImeCommitText, sendHeldJamo, sendToPty, takeHeldJamo]);
+  }, [copyForCtrlC, discardImeBridgeComposition, dropOpenImeComposition, enterOpenImeComposition, holdJamo, sendHeldJamo, sendToPty, takeHeldJamo]);
 
   // A composition takes over the field with the held letter in it: whether the input method replaced
   // the letter or added to it, the whole value is the text to commit. True = there was a letter.
@@ -5635,8 +5656,12 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     // Use wider window on Windows to catch delayed echo events.
     const suppressWindowMs = IS_MAC_IME ? 1200 : 500;
     const timeSinceCommit = Date.now() - imeBridgeLastCommittedAtRef.current;
-    if (timeSinceCommit < suppressWindowMs) {
-      const committed = imeBridgeLastCommittedRef.current;
+    const committed = imeBridgeLastCommittedRef.current;
+    const { key: lastKey, code: lastCode } = imeKeySinceCommitRef.current;
+    if (IS_MAC_IME && isLoneJamo(value) && !isJamoEcho(committed, value, lastKey, lastCode)) {
+      // A new letter (held below): what the input method sends from now on belongs to it.
+      noteImeCommit('', 0);
+    } else if (timeSinceCommit < suppressWindowMs) {
       // Suppress exact match of committed text
       if (committed && (value === committed || value === `${committed}\n` || value === `${committed}\r\n`)) {
         el.value = '';
@@ -5672,10 +5697,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       imeBridgeCompositionTextRef.current = '';
       setImePreeditText('');
     }
-    imeBridgeLastCommittedRef.current = '';
-    imeBridgeLastCommittedAtRef.current = 0;
+    noteImeCommit('', 0);
     imeBridgePendingEnterRef.current = false;
-  }, [composeOverHeldJamo, scrollDownForIme]);
+  }, [composeOverHeldJamo, noteImeCommit, scrollDownForIme]);
 
   const handleImeBridgeCompositionUpdate = useCallback((e: React.CompositionEvent<HTMLTextAreaElement>) => {
     composeOverHeldJamo();
@@ -6739,6 +6763,46 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     e.preventDefault();
     e.stopPropagation();
   };
+  // Every strip button says what happens to a syllable that is still being composed: 'enter' for one
+  // that types (the syllable first, as before a Ctrl key), 'drop' for one that empties the input
+  // line (as Ctrl+C), 'keep' for one that touches neither.
+  const stripClick = (composition: 'enter' | 'drop' | 'keep', run: () => void) => (e: React.MouseEvent) => {
+    keepTerminalFocus(e);
+    const bridge = imeBridgeRef.current;
+    if (bridge && imeBridgeComposingRef.current) {
+      if (composition === 'enter') enterOpenImeComposition(bridge);
+      else if (composition === 'drop') dropOpenImeComposition(bridge);
+    }
+    const bar = inputRef.current;
+    if (bar && isComposing && composition === 'drop') {
+      inputBarDropUntilRef.current = Date.now() + 1200;
+      pendingSendOnCompositionEndRef.current = false;
+      bar.blur();
+      requestAnimationFrame(() => bar.focus({ preventScroll: true }));
+    }
+    run();
+  };
+  // The button may show while the shell prompt is in front (after any command that followed the
+  // agent's quit), and there zsh takes ^G as send-break: look first, so that a typed line is not lost.
+  const lookPendingRef = useRef(false);
+  const lastEditClickRef = useRef(0);
+  const editInputInEditor = async () => {
+    // A double click is one click: the answer comes in milliseconds, so the pending flag alone
+    // would let the second click of a pair through.
+    const now = Date.now();
+    if (lookPendingRef.current || now - lastEditClickRef.current < EDIT_IN_EDITOR_REPEAT_MS) return;
+    lastEditClickRef.current = now;
+    lookPendingRef.current = true;
+    const inFront = await lookInFront(terminalId); // never rejects
+    lookPendingRef.current = false;
+    if (inFront === 'other') {
+      void sendEditInEditor(terminalId);
+      return;
+    }
+    if (inFront === 'shell' && noteShellInFront(terminalStates.get(terminalId))) reportShellCommand(terminalId);
+    const detail = t(inFront === 'shell' ? 'terminal.editInEditorAtShell' : 'terminal.editInEditorUnchecked');
+    window.dispatchEvent(new CustomEvent(TERMINAL_NOTICE_EVENT, { detail }));
+  };
   // Acts on this pane's terminal, not the active one; goes through the button input gate.
   const renderColumnQuickCommand = (cmd: QuickCommand) => {
     // The icon name comes from user config: only accept real icon components
@@ -6754,10 +6818,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         type="button"
         title={`${commandName}\n${cmd.command}`}
         onMouseDown={keepTerminalFocus}
-        onClick={(e) => {
-          keepTerminalFocus(e);
+        onClick={stripClick('enter', () => {
           void queueButtonInput(terminalId, cmd.command, { submit: true, submitDelayMs: gateSubmitDelayFor(cliType) });
-        }}
+        })}
         style={columnButtonStyle}
       >
         {LIcon ? <LIcon size={10} /> : <span style={{ fontSize: 10 }}>{cmd.icon || '⚡'}</span>}
@@ -7420,12 +7483,10 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
               type="button"
               title={withShortcut(t('terminal.editInEditor'), EDIT_IN_EDITOR_SHORTCUT)}
               onMouseDown={keepTerminalFocus}
-              onClick={(e) => {
-                keepTerminalFocus(e);
-                if (imeBridgeComposingRef.current && imeBridgeRef.current) enterOpenImeComposition(imeBridgeRef.current);
-                void sendEditInEditor(terminalId);
+              onClick={stripClick('enter', () => {
+                void editInputInEditor();
                 focusActiveInput();
-              }}
+              })}
               style={{ ...columnButtonStyle, marginTop: 'auto' }}
             >
               <SquarePen size={10} />
@@ -7435,10 +7496,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
             type="button"
             title={t('terminal.clearInput')}
             onMouseDown={keepTerminalFocus}
-            onClick={(e) => {
-              keepTerminalFocus(e);
-              clearTerminalInput();
-            }}
+            onClick={stripClick('drop', clearTerminalInput)}
             style={showEditInEditor ? columnButtonStyle : { ...columnButtonStyle, marginTop: 'auto' }}
           >
             <Delete size={10} />
@@ -7447,10 +7505,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
             type="button"
             title={t('terminal.clearInputAll')}
             onMouseDown={keepTerminalFocus}
-            onClick={(e) => {
-              keepTerminalFocus(e);
-              clearTerminalInputAll();
-            }}
+            onClick={stripClick('drop', clearTerminalInputAll)}
             style={columnButtonStyle}
           >
             <ListX size={10} />
@@ -7460,10 +7515,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
             type="button"
             title={t('terminal.clear')}
             onMouseDown={keepTerminalFocus}
-            onClick={(e) => {
-              keepTerminalFocus(e);
-              clearTerminalView();
-            }}
+            // On a bbarit agent tab it also empties the input line and types /clear.
+            onClick={stripClick(cliType === 'bbarit' ? 'drop' : 'keep', clearTerminalView)}
             style={columnButtonStyle}
           >
             <Eraser size={10} />

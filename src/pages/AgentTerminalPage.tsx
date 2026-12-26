@@ -7,7 +7,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import Editor from '@monaco-editor/react';
 import { XTerminal } from '../XTerminal';
-import { PoppedOutShareBar } from '../share/host/shareMounts';
+import { PoppedOutShareBar, TerminalNoticeToast } from '../share/host/shareMounts';
 import { resolveTerminalClickPath } from '../terminal/openTerminalPath';
 import { getSubWindowContext } from './windowUtils';
 import { useRestoreFocusOnWindowFocus } from '../hooks/useRestoreFocusOnWindowFocus';
@@ -279,6 +279,7 @@ export default function AgentTerminalPage() {
         )}
       </div>
       <PoppedOutShareBar terminalId={terminalId} tabName={label} cliType={cliType} />
+      <TerminalNoticeToast />
     </div>
   );
 }

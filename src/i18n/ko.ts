@@ -3076,6 +3076,8 @@ export const ko: Record<TranslationKey, string> = {
   'skills.priorityTitle': "우선순위가 높은 스킬이 먼저 표시됩니다",
   // i18n batch: misc2
   'terminal.editInEditor': "입력을 편집기로 열기",
+  'terminal.editInEditorAtShell': "이 탭은 지금 셸 프롬프트라서 입력을 편집기로 열 수 없습니다.",
+  'terminal.editInEditorUnchecked': "이 탭에서 무엇이 실행 중인지 확인하지 못해 아무것도 보내지 않았습니다.",
   'terminal.clearInput': "입력 지우기",
   'terminal.clearInputAll': '입력 전체 지우기 (모든 줄)',
   'terminal.searchPlaceholder': "검색...",

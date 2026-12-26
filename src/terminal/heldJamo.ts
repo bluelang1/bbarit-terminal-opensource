@@ -21,6 +21,49 @@ export const HELD_JAMO_MS = 1000;
 /** One letter that is not a syllable: compatibility jamo, or conjoining jamo. */
 export const isLoneJamo = (text: string): boolean => /^[\u3131-\u3163\u1100-\u11FF]$/.test(text);
 
+const VOWELS = 'ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ';
+const FINALS = 'ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ';
+const LEADS = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+/** The letter typed last, of those that take two keys. */
+const SECOND_KEY: Readonly<Record<string, string>> = {
+  'ㅘ': 'ㅏ', 'ㅙ': 'ㅐ', 'ㅚ': 'ㅣ', 'ㅝ': 'ㅓ', 'ㅞ': 'ㅔ', 'ㅟ': 'ㅣ', 'ㅢ': 'ㅣ',
+  'ㄳ': 'ㅅ', 'ㄵ': 'ㅈ', 'ㄶ': 'ㅎ', 'ㄺ': 'ㄱ', 'ㄻ': 'ㅁ', 'ㄼ': 'ㅂ', 'ㄽ': 'ㅅ', 'ㄾ': 'ㅌ', 'ㄿ': 'ㅍ', 'ㅀ': 'ㅎ', 'ㅄ': 'ㅅ',
+};
+
+/** A conjoining jamo as the compatibility jamo that shows the same letter. */
+const plainJamo = (letter: string): string => {
+  const code = letter.charCodeAt(0);
+  return LEADS[code - 0x1100] ?? VOWELS[code - 0x1161] ?? FINALS[code - 0x11A8] ?? letter;
+};
+
+/** The letter that `text` ends with: the final consonant, or the vowel, of its last syllable. */
+const lastJamo = (text: string): string => {
+  const code = text.charCodeAt(text.length - 1) - 0xAC00;
+  if (!(code >= 0 && code < 11172)) return plainJamo(text.slice(-1));
+  return code % 28 ? FINALS[(code % 28) - 1] : VOWELS[Math.floor((code % 588) / 28)];
+};
+
+/** The 2-set layout by `event.code`: the letter of the key, then the one with Shift where it differs. */
+const LETTERS_OF_CODE: Readonly<Record<string, string>> = {
+  KeyQ: 'ㅂㅃ', KeyW: 'ㅈㅉ', KeyE: 'ㄷㄸ', KeyR: 'ㄱㄲ', KeyT: 'ㅅㅆ', KeyY: 'ㅛ', KeyU: 'ㅕ', KeyI: 'ㅑ', KeyO: 'ㅐㅒ', KeyP: 'ㅔㅖ',
+  KeyA: 'ㅁ', KeyS: 'ㄴ', KeyD: 'ㅇ', KeyF: 'ㄹ', KeyG: 'ㅎ', KeyH: 'ㅗ', KeyJ: 'ㅓ', KeyK: 'ㅏ', KeyL: 'ㅣ',
+  KeyZ: 'ㅋ', KeyX: 'ㅌ', KeyC: 'ㅊ', KeyV: 'ㅍ', KeyB: 'ㅠ', KeyN: 'ㅜ', KeyM: 'ㅡ',
+};
+
+/**
+ * Right after a commit the input method may insert the end of the committed text again: 게, then ㅔ.
+ * Is a lone `letter` that, or was it typed? Only the last letter of the commit can be the echo, and
+ * not when the last key pressed since the commit was that letter's own: by its name `lastKey`, or by
+ * its position `lastCode` when the browser gives no Hangul name ('r', 'Process').
+ */
+export function isJamoEcho(committed: string, letter: string, lastKey: string, lastCode = ''): boolean {
+  const last = lastJamo(committed);
+  const plain = plainJamo(letter);
+  if (!last || (plain !== last && plain !== SECOND_KEY[last])) return false;
+  if (isLoneJamo(lastKey)) return plainJamo(lastKey) !== plain;
+  return !LETTERS_OF_CODE[lastCode]?.includes(plain);
+}
+
 export type HeldInput =
   /** Still held, as this text. */
   | { held: string }

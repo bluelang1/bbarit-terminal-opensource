@@ -20,15 +20,39 @@ export function agentPresenceOf(state: Pick<ProgramStatusHost, 'programStatus' |
   return state.programStatus?.reported ? 'shell' : 'unknown';
 }
 
+type QuitState = Pick<
+  ProgramStatusHost, 'programStatus' | 'agentLeft' | 'lastCommandStartAt' | 'replayingOutput' | 'enteredAfterQuit'
+>;
+
 /**
  * The agent of this tab is known to have quit to the shell prompt. Stricter than `shell` above: an
- * agent that never reports may run behind a prompt mark when the shell does not mark command starts.
+ * agent that never reports may run behind a prompt mark when the shell does not mark command starts,
+ * or since the person entered a command there.
  */
-export function agentQuitToShell(
-  state: Pick<ProgramStatusHost, 'programStatus' | 'agentLeft' | 'lastCommandStartAt' | 'replayingOutput'> | undefined,
-): boolean {
-  return !!state && !state.replayingOutput && agentPresenceOf(state) === 'shell'
+export function agentQuitToShell(state: QuitState | undefined): boolean {
+  return !!state && !state.replayingOutput && !state.enteredAfterQuit && agentPresenceOf(state) === 'shell'
     && (!!state.programStatus?.reported || state.lastCommandStartAt !== undefined);
+}
+
+/**
+ * A command was entered in the tab. After the agent quit it may be another agent, and most shells do
+ * not mark command starts: what runs is unknown until the next live report or prompt mark. True when
+ * that changes the answer of agentQuitToShell. agentPresenceOf stays as it is (sharing must not guess).
+ */
+export function noteShellCommandEntered(state: QuitState | undefined): boolean {
+  if (!state || !agentQuitToShell(state)) return false;
+  state.enteredAfterQuit = true;
+  return true;
+}
+
+/**
+ * The tab's shell was seen in front (the system says so): the command entered after the quit is over.
+ * True when that changes the answer of agentQuitToShell.
+ */
+export function noteShellInFront(state: QuitState | undefined): boolean {
+  if (!state?.enteredAfterQuit) return false;
+  state.enteredAfterQuit = false;
+  return true;
 }
 
 /** The saved output of a terminal was written into it again (XTerminal). */
@@ -37,11 +61,18 @@ export const PTY_REPLAYED_EVENT = 'octo-pty-replayed';
 /** The shell prompt is back (OSC 133 A), or the terminal's process ended: no agent runs in it. */
 export const AGENT_GONE_EVENT = 'octo-agent-gone';
 
-/** A command was started at the shell prompt (OSC 133 C): it may be an agent that does not report. */
+/**
+ * A command was started at the shell prompt (OSC 133 C, or entered after the agent quit): it may be
+ * an agent that does not report. Also sent when noteShellInFront takes that back.
+ */
 export const SHELL_COMMAND_EVENT = 'octo-shell-command';
 
 export function reportAgentGone(terminalId: string): void {
   window.dispatchEvent(new CustomEvent(AGENT_GONE_EVENT, { detail: { terminalId } }));
+}
+
+export function reportShellCommand(terminalId: string): void {
+  window.dispatchEvent(new CustomEvent(SHELL_COMMAND_EVENT, { detail: { terminalId } }));
 }
 
 type Lookup = (terminalId: string) => AgentPresence | undefined;

@@ -112,6 +112,38 @@ describe('prompts.open-approvals default', () => {
     }
   });
 
+  it('leaves fold, unfold and jump-to-bracket to Monaco and CodeMirror, and switches projects elsewhere', () => {
+    setPlatform('Win32');
+    const km = new KeybindingManager();
+    km.init();
+    const next = vi.fn();
+    km.register('project.next', next);
+    km.attach();
+    const editor = document.createElement('div');
+    editor.className = 'cm-editor';
+    const field = document.createElement('textarea');
+    editor.appendChild(field);
+    document.body.appendChild(editor);
+    try {
+      const press = (key: string, code: string) =>
+        new KeyboardEvent('keydown', { key, code, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+      for (const [key, code] of [['}', 'BracketRight'], ['{', 'BracketLeft'], ['|', 'Backslash']]) {
+        const ev = press(key, code);
+        field.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(false);
+      }
+      expect(next).not.toHaveBeenCalled();
+      // Outside an editor the same key switches to the next project.
+      const ev = press('}', 'BracketRight');
+      document.body.dispatchEvent(ev);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(ev.defaultPrevented).toBe(true);
+    } finally {
+      editor.remove();
+      km.destroy();
+    }
+  });
+
   it('leaves Mod+Shift+K (Delete Line) to Monaco and CodeMirror', () => {
     setPlatform('MacIntel');
     const km = new KeybindingManager();

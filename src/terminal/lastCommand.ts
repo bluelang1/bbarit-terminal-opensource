@@ -41,6 +41,11 @@ export interface LastCommandHost {
   term: (terminalId: string) => Terminal | null | undefined;
   /** The tab's agent reported its exit (OSC 7501 clear): the tab is a shell now. */
   agentExited?: (terminalId: string) => boolean;
+  /**
+   * Plain Enter on a line that is not empty, whatever the tab records of it: also a recalled command
+   * and one that was not shown. Not told what the line says.
+   */
+  lineEntered?: (terminalId: string) => void;
 }
 
 let host: LastCommandHost | null = null;
@@ -64,6 +69,8 @@ interface Pending {
   cursor: number;
   /** 히스토리 호출·Tab 완성처럼 줄 내용을 알 수 없게 된 상태. */
   unknown: boolean;
+  /** A history key since the last Enter, also in an agent tab: it may be a shell again. */
+  recalled: boolean;
   inPaste: boolean;
   /** Part of the line came in the write being fed now, so its echo cannot be on screen yet. */
   inWrite: boolean;
@@ -100,7 +107,7 @@ export function subscribeCommittedCommands(fn: (terminalId: string, cmd: string)
 const pendingOf = (id: string): Pending => {
   let p = pendings.get(id);
   if (!p) {
-    p = { chars: [], cursor: 0, unknown: false, inPaste: false, inWrite: false, uncheckedFrom: 0, shown: { lines: new Set() } };
+    p = { chars: [], cursor: 0, unknown: false, recalled: false, inPaste: false, inWrite: false, uncheckedFrom: 0, shown: { lines: new Set() } };
     pendings.set(id, p);
   }
   return p;
@@ -110,6 +117,7 @@ const resetPending = (p: Pending) => {
   p.chars = [];
   p.cursor = 0;
   p.unknown = false;
+  p.recalled = false;
   p.uncheckedFrom = 0;
   p.shown = { lines: new Set() };
 };
@@ -219,7 +227,14 @@ const wordEndAfter = (p: Pending): number => {
 
 /** Enter 변형 하나. CSI-u 이면 `csiU`. 커밋했으면 true. */
 const enter = (id: string, p: Pending, csiU: boolean): boolean => {
+  const plain = !csiU && !p.inPaste;
+  // `chars` may still hold earlier lines of an agent's input. A line break that came in a paste is
+  // part of this line: a pasted command that ends in one leaves nothing after it.
+  const from = Math.min(p.uncheckedFrom, p.chars.lastIndexOf('\n') + 1);
+  const entered = plain && (p.recalled || p.chars.slice(from).some((ch) => ch.trim() !== ''));
+  if (plain) p.recalled = false;
   const changed = enterKey(id, p, csiU);
+  if (entered) host?.lineEntered?.(id);
   // The next key starts a new line, except inside a paste and for keys a shell does not run.
   if (!p.inPaste && (isAgent(id) || !csiU)) endLine(id);
   return changed;
@@ -294,7 +309,7 @@ export function feedTerminalInput(terminalId: string, data: string, tap?: (line:
         if (final === 'u' && /^13(;|$)/.test(params)) { changed = enter(terminalId, p, true) || changed; continue; }
         if (params === '' || /^1;\d+$/.test(params)) {
           const word = params !== '';
-          if (final === 'A' || final === 'B') p.unknown = true;
+          if (final === 'A' || final === 'B') p.unknown = p.recalled = true;
           else if (final === 'D') p.cursor = word ? wordStartBefore(p) : Math.max(0, p.cursor - 1);
           else if (final === 'C') p.cursor = word ? wordEndAfter(p) : Math.min(p.chars.length, p.cursor + 1);
           else if (final === 'H') p.cursor = 0;
@@ -311,7 +326,7 @@ export function feedTerminalInput(terminalId: string, data: string, tap?: (line:
       }
       if (next === 'O') {
         const k = chars[i + 2];
-        if (k === 'A' || k === 'B') p.unknown = true;
+        if (k === 'A' || k === 'B') p.unknown = p.recalled = true;
         else if (k === 'D') p.cursor = Math.max(0, p.cursor - 1);
         else if (k === 'C') p.cursor = Math.min(p.chars.length, p.cursor + 1);
         else if (k === 'H') p.cursor = 0;
@@ -348,8 +363,8 @@ export function feedTerminalInput(terminalId: string, data: string, tap?: (line:
       case '\x02': p.cursor = Math.max(0, p.cursor - 1); continue; // Ctrl+B
       case '\x06': p.cursor = Math.min(p.chars.length, p.cursor + 1); continue; // Ctrl+F
       case '\x04': p.chars.splice(p.cursor, 1); continue; // Ctrl+D
-      case '\x10': case '\x0e': if (!agent) p.unknown = true; continue; // Ctrl+P/N: 히스토리
-      case '\x12': if (!agent) p.unknown = true; continue; // Ctrl+R: 히스토리 검색
+      case '\x10': case '\x0e': p.recalled = true; if (!agent) p.unknown = true; continue; // Ctrl+P/N: 히스토리
+      case '\x12': p.recalled = true; if (!agent) p.unknown = true; continue; // Ctrl+R: 히스토리 검색
       case '\t': if (!agent) p.unknown = true; continue; // 셸: Tab 완성
       default:
         if (ch >= ' ') insert(p, ch);
