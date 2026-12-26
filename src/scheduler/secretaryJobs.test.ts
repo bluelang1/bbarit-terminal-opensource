@@ -16,11 +16,7 @@ describe('secretaryJobTabs', () => {
     ])).toEqual(['a', 'c']);
   });
 
-  it('keeps the tab of a job that has run, as the agent may still work on it', () => {
-    expect(secretaryJobTabs([job({ terminalId: 'a', bySecretary: true, enabled: false, lastRun: '2026-12-26T00:00:00Z' })])).toEqual(['a']);
-  });
-
-  it('leaves out a job that is off and never ran, and one without a tab', () => {
+  it('leaves out a job that is off, and one without a tab', () => {
     expect(secretaryJobTabs([job({ terminalId: 'a', bySecretary: true, enabled: false }), job({ bySecretary: true })])).toEqual([]);
   });
 });

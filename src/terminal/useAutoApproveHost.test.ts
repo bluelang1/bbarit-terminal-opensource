@@ -1,0 +1,64 @@
+import { cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { ScheduledJob } from '../scheduler/scheduler';
+import { setAgentPresenceHost } from './agentPresence';
+import { autoApprove, autoApproveRefusal, dropAutoApproveTab, noteForeignWork, setAutoApproveTerminals } from './autoApproveHost';
+import type { ChatDrivenConfig } from './chatDriven';
+import { useAutoApproveHost } from './useAutoApproveHost';
+
+// What App hands over (projects, config, scheduled jobs, relay links) up to the answer for a tab.
+const chats: ChatDrivenConfig = {
+  telegramEnabled: true, telegramRemoteControl: true, telegramAllowGroups: false,
+  telegramAllowedChats: [{ chatId: '7', commands: true }],
+  discordEnabled: false, discordRemoteControl: false, discordAllowedChannels: [],
+  slackEnabled: false, slackRemoteControl: false, slackAllowedChannels: [],
+} as unknown as ChatDrivenConfig;
+const projects = (telegramChatId?: string) => [
+  { terminals: [{ id: 'a', telegramChatId }, { id: 'b' }] }, { terminals: [{ id: 'c' }] },
+];
+const job = { id: 'j', command: 'x', enabled: true, terminalId: 'c', bySecretary: true } as unknown as ScheduledJob;
+const base = { projects: projects(), chats, jobs: [] as ScheduledJob[], parentOf: (id: string) => (id === 'b' ? 'a' : undefined) };
+const answers = () => ['a', 'b', 'c'].map((id) => autoApproveRefusal(id));
+
+beforeEach(() => {
+  setAgentPresenceHost(() => 'running');
+  setAutoApproveTerminals({ live: () => undefined, readScreen: () => null, isClaude: () => true });
+});
+afterEach(() => {
+  cleanup();
+  ['a', 'b', 'c'].forEach(dropAutoApproveTab);
+  setAutoApproveTerminals(null);
+  setAgentPresenceHost(() => undefined);
+});
+
+describe('useAutoApproveHost', () => {
+  it('hands over the linked chats, and the mark stays when a link goes', () => {
+    const { rerender } = renderHook(useAutoApproveHost, { initialProps: base });
+    expect(answers()).toEqual([null, null, null]);
+    rerender({ ...base, projects: projects('7') });
+    expect(answers()).toEqual(['chat', 'relay', null]);
+    rerender({ ...base, projects: projects('8') });
+    expect(answers()).toEqual(['chat', 'relay', null]);
+  });
+
+  it('goes by the switch of the chats', () => {
+    renderHook(useAutoApproveHost, { initialProps: { ...base, projects: projects('7'), chats: { ...chats, telegramRemoteControl: false } } });
+    expect(answers()).toEqual([null, null, null]);
+  });
+
+  it('hands over the jobs of the secretary and the relay links', () => {
+    const { rerender } = renderHook(useAutoApproveHost, { initialProps: { ...base, jobs: [job] } });
+    expect(answers()).toEqual([null, null, 'secretary']);
+    noteForeignWork('a', 'guests');
+    rerender(base);
+    expect(answers()).toEqual(['guests', 'relay', null]);
+  });
+
+  it('switches everything off and refuses when it stops', () => {
+    const { unmount } = renderHook(useAutoApproveHost, { initialProps: base });
+    autoApprove.setGlobal(true);
+    unmount();
+    expect(autoApprove.isGlobalOn()).toBe(false);
+    expect(answers()).toEqual(['starting', 'starting', 'starting']);
+  });
+});

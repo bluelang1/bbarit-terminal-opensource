@@ -3,10 +3,10 @@
 import type { ScheduledJob } from './scheduler';
 
 /**
- * The tabs its jobs are for. A job that has run counts until it is deleted, as the agent may still
- * work on it. One without a tab of its own goes to the tab in view, which is known when it runs.
+ * The tabs its waiting jobs are for. One without a tab of its own goes to the tab in view, which is
+ * known when it runs; from then on the tab has the mark of terminal/foreignWork.ts.
  */
 export function secretaryJobTabs(jobs: readonly ScheduledJob[]): string[] {
-  const ids = jobs.flatMap((job) => (job.bySecretary && job.terminalId && (job.enabled || job.lastRun) ? [job.terminalId] : []));
+  const ids = jobs.flatMap((job) => (job.bySecretary && job.terminalId && job.enabled ? [job.terminalId] : []));
   return [...new Set(ids)];
 }

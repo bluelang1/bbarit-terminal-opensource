@@ -79,7 +79,8 @@ export function AutoApproveTabButton({ terminalId, cliType, style, onMouseDown }
   const title = [
     state,
     ...(applies && count > 0 ? [t('autoApprove.tab.count').replace('{count}', String(count))] : []),
-    refusal ? t(`autoApprove.why.${refusal}`) : t(`autoApprove.next.${next}`),
+    // TODO: a text for `relay` (autoApprove.why.relay in all tables).
+    ...(refusal === 'relay' ? [] : [refusal ? t(`autoApprove.why.${refusal}`) : t(`autoApprove.next.${next}`)]),
   ].join('\n');
   const Icon = applies ? ShieldCheck : !refusal && choice === 'off' ? ShieldOff : Shield;
   return (

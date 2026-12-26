@@ -615,6 +615,12 @@ setAutoApproveTerminals({
     const term = terminalStates.get(terminalId)?.term;
     return term ? readTerminalScreen(term) : null;
   },
+  // By the name in the report; without one, by the CLI that this tab was started with.
+  isClaude: (terminalId) => {
+    const st = terminalStates.get(terminalId);
+    const app = (st?.programStatus && rollupRecord(st.programStatus)?.app) || st?.programStatus?.root?.app;
+    return app ? app === 'claude' || app === 'claude-code' : st?.autoStartedCliType === 'claude';
+  },
 });
 
 // Model limit fallback (docs/MODEL_LIMIT_FALLBACK.md): 7501 state, replay flag and the last

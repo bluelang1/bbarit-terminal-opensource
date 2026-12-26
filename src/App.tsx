@@ -247,10 +247,9 @@ import { ShareHostRoot } from './share/host/ShareHostRoot';
 import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
 import { SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
-import { noteSecretaryTyped, setChatDrivenTabs, setSecretaryJobTabs, startAutoApprove } from './terminal/autoApproveHost';
-import { secretaryJobTabs } from './scheduler/secretaryJobs';
+import { noteRelayWork, noteSecretaryTyped } from './terminal/autoApproveHost';
+import { useAutoApproveHost } from './terminal/useAutoApproveHost';
 import { AutoApprovals } from './components/AutoApprovalList';
-import { chatDrivenTabs } from './terminal/chatDriven';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -7496,19 +7495,18 @@ Office project scaffold created by BBARIT Terminal.
   // Prompt panel "approval requests" tab: blocked tabs across all projects, oldest first.
   // Derived from state only (no effect keyed on agentStatus, no polling).
   const approvalRequests = useMemo(() => buildApprovalRequests(projects, agentStatus), [projects, agentStatus]);
-  // Automatic approval stays off in tabs that a linked chat may command. The switches are the ones
-  // the pollers go by, the lists are read from the config like they do.
-  useEffect(() => startAutoApprove(), []);
-  const chatDrivenKey = useMemo(() => JSON.stringify(chatDrivenTabs(projects, {
+  // Automatic approval stays off in tabs that somebody else can give work. The switches are the ones
+  // the chat pollers go by, the lists are read from the config like they do.
+  const chatSettings = useMemo(() => ({
     ...agentSettings,
     telegramAllowedChats: appConfig.agent.telegramAllowedChats,
     telegramAllowGroups: appConfig.agent.telegramAllowGroups,
     discordAllowedChannels: appConfig.agent.discordAllowedChannels,
     slackAllowedChannels: appConfig.agent.slackAllowedChannels,
-  })), [projects, agentSettings, appConfig.agent]);
-  useEffect(() => setChatDrivenTabs(JSON.parse(chatDrivenKey) as string[]), [chatDrivenKey]);
-  const secretaryJobKey = useMemo(() => JSON.stringify(secretaryJobTabs(schedulerJobs)), [schedulerJobs]);
-  useEffect(() => setSecretaryJobTabs(JSON.parse(secretaryJobKey) as string[]), [secretaryJobKey]);
+  }), [agentSettings, appConfig.agent]);
+  useAutoApproveHost({
+    projects, chats: chatSettings, jobs: schedulerJobs, parentOf: (id) => agentLinksRef.current.get(id)?.parentId || undefined,
+  });
   const approvalsShortcut = useMemo(() => {
     try { return approvalsShortcutLabel(navigator.platform.toUpperCase().includes('MAC')); } catch { return approvalsShortcutLabel(false); }
   }, []);
@@ -8750,6 +8748,7 @@ Office project scaffold created by BBARIT Terminal.
           });
           // The link counts from here on: hand back the reserved slot.
           releaseSlot();
+          if (caller) noteRelayWork(caller, terminalId);
           void injectAgentBrief(terminalId, cliType, prompt, caller || undefined, callerTerm?.name, worktree);
           logAgentRelay({
             event: 'run',
@@ -8824,6 +8823,7 @@ Office project scaffold created by BBARIT Terminal.
         if (target.cliType === 'claude') await refreshClaudeSubmitKey(loadClaudeChatBindings);
         const sentTurn = agentRelayStatusRef.current.get(terminalId)?.turn ?? 0;
         const sentWhileBlocked = getTerminalAgentState(terminalId) === 'blocked';
+        if (caller) noteRelayWork(caller, terminalId);
         const result = await queueAutoInput(terminalId, wrapped, {
           source: 'agent',
           submit: true,

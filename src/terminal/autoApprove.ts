@@ -5,6 +5,7 @@
 // Whatever is in doubt is left to the user: the request stays in the "Approval requests" list.
 import { cleanApprovalText } from './approvalRequests';
 import { readPermissionDialog } from './autoApproveDialog';
+import type { ForeignReason } from './foreignWork';
 import type { AgentTabState } from './programStatus';
 import { redactSecrets } from './remoteMirror';
 
@@ -16,10 +17,10 @@ export const MAX_AUTO_APPROVALS = 50;
 export type AutoApproveChoice = 'follow' | 'on' | 'off';
 
 /**
- * Why a tab cannot have it. noReport: nothing in it reports over OSC 7501. guests, chat, secretary:
- * the agent may have its work from somewhere else than this computer. starting: not known yet.
+ * Why a tab cannot have it. noReport: no Claude Code in it that reports over OSC 7501. A foreign
+ * reason: somebody else can give the agent work, or did. starting: not known yet.
  */
-export type AutoApproveRefusal = 'noReport' | 'guests' | 'chat' | 'secretary' | 'starting';
+export type AutoApproveRefusal = 'noReport' | ForeignReason | 'starting';
 
 export interface LiveAgentStatus { state: AgentTabState; kind?: string }
 
@@ -71,7 +72,14 @@ export function createAutoApprove(deps: AutoApproveDeps) {
   let totals = { approved: 0, left: 0 };
   let records: readonly AutoApproval[] = [];
   const listeners = new Set<() => void>();
-  const changed = () => listeners.forEach((fn) => fn());
+  /** A tab that was switched on and is refused goes off, so that it does not come back by itself. */
+  const switchOffRefused = () => {
+    for (const [id, tab] of tabs) if (tab.choice === 'on' && deps.refusal(id) !== null) tabs.set(id, { ...tab, choice: 'off' });
+  };
+  const changed = () => {
+    switchOffRefused();
+    listeners.forEach((fn) => fn());
+  };
 
   const tabOf = (id: string) => tabs.get(id) ?? { choice: 'follow' as const, count: 0 };
   const isWanted = (choice: AutoApproveChoice, global = globalOn) => choice === 'on' || (choice === 'follow' && global);
@@ -112,6 +120,7 @@ export function createAutoApprove(deps: AutoApproveDeps) {
   return {
     /** Every status report of every terminal of this window, in order. */
     noteStatus({ terminalId, state, kind, replaying }: AutoApproveReport): void {
+      switchOffRefused();
       if (state !== 'blocked') { episodes.delete(terminalId); return; }
       if (episodes.has(terminalId)) return;
       const episode = {};

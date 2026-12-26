@@ -10,13 +10,23 @@ interface Option { number: number; marked: boolean; text: string }
 
 const MARKER = '❯';
 const OPTION = new RegExp(`^\\s*(${MARKER})?\\s*(\\d)\\. +(\\S.*)$`);
-/** The rest of an option that did not fit on its line: further in than the options themselves. */
-const CONTINUATION = /^ {4,}\S/;
+/** The rest of an option that did not fit on its line: further in than the options, and no list item. */
+const CONTINUATION = /^ {4,}[^\s❯›>▸▶►●○◉◯◻◼☐☑☒✓✔•*-][^❯›▸▶►●○◉◯◻◼☐☑☒✓✔•]*$/;
 const RULE = /^[\s─━═╌╰╯╭╮]*$/;
 /** "Esc to cancel · Tab to amend · ctrl+e to explain" */
 const KEY_HINT = /^(?:esc|enter|tab|shift\+tab|ctrl\+[a-z]|[↑↓/]+) to [a-z ]+$/i;
-const QUESTION_START = /^Do you want to /;
-/** A question or an option takes no more rows than this, however narrow the window. */
+/**
+ * The questions of the tools, each on one row. Not on the list, so left to the user: a connection out
+ * of the sandbox, an API key, the trust in a folder, and whatever a later version asks.
+ */
+const QUESTIONS = [
+  /^Do you want to proceed\?$/,
+  /^Do you want to make this edit to [^?]+\?$/,
+  /^Do you want to create [^?]+\?$/,
+  /^Do you want to allow Claude to fetch this content\?$/,
+];
+const NO = /^No(?:, and tell Claude what to do differently(?: \(esc\))?)?$/;
+/** An option takes no more rows than this, however narrow the window. */
 const MAX_WRAPPED_ROWS = 4;
 
 const isKeyHints = (line: string) => line.split('·').every((part) => !part.trim() || KEY_HINT.test(part.trim()));
@@ -41,17 +51,6 @@ function optionsEndingAt(lines: string[], end: number): { options: Option[]; abo
   return null;
 }
 
-function questionEndingAt(lines: string[], end: number): string | null {
-  const rows: string[] = [];
-  for (let i = end; i >= 0 && rows.length < MAX_WRAPPED_ROWS && lines[i].trim(); i -= 1) {
-    rows.unshift(lines[i].trim());
-    if (!QUESTION_START.test(rows[0])) continue;
-    const question = rows.join(' ');
-    return question.endsWith('?') ? question : null;
-  }
-  return null;
-}
-
 /** `screen`: the visible rows as text. Read from the bottom, as a command may show such a text above. */
 export function readPermissionDialog(screen: string): PermissionDialog | null {
   const lines = screen.split('\n').map((line) => (
@@ -65,8 +64,9 @@ export function readPermissionDialog(screen: string): PermissionDialog | null {
   const { options, above } = found;
   const last = options.length - 1;
   const isYesNo = last >= 1 && options.every(({ marked, text }, i) => (
-    marked === (i === 0) && (i === 0 ? text === 'Yes' : (i === last ? /^No\b/ : /^Yes\b/).test(text))
+    marked === (i === 0) && (i === 0 ? text === 'Yes' : (i === last ? NO : /^Yes, /).test(text))
   ));
-  const question = isYesNo ? questionEndingAt(lines, above) : null;
-  return question === null ? null : { question };
+  // Right above the options, with nothing in between.
+  const question = lines[above]?.trim() ?? '';
+  return isYesNo && QUESTIONS.some((known) => known.test(question)) ? { question } : null;
 }

@@ -291,7 +291,7 @@ describe('reports that say nothing about now', () => {
 });
 
 describe('tabs it is refused for', () => {
-  it.each<AutoApproveRefusal>(['noReport', 'guests', 'chat', 'starting'])('%s: shown as off, nothing pressed', async (refusal) => {
+  it.each<AutoApproveRefusal>(['noReport', 'guests', 'chat', 'secretary', 'relay', 'starting'])('%s: shown as off, nothing pressed', async (refusal) => {
     const { auto, world, press, report } = setup();
     auto.setGlobal(true);
     auto.setChoice(T, 'on');
@@ -300,6 +300,35 @@ describe('tabs it is refused for', () => {
     report('blocked', 'permission');
     await wait();
     expect(press).not.toHaveBeenCalled();
+  });
+
+  it('can be switched off, and one that was on stays off when it is no longer refused', async () => {
+    const { auto, world, press, report } = setup();
+    auto.setGlobal(true);
+    auto.setChoice(T, 'on');
+    auto.setChoice('t2', 'follow');
+    world.refusal = 'guests';
+    auto.changed();
+    expect(auto.tab(T).choice).toBe('off');
+    expect(auto.tab('t2').choice).toBe('follow');
+    auto.setChoice('t2', 'off');
+    world.refusal = null;
+    auto.changed();
+    expect([auto.tab(T).applies, auto.tab('t2').applies]).toEqual([false, false]);
+    report('blocked', 'permission');
+    await wait();
+    expect(press).not.toHaveBeenCalled();
+    auto.setChoice(T, 'on');
+    expect(auto.tab(T).applies).toBe(true);
+  });
+
+  it('is switched off by a report too, when nobody told of the change', () => {
+    const { auto, world, report } = setup();
+    auto.setChoice(T, 'on');
+    world.refusal = 'chat';
+    report('working');
+    world.refusal = null;
+    expect(auto.tab(T).choice).toBe('off');
   });
 
   it('looks at the press, not only at the report', async () => {
@@ -316,12 +345,12 @@ describe('the record', () => {
   it('has the time, the tab and the question, without secrets', async () => {
     const { auto, world, report } = setup();
     auto.setGlobal(true);
-    world.screen = DIALOG.replace('proceed?', 'allow OPENAI_API_KEY=abcdefgh12345678?');
+    world.screen = DIALOG.replace('proceed?', 'create OPENAI_API_KEY=abcdefgh12345678?');
     report('blocked', 'permission');
     await wait();
     const [entry] = auto.records();
     expect(entry).toMatchObject({ terminalId: T, at: Date.now() - 50 });
-    expect(entry.question).toMatch(/^Do you want to allow /);
+    expect(entry.question).toMatch(/^Do you want to create /);
     expect(entry.question).not.toContain('abcdefgh12345678');
   });
 

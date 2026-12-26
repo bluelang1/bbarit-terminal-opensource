@@ -1,16 +1,20 @@
 // Automatic approval (autoApprove.ts) in the app: the one instance, for the terminals of the main
 // window. Its switches live in this module alone. They are not in the config, in storage or on
 // `window`, and no command of the bridge, bbarit-ctl or a chat reaches them. So a restart of the
-// app, and a page load too, leaves everything switched off.
+// app, and a page load too, leaves everything switched off. What is saved is only which tabs it must
+// stay away from (foreignWork.ts).
 import { useSyncExternalStore } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { isMainWindow } from '../mainWindow';
 import { shareStore, type ShareStore } from '../share/host/shareStore';
-import { agentPresenceHere, subscribeAgentPresence } from './agentPresence';
+import { AGENT_GONE_EVENT, agentPresenceHere, subscribeAgentPresence } from './agentPresence';
 import {
   createAutoApprove, type AutoApprove, type AutoApproveDeps, type AutoApproveRefusal, type AutoApproveReport, type AutoApproveTab,
 } from './autoApprove';
+import type { ClaudeSessionReport } from './claudeSessionReport';
+import { createForeignWork, type ForeignReason } from './foreignWork';
 import { isHumanTyping, queueAutoInput } from './inputGate';
+import { dropAnswer, hasRecentAnswer } from './recentAnswer';
 
 /**
  * What Enter sends. "Yes" is the selected option (readPermissionDialog has checked), so this confirms
@@ -19,46 +23,109 @@ import { isHumanTyping, queueAutoInput } from './inputGate';
  */
 const CONFIRM_KEY = '\r';
 
+const FOREIGN_WORK_KEY = 'octo-foreign-work';
+
+type Shares = Pick<ShareStore, 'getSnapshot'>;
+
 /** What only XTerminal knows. */
-type Terminals = Pick<AutoApproveDeps, 'live' | 'readScreen'>;
+type Terminals = Pick<AutoApproveDeps, 'live' | 'readScreen'> & {
+  /** The program that reports is Claude Code: the dialogs are known for that one alone. */
+  isClaude(terminalId: string): boolean;
+};
 let terminals: Terminals | null = null;
 export function setAutoApproveTerminals(next: Terminals | null): void { terminals = next; }
 
+let sessionLookup: (terminalId: string) => string | undefined = () => undefined;
+export function setClaudeSessionLookup(lookup: typeof sessionLookup): void { sessionLookup = lookup; }
+
+const foreignWork = createForeignWork({
+  load: () => { try { return localStorage.getItem(FOREIGN_WORK_KEY); } catch { return null; } },
+  // A popped-out window has an older copy.
+  save: (value) => { try { if (isMainWindow()) localStorage.setItem(FOREIGN_WORK_KEY, value); } catch { /* kept in memory */ } },
+  sessionOf: (id) => sessionLookup(id),
+  changed: () => autoApprove.changed(),
+});
+
+let relayParentOf: (terminalId: string) => string | undefined = () => undefined;
+/** The tab that started this one (agent relay). */
+export function setRelayParents(lookup: typeof relayParentOf): void { relayParentOf = lookup; }
+
 /** null until App has said which they are. */
 let chatTabs: ReadonlySet<string> | null = null;
+let secretaryJobTabs: ReadonlySet<string> = new Set();
+let followed: Shares = shareStore;
+
+/** Who else can give this tab work now. A paused share is resumed without a look at this. */
+function drivenBy(id: string, { getSnapshot }: Shares): ForeignReason | null {
+  if (getSnapshot().shares.some((share) => share.terminalId === id && share.allowRequests)) return 'guests';
+  if (chatTabs?.has(id)) return 'chat';
+  return secretaryJobTabs.has(id) ? 'secretary' : null;
+}
+
+function isBelowForeignWork(id: string, shares: Shares): boolean {
+  const seen = new Set([id]);
+  for (let up = relayParentOf(id); up && !seen.has(up); up = relayParentOf(up)) {
+    if (drivenBy(up, shares) ?? foreignWork.reasonOf(up)) return true;
+    seen.add(up);
+  }
+  return false;
+}
+
+const foreignReason = (id: string, shares: Shares): ForeignReason | null => (
+  drivenBy(id, shares) ?? foreignWork.reasonOf(id) ?? (isBelowForeignWork(id, shares) ? 'relay' : null)
+);
+
+/** Whoever can type into a tab counts as having done so. A job of the secretary is typed later, or never. */
+function markDrivenTabs(): void {
+  for (const share of followed.getSnapshot().shares) if (share.allowRequests) foreignWork.note(share.terminalId, 'guests');
+  chatTabs?.forEach((id) => foreignWork.note(id, 'chat'));
+}
+
 /** The tabs a linked chat may command (chatDriven.ts). */
 export function setChatDrivenTabs(ids: readonly string[] | null): void {
   chatTabs = ids && new Set(ids);
+  markDrivenTabs();
   autoApprove.changed();
 }
 
-let secretaryJobTabs: ReadonlySet<string> = new Set();
 /** The tabs that have a scheduled job of the remote secretary (scheduler/secretaryJobs.ts). */
 export function setSecretaryJobTabs(ids: readonly string[]): void {
   secretaryJobTabs = new Set(ids);
   autoApprove.changed();
 }
 
-/** Until the app restarts: nobody can tell when the agent is done with what it was given. */
-const typedBySecretary = new Set<string>();
-/** Before a job of the secretary is typed into a tab. Listeners hear of it a moment later. */
-export function noteSecretaryTyped(terminalId: string): void {
-  typedBySecretary.add(terminalId);
-  queueMicrotask(autoApprove.changed);
+/** Before text of somebody else is typed into a tab. */
+export const noteForeignWork = foreignWork.note;
+export const noteSecretaryTyped = (terminalId: string): void => foreignWork.note(terminalId, 'secretary');
+
+/** Before a tab gives another one work (`agent run`, `agent send`). */
+export function noteRelayWork(from: string, to: string): void {
+  if (foreignReason(from, followed)) foreignWork.note(to, 'relay');
 }
 
-export function autoApproveRefusal(
-  terminalId: string,
-  { getSnapshot }: Pick<ShareStore, 'getSnapshot'> = shareStore,
-  sharesCount = isTauri(),
-): AutoApproveRefusal | null {
+/** From the SessionStart hook of Claude Code (claudeSessionReport.ts). */
+export function noteAgentSession(report: Partial<ClaudeSessionReport> | null | undefined): void {
+  if (typeof report?.terminalId !== 'string' || typeof report.sessionId !== 'string' || !report.sessionId) return;
+  foreignWork.session(report.terminalId, report.sessionId, report.source);
+  markDrivenTabs();
+}
+
+/** Refused for work from the past alone, so the user can allow it again. */
+export function isOnlyMarked(terminalId: string, shares: Shares = followed): boolean {
+  return foreignWork.reasonOf(terminalId) !== null && !drivenBy(terminalId, shares) && !isBelowForeignWork(terminalId, shares);
+}
+
+/** Only after the user has confirmed it. Changes nothing while somebody can still type into the tab. */
+export function allowAgain(terminalId: string): void {
+  foreignWork.clear(terminalId);
+  markDrivenTabs();
+}
+
+export function autoApproveRefusal(terminalId: string, shares: Shares = followed, sharesCount = isTauri()): AutoApproveRefusal | null {
   // In the order of what helps the user most to know.
-  if (agentPresenceHere(terminalId) !== 'running') return 'noReport';
-  const { ready, shares } = getSnapshot();
-  if (shares.some((share) => share.terminalId === terminalId && share.state === 'live' && share.allowRequests)) return 'guests';
-  if (chatTabs?.has(terminalId)) return 'chat';
-  if (typedBySecretary.has(terminalId) || secretaryJobTabs.has(terminalId)) return 'secretary';
-  return chatTabs === null || (sharesCount && !ready) ? 'starting' : null;
+  if (agentPresenceHere(terminalId) !== 'running' || !terminals?.isClaude(terminalId)) return 'noReport';
+  const isStarting = chatTabs === null || (sharesCount && !shares.getSnapshot().ready);
+  return foreignReason(terminalId, shares) ?? (isStarting ? 'starting' : null);
 }
 
 /**
@@ -79,10 +146,17 @@ export const autoApprove: AutoApprove = createAutoApprove({
   sleep: (ms) => new Promise((done) => { setTimeout(done, ms); }),
   live: (id) => terminals?.live(id),
   readScreen: (id) => terminals?.readScreen(id) ?? null,
-  isHumanTyping: (id) => isHumanTyping(id),
+  isHumanTyping: (id) => isHumanTyping(id) || hasRecentAnswer(id),
   refusal: (id) => autoApproveRefusal(id),
   press: pressYes,
 });
+
+/** The tab was closed for good. */
+export function dropAutoApproveTab(terminalId: string): void {
+  autoApprove.dropTab(terminalId);
+  foreignWork.drop(terminalId);
+  dropAnswer(terminalId);
+}
 
 /** From XTerminal, for every OSC 7501 report. A popped-out terminal has no switch and gets no answers. */
 export function noteAutoApproveStatus(report: AutoApproveReport): void {
@@ -90,20 +164,30 @@ export function noteAutoApproveStatus(report: AutoApproveReport): void {
 }
 
 /** Follows who may drive the tabs. Returns the function that stops it and switches everything off. */
-export function startAutoApprove(store: ShareStore = shareStore): () => void {
+export function startAutoApprove(store: ShareStore = shareStore, followsShares = isTauri()): () => void {
   if (!isMainWindow()) return () => {};
-  const stops = [subscribeAgentPresence(autoApprove.changed), ...(isTauri() ? [store.subscribe(autoApprove.changed)] : [])];
+  followed = store;
+  const onShares = () => { markDrivenTabs(); autoApprove.changed(); };
+  const onGone = (e: Event) => {
+    const id = (e as CustomEvent<{ terminalId?: string } | undefined>).detail?.terminalId;
+    if (id) foreignWork.agentGone(id);
+  };
+  window.addEventListener(AGENT_GONE_EVENT, onGone);
+  const stops = [subscribeAgentPresence(autoApprove.changed), ...(followsShares ? [store.subscribe(onShares)] : [])];
+  onShares();
   return () => {
+    window.removeEventListener(AGENT_GONE_EVENT, onGone);
     stops.forEach((stop) => stop());
+    followed = shareStore;
     autoApprove.setGlobal(false);
     setChatDrivenTabs(null);
   };
 }
 
 /** Rendered again only when something of this tab changes. */
-export function useAutoApproveTab(terminalId: string): AutoApproveTab & { globalOn: boolean } {
-  const json = useSyncExternalStore(autoApprove.subscribe, () => (
-    JSON.stringify({ ...autoApprove.tab(terminalId), globalOn: autoApprove.isGlobalOn() })
-  ));
-  return JSON.parse(json) as AutoApproveTab & { globalOn: boolean };
+export function useAutoApproveTab(terminalId: string): AutoApproveTab & { globalOn: boolean; isOnlyMarked: boolean } {
+  const json = useSyncExternalStore(autoApprove.subscribe, () => JSON.stringify({
+    ...autoApprove.tab(terminalId), globalOn: autoApprove.isGlobalOn(), isOnlyMarked: isOnlyMarked(terminalId),
+  }));
+  return JSON.parse(json) as AutoApproveTab & { globalOn: boolean; isOnlyMarked: boolean };
 }

@@ -137,6 +137,34 @@ describe('readPermissionDialog', () => {
     expect(readPermissionDialog(screen)).toBeNull();
   });
 
+  const asks = (question: string) => BASH_TWO_OPTIONS.replace('Do you want to proceed?', question);
+  it.each([
+    ['clearing the conversation', asks('Do you want to clear the conversation?')],
+    ['trusting a folder', asks('Do you want to trust the files in this folder?')],
+    ['a connection from the sandbox', asks('Do you want to allow this connection?')],
+    ['an API key', asks('Do you want to use this API key?')],
+    ['a subscription', asks('Do you want to allow Claude to subscribe to x?')],
+    ['a prefix from the row above', asks('Do you want to list files\n Delete the production database?')],
+    ['a known question with a row below it', asks('Do you want to proceed?\n Delete the production database?')],
+    ['a question that goes on after its mark', asks('Do you want to make this edit to a.ts? Delete everything?')],
+    ['a question over two rows', asks('Do you want to create a-long-name\n of-a-file.ts?')],
+    ['an empty row below the question', asks('Do you want to proceed?\n')],
+    ['a row between the options', BASH.replace('   3. No', '      ❯ Accept all\n   3. No')],
+    ['a marked row below "No"', BASH_TWO_OPTIONS.replace('2. No\n', '2. No\n     ❯ Accept all\n')],
+    ['rows below "No"', BASH_TWO_OPTIONS.replace('2. No\n', '2. No\n     Accept all\n')],
+    ['another "No"', BASH_TWO_OPTIONS.replace('2. No\n', '2. No, exit\n')],
+    ['another marker in the rest of an option', BASH_WRAPPED.replace('      /Users', '      › /Users')],
+  ])('leaves %s to the user', (_name, screen) => {
+    expect(readPermissionDialog(screen)).toBeNull();
+  });
+
+  it.each([
+    ['a new file', asks('Do you want to create a.ts?'), 'Do you want to create a.ts?'],
+    ['"No" in a narrow window', BASH_WRAPPED.replace('differently (esc)', '\n      differently (esc)'), 'Do you want to proceed?'],
+  ])('knows %s', (_name, screen, question) => {
+    expect(readPermissionDialog(screen)).toEqual({ question });
+  });
+
   it('goes by the dialog, not by a command that shows the text of one', () => {
     const fake = `
  Bash command
