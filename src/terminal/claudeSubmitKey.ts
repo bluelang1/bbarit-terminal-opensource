@@ -22,6 +22,8 @@ export interface SubmitSpec {
    * text went out is known only from the report of the prompt (promptReported in inputBox.ts).
    */
   needsReport?: true;
+  /** `key` is a plain Enter, because no agent is known to run there, and Enter does not send in this Claude Code. */
+  isNotSending?: true;
 }
 
 export const CLAUDE_SUBMIT_BYTES = { enter: '\r', 'shift+enter': '\x1b[13;2u', 'cmd+enter': '\x1b[13;9u' } as const;
@@ -150,7 +152,9 @@ export function claudeSubmitSpec(text = ''): SubmitSpec {
 export function submitKeyForTerminal(t: { cliType?: string; state?: AgentTabState; agentRunning?: boolean; text?: string }): SubmitSpec {
   const enter: SubmitSpec = { key: CLAUDE_SUBMIT_BYTES.enter, presses: 1 };
   if (t.cliType === 'claude') {
-    if (!t.agentRunning || t.state === 'blocked') return { ...enter, uncertain: true, needsReport: true };
+    if (!t.agentRunning || t.state === 'blocked') {
+      return { ...enter, uncertain: true, needsReport: true, ...(current.via === 'enter' ? {} : { isNotSending: true }) };
+    }
     return { ...claudeSubmitSpec(t.text || ''), ...(isLoaded ? {} : { uncertain: true }), needsReport: true };
   }
   if (!t.agentRunning) return enter;

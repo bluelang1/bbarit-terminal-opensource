@@ -1,7 +1,7 @@
 // `term write` and `agent send` of bbarit-ctl. The bridge cuts one request after 5 seconds (mcp-bridge,
 // execute_js.rs), whatever time ctl allows, and whoever got no answer sends the text again. So the answer
 // comes before that, and text that was called "not sent" is not typed later. docs/AGENT_INPUT_GATE.md
-import { isHeldByInputBox, queueAutoInput, type AutoInputOptions, type AutoInputResult } from './inputGate';
+import { isHeldByInputBox, isSubmitKeyElsewhere, queueAutoInput, type AutoInputOptions, type AutoInputResult } from './inputGate';
 
 /** From the start of the request. Longer than the 3 seconds in which nobody may have typed. */
 export const CTL_REPLY_MS = 4_000;
@@ -17,12 +17,17 @@ const inBox = (isForced: boolean) => (
   + (isForced ? '' : ', or use --force to send it along')
 );
 
+const OTHER_WINDOW = 'this tab is open in another window, and the key that sends in its Claude Code cannot be pressed from here';
+
 /** `spentMs`: how much of the time is gone already. */
 export async function queueCtlInput(terminalId: string, text: string, opts: AutoInputOptions, spentMs = 0): Promise<CtlInputReply> {
   const isHeld = () => isHeldByInputBox(terminalId, text, opts);
-  const refused = (): CtlInputReply => ({ ok: false, reason: 'typing', error: isHeld() ? inBox(!!opts.force) : BUSY });
+  const isElsewhere = () => opts.submit !== false && isSubmitKeyElsewhere(terminalId);
+  const refused = (): CtlInputReply => (isElsewhere()
+    ? { ok: false, reason: 'elsewhere', error: `${OTHER_WINDOW}: nothing was sent. Bring the tab back to the main window, then try again` }
+    : { ok: false, reason: 'typing', error: isHeld() ? inBox(!!opts.force) : BUSY });
   // Forced input waits in the gate itself, and only for the text of a guest.
-  if (opts.force && isHeld()) return refused();
+  if (isElsewhere() || (opts.force && isHeld())) return refused();
   let isWriting = false;
   let isGivenUp = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -36,7 +41,8 @@ export async function queueCtlInput(terminalId: string, text: string, opts: Auto
   clearTimeout(timer);
   if (!res) return isWriting ? { ok: true, note: 'the text is being typed, and its Enter follows in a few seconds: do not send it again' } : refused();
   if (res.ok) return { ok: true };
-  if (!isWriting && (res.reason === 'typing' || (res.reason === 'cancelled' && isHeld()))) return refused();
+  if (!isWriting && (res.reason === 'typing' || res.reason === 'elsewhere' || (res.reason === 'cancelled' && isHeld()))) return refused();
+  if (res.reason === 'elsewhere') return { ok: false, reason: 'elsewhere', error: `the text was typed, but Enter was not pressed: ${OTHER_WINDOW}. It is in the input box there: do not send it again` };
   if (res.reason === 'typing') return { ok: false, reason: 'typing', error: 'the text was typed, but Enter was not pressed: text of a guest is in the input box, too' };
   if (res.reason !== 'blocked') return { ok: false, reason: res.reason, error: `terminal not writable: ${res.reason}` };
   return {

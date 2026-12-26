@@ -112,6 +112,6 @@ describe('autocomplete dismiss (double press)', () => {
     expect(submitSpecFor(pickClaudeSubmitKey(chat), '/cost')).toEqual({ key: '\x1b[13;2u', presses: 1 });
     await refreshClaudeSubmitKey(async () => ({ chat, autocomplete }), { force: true });
     expect(submitKeyForTerminal({ cliType: 'claude', state: 'idle', agentRunning: true, text: '/cost' })).toEqual({ key: '\x1b[13;2u', presses: 2, needsReport: true });
-    expect(submitKeyForTerminal({ cliType: 'claude', state: 'idle', agentRunning: false, text: '/cost' })).toEqual({ key: '\r', presses: 1, uncertain: true, needsReport: true });
+    expect(submitKeyForTerminal({ cliType: 'claude', state: 'idle', agentRunning: false, text: '/cost' })).toEqual({ key: '\r', presses: 1, uncertain: true, needsReport: true, isNotSending: true });
   });
 });

@@ -339,6 +339,12 @@ describe('parentAcceptsNotes', () => {
     expect(parentAcceptsNotes({ cliType: 'shell', state: 'working', lastReportAt: now, now })).toBe(false);
     expect(parentAcceptsNotes({ state: 'working', lastReportAt: now, now })).toBe(false);
   });
+  it('keeps the note for a parent whose agent runs in another window', () => {
+    expect(parentAcceptsNotes({ cliType: 'claude', now, isRunning: true })).toBe(true);
+    expect(parentAcceptsNotes({ cliType: 'claude', now, isRunning: false })).toBe(false);
+    expect(parentAcceptsNotes({ cliType: 'shell', now, isRunning: true })).toBe(false);
+    expect(parentAcceptsNotes({ cliType: 'claude', state: 'idle', now, isRunning: true })).toBe(false);
+  });
 });
 
 describe('runAgentBrief', () => {

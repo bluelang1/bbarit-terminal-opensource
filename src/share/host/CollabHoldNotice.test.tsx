@@ -106,6 +106,18 @@ it('says in a tab that was in a window of its own that only the button ends it',
   expect([new Set(hints).size, hints.includes('terminal.inputHold.poppedOut')]).toEqual([8, false]);
 });
 
+it('sends to Bring Back, and shows no button, while input waits for a tab that is in another window', async () => {
+  setInputGateHost({ getWriter: () => null });
+  setInputGateSubmitKeyResolver(() => ({ key: '\r', uncertain: true, needsReport: true, isNotSending: true }));
+  await setup(false);
+  void queueAutoInput('t1', 'note', { source: 'agent', waitForBox: true, fallbackWrite: (data) => { written += data; } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  const text = (locale: Locale) => getTranslation(locale, 'terminal.inputHold.otherWindow');
+  expect([screen.getByRole('alert').textContent, screen.queryByRole('button'), written]).toEqual([fill(text('ko'), { count: 1 }), null, '']);
+  const texts = (Object.keys(LOCALE_LABELS) as Locale[]).map(text);
+  expect([new Set(texts).size, texts.every((t) => t.includes('{count}'))]).toEqual([8, true]);
+});
+
 describe('a tab that is not shared', () => {
   it('has the bar for text that is left after the share has ended', async () => {
     const { bar, scope } = await setup(false);

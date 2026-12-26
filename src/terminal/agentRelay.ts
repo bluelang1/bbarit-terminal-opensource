@@ -349,8 +349,11 @@ export const PARENT_REPORT_MAX_AGE_MS = 30 * 60 * 1000;
  * 노트를 쌓을지: 부모가 셸 탭이 아니고, 7501 루트 상태가 working/blocked/done 이며 마지막
  * 보고가 30 분 안이다. idle(입력 대기 프롬프트일 수도, 에이전트가 끝나 셸일 수도)과 보고 없음은 거절.
  */
-export function parentAcceptsNotes(p: { cliType?: string; state?: AgentTabState; lastReportAt?: number; now: number }): boolean {
+export function parentAcceptsNotes(p: { cliType?: string; state?: AgentTabState; lastReportAt?: number; now: number; isRunning?: boolean }): boolean {
   if (!p.cliType || p.cliType === 'shell') return false;
+  // Its reports go to the other window that shows it, which says that the agent runs. The note waits in the
+  // queue until the tab is back (canDeliverToParent).
+  if (p.state === undefined && p.isRunning) return true;
   if (p.state !== 'working' && p.state !== 'blocked' && p.state !== 'done') return false;
   return typeof p.lastReportAt === 'number' && p.now - p.lastReportAt <= PARENT_REPORT_MAX_AGE_MS;
 }

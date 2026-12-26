@@ -6851,6 +6851,7 @@ Office project scaffold created by BBARIT Terminal.
     if (!parentAcceptsNotes({
       cliType: parent?.cliType,
       state: getTerminalAgentState(link.parentId),
+      isRunning: agentPresence(link.parentId) === 'running',
       lastReportAt: agentRelayStatusRef.current.get(link.parentId)?.at,
       now: Date.now(),
     })) return;
@@ -6915,6 +6916,7 @@ Office project scaffold created by BBARIT Terminal.
       if (!parentAcceptsNotes({
         cliType: parent?.cliType,
         state: getTerminalAgentState(c.parentId),
+        isRunning: agentPresence(c.parentId) === 'running',
         lastReportAt: agentRelayStatusRef.current.get(c.parentId)?.at,
         now: Date.now(),
       })) return;

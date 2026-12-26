@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getTranslation, type Locale } from '../../i18n';
 import { queueButtonInput } from '../../terminal/buttonInput';
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, subscribeInputBox, wasPoppedOut } from '../../terminal/inputBox';
-import { subscribeWaitingInput, waitingInputCount } from '../../terminal/inputGate';
+import { isSubmitKeyElsewhere, subscribeWaitingInput, waitingInputCount } from '../../terminal/inputGate';
 import { collabHoldOf, setCollabHold, subscribeCollabHold } from './collabHold';
 import { fill, shownName, useShareStrings } from './strings';
 
@@ -30,7 +30,7 @@ export function CollabHoldNotice({ terminalId, language }: NoticeProps) {
   const hold = useSyncExternalStore(subscribeCollabHold, () => collabHoldOf(terminalId));
   const waiting = useWaiting(terminalId);
   const [clearing, setClearing] = useState(false);
-  const holdText = (key: 'waiting' | 'isEmpty' | 'poppedOut') => getTranslation(language as Locale, `terminal.inputHold.${key}`);
+  const holdText = (key: 'waiting' | 'isEmpty' | 'poppedOut' | 'otherWindow') => getTranslation(language as Locale, `terminal.inputHold.${key}`);
   /** Sending the text ends the mark elsewhere, but not in such a tab. */
   const onlyButton = useSyncExternalStore(subscribeInputBox, () => wasPoppedOut(terminalId)) ? holdText('poppedOut') : undefined;
   const notice = (text: string, button: string, onClick: () => void, { disabled = false, hint }: { disabled?: boolean; hint?: string } = {}) => (
@@ -55,6 +55,11 @@ export function CollabHoldNotice({ terminalId, language }: NoticeProps) {
   if (hold?.kind === 'noReaction') return notice(s.holdNoReaction, s.holdGoOn, hold.goOn);
   if (hold?.kind === 'noSubmitKey') return notice(s.holdNoSubmitKey, s.holdSeen, () => setCollabHold(terminalId, null));
   if (hold?.kind === 'box' && boxInUse) return notice(s.holdBox, s.holdBoxEmpty, onEmpty, { hint: onlyButton });
+  // The button would not let it go: only Bring Back does, right above this.
+  if (waiting > 0 && isSubmitKeyElsewhere(terminalId)) {
+    const text = fill(holdText('otherWindow'), { count: waiting });
+    return <span className="share-bar-label share-host-bad" role="alert" title={text}>{text}</span>;
+  }
   if (waiting > 0) return notice(fill(holdText('waiting'), { count: waiting }), holdText('isEmpty'), onEmpty, { hint: onlyButton });
   return null;
 }

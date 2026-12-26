@@ -3044,6 +3044,7 @@ export const zh: Record<TranslationKey, string> = {
   'terminal.pathCopy': "复制路径",
   'terminal.inputHold.waiting': "自动输入正在等待（{count} 条）：输入框中可能有您正在写的文字。如果输入框是空的，请按按钮，随后就会输入",
   'terminal.inputHold.isEmpty': "输入框是空的",
+  'terminal.inputHold.otherWindow': "自动输入正在等待（{count} 条）：此标签页在另一个窗口中打开，应用无法从这里按下发送键。请将标签页移回，随后就会输入",
   'terminal.inputHold.poppedOut': "此标签页曾在单独的窗口中打开，因此应用无法再自行判断输入框是否为空。只有按下此按钮才会视为空",
   'terminal.historyResend.title': "提示词未发送",
   'terminal.historyResend.textInBox': "此标签页的输入框中有未发送的文字。请先发送或删除它，然后再次点击该提示词",

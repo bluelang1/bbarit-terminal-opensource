@@ -4,7 +4,7 @@
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
   automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, dropInputBox, feedInputBox,
-  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalHere, knownTextOf, leftoverOf, markLeftover, noteEnter, noteEnterElsewhere, noteMouseReport,
+  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, markLeftover, noteEnter, noteEnterElsewhere, noteMouseReport,
   resetInputBoxes, setTerminalIsHere,
 } from './inputBox';
 import { feedTerminalInput } from './lastCommand';
@@ -95,7 +95,8 @@ export type AutoInputResult =
   | { ok: true; waitedMs: number }
   | {
       ok: false;
-      reason: 'blocked' | 'typing' | 'no-writer' | 'disposed' | 'cancelled' | 'not-blocked';
+      /** `elsewhere`: the tab is open in another window, and its key that sends is not known here. */
+      reason: 'blocked' | 'typing' | 'no-writer' | 'disposed' | 'cancelled' | 'not-blocked' | 'elsewhere';
       /**
        * Only with 'blocked': the text was already pasted when the agent went blocked (a
        * permission dialog opened before Enter), so Enter was not pressed and the text is left
@@ -200,7 +201,7 @@ let tailReader: TailReader | null = null;
  * may not send there. `needsReport`: only Claude's report of the prompt proves that the input box is
  * empty, not the key (claudeSubmitKey.ts).
  */
-export interface SubmitSpec { key: string; presses?: number; uncertain?: true; needsReport?: true }
+export interface SubmitSpec { key: string; presses?: number; uncertain?: true; needsReport?: true; isNotSending?: true }
 type SubmitKeyResolver = (terminalId: string, text: string) => string | SubmitSpec | null | undefined;
 let submitKeyResolver: SubmitKeyResolver | null = null;
 /** Gap between two submit presses (Claude Code redraws after closing its autocomplete menu). */
@@ -251,6 +252,7 @@ function toSpec(value: string | SubmitSpec | null | undefined): SubmitSpec {
     presses: Math.max(1, Math.min(2, Math.floor(value.presses ?? 1))),
     ...(value.uncertain ? { uncertain: true } : {}),
     ...(value.needsReport ? { needsReport: true } : {}),
+    ...(value.isNotSending ? { isNotSending: true } : {}),
   };
 }
 
@@ -557,6 +559,21 @@ export const isHeldByInputBox = (terminalId: string, text: string, opts: AutoInp
   opts.force ? leftoverOf(terminalId) !== undefined : isBoxHeld(terminalId, text, opts)
 );
 
+/**
+ * The tab is open in another window, and Enter does not send in its Claude Code. This window knows neither
+ * the agent there nor, for that reason, which key to press: a plain Enter would leave the text unsent.
+ */
+export const isSubmitKeyElsewhere = (terminalId: string): boolean => (
+  isTerminalElsewhere(terminalId) && !!submitKeyFor(terminalId).isNotSending
+);
+/** For input that wants an Enter, unless its sender knows the key. */
+const isElsewhere = (terminalId: string, opts: AutoInputOptions): boolean => (
+  opts.submit !== false && opts.submitKey === undefined && isSubmitKeyElsewhere(terminalId)
+);
+const isHeldBack = (terminalId: string, text: string, opts: AutoInputOptions): boolean => (
+  isBoxHeld(terminalId, text, opts) || isElsewhere(terminalId, opts)
+);
+
 const waitingListeners = new Set<() => void>();
 /** Also for a sender whose `waitingCount` has changed. */
 export const waitingInputChanged = (): void => { waitingListeners.forEach((fn) => fn()); };
@@ -656,7 +673,8 @@ async function runAutoInput(
   const quietStart = clock.now();
   const mayWait = !opts.force && !opts.closeLimitDialog;
   for (;;) {
-    if (mayWait && (isBoxHeld(terminalId, text, opts) || (!isFromLane && pg.lane.some(({ isHeld }) => !isHeld())))) return 'held';
+    if (opts.force && isElsewhere(terminalId, opts)) return { ok: false, reason: 'elsewhere' };
+    if (mayWait && (isHeldBack(terminalId, text, opts) || (!isFromLane && pg.lane.some(({ isHeld }) => !isHeld())))) return 'held';
     if (!isHumanTyping(terminalId, quietMs) && !leftoverOf(terminalId) && !pg.clearing) break;
     if (clock.now() - quietStart >= maxWaitMs) return { ok: false, reason: 'typing' };
     await clock.sleep(POLL_MS);
@@ -740,6 +758,8 @@ async function runAutoInput(
         }
         // Left there since this request began (its owed Enter was cancelled).
         if (leftoverOf(terminalId)) return { ok: false, reason: 'typing' };
+        // It went into another window since the text was written. The text stays, with the mark.
+        if (isElsewhere(terminalId, opts)) return { ok: false, reason: 'elsewhere' };
         const enter = resolveWriter(terminalId, opts);
         if (!enter) return { ok: false, reason: 'disposed' };
         noteAutomaticInput(terminalId, text, opts.source);
@@ -944,15 +964,16 @@ export async function queueAutoInput(terminalId: string, text: string, opts: Aut
     return res;
   };
   const me = {
-    job: opts.source === 'scheduler' ? text : undefined, count: opts.waitingCount, isHeld: () => isBoxHeld(terminalId, text, opts),
+    job: opts.source === 'scheduler' ? text : undefined, count: opts.waitingCount, isHeld: () => isHeldBack(terminalId, text, opts),
   };
+  const refused = (): AutoInputResult => ({ ok: false, reason: isElsewhere(terminalId, opts) ? 'elsewhere' : 'typing' });
   // A scheduled run waits as long as it takes, but the next one of the same job does not wait beside it.
   const waitForBox = opts.waitForBox ?? me.job !== undefined;
   // It gets into the lane before the next one in the chain runs, which keeps the order.
   const first = await inChain(async () => {
     const res = await run(false);
     if (res !== 'held') return res;
-    if (me.job !== undefined && g.lane.some(({ job }) => job === me.job)) return { ok: false, reason: 'typing' } as const;
+    if (me.job !== undefined && g.lane.some(({ job }) => job === me.job)) return refused();
     g.lane.push(me);
     waitingInputChanged();
     return res;
@@ -969,7 +990,7 @@ export async function queueAutoInput(terminalId: string, text: string, opts: Aut
       if (g.lane.find(({ isHeld }) => !isHeld()) === me) {
         const res = await inChain(() => run(true));
         if (res !== 'held') return res;
-      } else if (!waitForBox && clock.now() - since >= (opts.maxWaitMs ?? MAX_WAIT_MS)) return { ok: false, reason: 'typing' };
+      } else if (!waitForBox && clock.now() - since >= (opts.maxWaitMs ?? MAX_WAIT_MS)) return refused();
       else if (opts.stillWanted && !opts.stillWanted()) return { ok: false, reason: 'cancelled' };
       await clock.sleep(POLL_MS);
     }
@@ -988,6 +1009,7 @@ export function autoInputRefusalMessage(reason: Extract<AutoInputResult, { ok: f
     case 'disposed': return '터미널이 닫혀 보내지 않았습니다';
     case 'cancelled': return '사용자가 Ctrl-C 로 멈춰 Enter 를 보내지 않았습니다';
     case 'not-blocked': return '안내 창이 이미 닫혀 보내지 않았습니다';
+    case 'elsewhere': return '탭이 다른 창에 열려 있어 보내지 않았습니다. 탭을 메인 창으로 되돌린 뒤 다시 보내세요';
     default: return '보내지 않았습니다';
   }
 }

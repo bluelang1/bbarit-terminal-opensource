@@ -3044,6 +3044,7 @@ export const ja: Record<TranslationKey, string> = {
   'terminal.pathCopy': "パスをコピー",
   'terminal.inputHold.waiting': "自動入力が待機中です（{count}件）。入力欄に書きかけの文字があるかもしれません。空ならボタンを押すと入力されます",
   'terminal.inputHold.isEmpty': "入力欄は空です",
+  'terminal.inputHold.otherWindow': "自動入力が待機中です（{count}件）。このタブは別のウィンドウで開いているため、ここからは送信キーを押せません。タブを戻すと入力されます",
   'terminal.inputHold.poppedOut': "このタブは別ウィンドウで開いたことがあるため、入力欄が空かどうかをアプリは自動で判断できません。このボタンを押したときだけ空とみなします",
   'terminal.historyResend.title': "プロンプトは送信されませんでした",
   'terminal.historyResend.textInBox': "このタブの入力欄に未送信の文字があります。送信するか削除してから、もう一度プロンプトをクリックしてください",
