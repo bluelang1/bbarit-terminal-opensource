@@ -175,6 +175,41 @@ describe('text of a guest without its Enter', () => {
     expect([written, leftoverOf(T)]).toEqual(['hello\x03', undefined]);
   });
 
+  it.each([
+    ['a guest’s text', { source: 'collab', guestName: 'Bob' }], ['a note of the app', { source: 'agent' }],
+  ] as [string, AutoInputOptions][])('is not sent by an Enter the host pressed while it was written: %s', async (_whose, opts) => {
+    const isGuest = opts.guestName !== undefined;
+    const during = async (...keys: string[]) => {
+      written = '';
+      void queueAutoInput(T, 'hello', { ...opts, submitDelayMs: 200, quietMs: 0, beforeSubmit: () => false });
+      await settle(100);
+      keys.forEach(human);
+      await settle(500);
+      const left = leftoverOf(T) !== undefined;
+      human('\x15');
+      return [written.slice(0, -1), left];
+    };
+    expect(await during('ab', '\r', 'cd')).toEqual(['helloab', isGuest]);
+    expect(await during('ab\rcd')).toEqual(['helloab', isGuest]);
+    expect(await during('ab', '\x1b\r')).toEqual(['helloab', isGuest]);
+    expect(await during('ab\n')).toEqual(['helloab', isGuest]);
+    // A line break in a paste sends nothing.
+    expect(await during('\x1b[200~a\rb', 'c\x1b[201~', 'd', '\r')).toEqual(['hello\x1b[200~a\rbc\x1b[201~d', isGuest]);
+    // The host has cleared it: what comes after that is only theirs.
+    expect(await during('\x15', 'mine', '\r')).toEqual(['hello\x15mine\r', false]);
+  });
+  it('is not sent by an Enter the host pressed while the owed one was refused', async () => {
+    let asked = 0;
+    await owe(() => ((asked += 1) === 1 ? true : new Promise(() => {})));
+    state = 'idle';
+    await settle(800);
+    expect(asked).toBe(2);
+    human('x');
+    human('\r');
+    await settle();
+    expect([written, leftoverOf(T)?.name]).toEqual(['hellox', 'Bob']);
+  });
+
   it('waits no longer than a moment for the last question', async () => {
     const result = guest({ beforeSubmit: () => new Promise(() => {}) });
     await settle(200 + BEFORE_SUBMIT_LIMIT_MS + 100);

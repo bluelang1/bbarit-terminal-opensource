@@ -8,7 +8,7 @@ import {
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
 import { terminalSubmitDelayMs } from './terminalSubmit';
-import { stripBracketedPasteEnd, writePasteChunked } from './pasteChunks';
+import { BRACKETED_PASTE_END, BRACKETED_PASTE_START, stripBracketedPasteEnd, writePasteChunked } from './pasteChunks';
 import { looksLikePlainShellPrompt } from './agentReadiness';
 
 export const QUIET_MS = 3000;
@@ -379,10 +379,38 @@ export function holdHumanInput(terminalId: string, data: string, write: PtyWrite
   gateFor(terminalId).held.push({ data, write });
 }
 
-export function flushHeld(terminalId: string): void {
+/**
+ * What of the held keys may be written while text that was refused its Enter is in the box: all up
+ * to the first key that would send it. The host pressed that one without having seen the text. A
+ * line break in a paste sends nothing, and after a Ctrl+U the text is gone (not in a dialog).
+ */
+function upToSubmit(terminalId: string, held: HeldInput[]): HeldInput[] {
+  // Enter and \n in any case: if the agent went away, a shell reads them.
+  const sends = ['\r', '\n', '\x1b\r', '\x1b\n', submitKeyFor(terminalId).key];
+  const kept: HeldInput[] = [];
+  let inPaste = false;
+  for (const item of held) {
+    const { data } = item;
+    for (let i = 0; i < data.length; i += 1) {
+      if (data.startsWith(BRACKETED_PASTE_START, i)) inPaste = true;
+      else if (data.startsWith(BRACKETED_PASTE_END, i)) inPaste = false;
+      if (inPaste) continue;
+      if (data[i] === '\x15' && !isBlocked(terminalId)) return held;
+      if (sends.some((key) => data.startsWith(key, i))) {
+        if (i > 0) kept.push({ ...item, data: data.slice(0, i) });
+        return kept;
+      }
+    }
+    kept.push(item);
+  }
+  return kept;
+}
+
+/** `isTextLeft`: text that this write put into the box is still there, and may not be sent. */
+export function flushHeld(terminalId: string, isTextLeft = false): void {
   const g = gates.get(terminalId);
   if (!g || g.held.length === 0) return;
-  const held = g.held;
+  const held = isTextLeft ? upToSubmit(terminalId, g.held) : g.held;
   g.held = [];
   for (const item of held) {
     try { item.write(item.data); } catch { /* ignore */ }
@@ -534,8 +562,8 @@ async function runAutoInput(
   const g = gateFor(terminalId);
   g.writing = true;
   g.cancelled = false;
-  /** Text of a guest is in the box, or on its way there, and nobody owes its Enter. */
-  let unsent = opts.guestName !== undefined;
+  /** Text is in the box, or on its way there, that wanted an Enter, and nobody owes it. */
+  let unsent = opts.guestName !== undefined || (submit && text !== '');
   g.clearedByHuman = false;
   if (opts.guestName !== undefined) guestTextComes(terminalId, opts.guestName, clock.now());
   try {
@@ -590,14 +618,15 @@ async function runAutoInput(
     }
     unsent = false;
   } finally {
-    // Before the held keys, which may send or clear it.
-    if (unsent && !g.clearedByHuman) markLeftover(terminalId, opts.guestName ?? '', clock.now());
+    const isTextLeft = unsent && !g.clearedByHuman;
+    // Before the held keys, which may clear it.
+    if (isTextLeft && opts.guestName !== undefined) markLeftover(terminalId, opts.guestName, clock.now());
     // Not while its Enter is owed: the record of that tells when it is over.
     else if (opts.guestName !== undefined && !g.pending) guestTextGone(terminalId);
     // 6. 보류한 사람 키를 순서대로(쓰기 함수가 던져도)
     g.writing = false;
     g.cancelled = false;
-    flushHeld(terminalId);
+    flushHeld(terminalId, isTextLeft);
   }
   return { ok: true, waitedMs };
 }
@@ -704,7 +733,9 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
   } finally {
     g.writing = false;
     g.cancelled = false;
-    flushHeld(terminalId);
+    // Dropped, by the last question or from outside, while the text is still in the box.
+    const why = g.pending !== rec && rec.presses > 0 ? await rec.outcome.then((o) => (o.outcome === 'dropped' ? o.why : null)) : null;
+    flushHeld(terminalId, why === 'cancelled' || why === 'unknown' || why === 'human');
   }
 }
 
