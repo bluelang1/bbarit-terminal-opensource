@@ -133,6 +133,53 @@ async fn a_request_goes_to_the_window_and_its_answer_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_window_reads_chat_again_after_it_missed_some_and_the_gate_stays_shut_without_a_look() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let common = rig.common("t1", None).await.unwrap();
+    let share = &common.share_id;
+    let mut juno = join_common(&common, 1, "Juno").await;
+    let you = welcome(&mut juno).await[0]["you"].clone();
+    let guest = json!({
+        "terminalId": "t1", "shareId": share, "inviteId": "common", "name": "Juno", "participantId": you, "common": true,
+    });
+    rig.until("the notice", |r| locked(&r.told).contains(&json!({ "kind": "connected", "guest": guest }))).await;
+
+    // The app is busy while more happens than is kept for it.
+    let reload = json!({ "shareId": share, "reload": true });
+    tokio::task::block_in_place(|| {
+        let _busy = locked(&rig.host.telling);
+        for _ in 0..600 {
+            rig.host.registry.emit(ShareEvent::Changed);
+        }
+    });
+    rig.until("the call to read again", |r| locked(&r.told).contains(&reload)).await;
+
+    rig.allow(share, true).unwrap();
+    let id = rig.taken(&mut juno, 1).await;
+    rig.front.lost.store(true, SeqCst);
+    assert_eq!(rig.host.request_gate(share, &id).await, SHUT(GateReason::Unknown));
+    rig.front.lost.store(false, SeqCst);
+    assert_eq!(rig.host.request_gate(share, &id).await.reason, None);
+    juno.close(None).await.unwrap();
+    let gone = json!({ "kind": "disconnected", "guest": guest, "reason": null });
+    rig.until("the notice", |r| locked(&r.told).contains(&gone)).await;
+
+    // Who was thrown out must not get back in because the list of them is lost.
+    let mina = rig.invite("t1", false).await.unwrap();
+    rig.host.kick(share, you.as_str().unwrap()).await.unwrap();
+    rig.until("saved", |r| locked(&r.store.text).as_ref().is_some_and(|t| t.contains(&mina.invite_id))).await;
+    let saved = locked(&rig.store.text).clone().unwrap();
+    let mut saved: Value = serde_json::from_str(&saved).unwrap();
+    assert!(store::decode(&saved.to_string())[0].common.is_some());
+    for lost in [json!(null), json!("x"), json!(["x", 1]), json!({})] {
+        saved["shares"][0]["kicked"] = lost;
+        let share = store::decode(&saved.to_string()).remove(0);
+        assert!(share.common.is_none() && share.invites.len() == 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_one_guest_writes_to_the_host_no_other_guest_sees() {
     let rig = rig();
     rig.terminal("t1", PRINTS);

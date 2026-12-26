@@ -21,6 +21,7 @@ use super::store::KvStore;
 use super::talk::{HostChatItem, RequestsFrom};
 use super::tls::{Certificates, CustomTls, PrivateTls};
 use super::tunnel::{Launcher, Look, TunnelCheck};
+use super::words::is_message_id;
 use super::{HistoryItem, RefusedReason, RequestState, Status};
 use crate::pty_backend::PtySelection;
 use serde::de::Error as _;
@@ -208,9 +209,12 @@ pub async fn share_allow_requests(
     on: bool,
     who: Option<String>,
 ) -> Result<(), ShareError> {
+    host.allow_requests(&id(share_id, "shareId")?, on, requests_from(who)?).await
+}
+
+fn requests_from(who: Option<String>) -> Result<RequestsFrom, ShareError> {
     let from = who.map(|word| RequestsFrom::deserialize(serde_json::Value::from(word))).transpose();
-    let from = from.map_err(|_| invalid("who is not personal or all"))?.unwrap_or_default();
-    host.allow_requests(&id(share_id, "shareId")?, on, from).await
+    Ok(from.map_err(|_| invalid("who is not personal or all"))?.unwrap_or_default())
 }
 
 #[tauri::command(async)]
@@ -460,7 +464,9 @@ struct Published {
 }
 
 /// An item whose status or reason we do not know is left out, and so is one with a reason that
-/// was not refused: guests must not read it wrong. Any other fault refuses the whole list.
+/// was not refused: guests must not read it wrong. The same for a `from` that is no guest's id,
+/// and for one of the host that has anything only guests' items have. Any other fault refuses the
+/// whole list.
 fn known_items<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Vec<HistoryItem>>, D::Error> {
     let Some(items) = Option::<Vec<serde_json::Value>>::deserialize(value)? else {
         return Ok(None);
@@ -469,7 +475,9 @@ fn known_items<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Vec<History
         let (status, reason) = (&item["status"], &item["reason"]);
         let status_known = !status.is_string() || RequestState::deserialize(status).is_ok();
         let reason_known = !reason.is_string() || (RefusedReason::deserialize(reason).is_ok() && status == "refused");
-        status_known && reason_known
+        let from_known = item["from"].as_str().is_none_or(|id| is_message_id(id) && id.len() <= 32 && id != "host");
+        let guests_only = ["from", "common", "status", "reason"].iter().any(|key| !item[*key].is_null());
+        status_known && reason_known && from_known && !(item["host"] == true && guests_only)
     });
     known.map(HistoryItem::deserialize).collect::<Result<_, _>>().map(Some).map_err(D::Error::custom)
 }
@@ -588,9 +596,23 @@ mod tests {
             item("x2", json!({ "status": "refused", "reason": "because" })),
             item("x3", json!({ "status": "sent", "reason": "queue-full" })),
             item("x4", json!({ "reason": "queue-full" })),
+            item("host", json!({ "host": true, "automatic": true })),
+            item("x5", json!({ "from": "host" })),
+            item("x6", json!({ "from": "p".repeat(33) })),
+            item("x7", json!({ "from": "p 1" })),
+            item("x8", json!({ "host": true, "from": "p1" })),
+            item("x9", json!({ "host": true, "common": true })),
+            item("x10", json!({ "host": true, "status": "sent" })),
         ]);
         let ids: Vec<_> = news.unwrap().history.unwrap().into_iter().map(|i| i.id).collect();
-        assert_eq!(ids, ["old", "queued", "refused"]);
+        assert_eq!(ids, ["old", "queued", "refused", "host"]);
+
+        let who = |word: &str| requests_from(Some(word.into())).map_err(|e| e.code);
+        assert_eq!(requests_from(None).unwrap(), RequestsFrom::Personal);
+        assert_eq!((who("personal"), who("all")), (Ok(RequestsFrom::Personal), Ok(RequestsFrom::All)));
+        for bad in ["", "All", "common"] {
+            assert_eq!(who(bad), Err(ErrorCode::Invalid), "{bad}");
+        }
         for bad in [json!({ "status": 1 }), json!({ "from": 1 }), json!({ "at": "now" })] {
             let error = parse(vec![item("bad", bad)]).err().unwrap();
             assert_eq!(error.code, ErrorCode::Invalid);

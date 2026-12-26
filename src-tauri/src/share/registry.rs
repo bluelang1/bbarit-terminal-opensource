@@ -619,13 +619,14 @@ impl Registry {
         let new_share_id = random_id::<12>()?;
 
         let mut inner = self.lock();
-        let entry = inner.open(&new, new_share_id, MAX_INVITES)?;
+        let entry = self.open(&mut inner, &new, new_share_id, MAX_INVITES)?;
         let share_id = entry.share.share_id.clone();
         let (invite_id, key) = (invite.id.clone(), name_key(&invite.name));
         entry.share.invites.push(invite);
         inner.tokens.insert(invite_id.clone(), token.clone());
         self.emit(ShareEvent::Changed);
         self.make_way(&mut inner, &share_id, &key);
+        self.refresh(&mut inner, &share_id);
         Ok(NewInvite { share_id, invite_id, token })
     }
 
@@ -640,15 +641,61 @@ impl Registry {
         let new_share_id = random_id::<12>()?;
         let mut inner = self.lock();
         // The limit is one for personal invites.
-        let entry = inner.open(&new, new_share_id, usize::MAX)?;
+        let entry = self.open(&mut inner, &new, new_share_id, usize::MAX)?;
         let share_id = entry.share.share_id.clone();
         let before = entry.share.common.as_ref().map(|c| c.max);
         let max = max.or(before).unwrap_or(COMMON_MAX_DEFAULT).clamp(*COMMON_MAX.start(), *COMMON_MAX.end());
         entry.share.common = Some(Common { token_hash: hash(token.expose()), max, created_at: now_ms() });
         entry.common_token = Some(token.clone());
         self.cut_common(&mut inner, &share_id);
+        self.refresh(&mut inner, &share_id);
         self.emit(ShareEvent::Changed);
         Ok((share_id, token))
+    }
+
+    /// The tab's share, ready for one more invite; a new one when there is none yet.
+    fn open<'a>(
+        &self,
+        inner: &'a mut Inner,
+        new: &NewShare<'_>,
+        new_id: String,
+        max_invites: usize,
+    ) -> Result<&'a mut Entry, CreateError> {
+        let share_id = inner.of_terminal(new.terminal_id).map_or(new_id, |e| e.share.share_id.clone());
+        let Inner { shares, live, .. } = inner;
+        let entry = shares.entry(share_id.clone()).or_insert_with(|| {
+            Entry::new(
+                Share {
+                    terminal_id: new.terminal_id.to_string(),
+                    share_id,
+                    tab_name: String::new(),
+                    cli_type: String::new(),
+                    reach: Reach::Local,
+                    invites: Vec::new(),
+                    common: None,
+                    kicked: KickedKeys::default(),
+                },
+                false,
+            )
+        });
+        if entry.paused {
+            return Err(CreateError::Paused);
+        }
+        if entry.share.invites.iter().filter(|i| i.revoked_at.is_none()).count() >= max_invites {
+            return Err(CreateError::TooManyInvites);
+        }
+        // A new entry is a local one, so this never leaves one without invites behind.
+        let reach = entry.share.reach.with(new.reach).ok_or(CreateError::OtherReach)?;
+        // Requests were allowed for what ran there, and for those who could get in.
+        if entry.share.cli_type != new.cli_type {
+            self.stop_requests(entry, live, TakenBack::Changed, RefusedReason::Cancelled);
+        } else if entry.share.reach != reach {
+            self.stop_requests(entry, live, TakenBack::Off, RefusedReason::Cancelled);
+        }
+        entry.share.reach = reach;
+        entry.share.tab_name = new.tab_name.to_string();
+        entry.share.cli_type = new.cli_type.to_string();
+        Ok(entry)
     }
 
     /// Their token works no more, and nothing they asked for is typed.
@@ -1005,37 +1052,6 @@ impl Inner {
 
     fn cut_all(&self, share_id: &str, reason: EndReason) {
         self.live.values().filter(|l| l.share_id == share_id).for_each(|l| cut(l, reason));
-    }
-
-    /// The tab's share, ready for one more invite; a new one when there is none yet.
-    fn open(&mut self, new: &NewShare<'_>, new_id: String, max_invites: usize) -> Result<&mut Entry, CreateError> {
-        let share_id = self.of_terminal(new.terminal_id).map_or(new_id, |e| e.share.share_id.clone());
-        let entry = self.shares.entry(share_id.clone()).or_insert_with(|| {
-            Entry::new(
-                Share {
-                    terminal_id: new.terminal_id.to_string(),
-                    share_id,
-                    tab_name: String::new(),
-                    cli_type: String::new(),
-                    reach: Reach::Local,
-                    invites: Vec::new(),
-                    common: None,
-                    kicked: KickedKeys::default(),
-                },
-                false,
-            )
-        });
-        if entry.paused {
-            return Err(CreateError::Paused);
-        }
-        if entry.share.invites.iter().filter(|i| i.revoked_at.is_none()).count() >= max_invites {
-            return Err(CreateError::TooManyInvites);
-        }
-        // A new entry is a local one, so this never leaves one without invites behind.
-        entry.share.reach = entry.share.reach.with(new.reach).ok_or(CreateError::OtherReach)?;
-        entry.share.tab_name = new.tab_name.to_string();
-        entry.share.cli_type = new.cli_type.to_string();
-        Ok(entry)
     }
 }
 

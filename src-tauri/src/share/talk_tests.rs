@@ -154,8 +154,16 @@ fn nobody_answers_in_time_and_a_slot_is_not_held_for_ever() {
 fn a_request_that_was_taken_back_is_never_typed() {
     type Act = fn(&Desk, &str, &str);
     const BOTH: [bool; 2] = [true, true];
-    let cases: [(&str, Act, TakenBack, [bool; 2]); 8] = [
-        ("kick", |d, _, juno| drop(d.registry.kick(&d.share_id, juno)), TakenBack::Removed, [false, true]),
+    let cases: [(&str, Act, TakenBack, [bool; 2]); 10] = [
+        // One more invite, but for something else than what the host allowed requests for.
+        ("new program", |d, _, _| {
+            assert!(d.registry.create(NewShare { cli_type: "codex", ..new_share("t1", "Sora") }).is_ok());
+        }, TakenBack::Changed, BOTH),
+        ("wider", |d, _, _| {
+            assert!(d.registry.create(NewShare { reach: Reach::Tunnel, ..new_share("t1", "Sora") }).is_ok());
+            assert!(!d.view().allow_requests);
+        }, TakenBack::Off, BOTH),
+        ("kick", |d, _, juno| assert!(d.registry.kick(&d.share_id, juno).is_ok()), TakenBack::Removed, [false, true]),
         ("revoke", |d, mina, _| assert!(d.registry.revoke(&d.share_id, mina)), TakenBack::Removed, [true, false]),
         ("common off", |d, _, _| assert!(d.registry.end_common(&d.share_id)), TakenBack::Removed, [false, true]),
         ("renewed", |d, _, _| drop(d.registry.create_common(new_share("t1", ""), None)), TakenBack::Removed, [false, true]),

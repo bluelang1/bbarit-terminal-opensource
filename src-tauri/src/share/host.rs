@@ -314,7 +314,11 @@ pub struct TypingNews {
 #[serde(rename_all = "camelCase")]
 pub struct ChatNews {
     pub share_id: String,
-    pub item: HostChatItem,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<HostChatItem>,
+    /// Instead of an item: some were missed, and the window has to read all of them again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload: Option<bool>,
 }
 
 /// What the app is told.
@@ -684,7 +688,16 @@ impl ShareHost {
         let mut events = self.registry.subscribe();
         loop {
             let notice = match events.recv().await {
-                Ok(ShareEvent::Changed) | Err(RecvError::Lagged(_)) => None,
+                Ok(ShareEvent::Changed) => None,
+                // Chat may have been among what was lost.
+                Err(RecvError::Lagged(_)) => {
+                    self.tell_state();
+                    for share in self.registry.states() {
+                        let news = ChatNews { share_id: share.share_id, item: None, reload: Some(true) };
+                        (self.parts.tell)(News::Chat(news));
+                    }
+                    continue;
+                }
                 Ok(ShareEvent::Connected(who)) => Some(Notice::Connected { guest: who.into() }),
                 Ok(ShareEvent::Replaced(who)) => Some(Notice::Replaced { guest: who.into() }),
                 Ok(ShareEvent::Disconnected(who, reason)) => {
@@ -704,7 +717,7 @@ impl ShareHost {
                     continue;
                 }
                 Ok(ShareEvent::Chat { share_id, item }) => {
-                    (self.parts.tell)(News::Chat(ChatNews { share_id, item }));
+                    (self.parts.tell)(News::Chat(ChatNews { share_id, item: Some(item), reload: None }));
                     continue;
                 }
                 Err(RecvError::Closed) => return,

@@ -1,7 +1,7 @@
 //! Where shares survive a restart of the app: one entry of the kv store, holding token hashes
 //! and never a token.
 
-use super::registry::Share;
+use super::registry::{KickedKeys, Share};
 use super::tls::CustomTls;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -51,13 +51,28 @@ pub fn decode_custom_tls(text: &str) -> Option<CustomTls> {
 
 /// An entry that cannot be read counts as empty: the guests need new invites then.
 pub fn decode(text: &str) -> Vec<Share> {
-    match serde_json::from_str::<Saved>(text) {
+    let saved = serde_json::from_str(text).map(without_lost_kicks).and_then(serde_json::from_value::<Saved>);
+    match saved {
         Ok(saved) if saved.v == VERSION => usable(saved.shares),
         _ => {
             crate::safe_eprintln!("[share] the saved invites cannot be read; starting without them");
             Vec::new()
         }
     }
+}
+
+/// Where it cannot be read who was thrown out, the common token goes: it would let them in again.
+/// The personal invites stay.
+fn without_lost_kicks(mut saved: serde_json::Value) -> serde_json::Value {
+    let shares = saved.get_mut("shares").and_then(|shares| shares.as_array_mut());
+    for share in shares.into_iter().flatten().filter_map(|share| share.as_object_mut()) {
+        let lost = |kicked: &serde_json::Value| KickedKeys::deserialize(kicked).is_err();
+        if share.get("kicked").is_some_and(lost) {
+            share.remove("kicked");
+            share.remove("common");
+        }
+    }
+    saved
 }
 
 fn usable(mut shares: Vec<Share>) -> Vec<Share> {

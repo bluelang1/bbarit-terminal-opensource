@@ -1840,13 +1840,16 @@ mod with_tunnel {
         let rig = rig_with(Arc::default(), Some(GOOD));
         rig.terminal("t1", PRINTS);
         let invite = rig.invite("t1", true).await.unwrap();
+        let everybody = crate::share::talk::RequestsFrom::All;
+        rig.host.allow_requests(&invite.share_id, true, everybody).await.unwrap();
+        assert!(rig.share().allow_requests);
         let pid = tunnel_pid(&rig).unwrap();
         assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
 
         rig.until("lost", |r| r.told_kind("tunnelLost")).await;
         let state = rig.host.state();
         assert_eq!((state.tunnel, state.link_base), (TunnelState::Lost, None));
-        assert_eq!(rig.share().state, ShareState::Lost);
+        assert_eq!((rig.share().state, rig.share().allow_requests), (ShareState::Lost, false));
         assert!(rig.host.run.lock().await.is_none());
         sleep(WAIT_FOR_NO_RESTART).await;
         assert!(tunnel_pid(&rig).is_none(), "it must not come back by itself");
