@@ -162,9 +162,11 @@ Press **N connected** in the row below the terminal for the list of participants
 **Disconnect** next to a personal invite does the same as **Remove**.
 
 Somebody with a personal invite who also came in with the common token, in the same browser, is in the list
-twice. **Block input** is about one of the two: the other can still chat, and send requests if it may. Block
-both, or **Remove** the one with the personal invite, which cuts off both. Removing the one from the common
-invite (it says "chose this name themselves") leaves the personal invite as it is.
+twice. **Block input** on one of the two blocks both, and allowing input again is for both as well. The app
+cannot tell that somebody in a different browser is the same person: block that one separately, and also one
+that comes into the list only after the block. **Remove** the one with the personal invite to cut off both.
+Removing the one from the common invite (it says "chose this name themselves") leaves the personal invite as
+it is.
 
 The common invite closes because anybody who has the token could come in again from another browser, as
 somebody new. That goes for people with a personal invite too: they may have the common token as well.

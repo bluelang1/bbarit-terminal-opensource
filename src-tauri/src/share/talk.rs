@@ -348,6 +348,13 @@ impl Room {
         self.people.iter_mut().find(|p| p.id == id)
     }
 
+    /// Who else is in with the same page, which may have an invite and the common token.
+    fn same_page(&self, id: &str) -> impl Iterator<Item = &Participant> {
+        let key = self.person(id).and_then(|p| p.key.as_ref());
+        let id = id.to_string();
+        self.people.iter().filter(move |p| p.key.is_some() && p.key.as_ref() == key && p.id != id)
+    }
+
     fn may_ask(&self, id: &str) -> bool {
         let takes = |p: &Participant| match self.requests.map(|allowed| allowed.from) {
             None => false,
@@ -699,17 +706,23 @@ impl Registry {
     /// Blocks everything this guest sends, chat and requests, and takes back what waits. With the
     /// common token, which a personal guest may have too, he could come back as somebody else. So
     /// that takes nobody new from then on, also after he is unblocked, until the host opens it.
+    /// Both ways it goes for whoever else is in with the same page now.
     pub fn mute(&self, share_id: &str, participant: &str, muted: bool) -> Result<(), TalkError> {
         self.change(share_id, |entry, live| {
-            let person = entry.room.person_mut(participant).ok_or(TalkError::NoParticipant)?;
-            person.muted = muted;
-            if muted {
-                person.typing_until = None;
-                if let Some(token) = &mut entry.share.common {
-                    token.open = false;
+            entry.room.person(participant).ok_or(TalkError::NoParticipant)?;
+            let mut ids: Vec<_> = entry.room.same_page(participant).map(|p| p.id.clone()).collect();
+            ids.push(participant.to_string());
+            for id in &ids {
+                let Some(person) = entry.room.person_mut(id) else { continue };
+                person.muted = muted;
+                if muted {
+                    person.typing_until = None;
+                    let reason = Some(RefusedReason::NotAllowed);
+                    self.take_back(entry, live, Whose::Of(id), TakenBack::Removed, reason);
                 }
-                let reason = Some(RefusedReason::NotAllowed);
-                self.take_back(entry, live, Whose::Of(participant), TakenBack::Removed, reason);
+            }
+            if let Some(token) = entry.share.common.as_mut().filter(|_| muted) {
+                token.open = false;
             }
             Ok(())
         })
@@ -749,9 +762,7 @@ impl Registry {
     /// know, now or since the app started: he may have the common token as well.
     pub(super) fn throw_out(&self, entry: &mut Entry, live: &BTreeMap<u64, Live>, participant: &str) {
         let key = entry.room.person(participant).and_then(|p| p.key.clone());
-        // The same page may be in with an invite and with the common token.
-        let same = |p: &&Participant| p.common && p.key.is_some() && p.key == key && p.id != participant;
-        let mut out: Vec<_> = entry.room.people.iter().filter(same).map(|p| p.id.clone()).collect();
+        let mut out: Vec<_> = entry.room.same_page(participant).filter(|p| p.common).map(|p| p.id.clone()).collect();
         out.push(participant.to_string());
         for id in &out {
             self.take_back(entry, live, Whose::Of(id), TakenBack::Removed, None);

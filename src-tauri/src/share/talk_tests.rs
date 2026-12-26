@@ -486,6 +486,41 @@ fn a_private_talk_never_reaches_another_guest() {
 }
 
 #[test]
+fn a_block_is_for_both_entries_of_the_same_browser() {
+    let desk = desk();
+    let mut events = desk.registry.subscribe();
+    let invite = desk.registry.create(new_share("t1", "Mina")).unwrap();
+    let caller = Caller { token: invite.token.expose(), guest: Some(&key(5)), name: None };
+    let invited = desk.registry.admit(&desk.share_id, caller, Way::Local).unwrap();
+    let (common, other) = (desk.join(5, "Somebody"), desk.join(6, "Sora"));
+    // Nobody knows the browsers of these two, so they are not the same one.
+    let (nari, jun) = (desk.invited("Nari"), desk.invited("Jun"));
+    desk.registry.allow_requests(&desk.share_id, true).unwrap();
+    let may = |guest: &Guest| (guest.perm.borrow().chat, guest.perm.borrow().request);
+    let mute = |guest: &Guest, on| desk.registry.mute(&desk.share_id, &guest.who.participant_id, on).unwrap();
+    for (blocked, unblocked) in [(&invited, &common), (&common, &invited)] {
+        for guest in [&invited, &common, &other] {
+            desk.registry.request(guest.connection, "r1", "x");
+        }
+        assert!(requests(&mut events).iter().all(|r| desk.registry.answer_request(&r.request_id, None)));
+        assert_eq!([&invited, &common, &other].map(|guest| desk.waiting(guest)), [1, 1, 1]);
+        mute(blocked, true);
+        assert_eq!([&invited, &common].map(may), [(false, false); 2]);
+        assert_eq!([&other, &nari, &jun].map(may), [(true, true); 3]);
+        assert_eq!([&invited, &common, &other].map(|guest| desk.waiting(guest)), [0, 0, 1]);
+        let blocks = desk.view().participants.iter().filter(|p| p.chat_muted).count();
+        assert_eq!(blocks, 2, "the host sees both");
+        mute(unblocked, false);
+        assert_eq!([&invited, &common].map(may), [(true, true); 2]);
+        mute(&other, true);
+        assert_eq!([&invited, &common, &other].map(may), [(true, true), (true, true), (false, false)]);
+        mute(&other, false);
+    }
+    mute(&nari, true);
+    assert_eq!([&nari, &jun].map(may), [(false, false), (true, true)]);
+}
+
+#[test]
 fn chat_can_be_switched_off_and_a_guest_muted() {
     let desk = desk();
     let (mut mina, mut juno) = (desk.invited("Mina"), desk.join(1, "Juno"));
