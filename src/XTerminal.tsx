@@ -5245,6 +5245,14 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     discardImeBridgeComposition(el);
   }, [commitImeBridgeText, discardImeBridgeComposition, resolveImeCommitText]);
 
+  // Throw away the text being composed together with the line it belongs to.
+  const dropOpenImeComposition = useCallback((el: HTMLTextAreaElement) => {
+    // An input event may still bring the syllable after compositionend; it is known, not new.
+    imeBridgeLastCommittedRef.current = resolveImeCommitText(el).normalize('NFC');
+    imeBridgeLastCommittedAtRef.current = Date.now();
+    discardImeBridgeComposition(el);
+  }, [discardImeBridgeComposition, resolveImeCommitText]);
+
   const handleImeBridgeKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // While composing, let the IME handle most keys. If Enter is pressed, we defer sending it to
     // the terminal until the composition commits.
@@ -5317,14 +5325,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       if (route === 'ctrl') {
         // A Hangul syllable is entered first, as in a native terminal, and then the key goes out
         // like without a composition. Before ^C it is dropped: the interrupt discards the line.
-        if (isCtrlC) {
-          // An input event may still bring the syllable after compositionend; it is known, not new.
-          imeBridgeLastCommittedRef.current = resolveImeCommitText(e.currentTarget).normalize('NFC');
-          imeBridgeLastCommittedAtRef.current = Date.now();
-          discardImeBridgeComposition(e.currentTarget);
-        } else {
-          enterOpenImeComposition(e.currentTarget);
-        }
+        if (isCtrlC) dropOpenImeComposition(e.currentTarget);
+        else enterOpenImeComposition(e.currentTarget);
       }
     }
 
@@ -5533,7 +5535,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
       sendToPty(fKeys[key]);
       return;
     }
-  }, [copyForCtrlC, discardImeBridgeComposition, enterOpenImeComposition, holdJamo, resolveImeCommitText, sendHeldJamo, sendToPty, takeHeldJamo]);
+  }, [copyForCtrlC, discardImeBridgeComposition, dropOpenImeComposition, enterOpenImeComposition, holdJamo, sendHeldJamo, sendToPty, takeHeldJamo]);
 
   // A composition takes over the field with the held letter in it: whether the input method replaced
   // the letter or added to it, the whole value is the text to commit. True = there was a letter.
@@ -6747,6 +6749,25 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     e.preventDefault();
     e.stopPropagation();
   };
+  // Every strip button says what happens to a syllable that is still being composed: 'enter' for one
+  // that types (the syllable first, as before a Ctrl key), 'drop' for one that empties the input
+  // line (as Ctrl+C), 'keep' for one that touches neither.
+  const stripClick = (composition: 'enter' | 'drop' | 'keep', run: () => void) => (e: React.MouseEvent) => {
+    keepTerminalFocus(e);
+    const bridge = imeBridgeRef.current;
+    if (bridge && imeBridgeComposingRef.current) {
+      if (composition === 'enter') enterOpenImeComposition(bridge);
+      else if (composition === 'drop') dropOpenImeComposition(bridge);
+    }
+    const bar = inputRef.current;
+    if (bar && isComposing && composition === 'drop') {
+      inputBarDropUntilRef.current = Date.now() + 1200;
+      pendingSendOnCompositionEndRef.current = false;
+      bar.blur();
+      requestAnimationFrame(() => bar.focus({ preventScroll: true }));
+    }
+    run();
+  };
   // Acts on this pane's terminal, not the active one; goes through the button input gate.
   const renderColumnQuickCommand = (cmd: QuickCommand) => {
     // The icon name comes from user config: only accept real icon components
@@ -6762,10 +6783,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         type="button"
         title={`${commandName}\n${cmd.command}`}
         onMouseDown={keepTerminalFocus}
-        onClick={(e) => {
-          keepTerminalFocus(e);
+        onClick={stripClick('enter', () => {
           void queueButtonInput(terminalId, cmd.command, { submit: true, submitDelayMs: gateSubmitDelayFor(cliType) });
-        }}
+        })}
         style={columnButtonStyle}
       >
         {LIcon ? <LIcon size={10} /> : <span style={{ fontSize: 10 }}>{cmd.icon || '⚡'}</span>}
@@ -7428,12 +7448,10 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
               type="button"
               title={withShortcut(t('terminal.editInEditor'), EDIT_IN_EDITOR_SHORTCUT)}
               onMouseDown={keepTerminalFocus}
-              onClick={(e) => {
-                keepTerminalFocus(e);
-                if (imeBridgeComposingRef.current && imeBridgeRef.current) enterOpenImeComposition(imeBridgeRef.current);
+              onClick={stripClick('enter', () => {
                 void sendEditInEditor(terminalId);
                 focusActiveInput();
-              }}
+              })}
               style={{ ...columnButtonStyle, marginTop: 'auto' }}
             >
               <SquarePen size={10} />
@@ -7443,10 +7461,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
             type="button"
             title={t('terminal.clearInput')}
             onMouseDown={keepTerminalFocus}
-            onClick={(e) => {
-              keepTerminalFocus(e);
-              clearTerminalInput();
-            }}
+            onClick={stripClick('drop', clearTerminalInput)}
             style={showEditInEditor ? columnButtonStyle : { ...columnButtonStyle, marginTop: 'auto' }}
           >
             <Delete size={10} />
@@ -7455,10 +7470,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
             type="button"
             title={t('terminal.clearInputAll')}
             onMouseDown={keepTerminalFocus}
-            onClick={(e) => {
-              keepTerminalFocus(e);
-              clearTerminalInputAll();
-            }}
+            onClick={stripClick('drop', clearTerminalInputAll)}
             style={columnButtonStyle}
           >
             <ListX size={10} />
@@ -7468,10 +7480,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
             type="button"
             title={t('terminal.clear')}
             onMouseDown={keepTerminalFocus}
-            onClick={(e) => {
-              keepTerminalFocus(e);
-              clearTerminalView();
-            }}
+            // On a bbarit agent tab it also empties the input line and types /clear.
+            onClick={stripClick(cliType === 'bbarit' ? 'drop' : 'keep', clearTerminalView)}
             style={columnButtonStyle}
           >
             <Eraser size={10} />
