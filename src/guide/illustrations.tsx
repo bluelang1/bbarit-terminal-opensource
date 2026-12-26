@@ -266,6 +266,15 @@ export function StepIllustration({ id }: { id: GuideStepId }) {
     case 'window-pin': return <WindowPinIllustration />;
     case 'team-status': return <TeamStatusIllustration />;
     case 'share-tab': return <ShareTabIllustration />;
+    case 'share-requests': return (
+      <WindowFrame>
+        <TermLines count={3} className="gi-term-faint" />
+        <div className="gi-menu">
+          <span className="gi-menu-item">☑ Allow others to type</span>
+          <span className="gi-menu-item">[guest Mina] …</span>
+        </div>
+      </WindowFrame>
+    );
     case 'pet': return <PetIllustration />;
   }
 }

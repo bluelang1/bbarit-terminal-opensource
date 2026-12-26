@@ -1,7 +1,7 @@
 // Getting-started steps. Adding a step = one entry here + guide.step.<id>.* keys
 // in src/i18n/en.ts and ko.ts (+ an illustration in illustrations.tsx).
 
-export type GuideStepId = 'project' | 'ai-terminal' | 'status' | 'approvals' | 'keep-running' | 'git-keys' | 'hints' | 'window-pin' | 'team-status' | 'share-tab' | 'pet';
+export type GuideStepId = 'project' | 'ai-terminal' | 'status' | 'approvals' | 'keep-running' | 'git-keys' | 'hints' | 'window-pin' | 'team-status' | 'share-tab' | 'share-requests' | 'pet';
 
 export interface GuideTarget {
   /** `[data-guide="…"]` on the real control — never a shared class. */
@@ -50,6 +50,8 @@ export const GUIDE_STEPS: GuideStep[] = [
   // Starts from a tab's right-click menu: the row of tabs, or the terminal header above the panes
   // in the layouts that have no such row.
   { id: 'share-tab', ...keys('share-tab'), target: target('share-tab', 'terminal-header', 'terminal-tabs') },
+  // The switch in the row below a shared terminal (GuestRow.tsx): there only while a tab is shared.
+  { id: 'share-requests', ...keys('share-requests'), target: target('share-requests', 'share-requests') },
   { id: 'pet', ...keys('pet'), action: 'pet-tour', macOnly: true },
 ];
 

@@ -73,7 +73,7 @@ export function GuestRow({ share, store, language, onChat = openShareChat }: Gue
   const chatLabel = unread > 0 ? `${s.chat}, ${fill(s.chatUnread, { count: unread })}` : s.chat;
   return (
     <div ref={rowRef} className="share-guest-row" data-allowed={allowRequests} style={{ height: GUEST_ROW_HEIGHT }}>
-      <label className="share-guest-allow" title={allowTitle}>
+      <label className="share-guest-allow" data-guide="share-requests" title={allowTitle}>
         <input
           type="checkbox"
           checked={allowRequests}
