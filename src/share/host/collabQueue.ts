@@ -5,7 +5,7 @@
 import type { AgentPresence } from '../../terminal/agentPresence';
 import type { AutoInputOptions, AutoInputResult } from '../../terminal/inputGate';
 import type { SharedRequest } from '../../terminal/requestHistory';
-import { checkCollabText, labelled, REQUEST_TEXT_MAX } from './collabText';
+import { checkCollabText, REQUEST_TEXT_MAX, typedLine } from './collabText';
 import type { CollabRequest, RefusedReason, RequestGate, ShareApi, SharedTab } from './shareApi';
 
 /** Requests of one guest that wait at the same time. Same as in the Rust side. */
@@ -191,7 +191,9 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
         return !stoppedBy;
       },
     };
-    item.typed = labelled(deps.guestWord(), request.author.name, text);
+    const typed = typedLine(deps.guestWord(), request.author.name, text);
+    if (typed === null) return refused('no-agent');
+    item.typed = typed;
     const result = await deps.type(terminalId, item.typed, questions);
     if (lookAgain) return null;
     if (result.ok) { line.sentAt = deps.now(); return SENT; }
