@@ -108,6 +108,9 @@ export function parseKeybinding(raw: string): KeyBinding {
   return binding;
 }
 
+/** The character Shift makes of a symbol key, and the key a binding names for it. */
+const SHIFTED_SYMBOLS = new Map([['{', '['], ['}', ']'], ['|', '\\'], ['~', '`']]);
+
 /**
  * Check if a KeyboardEvent matches a KeyBinding.
  */
@@ -121,8 +124,10 @@ export function matchesEvent(binding: KeyBinding, event: KeyboardEvent): boolean
   if (normalizedKey === binding.key) return true;
 
   // With Shift held the reported character is the shifted one ("|" for the "\" key, "}" for "]",
-  // "~" for "`"), while a binding names the key itself.
-  return event.shiftKey && codeToKey(event.code) === binding.key;
+  // "~" for "`"), while a binding names the key itself. Matched by character, never by the key's
+  // position: positions differ per layout (AZERTY has "z" where QWERTY has "w", a JIS "[" sits where
+  // a US "]" does), so a position match would run another command.
+  return event.shiftKey && SHIFTED_SYMBOLS.get(normalizedKey) === binding.key;
 }
 
 /**

@@ -38,6 +38,23 @@ describe('keybinding parser', () => {
     expect(matchesEvent(parseKeybinding('cmd+shift+p'), press('P', 'KeyP'))).toBe(true);
   });
 
+  it('goes by the character, not by where the key sits on the keyboard', () => {
+    const press = (key: string, code: string) => keyboardEvent({ key, code, metaKey: true, shiftKey: true });
+
+    // AZERTY: "z" is where QWERTY has "w". Redo must not close every terminal.
+    expect(matchesEvent(parseKeybinding('cmd+shift+z'), press('Z', 'KeyW'))).toBe(true);
+    expect(matchesEvent(parseKeybinding('cmd+shift+w'), press('Z', 'KeyW'))).toBe(false);
+    // Colemak: "n" is where QWERTY has "j", "e" where it has "k".
+    expect(matchesEvent(parseKeybinding('cmd+shift+n'), press('N', 'KeyJ'))).toBe(true);
+    expect(matchesEvent(parseKeybinding('cmd+shift+j'), press('N', 'KeyJ'))).toBe(false);
+    expect(matchesEvent(parseKeybinding('cmd+shift+k'), press('E', 'KeyK'))).toBe(false);
+    // JIS: "[" is where a US keyboard has "]", and "]" where it has "\".
+    expect(matchesEvent(parseKeybinding('cmd+shift+['), press('{', 'BracketRight'))).toBe(true);
+    expect(matchesEvent(parseKeybinding('cmd+shift+]'), press('{', 'BracketRight'))).toBe(false);
+    expect(matchesEvent(parseKeybinding('cmd+shift+]'), press('}', 'Backslash'))).toBe(true);
+    expect(matchesEvent(parseKeybinding('cmd+shift+\\'), press('}', 'Backslash'))).toBe(false);
+  });
+
   it('detects exact shortcut conflicts', () => {
     const entries = parseKeybindings([
       { id: 'a', keys: 'cmd+shift+p' },
