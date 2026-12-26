@@ -4,6 +4,9 @@ import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// The real editors load slowly on a loaded machine and on CI runners: the 5 s default timed out there.
+vi.setConfig({ testTimeout: 20_000 });
+
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke, isTauri: () => false, convertFileSrc: (p: string) => p }));
 // PDF.js needs a real browser; the save path (pdf-lib) is the real one.
