@@ -14,7 +14,7 @@
 // ?typing=1|2|3      others who write a request    ?people=12  guests who are here
 // ?name=민수 (2)      this guest's name, self-chosen
 // ?chats=40          number of messages (0 = none)   ?unread=3  more that come after them
-// ?panel=chat|history|closed   ?room=host   what is open at first   ?link=1  asks about an address
+// ?panel=chat|history|closed   ?room=host   what is open at first
 
 import { createRoot } from 'react-dom/client';
 import './page.css';
@@ -167,8 +167,6 @@ async function operate() {
   }
   const draft = numberParam('draft');
   if (draft) write('가나다 '.repeat(draft).slice(0, draft));
-  await pause();
-  if (params.has('link')) find('.share-link')?.click();
 }
 
 function fakeTransport(): ShareTransport {

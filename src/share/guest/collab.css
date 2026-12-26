@@ -23,7 +23,7 @@
 }
 .share-composer textarea::placeholder { color: inherit; opacity: 0.7; }
 .share-composer textarea:read-only { border-style: dashed; opacity: 0.75; }
-.share-guest :is(.share-composer textarea, .share-chats, .share-dialog a):focus-visible {
+.share-guest :is(.share-composer textarea, .share-chats):focus-visible {
   outline: 3px solid var(--share-focus);
   outline-offset: 2px;
 }
@@ -288,53 +288,3 @@
 [data-layout="short"] .share-pane:has(> .share-found) > ol { flex: none; overflow: visible; }
 [data-layout="short"] .share-rooms { padding: 6px 10px; }
 [data-layout="short"] .share-chat-foot { padding: 6px 10px calc(5px + env(safe-area-inset-bottom)); }
-
-/* ---------- opening an address ---------- */
-.share-dialog-back {
-  z-index: 10;
-  position: absolute;
-  inset: 0;
-  display: flex;
-  padding: 14px;
-  overflow: auto;
-  background: rgba(17, 17, 17, 0.55);
-}
-.share-dialog {
-  box-sizing: border-box;
-  width: min(460px, 100%);
-  margin: auto;
-  padding: 16px 20px 20px;
-  border: 3px solid var(--share-ink);
-  border-radius: var(--share-round-big);
-  background: var(--share-card);
-  box-shadow: 9px 9px 0 #111;
-  animation: share-pop 200ms ease-out;
-}
-.share-dialog p { margin: 10px 0; overflow-wrap: anywhere; }
-.share-address {
-  max-height: 130px;
-  overflow: auto;
-  padding: 8px 10px;
-  border: 2.5px solid var(--share-ink);
-  border-radius: var(--share-round-2);
-  background: var(--share-paper);
-  font-family: ui-monospace, Menlo, Consolas, monospace;
-  font-size: 13px;
-  word-break: break-all;
-}
-.share-address-host { font-weight: 800; }
-.share-dialog-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
-.share-dialog-buttons a {
-  display: inline-flex;
-  align-items: center;
-  box-sizing: border-box;
-  min-height: 44px;
-  padding: 0 12px;
-  border: 2.5px solid var(--share-ink);
-  border-radius: var(--share-round);
-  background: var(--share-yellow);
-  box-shadow: 3px 3px 0 var(--share-shadow);
-  color: #111;
-  font-weight: 700;
-  text-decoration: none;
-}
