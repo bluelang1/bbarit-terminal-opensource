@@ -330,7 +330,7 @@ fn typing_marks_end_and_are_not_shown_to_their_owner() {
 fn a_private_talk_never_reaches_another_guest() {
     let desk = desk();
     let (mut mina, mut juno) = (desk.invited("Mina"), desk.join(1, "Juno"));
-    let (mut too, mut sora) = (desk.join(1, "Juno"), desk.join(2, "Sora"));
+    let mut sora = desk.join(2, "Sora");
     let say = |guest: &Guest, room, text| desk.registry.chat(guest.connection, "c1", room, text);
     say(&mina, ChatRoom::All, "for all");
     say(&juno, ChatRoom::Host, "for the host");
@@ -344,9 +344,7 @@ fn a_private_talk_never_reaches_another_guest() {
         assert_eq!(texts(guest), ["for all", "from the host"]);
     }
     let all = ["for all", "for the host", "for juno", "from the host"];
-    for guest in [&mut juno, &mut too] {
-        assert_eq!(texts(guest), all, "every connection of the same guest");
-    }
+    assert_eq!(texts(&mut juno), all);
     let of = |guest: &Guest| guest.chats.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
     assert_eq!(of(&desk.join(1, "Juno")), all);
     assert_eq!(of(&desk.join(2, "Sora")), ["for all", "from the host"]);
@@ -467,24 +465,42 @@ fn the_same_key_is_the_same_person() {
     assert!(first.who.common && first.who.participant_id.len() <= 32);
     let second = desk.join(1, "Somebody else");
     assert_eq!(second.who, first.who);
-    assert_eq!((desk.view().common.unwrap().connected, desk.view().participants.len()), (2, 1));
-    assert_eq!(first.people.borrow().len(), 1);
+    assert_eq!(*first.killed.borrow(), Some(EndReason::Replaced));
+    assert_eq!((desk.view().common.unwrap().connected, desk.view().participants.len()), (1, 1));
+    assert_eq!(second.people.borrow().len(), 1);
     let id = first.who.participant_id.clone();
     drop(first);
     assert!(desk.view().participants[0].connected);
     drop(second);
     let news: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
-    let is = |event: &ShareEvent, wanted: fn(&ShareEvent) -> Option<&GuestRef>| wanted(event).is_some();
-    let came = news.iter().filter(|e| is(e, |e| if let ShareEvent::Connected(w) = e { Some(w) } else { None })).count();
-    let left = news.iter().filter(|e| is(e, |e| if let ShareEvent::Disconnected(w, _) = e { Some(w) } else { None }));
-    assert_eq!((came, left.count()), (1, 1), "{news:?}");
+    let count = |wanted: fn(&ShareEvent) -> bool| news.iter().filter(|e| wanted(e)).count();
+    let told = [
+        count(|e| matches!(e, ShareEvent::Connected(_))),
+        count(|e| matches!(e, ShareEvent::Replaced(_))),
+        count(|e| matches!(e, ShareEvent::Disconnected(..))),
+    ];
+    assert_eq!(told, [1, 1, 1], "{news:?}");
     assert!(!desk.view().participants[0].connected);
     // A known key needs no name.
     let back = desk.join_as(Some(&key(1)), None).unwrap();
     assert_eq!((&back.who.participant_id, back.who.name.as_str()), (&id, "Juno"));
+    // Another share cannot tell that it is the same person.
+    assert_ne!(self::desk().join(1, "Juno").who.participant_id, id);
+
+    // The same page with an invite of its own is that invite's guest, and the key opens only the
+    // person of the common token.
+    let mina = desk.registry.create(new_share("t1", "Mina")).unwrap();
+    let caller = Caller { token: mina.token.expose(), guest: Some(&key(1)), name: None };
+    let mina = desk.registry.admit(&desk.share_id, caller, Way::Local).unwrap();
+    let caller = Caller { guest: Some(&key(2)), ..caller };
+    drop(desk.registry.admit(&desk.share_id, caller, Way::Local).unwrap());
+    assert_eq!((mina.who.name.as_str(), back.killed.borrow().is_none()), ("Mina", true));
+    assert_eq!(desk.join(1, "").who.participant_id, id);
+    let sora = desk.join(2, "Sora").who.clone();
+    assert!(sora.common && sora.participant_id != mina.who.participant_id);
 
     for name in [None, Some(""), Some("\u{200b}")] {
-        assert_eq!(desk.join_as(Some(&key(2)), name).err(), Some(Refused::Name), "{name:?}");
+        assert_eq!(desk.join_as(Some(&key(3)), name).err(), Some(Refused::Name), "{name:?}");
     }
     assert_eq!(desk.join_as(Some("short"), Some("Sora")).err(), Some(Refused::Token));
     let (a, b) = (desk.join_as(None, Some("Sora")).unwrap(), desk.join_as(None, Some("Sora")).unwrap());
@@ -496,19 +512,19 @@ fn no_guest_gets_the_name_of_somebody_else() {
     let desk = desk();
     let mina = desk.invited("Mina");
     assert_eq!((mina.who.name.as_str(), mina.who.common), ("Mina", false));
-    let names: Vec<_> = ["mina", "MINA", "HOST", "Juno", "juno\u{200b}"]
+    let names: Vec<_> = ["mina", "MINA", "Juno", "juno\u{200b}"]
         .iter()
         .enumerate()
         .map(|(n, name)| desk.join(n + 1, name).who.name.clone())
         .collect();
-    assert_eq!(names, ["mina (2)", "MINA (3)", "HOST (2)", "Juno", "juno\u{200b} (2)"]);
+    assert_eq!(names, ["mina (2)", "MINA (3)", "Juno", "juno (2)"]);
     let long = "x".repeat(60);
     desk.join(6, &long);
     let other = desk.join(7, &long).who.name.clone();
     assert!(other.ends_with("x (2)") && other.chars().count() == 60, "{other}");
 
     // They make way for an invite, and for a new name of the host.
-    let juno = desk.join(4, "");
+    let juno = desk.join(3, "");
     desk.registry.create(new_share("t1", "JUNO")).unwrap();
     assert_eq!(juno.people.borrow().last().unwrap().name, "Juno (3)");
     desk.registry.set_host_name("juno (3)");
@@ -517,16 +533,64 @@ fn no_guest_gets_the_name_of_somebody_else() {
 
 #[test]
 fn another_spelling_of_the_hosts_name_is_still_the_hosts_name() {
-    for (host, guest, shown) in [
-        ("Ren\u{e9}", "Rene\u{301}", "Ren\u{e9} (2)"),
-        ("Ren\u{e9}", "Ｒｅｎ\u{e9}", "Ｒｅｎ\u{e9} (2)"),
-        ("희성", "\u{1112}\u{1174}\u{1109}\u{1165}\u{11bc}", "희성 (2)"),
-        ("Host", "Ｈｏｓｔ", "Ｈｏｓｔ (2)"),
+    for (host, guest) in [
+        ("Ren\u{e9}", "Rene\u{301}"),
+        ("Ren\u{e9}", "Ｒｅｎ\u{e9}"),
+        ("희성", "\u{1112}\u{1174}\u{1109}\u{1165}\u{11bc}"),
+        ("Kim", "k\u{2800}IM"),
+        // Reserved, whatever the host is called.
+        ("Kim", "Ｈｏｓｔ"),
     ] {
         let desk = desk();
         desk.registry.set_host_name(host);
-        assert_eq!(desk.join(1, guest).who.name, shown);
+        assert_eq!(desk.join_as(Some(&key(1)), Some(guest)).err(), Some(Refused::Name), "{guest}");
+        assert!(desk.view().participants.is_empty());
     }
+}
+
+/// Everybody waits while a name is looked for.
+#[test]
+fn a_name_that_many_have_is_found_a_number_quickly() {
+    // Eighteen times as long in its key.
+    let name = "\u{fdfa}".repeat(MAX_NAME_CHARS);
+    let (mut room, started) = (Room::default(), Instant::now());
+    for n in 0..200 {
+        room.newcomer(format!("p{n}"), &name, None, &[]).gone = Some(started);
+    }
+    let spent = started.elapsed();
+    eprintln!("200 newcomers with one long name: {spent:?}");
+    assert!(spent < Duration::from_secs(1), "{spent:?}");
+    let keys: HashSet<_> = room.people.iter().map(|p| name_key(&p.name)).collect();
+    assert_eq!((room.people.len(), keys.len()), (MAX_COMMON_PEOPLE, MAX_COMMON_PEOPLE));
+}
+
+#[test]
+fn only_so_many_new_people_come_and_talk_at_once() {
+    let desk = desk();
+    desk.registry.set_common_max(&desk.share_id, 50);
+    let start = Instant::now();
+    let come = |n: usize, seconds| {
+        let caller = Caller { token: &desk.token, guest: Some(&key(n)), name: Some("Guest") };
+        desk.registry.admit_at(&desk.share_id, caller, Way::Local, start + Duration::from_secs(seconds))
+    };
+    let guests: Vec<_> = (0..10).map(|n| come(n, 0).unwrap()).collect();
+    assert_eq!(come(10, 0).err(), Some(Refused::TooOften));
+    assert_eq!(desk.view().participants.len(), 10, "nobody is remembered who did not get in");
+    assert!(come(9, 0).is_ok(), "who is known does not count");
+    desk.invited("Mina");
+    assert!(come(10, 7).is_ok());
+    assert_eq!(come(11, 7).err(), Some(Refused::TooOften), "one every six seconds");
+
+    let kept = || desk.registry.chats(&desk.share_id).unwrap().len();
+    for (seconds, expected) in [(0, 20), (1, 30)] {
+        for guest in guests[..9].iter().flat_map(|guest| [guest; 3]) {
+            let now = start + Duration::from_secs(seconds);
+            desk.registry.chat_at(guest.connection, "c1", ChatRoom::All, "x", now);
+        }
+        assert_eq!(kept(), expected);
+    }
+    desk.registry.host_chat(&desk.share_id, None, "the host is not held back").unwrap();
+    assert_eq!(kept(), 31);
 }
 
 #[test]
@@ -535,9 +599,12 @@ fn the_common_token_has_its_limits() {
     assert!(desk.registry.set_common_max(&desk.share_id, 2));
     let (one, _two) = (desk.join(1, "A"), desk.join(2, "B"));
     assert_eq!(desk.join_as(Some(&key(3)), Some("C")).err(), Some(Refused::Full));
-    assert_eq!(desk.join_as(Some(&key(1)), None).err(), Some(Refused::Full), "a second connection counts too");
+    let again = desk.join_as(Some(&key(1)), None).unwrap();
+    assert_eq!(*one.killed.borrow(), Some(EndReason::Replaced), "it counts people");
     let _mina = desk.invited("Mina");
     drop(one);
+    assert_eq!(desk.join_as(Some(&key(3)), Some("C")).err(), Some(Refused::Full));
+    drop(again);
     let _three = desk.join(3, "C");
     desk.registry.set_common_max(&desk.share_id, 50);
     let four = desk.join(4, "D");
@@ -624,7 +691,9 @@ fn people_who_come_and_go_do_not_pile_up() {
     desk.registry.mute(&desk.share_id, &muted, true).unwrap();
     let stays = desk.join(9_001, "Stays");
     for n in 0..MAX_COMMON_PEOPLE + 20 {
-        desk.join(n, "Guest");
+        let caller = Caller { token: &desk.token, guest: Some(&key(n)), name: Some("Guest") };
+        let later = Instant::now() + Duration::from_secs(7 * n as u64);
+        desk.registry.admit_at(&desk.share_id, caller, Way::Local, later).unwrap();
     }
     let people = desk.view().participants;
     assert_eq!(people.len(), MAX_COMMON_PEOPLE);

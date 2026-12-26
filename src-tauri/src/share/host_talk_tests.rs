@@ -180,6 +180,65 @@ async fn the_window_reads_chat_again_after_it_missed_some_and_the_gate_stays_shu
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_guest_is_told_which_limit_was_reached() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.host.set_host_name("Sora Kim".into());
+    let common = rig.common("t1", Some(50)).await.unwrap();
+    for name in ["", "sora  KIM", "admin", "\u{2800}", &"x".repeat(61)] {
+        assert_eq!(end_reason(&mut join_common(&common, 1, name).await).await, "name", "{name:?}");
+    }
+
+    let mut guests = Vec::new();
+    for person in 1..=10 {
+        let mut guest = join_common(&common, person, "Juno").await;
+        welcome(&mut guest).await;
+        guests.push(guest);
+    }
+    let mut turned_away = false;
+    // One more place every six seconds, if this computer is slow.
+    for person in 11..16 {
+        let mut guest = join_common(&common, person, "Juno").await;
+        let seen = read_until(&mut guest, |m| m["t"] == "chats" || m["t"] == "end").await;
+        turned_away |= seen.last().unwrap() == &json!({ "t": "end", "reason": "busy" });
+    }
+    assert!(turned_away, "all of them came in");
+    let mut again = join_common(&common, 1, "").await;
+    welcome(&mut again).await;
+    assert_eq!(end_reason(&mut guests[0]).await, "replaced");
+
+    rig.allow(&common.share_id, true).unwrap();
+    rig.host.registry.set_patience(super::super::super::talk::Patience { answer: PATIENCE, slot: PATIENCE, typing: PATIENCE });
+    let [_, one, two, three, ..] = &mut guests[..] else { unreachable!() };
+    let ask = |id: &str, text: &str| json!({ "t": "request", "id": id, "text": text });
+    let chat = |id: &str, text: &str| json!({ "t": "chat", "id": id, "room": "host", "text": text });
+    say(one, ask("long", &"x".repeat(4_001))).await;
+    assert_eq!(answer(one, "long").await["reason"], "too-long");
+    say(one, chat("long", &"x".repeat(2_001))).await;
+    assert_eq!(answer(one, "long").await["reason"], "too-long");
+    for n in 1..=6 {
+        say(two, chat(&format!("c{n}"), "hi")).await;
+    }
+    assert_eq!(answer(two, "c6").await["reason"], "rate");
+    for n in 1..=3 {
+        say(two, ask(&format!("r{n}"), "run it")).await;
+    }
+    sleep(Duration::from_millis(1_100)).await;
+    say(two, ask("r4", "run it")).await;
+    assert_eq!(answer(two, "r4").await["reason"], "queue-full");
+
+    // The token was the first of 1,800 messages a minute.
+    for _ in 0..1_798 {
+        say(three, json!({ "t": "typing", "on": false })).await;
+    }
+    say(three, chat("last", "still here")).await;
+    assert_eq!(answer(three, "last").await["ok"], true);
+    say(three, json!({ "t": "typing", "on": false })).await;
+    let cut = async { while let Some(Ok(Frame::Text(_) | Frame::Ping(_) | Frame::Pong(_))) = three.next().await {} };
+    assert!(timeout(PATIENCE, cut).await.is_ok(), "one message too many");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_one_guest_writes_to_the_host_no_other_guest_sees() {
     let rig = rig();
     rig.terminal("t1", PRINTS);
@@ -190,9 +249,9 @@ async fn what_one_guest_writes_to_the_host_no_other_guest_sees() {
     let share = &mina.share_id;
     let mut one = join(&mina.link, &mina.token).await;
     welcome(&mut one).await;
-    let mut two = join_common(&common, 2, "Host").await;
+    let mut two = join_common(&common, 2, "mina").await;
     let hello = welcome(&mut two).await.remove(0);
-    assert_eq!((&hello["guest"], &hello["common"]), (&json!("Host (2)"), &json!(true)));
+    assert_eq!((&hello["guest"], &hello["common"]), (&json!("mina (2)"), &json!(true)));
     let two_id = hello["you"].as_str().unwrap().to_string();
     let mut three = join_common(&common, 3, "Juno").await;
     let three_id = welcome(&mut three).await[0]["you"].as_str().unwrap().to_string();

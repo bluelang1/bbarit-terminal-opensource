@@ -12,10 +12,14 @@
 use super::registry::{cut, now_ms, random_id, Entry, Inner, Live, Registry, ShareEvent, MAX_CONNECTS, MAX_NAME_CHARS};
 use super::words::{clean_text, name_key, Bucket, TextFault, MAX_CHAT_CHARS, MAX_REQUEST_CHARS};
 use super::{ChatAuthor, ChatItem, ChatRoom, EndReason, Person, RefusedReason, ServerMsg};
+use chats::Chats;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[path = "chats.rs"]
+mod chats;
 
 /// Requests of one guest that wait for an answer or for their turn.
 pub const MAX_WAITING: usize = 3;
@@ -23,8 +27,9 @@ pub const MAX_WAITING: usize = 3;
 pub const MAX_SHARE_WAITING: usize = 20;
 /// Messages kept of the group room, and of each 1:1.
 pub const MAX_CHATS: usize = 200;
-/// People known by a key of their own making. Somebody new takes the place of who is gone longest.
-const MAX_COMMON_PEOPLE: usize = 200;
+/// People remembered who came with the common token. Somebody new takes the place of who is gone
+/// longest.
+const MAX_COMMON_PEOPLE: usize = 100;
 /// Answers and chat waiting for one guest. Who is further behind does not read.
 pub(super) const MAX_MAIL: usize = 256;
 
@@ -57,8 +62,10 @@ pub(super) struct Participant {
     /// For a personal invite its id.
     pub id: String,
     pub name: String,
+    /// What [`name_key`] says of it, which takes long for some names.
+    name_key: String,
     pub common: bool,
-    /// The hash of the key a guest of the common invite came with.
+    /// The hash of the key the guest's page came with. Only that of a common guest lets anybody in.
     pub key: Option<String>,
     /// The host blocked what this guest sends, chat and requests.
     muted: bool,
@@ -74,19 +81,21 @@ pub(super) struct Participant {
 }
 
 impl Participant {
-    fn new(id: String, name: String, common: bool, key: Option<String>) -> Self {
+    /// `name` with its key.
+    fn new(id: String, (name, name_key): (String, String), common: bool, key: Option<String>) -> Self {
         Self {
             id,
             name,
+            name_key,
             common,
             key,
             muted: false,
             connects: VecDeque::with_capacity(MAX_CONNECTS),
             replaced_told: None,
             gone: None,
-            requests: Bucket::new(3, 1),
-            chats: Bucket::new(5, 1),
-            typed: Bucket::new(2, 2),
+            requests: Bucket::new(3, 60),
+            chats: Bucket::new(5, 60),
+            typed: Bucket::new(2, 120),
             typing_until: None,
         }
     }
@@ -144,11 +153,12 @@ pub(super) struct Room {
     waiting: Vec<Waiting>,
     /// Who was writing when the app was last told.
     typing_told: Vec<String>,
-    /// With a running number, so that rooms can be put together in order.
-    group: VecDeque<(u64, HostChatItem)>,
-    /// By participant.
-    direct: HashMap<String, VecDeque<(u64, HostChatItem)>>,
-    said: u64,
+    /// People with the common token whom we did not know. A new key costs nothing, so the limits
+    /// for each guest do not hold them back.
+    pub newcomers: Bucket,
+    /// Messages of all guests together.
+    talked: Bucket,
+    chats: Chats,
 }
 
 impl Default for Room {
@@ -160,9 +170,9 @@ impl Default for Room {
             people: Vec::new(),
             waiting: Vec::new(),
             typing_told: Vec::new(),
-            group: VecDeque::new(),
-            direct: HashMap::new(),
-            said: 0,
+            newcomers: Bucket::new(10, 10),
+            talked: Bucket::new(20, 600),
+            chats: Chats::default(),
         }
     }
 }
@@ -347,7 +357,8 @@ impl Room {
     /// The one of this personal invite, from the first time on.
     pub fn invited(&mut self, id: &str, name: &str) -> &mut Participant {
         let at = self.people.iter().position(|p| p.id == id).unwrap_or_else(|| {
-            self.people.push(Participant::new(id.to_string(), name.to_string(), false, None));
+            let name = (name.to_string(), name_key(name));
+            self.people.push(Participant::new(id.to_string(), name, false, None));
             self.people.len() - 1
         });
         &mut self.people[at]
@@ -371,7 +382,7 @@ impl Room {
                 return;
             };
             self.forget(&id);
-            self.direct.remove(&id);
+            self.chats.forget(&id);
         }
     }
 
@@ -381,62 +392,62 @@ impl Room {
         self.waiting.retain(|w| w.participant != id);
     }
 
-    /// `wanted`, with a number when somebody else than `except` has it. At most
-    /// [`MAX_NAME_CHARS`] long.
-    fn free_name(&self, wanted: &str, taken: &[String], except: Option<&str>) -> String {
-        let used = |name: &str| {
-            let key = name_key(name);
-            taken.contains(&key) || self.people.iter().any(|p| Some(p.id.as_str()) != except && name_key(&p.name) == key)
-        };
-        if !used(wanted) {
-            return wanted.to_string();
+    /// `wanted`, with a number when somebody else than `except` has it, and its key. At most
+    /// [`MAX_NAME_CHARS`] long. Everybody waits for this, so no key is made twice.
+    fn free_name(&self, wanted: &str, taken: &[String], except: Option<&str>) -> (String, String) {
+        let others = self.people.iter().filter(|p| Some(p.id.as_str()) != except).map(|p| &p.name_key);
+        let used: HashSet<&String> = others.chain(taken).collect();
+        let key = name_key(wanted);
+        if !used.contains(&key) {
+            return (wanted.to_string(), key);
         }
-        let numbered = |n: usize| {
+        let (mut n, mut length, mut base, mut base_key) = (1, 0, String::new(), String::new());
+        loop {
+            n += 1;
             let suffix = format!(" ({n})");
-            let base: String = wanted.chars().take(MAX_NAME_CHARS - suffix.len()).collect();
-            format!("{}{suffix}", base.trim_end())
-        };
-        // One of these is free: there are more of them than names.
-        let enough = taken.len() + self.people.len() + 2;
-        (2..=enough).map(numbered).find(|name| !used(name)).unwrap_or_else(|| numbered(enough))
+            if suffix.len() != length {
+                length = suffix.len();
+                base = wanted.chars().take(MAX_NAME_CHARS - length).collect::<String>().trim_end().to_string();
+                base_key = name_key(&base);
+            }
+            if used.contains(&format!("{base_key}{suffix}")) {
+                continue;
+            }
+            // The two keys are the same as far as we know, and this one counts.
+            let name = format!("{base}{suffix}");
+            let key = name_key(&name);
+            if !used.contains(&key) {
+                return (name, key);
+            }
+        }
     }
 
     /// Self-chosen names make way for a new invite, or a new name of the host.
     pub fn make_way(&mut self, taken: &[String]) -> bool {
-        let clashing = |p: &&Participant| p.common && taken.contains(&name_key(&p.name));
+        let clashing = |p: &&Participant| p.common && taken.contains(&p.name_key);
         let ids: Vec<_> = self.people.iter().filter(clashing).map(|p| (p.id.clone(), p.name.clone())).collect();
         for (id, name) in &ids {
             let name = self.free_name(name, taken, Some(id));
             if let Some(person) = self.person_mut(id) {
-                person.name = name;
+                (person.name, person.name_key) = name;
             }
         }
         !ids.is_empty()
     }
 
     fn keep(&mut self, item: HostChatItem) {
-        self.said += 1;
-        let kept = match &item.peer {
-            Some(peer) => self.direct.entry(peer.clone()).or_default(),
-            None => &mut self.group,
-        };
-        if kept.len() >= MAX_CHATS {
-            kept.pop_front();
-        }
-        kept.push_back((self.said, item));
+        let people = &self.people;
+        let left = |id: &str| people.iter().find(|p| p.id == id).map_or(Some(None), |p| p.gone.map(Some));
+        self.chats.keep(item, left);
     }
 
     /// What this guest may see: the group room and the own 1:1, oldest first.
     pub fn chats_of(&self, id: &str) -> Vec<ChatItem> {
-        let mut items: Vec<_> = self.group.iter().chain(self.direct.get(id).into_iter().flatten()).collect();
-        items.sort_unstable_by_key(|(number, _)| *number);
-        items.into_iter().map(|(_, item)| item.for_guest()).collect()
+        self.chats.of(id)
     }
 
     fn all_chats(&self) -> Vec<HostChatItem> {
-        let mut items: Vec<_> = self.group.iter().chain(self.direct.values().flatten()).collect();
-        items.sort_unstable_by_key(|(number, _)| *number);
-        items.into_iter().map(|(_, item)| item.clone()).collect()
+        self.chats.all()
     }
 
     pub fn views(&self, connected: impl Fn(&str) -> bool) -> Vec<ParticipantView> {
@@ -924,6 +935,9 @@ impl Registry {
                 ChatRoom::Host => (HostRoom::Direct, Some(id.clone())),
             };
             let from = person.author();
+            if !room.talked.take(now) {
+                return Err(RefusedReason::Rate);
+            }
             let id = random_id::<12>().map_err(|_| RefusedReason::Invalid)?;
             Ok(HostChatItem { id, at: now_ms(), room: place, peer, from, text })
         })();

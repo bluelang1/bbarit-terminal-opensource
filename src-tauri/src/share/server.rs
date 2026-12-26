@@ -846,6 +846,12 @@ fn admit(
 ) -> Result<(Guest, OwnedSemaphorePermit), EndReason> {
     // Before the token is looked at: a full house says the same to everybody.
     let slot = shared.guests.clone().try_acquire_owned().map_err(|_| EndReason::Busy)?;
+    // Everybody the common token gets around to must not keep out who has an invite: the last
+    // seats are for those. The registry gives only common tokens this start.
+    const KEPT_SEATS: usize = 8;
+    if token.starts_with("bbg_") && shared.guests.available_permits() < KEPT_SEATS {
+        return Err(EndReason::Busy);
+    }
     let caller = Caller { token, guest: guest.as_deref(), name: name.as_deref() };
     match shared.registry.admit(share_id, caller, way) {
         Ok(guest) => Ok((guest, slot)),

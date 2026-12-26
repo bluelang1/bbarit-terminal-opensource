@@ -418,8 +418,14 @@ impl Entry {
         self.share.common.is_none() && self.share.invites.iter().all(|i| i.revoked_at.is_some())
     }
 
-    /// Who has this key, or somebody new. `open`: the connections the common token has.
-    fn common_guest(&mut self, caller: Caller<'_>, host: String, open: usize) -> Result<&mut Participant, Refused> {
+    /// Who has this key, or somebody new.
+    fn common_guest(
+        &mut self,
+        caller: Caller<'_>,
+        host: String,
+        live: &BTreeMap<u64, Live>,
+        now: Instant,
+    ) -> Result<&mut Participant, Refused> {
         let max = self.share.common.as_ref().map_or(0, |c| c.max);
         if caller.guest.is_some_and(|key| !is_guest_key(key)) {
             return Err(Refused::Token);
@@ -429,17 +435,23 @@ impl Entry {
         if key.as_ref().is_some_and(|key| self.share.kicked.0.contains(key)) {
             return Err(Refused::Token);
         }
-        let known = self.room.people.iter().position(|p| p.key.is_some() && p.key == key);
-        let name = match known {
-            Some(_) => String::new(),
-            None => caller.name.and_then(clean_own_name).ok_or(Refused::Name)?,
-        };
-        if open >= max {
+        let known = self.room.people.iter().position(|p| p.common && p.key.is_some() && p.key == key);
+        // His own connection is the one that this one takes the place of.
+        let own = known.map(|at| self.room.people[at].id.as_str());
+        let other = |l: &&Live| l.counts_as_common(&self.share.share_id) && Some(l.participant.as_str()) != own;
+        let full = live.values().filter(other).count() >= max;
+        if let Some(at) = known {
+            return if full { Err(Refused::Full) } else { Ok(&mut self.room.people[at]) };
+        }
+        let name = caller.name.and_then(clean_own_name).filter(|name| name_key(name) != host);
+        let name = name.ok_or(Refused::Name)?;
+        if full {
             return Err(Refused::Full);
         }
-        if let Some(at) = known {
-            return Ok(&mut self.room.people[at]);
+        if !self.room.newcomers.take(now) {
+            return Err(Refused::TooOften);
         }
+        // Not made from the key, or two shares could tell that it is the same person.
         let id = random_id::<12>().map_err(|_| Refused::Full)?;
         let taken = self.taken_names(host);
         Ok(self.room.newcomer(id, &name, key, &taken))
@@ -909,11 +921,15 @@ impl Registry {
         }
         let terminal_id = entry.share.terminal_id.clone();
         let person = match found {
-            Some((id, name)) => entry.room.invited(&id, &name),
-            None => {
-                let open = live.values().filter(|l| l.counts_as_common(share_id)).count();
-                entry.common_guest(caller, name_key(host_name), open)?
+            Some((id, name)) => {
+                let person = entry.room.invited(&id, &name);
+                // For a revoke: the common token must not let him in again.
+                if let Some(key) = caller.guest.filter(|key| is_guest_key(key)) {
+                    person.key = Some(hash(key));
+                }
+                person
             }
+            None => entry.common_guest(caller, name_key(host_name), live, now)?,
         };
         person.connects.retain(|at| now.saturating_duration_since(*at) < CONNECT_WINDOW);
         if person.connects.len() >= MAX_CONNECTS {
@@ -932,10 +948,9 @@ impl Registry {
         let older = live.iter().find(|(_, l)| l.participant == who.participant_id).map(|(number, _)| *number);
         match older {
             None => self.emit(ShareEvent::Connected(who.clone())),
-            Some(_) if who.common => self.emit(ShareEvent::Changed),
             Some(older) => {
                 if let Some(older) = live.remove(&older) {
-                    older.kill.send_replace(Some(EndReason::Replaced));
+                    cut(&older, EndReason::Replaced);
                 }
                 if person.replaced_told.is_none_or(|at| now.saturating_duration_since(at) >= CONNECT_WINDOW) {
                     person.replaced_told = Some(now);
