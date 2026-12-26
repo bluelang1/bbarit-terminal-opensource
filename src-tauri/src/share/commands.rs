@@ -18,7 +18,7 @@ use super::network::{private_addresses, PrivateAddress};
 use super::registry::{Reach, Registry, COMMON_MAX, MAX_NAME_CHARS};
 use super::source::PtyScreens;
 use super::store::KvStore;
-use super::talk::HostChatItem;
+use super::talk::{HostChatItem, RequestsFrom};
 use super::tls::{Certificates, CustomTls, PrivateTls};
 use super::tunnel::{Launcher, Look, TunnelCheck};
 use super::{HistoryItem, RefusedReason, RequestState, Status};
@@ -199,10 +199,18 @@ pub fn share_set_host_name(host: Host<'_>, name: String) -> Result<(), ShareErro
     Ok(())
 }
 
-/// Refused unless the share is live. Off refuses every request that waits.
-#[tauri::command(async)]
-pub fn share_allow_requests(host: Host<'_>, share_id: String, on: bool) -> Result<(), ShareError> {
-    host.allow_requests(&id(share_id, "shareId")?, on)
+/// Refused unless the share is live and an agent is in front of the tab. `who`: `personal`, which
+/// it is without a word, or `all`. Off takes back every request that waits.
+#[tauri::command]
+pub async fn share_allow_requests(
+    host: Host<'_>,
+    share_id: String,
+    on: bool,
+    who: Option<String>,
+) -> Result<(), ShareError> {
+    let from = who.map(|word| RequestsFrom::deserialize(serde_json::Value::from(word))).transpose();
+    let from = from.map_err(|_| invalid("who is not personal or all"))?.unwrap_or_default();
+    host.allow_requests(&id(share_id, "shareId")?, on, from).await
 }
 
 #[tauri::command(async)]

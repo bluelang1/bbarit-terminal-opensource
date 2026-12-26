@@ -12,13 +12,15 @@
 use super::registry::{cut, now_ms, random_id, Entry, Inner, Live, Registry, ShareEvent, MAX_CONNECTS, MAX_NAME_CHARS};
 use super::words::{clean_text, name_key, Bucket, TextFault, MAX_CHAT_CHARS, MAX_REQUEST_CHARS};
 use super::{ChatAuthor, ChatItem, ChatRoom, EndReason, Person, RefusedReason, ServerMsg};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Requests of one guest that wait for an answer or for their turn.
 pub const MAX_WAITING: usize = 3;
+/// The same for all guests of a share: one agent works them off.
+pub const MAX_SHARE_WAITING: usize = 20;
 /// Messages kept of the group room, and of each 1:1.
 pub const MAX_CHATS: usize = 200;
 /// People known by a key of their own making. Somebody new takes the place of who is gone longest.
@@ -58,6 +60,7 @@ pub(super) struct Participant {
     pub common: bool,
     /// The hash of the key a guest of the common invite came with.
     pub key: Option<String>,
+    /// The host blocked what this guest sends, chat and requests.
     muted: bool,
     /// Accepted connections inside the window.
     pub connects: VecDeque<Instant>,
@@ -113,8 +116,29 @@ struct Waiting {
     free_at: Instant,
 }
 
+/// Whose requests the host takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestsFrom {
+    /// Only of those with an invite of their own.
+    #[default]
+    Personal,
+    All,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Allowed {
+    pub from: RequestsFrom,
+    /// The process group that was in front of the tab when the host said so: the agent's.
+    front: i32,
+}
+
 pub(super) struct Room {
-    pub allow_requests: bool,
+    /// `None`: guests may not ask for anything.
+    pub requests: Option<Allowed>,
+    /// Goes up with everything that stops requests or narrows who may ask, so that allowing them,
+    /// which takes a look at the tab first, never undoes what came in between.
+    stops: u64,
     allow_chat: bool,
     pub people: Vec<Participant>,
     waiting: Vec<Waiting>,
@@ -130,7 +154,8 @@ pub(super) struct Room {
 impl Default for Room {
     fn default() -> Self {
         Self {
-            allow_requests: false,
+            requests: None,
+            stops: 0,
             allow_chat: true,
             people: Vec::new(),
             waiting: Vec::new(),
@@ -216,6 +241,7 @@ pub struct ParticipantView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invite_id: Option<String>,
     pub connected: bool,
+    /// Requests are blocked with it.
     pub chat_muted: bool,
     pub waiting: usize,
 }
@@ -224,6 +250,8 @@ pub struct ParticipantView {
 pub enum TalkError {
     NoShare,
     Paused,
+    /// Requests were stopped while the host was allowing them.
+    Cancelled,
     NoParticipant,
     ChatOff,
     Text(TextFault),
@@ -240,6 +268,8 @@ pub enum GateReason {
     NotAllowed,
     /// This request was taken back, or is over, or was never taken.
     Withdrawn,
+    /// Another program is in front than when the host allowed requests. They are off now.
+    Changed,
     Shell,
     /// The system should know what runs there and does not say.
     Unknown,
@@ -249,7 +279,7 @@ pub enum GateReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TakenBack {
-    /// Who asked was thrown out, or lost the way in.
+    /// Who asked was thrown out or blocked, or lost the way in.
     Removed,
     Off,
     /// The share paused or ended.
@@ -303,6 +333,15 @@ impl Room {
 
     pub fn person_mut(&mut self, id: &str) -> Option<&mut Participant> {
         self.people.iter_mut().find(|p| p.id == id)
+    }
+
+    fn may_ask(&self, id: &str) -> bool {
+        let takes = |p: &Participant| match self.requests.map(|allowed| allowed.from) {
+            None => false,
+            Some(RequestsFrom::Personal) => !p.common && !p.muted,
+            Some(RequestsFrom::All) => !p.muted,
+        };
+        self.person(id).is_some_and(takes)
     }
 
     /// The one of this personal invite, from the first time on.
@@ -478,7 +517,7 @@ impl Registry {
             let Some(person) = room.person(&guest.participant) else {
                 continue;
             };
-            let perm = Perm { request: room.allow_requests && !*paused, chat: room.allow_chat && !person.muted };
+            let perm = Perm { request: !*paused && room.may_ask(&person.id), chat: room.allow_chat && !person.muted };
             super::registry::replace_if_new(&guest.perm, perm);
             super::registry::replace_if_new(&guest.people, people.clone());
             let others = typing.iter().filter(|id| **id != guest.participant).cloned().collect();
@@ -537,51 +576,118 @@ impl Registry {
         why: TakenBack,
         reason: RefusedReason,
     ) {
-        entry.room.allow_requests = false;
+        entry.room.requests = None;
+        entry.room.stops += 1;
         entry.room.people.iter_mut().for_each(|p| p.typing_until = None);
         self.take_back(entry, live, Whose::Everybodys, why, Some(reason));
     }
 
-    /// Turning it off takes back everything that waits.
-    pub fn allow_requests(&self, share_id: &str, on: bool) -> Result<(), TalkError> {
-        let mut inner = self.lock();
-        let Inner { shares, live, .. } = &mut *inner;
-        let entry = shares.get_mut(share_id).ok_or(TalkError::NoShare)?;
-        if entry.paused {
-            return Err(TalkError::Paused);
-        }
-        if on {
-            entry.room.allow_requests = true;
-        } else {
+    /// Those with the common token may not ask any more, or not yet.
+    fn only_invited(&self, entry: &mut Entry, live: &BTreeMap<u64, Live>) {
+        entry.room.people.iter_mut().filter(|p| p.common).for_each(|p| p.typing_until = None);
+        self.take_back(entry, live, Whose::Common, TakenBack::Off, Some(RefusedReason::NotAllowed));
+    }
+
+    /// The first half of allowing requests: the app has to look what is in front of the tab, and
+    /// passes the answer on to [`Registry::allow_requests_of`]. `None` when nothing is left to do,
+    /// because fewer guests than now may ask: no look may stand in the way of that.
+    pub fn before_allowing(&self, share_id: &str, from: RequestsFrom) -> Result<Option<u64>, TalkError> {
+        let mut stops = None;
+        self.change(share_id, |entry, live| {
+            if entry.paused {
+                return Err(TalkError::Paused);
+            }
+            match &mut entry.room.requests {
+                Some(now) if now.from == RequestsFrom::All && from == RequestsFrom::Personal => {
+                    now.from = from;
+                    entry.room.stops += 1;
+                    self.only_invited(entry, live);
+                }
+                _ => stops = Some(entry.room.stops),
+            }
+            Ok(())
+        })?;
+        Ok(stops)
+    }
+
+    /// `front`: the process group in front of the tab. `stops`: from [`Registry::before_allowing`].
+    pub fn allow_requests_of(
+        &self,
+        share_id: &str,
+        from: RequestsFrom,
+        front: i32,
+        stops: u64,
+    ) -> Result<(), TalkError> {
+        self.change(share_id, |entry, live| {
+            if entry.paused {
+                return Err(TalkError::Paused);
+            }
+            if entry.room.stops != stops {
+                return Err(TalkError::Cancelled);
+            }
+            // What waits was meant for the program before.
+            if entry.room.requests.is_some_and(|now| now.front != front) {
+                self.stop_requests(entry, live, TakenBack::Changed, RefusedReason::Cancelled);
+            }
+            entry.room.requests = Some(Allowed { from, front });
+            if from == RequestsFrom::Personal {
+                self.only_invited(entry, live);
+            }
+            Ok(())
+        })
+    }
+
+    /// Takes back everything that waits, too.
+    pub fn forbid_requests(&self, share_id: &str) -> Result<(), TalkError> {
+        self.change(share_id, |entry, live| {
+            if entry.paused {
+                return Err(TalkError::Paused);
+            }
             self.stop_requests(entry, live, TakenBack::Off, RefusedReason::NotAllowed);
+            Ok(())
+        })
+    }
+
+    #[cfg(test)]
+    pub fn allow_requests(&self, share_id: &str, on: bool) -> Result<(), TalkError> {
+        if !on {
+            return self.forbid_requests(share_id);
         }
-        self.refresh(&mut inner, share_id);
-        self.emit(ShareEvent::Changed);
-        Ok(())
+        match self.before_allowing(share_id, RequestsFrom::All)? {
+            Some(stops) => self.allow_requests_of(share_id, RequestsFrom::All, 100, stops),
+            None => Ok(()),
+        }
     }
 
     pub fn allow_chat(&self, share_id: &str, on: bool) -> Result<(), TalkError> {
-        self.change_room(share_id, |room| {
-            room.allow_chat = on;
+        self.change(share_id, |entry, _| {
+            entry.room.allow_chat = on;
             Ok(())
         })
     }
 
-    /// Chat only.
+    /// Blocks everything this guest sends, chat and requests, and takes back what waits.
     pub fn mute(&self, share_id: &str, participant: &str, muted: bool) -> Result<(), TalkError> {
-        self.change_room(share_id, |room| {
-            room.person_mut(participant).ok_or(TalkError::NoParticipant)?.muted = muted;
+        self.change(share_id, |entry, live| {
+            let person = entry.room.person_mut(participant).ok_or(TalkError::NoParticipant)?;
+            person.muted = muted;
+            if muted {
+                person.typing_until = None;
+                let reason = Some(RefusedReason::NotAllowed);
+                self.take_back(entry, live, Whose::Of(participant), TakenBack::Removed, reason);
+            }
             Ok(())
         })
     }
 
-    fn change_room(
+    fn change(
         &self,
         share_id: &str,
-        change: impl FnOnce(&mut Room) -> Result<(), TalkError>,
+        change: impl FnOnce(&mut Entry, &BTreeMap<u64, Live>) -> Result<(), TalkError>,
     ) -> Result<(), TalkError> {
         let mut inner = self.lock();
-        change(&mut inner.shares.get_mut(share_id).ok_or(TalkError::NoShare)?.room)?;
+        let Inner { shares, live, .. } = &mut *inner;
+        change(shares.get_mut(share_id).ok_or(TalkError::NoShare)?, live)?;
         self.refresh(&mut inner, share_id);
         self.emit(ShareEvent::Changed);
         Ok(())
@@ -612,11 +718,26 @@ impl Registry {
         let Some(Entry { room, .. }) = inner.shares.get(share_id).filter(|e| !e.paused) else {
             return Some(GateReason::Paused);
         };
-        if !room.allow_requests {
+        if room.requests.is_none() {
             return Some(GateReason::NotAllowed);
         }
         let taken = room.waiting.iter().any(|w| w.taken && w.id == request_id);
         (!taken).then_some(GateReason::Withdrawn)
+    }
+
+    /// Whether this process group in front of the tab is another one than when the host allowed
+    /// requests. That was for the agent of then, so they are off from now on.
+    pub fn front_changed(&self, share_id: &str, front: i32) -> bool {
+        let mut inner = self.lock();
+        let Inner { shares, live, .. } = &mut *inner;
+        let other = |e: &Entry| e.room.requests.is_some_and(|allowed| allowed.front != front);
+        let Some(entry) = shares.get_mut(share_id).filter(|e| other(e)) else {
+            return false;
+        };
+        self.stop_requests(entry, live, TakenBack::Changed, RefusedReason::Cancelled);
+        self.refresh(&mut inner, share_id);
+        self.emit(ShareEvent::Changed);
+        true
     }
 
     /// A guest asks for something to be typed. The answer comes through its mail.
@@ -632,16 +753,17 @@ impl Registry {
         };
         let room = &mut entry.room;
         let checked = (|| {
-            if !room.allow_requests {
+            if !room.may_ask(&id) {
                 return Err(RefusedReason::NotAllowed);
             }
-            let waiting = room.waiting.iter().filter(|w| w.participant == id).count();
+            let own = room.waiting.iter().filter(|w| w.participant == id).count();
+            let full = own >= MAX_WAITING || room.waiting.len() >= MAX_SHARE_WAITING;
             let person = room.person_mut(&id).ok_or(RefusedReason::NotAllowed)?;
             if !person.requests.take(now) {
                 return Err(RefusedReason::Rate);
             }
             let text = clean_text(text, MAX_REQUEST_CHARS)?;
-            if waiting >= MAX_WAITING {
+            if full {
                 return Err(RefusedReason::QueueFull);
             }
             let author = RequestAuthor { id: id.clone(), name: person.name.clone(), invite: invite_word(person.common) };
@@ -723,7 +845,7 @@ impl Registry {
             return;
         };
         let share_id = entry.share.share_id.clone();
-        let allowed = entry.room.allow_requests;
+        let allowed = entry.room.may_ask(&id);
         let Some(person) = entry.room.person_mut(&id).filter(|_| allowed) else {
             return;
         };

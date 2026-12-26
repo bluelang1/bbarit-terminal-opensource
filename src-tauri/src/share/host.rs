@@ -60,6 +60,9 @@ pub enum ErrorCode {
     Shell,
     /// The tab shows its shell's prompt.
     NoAgent,
+    /// The system does not say what is in front of the tab, on Windows never, so guests' requests
+    /// cannot be allowed.
+    NoLook,
     /// The share is paused or lost its connection: resume it first.
     Paused,
     /// The tab's share was ended or paused while this was still starting.
@@ -243,6 +246,8 @@ pub struct SharedTab {
     pub guests: usize,
     /// Guests may ask for something to be typed. False whenever it is not live.
     pub allow_requests: bool,
+    /// Which guests: `personal` or `all`. `personal` while they are off.
+    pub requests_from: super::talk::RequestsFrom,
     pub allow_chat: bool,
     /// Everybody who was here since the share exists, without those thrown out.
     pub participants: Vec<ParticipantView>,
@@ -741,6 +746,7 @@ impl ShareHost {
                 link: base.map(|base| format!("{base}/share/{}", s.share_id)),
                 guests: s.participants.iter().filter(|p| p.connected).count(),
                 allow_requests: s.allow_requests,
+                requests_from: s.requests_from,
                 allow_chat: s.allow_chat,
                 participants: s.participants,
                 common: s.common,

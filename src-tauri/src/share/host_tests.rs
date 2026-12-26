@@ -59,6 +59,10 @@ struct Front {
     others_shell: AtomicBool,
     /// Like Windows.
     never_tells: AtomicBool,
+    /// How often another program took the place of the one in front of "t1".
+    programs: AtomicUsize,
+    /// The connection to every terminal is lost.
+    lost: AtomicBool,
 }
 
 impl Foreground for Front {
@@ -67,7 +71,20 @@ impl Foreground for Front {
     }
 
     fn out_of_reach(&self, id: &str) -> bool {
-        self.real.get().is_some_and(|real| real.out_of_reach(id))
+        self.lost.load(SeqCst) || self.real.get().is_some_and(|real| real.out_of_reach(id))
+    }
+
+    /// Takes no answer away from the looks for the shell.
+    fn front_group(&self, id: &str) -> Option<i32> {
+        if let Some(real) = self.real.get() {
+            return real.front_group(id);
+        }
+        match locked(&self.says).first() {
+            _ if self.never_tells.load(SeqCst) || self.lost.load(SeqCst) => None,
+            Some(None) => None,
+            Some(Some(true)) => Some(1),
+            _ => Some(100 + self.programs.load(SeqCst) as i32),
+        }
     }
 
     fn shell_in_foreground(&self, id: &str) -> Option<bool> {

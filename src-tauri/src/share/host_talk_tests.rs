@@ -1,7 +1,7 @@
 //! Requests, chat and the common token, from the socket of a guest to what the window is told.
 
-use super::super::super::talk::GateReason;
-use super::super::host_talk::{CommonInvitation, Gate};
+use super::super::super::talk::{GateReason, RequestsFrom};
+use super::super::host_talk::{program, CommonInvitation, Gate};
 use super::*;
 
 const SHUT: fn(GateReason) -> Gate = |reason| Gate { ok: false, reason: Some(reason) };
@@ -96,7 +96,7 @@ async fn a_request_goes_to_the_window_and_its_answer_back() {
 
     say(&mut one, json!({ "t": "request", "id": "c1", "text": "run it" })).await;
     assert_eq!(answer(&mut one, "c1").await, json!({ "t": "result", "id": "c1", "ok": false, "reason": "not-allowed" }));
-    rig.host.allow_requests(&mina.share_id, true).unwrap();
+    rig.allow(&mina.share_id, true).unwrap();
     read_until(&mut one, |m| m["t"] == "perm" && m["request"] == true).await;
     say(&mut one, json!({ "t": "request", "id": "c2", "text": "a\u{1b}[2J" })).await;
     assert_eq!(answer(&mut one, "c2").await["reason"], "invalid");
@@ -128,7 +128,7 @@ async fn a_request_goes_to_the_window_and_its_answer_back() {
 
     rig.host.pause(&mina.share_id).await.unwrap();
     assert!(!rig.share().allow_requests);
-    assert_eq!(rig.host.allow_requests(&mina.share_id, true).unwrap_err().code, ErrorCode::Paused);
+    assert_eq!(rig.allow(&mina.share_id, true).unwrap_err().code, ErrorCode::Paused);
     assert_eq!(rig.host.chat(&mina.share_id, None, "hi").unwrap_err().code, ErrorCode::Paused);
 }
 
@@ -151,7 +151,7 @@ async fn what_one_guest_writes_to_the_host_no_other_guest_sees() {
     let three_id = welcome(&mut three).await[0]["you"].as_str().unwrap().to_string();
 
     // Typing is about a request, so it counts only while those are taken.
-    rig.host.allow_requests(share, true).unwrap();
+    rig.allow(share, true).unwrap();
     say(&mut two, json!({ "t": "typing", "on": true })).await;
     read_until(&mut three, |m| m["t"] == "typing" && m["ids"] == json!([two_id])).await;
     rig.until("typing", |r| locked(&r.told).iter().any(|n| n["ids"] == json!([two_id]))).await;
@@ -277,7 +277,7 @@ async fn a_share_with_only_a_common_token_is_there_after_a_restart() {
     let first = rig_with(store.clone(), None);
     first.terminal("t1", PRINTS);
     let common = first.common("t1", Some(7)).await.unwrap();
-    first.host.allow_requests(&common.share_id, true).unwrap();
+    first.allow(&common.share_id, true).unwrap();
     drop(first);
 
     let rig = rig_with(store, None);
@@ -296,23 +296,31 @@ async fn the_gate_opens_only_for_an_agent_in_a_live_share_that_takes_requests() 
     let rig = rig();
     rig.terminal("t1", PRINTS);
     // The looks alone, while nothing is live and the automatic pause does not look too.
-    for (says, expected) in
-        [(Some(false), None), (Some(true), Some(GateReason::Shell)), (None, Some(GateReason::Unknown))]
-    {
+    let looks = |id: &'static str| async {
+        let seen = rig.host.seen(id).await;
+        (seen.1, program(seen).map_err(|e| e.code))
+    };
+    let unknown = (Some(GateReason::Unknown), Err(ErrorCode::NoLook));
+    for (says, expected) in [
+        (Some(false), (None, Ok(100))),
+        (Some(true), (Some(GateReason::Shell), Err(ErrorCode::NoAgent))),
+        (None, unknown),
+    ] {
         rig.front.say(&[says]);
-        assert_eq!(rig.host.not_an_agent("t1").await, expected);
+        assert_eq!(looks("t1").await, expected);
     }
-    assert_eq!(rig.host.not_an_agent("gone").await, Some(GateReason::Unknown));
-    rig.front.never_tells.store(true, SeqCst);
-    assert_eq!(rig.host.not_an_agent("t1").await, None);
-    rig.front.never_tells.store(false, SeqCst);
+    assert_eq!(looks("gone").await, unknown);
+    rig.front.say(&[Some(true)]);
+    rig.front.lost.store(true, SeqCst);
+    assert_eq!(looks("t1").await, unknown, "out of reach is not the shell");
+    rig.front.lost.store(false, SeqCst);
     rig.front.say(&[Some(false)]);
 
     assert_eq!(rig.host.request_gate("nothing", "r1").await, SHUT(GateReason::Paused));
     let common = rig.common("t1", None).await.unwrap();
     let share = common.share_id.clone();
     assert_eq!(rig.host.request_gate(&share, "r1").await, SHUT(GateReason::NotAllowed));
-    rig.host.allow_requests(&share, true).unwrap();
+    rig.allow(&share, true).unwrap();
     assert_eq!(rig.host.request_gate(&share, "r1").await, SHUT(GateReason::Withdrawn), "nobody knows it");
     let mut juno = join_common(&common, 1, "Juno").await;
     let id = rig.taken(&mut juno, 1).await;
@@ -326,14 +334,14 @@ async fn the_gate_opens_only_for_an_agent_in_a_live_share_that_takes_requests() 
         async move { host.request_gate(&share, &id).await }
     });
     sleep(Duration::from_millis(100)).await;
-    rig.host.allow_requests(&share, false).unwrap();
+    rig.allow(&share, false).unwrap();
     rig.front.stuck.store(false, SeqCst);
     assert_eq!(asked.await.unwrap(), SHUT(GateReason::NotAllowed));
     let gone = json!({ "shareId": share, "requestIds": [id], "why": "off" });
     rig.until("the window told", |r| locked(&r.told).contains(&gone)).await;
 
     // On again: the old request stays gone, and a kick takes the new one.
-    rig.host.allow_requests(&share, true).unwrap();
+    rig.allow(&share, true).unwrap();
     let shut = serde_json::to_value(rig.host.request_gate(&share, &id).await).unwrap();
     assert_eq!(shut, json!({ "ok": false, "reason": "withdrawn" }));
     let id = rig.taken(&mut juno, 2).await;
@@ -348,7 +356,71 @@ async fn the_gate_opens_only_for_an_agent_in_a_live_share_that_takes_requests() 
     assert_eq!(shut, json!({ "ok": false, "reason": "paused" }));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_are_for_the_guests_and_the_program_the_host_allowed_them_for() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let common = rig.common("t1", None).await.unwrap();
+    let share = &common.share_id;
+    let mina = rig.invite("t1", false).await.unwrap();
+    let (mut one, mut two) = (join(&mina.link, &mina.token).await, join_common(&common, 1, "Juno").await);
+    let on = |from| rig.host.allow_requests(share, true, from);
+
+    // Where the system never says what is in front, nobody may ask.
+    rig.front.never_tells.store(true, SeqCst);
+    let refused = serde_json::to_value(on(RequestsFrom::All).await.unwrap_err()).unwrap();
+    assert_eq!((&refused["code"], rig.share().allow_requests), (&json!("noLook"), false));
+    rig.front.never_tells.store(false, SeqCst);
+
+    on(RequestsFrom::Personal).await.unwrap();
+    let state = serde_json::to_value(rig.share()).unwrap();
+    assert_eq!((&state["allowRequests"], &state["requestsFrom"]), (&json!(true), &json!("personal")));
+    let first = rig.taken(&mut one, 1).await;
+    say(&mut two, json!({ "t": "request", "id": "c1", "text": "me too" })).await;
+    assert_eq!(answer(&mut two, "c1").await["reason"], "not-allowed");
+    on(RequestsFrom::All).await.unwrap();
+    assert_eq!(serde_json::to_value(rig.share()).unwrap()["requestsFrom"], "all");
+    let second = rig.taken(&mut two, 2).await;
+    assert_eq!(rig.host.request_gate(share, &second).await.reason, None);
+
+    // Fewer guests than now need no look at the tab.
+    rig.front.never_tells.store(true, SeqCst);
+    on(RequestsFrom::Personal).await.unwrap();
+    rig.front.never_tells.store(false, SeqCst);
+    assert_eq!(rig.host.request_gate(share, &second).await, SHUT(GateReason::Withdrawn));
+    assert_eq!(rig.host.request_gate(share, &first).await.reason, None);
+
+    // Another agent, even of the same kind, is another program.
+    rig.front.programs.store(1, SeqCst);
+    let shut = serde_json::to_value(rig.host.request_gate(share, &first).await).unwrap();
+    assert_eq!(shut, json!({ "ok": false, "reason": "changed" }));
+    assert_eq!((rig.share().allow_requests, rig.share().state), (false, ShareState::Live));
+    assert_eq!(rig.host.request_gate(share, &first).await, SHUT(GateReason::NotAllowed));
+    for (id, why) in [(&second, "off"), (&first, "changed")] {
+        let gone = json!({ "shareId": share, "requestIds": [id], "why": why });
+        rig.until("the window told", |r| locked(&r.told).contains(&gone)).await;
+    }
+    on(RequestsFrom::Personal).await.unwrap();
+    assert_eq!(rig.host.request_gate(share, &first).await, SHUT(GateReason::Withdrawn));
+
+    // Off wins over a look that is still under way.
+    rig.host.allow_requests(share, false, RequestsFrom::All).await.unwrap();
+    rig.front.stuck.store(true, SeqCst);
+    let (allowing, ()) = tokio::join!(on(RequestsFrom::All), async {
+        sleep(Duration::from_millis(100)).await;
+        rig.allow(share, false).unwrap();
+        rig.front.stuck.store(false, SeqCst);
+    });
+    assert_eq!((allowing.unwrap_err().code, rig.share().allow_requests), (ErrorCode::Cancelled, false));
+}
+
 impl Rig {
+    /// Everybody's requests, or nobody's.
+    fn allow(&self, share_id: &str, on: bool) -> Result<(), ShareError> {
+        let allowing = self.host.allow_requests(share_id, on, RequestsFrom::All);
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(allowing))
+    }
+
     /// The guest's request with this number, counted from 1, which the window has taken.
     async fn taken(&self, client: &mut Client, number: usize) -> String {
         read_until(client, |m| m["t"] == "perm" && m["request"] == true).await;

@@ -1,7 +1,7 @@
 //! What the host decides about the common token, the guests' requests and the chat.
 //! Nothing here types: a request goes to the window, which asks the gate before it does.
 
-use super::super::talk::{GateReason, Kicked, TalkError};
+use super::super::talk::{GateReason, Kicked, RequestsFrom, TalkError};
 use super::super::words::TextFault;
 use super::super::RefusedReason;
 use super::*;
@@ -27,6 +27,7 @@ impl From<TalkError> for ShareError {
     fn from(error: TalkError) -> Self {
         let (code, message) = match error {
             TalkError::NoShare => return Self::not_found(),
+            TalkError::Cancelled => return Self::cancelled(),
             TalkError::Paused => (ErrorCode::Paused, "this share is not live"),
             TalkError::NoParticipant => (ErrorCode::ParticipantNotFound, "there is no such guest"),
             TalkError::ChatOff => (ErrorCode::ChatOff, "chat is off in this share"),
@@ -40,6 +41,18 @@ impl From<TalkError> for ShareError {
 
 fn common_off() -> ShareError {
     ShareError::new(ErrorCode::CommonOff, "this share has no common token")
+}
+
+/// The process group in front of a tab, and why no guest's text may be typed there.
+pub(super) type Seen = (Option<i32>, Option<GateReason>);
+
+/// The program that requests are allowed for.
+pub(super) fn program((front, fault): Seen) -> Result<i32, ShareError> {
+    match (front, fault) {
+        (_, Some(GateReason::Shell)) => Err(ShareError::new(ErrorCode::NoAgent, "no agent runs in this tab")),
+        (Some(front), None) => Ok(front),
+        _ => Err(ShareError::new(ErrorCode::NoLook, "the system does not say what runs in this tab")),
+    }
 }
 
 impl ShareHost {
@@ -115,8 +128,20 @@ impl ShareHost {
         Ok(self.registry.mute(share_id, participant, muted)?)
     }
 
-    pub fn allow_requests(&self, share_id: &str, on: bool) -> Result<(), ShareError> {
-        Ok(self.registry.allow_requests(share_id, on)?)
+    /// On: only for the program that is in front of the tab now. `from` counts only then.
+    pub async fn allow_requests(&self, share_id: &str, on: bool, from: RequestsFrom) -> Result<(), ShareError> {
+        if !on {
+            return Ok(self.registry.forbid_requests(share_id)?);
+        }
+        let Some(stops) = self.registry.before_allowing(share_id, from)? else {
+            return Ok(());
+        };
+        let terminal_id = self.share(share_id)?.terminal_id;
+        if self.runs(&terminal_id).await == Some(false) {
+            return Err(ShareError::new(ErrorCode::TerminalGone, "this terminal does not run"));
+        }
+        let front = program(self.seen(&terminal_id).await)?;
+        Ok(self.registry.allow_requests_of(share_id, from, front, stops)?)
     }
 
     pub fn allow_chat(&self, share_id: &str, on: bool) -> Result<(), ShareError> {
@@ -138,27 +163,36 @@ impl ShareHost {
         let shut = || self.registry.shut(share_id, request_id);
         let reason = match (shut(), self.share(share_id)) {
             (None, Ok(share)) => {
-                let front = self.not_an_agent(&share.terminal_id).await;
+                let (front, fault) = self.seen(&share.terminal_id).await;
+                let changed = front.is_some_and(|front| self.registry.front_changed(share_id, front));
                 // Again: the look takes a while, and the host may have stopped it meanwhile.
-                shut().or(front)
+                changed.then_some(GateReason::Changed).or_else(shut).or(fault)
             }
             (reason, _) => reason.or(Some(GateReason::Paused)),
         };
         Gate { ok: reason.is_none(), reason }
     }
 
-    /// A look of its own: the one of `watch_agents` may be a second old. Where the system cannot
-    /// look, the window's own signals decide.
-    pub(super) async fn not_an_agent(&self, terminal_id: &str) -> Option<GateReason> {
+    /// A look of its own: the one of `watch_agents` may be a second old.
+    pub(super) async fn seen(&self, terminal_id: &str) -> Seen {
         if self.runs(terminal_id).await != Some(true) {
-            return Some(GateReason::Unknown);
+            return (None, Some(GateReason::Unknown));
         }
-        match self.look(terminal_id).await {
-            (Some(true), false) => Some(GateReason::Shell),
-            (Some(true), true) => Some(GateReason::Unknown),
-            (None, _) if self.parts.foreground.can_tell() => Some(GateReason::Unknown),
-            _ => None,
-        }
+        let (foreground, id) = (self.parts.foreground.clone(), terminal_id.to_string());
+        let look = tokio::task::spawn_blocking(move || {
+            // The group first: a program that starts after it is another one at the next look.
+            let front = foreground.front_group(&id);
+            let shell = foreground.shell_in_foreground(&id);
+            // Out of reach only counts as the shell, and nobody knows.
+            (front, shell.filter(|shell| !*shell || !foreground.out_of_reach(&id)))
+        });
+        let (front, shell) = timeout(LOOK_PATIENCE, look).await.ok().and_then(Result::ok).unwrap_or_default();
+        let fault = match (front, shell) {
+            (_, Some(true)) => Some(GateReason::Shell),
+            (Some(_), Some(false)) => None,
+            _ => Some(GateReason::Unknown),
+        };
+        (front, fault)
     }
 
     /// `to`: one guest; `None` for everybody.

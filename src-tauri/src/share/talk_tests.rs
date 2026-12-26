@@ -372,13 +372,42 @@ fn chat_can_be_switched_off_and_a_guest_muted() {
     assert_eq!(letters(&mut juno).first(), Some(&refusal("c1".into(), RefusedReason::NotAllowed)));
     assert_eq!((juno.perm.borrow().chat, mina.perm.borrow().chat), (false, true));
     assert!(desk.view().participants.iter().any(|p| p.chat_muted));
-    // It lasts when the guest comes back, and says nothing about requests.
+    // It lasts when the guest comes back, and is for requests too.
     drop(juno);
     let mut juno = desk.join(1, "Juno");
     assert!(!juno.perm.borrow().chat);
     desk.registry.allow_requests(&desk.share_id, true).unwrap();
-    assert!(juno.perm.borrow().request);
+    assert!(!juno.perm.borrow().request && mina.perm.borrow().request);
+    desk.registry.request_at(juno.connection, "r1", "x", start);
+    assert_eq!(answers(&mut juno), [no("r1", RefusedReason::NotAllowed)]);
     desk.registry.mute(&desk.share_id, &juno.who.participant_id, false).unwrap();
+    assert!(juno.perm.borrow().request);
+    // Blocking takes back what waits, of this guest alone.
+    let mut events = desk.registry.subscribe();
+    for (guest, id) in [(&juno, "r2"), (&juno, "r3"), (&mina, "r2")] {
+        desk.registry.request_at(guest.connection, id, "x", start);
+    }
+    let asked: Vec<_> = requests(&mut events).into_iter().map(|r| r.request_id).collect();
+    assert!(desk.registry.answer_request(&asked[0], None) && desk.registry.answer_request(&asked[2], None));
+    desk.registry.mute(&desk.share_id, &juno.who.participant_id, true).unwrap();
+    assert_eq!(answers(&mut juno), [yes("r2"), no("r3", RefusedReason::NotAllowed)]);
+    let shut = |id: &String| desk.registry.shut(&desk.share_id, id);
+    assert_eq!((shut(&asked[0]), shut(&asked[2])), (Some(GateReason::Withdrawn), None));
+    assert!(!desk.registry.answer_request(&asked[1], None));
+    desk.registry.mute(&desk.share_id, &juno.who.participant_id, false).unwrap();
+    assert_eq!(shut(&asked[0]), Some(GateReason::Withdrawn));
+
+    // One agent has twenty requests to work off, whoever they are from.
+    let others: Vec<_> = (2..9).map(|n| desk.join(n, "Guest")).collect();
+    let mut full = desk.join(9, "Guest");
+    others.iter().flat_map(|guest| [guest; 3]).take(19).for_each(|guest| {
+        desk.registry.request_at(guest.connection, "r1", "x", start);
+    });
+    desk.registry.request_at(full.connection, "r1", "x", start);
+    assert_eq!(answers(&mut full), [no("r1", RefusedReason::QueueFull)]);
+    desk.registry.request_done(&asked[2]);
+    desk.registry.request_at(full.connection, "r2", "x", start);
+    assert!(answers(&mut full).is_empty());
     assert_eq!(desk.registry.mute(&desk.share_id, "nobody", true), Err(TalkError::NoParticipant));
 
     desk.registry.allow_chat(&desk.share_id, false).unwrap();

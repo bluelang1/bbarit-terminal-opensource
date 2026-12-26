@@ -367,6 +367,8 @@ pub struct ShareView {
     pub paused: bool,
     pub invites: Vec<InviteView>,
     pub allow_requests: bool,
+    /// `Personal` while they are off.
+    pub requests_from: super::talk::RequestsFrom,
     pub allow_chat: bool,
     pub participants: Vec<ParticipantView>,
     pub common: Option<CommonView>,
@@ -570,7 +572,8 @@ impl Registry {
             Some(CommonView { created_at, max, connected })
         };
         let view = |e: &Entry| ShareView {
-            allow_requests: e.room.allow_requests,
+            allow_requests: e.room.requests.is_some(),
+            requests_from: e.room.requests.map(|allowed| allowed.from).unwrap_or_default(),
             allow_chat: e.room.allows_chat(),
             participants: e.room.views(connected),
             common: common(e),
