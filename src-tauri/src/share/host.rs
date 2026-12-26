@@ -7,9 +7,12 @@
 use super::assets::GuestPage;
 use super::foreground::Foreground;
 use super::network::{is_private, PrivateAddress};
-use super::registry::{is_shell, CreateError, GuestRef, InviteView, NewShare, Reach, Registry, ShareEvent, ShareView};
+use super::registry::{
+    is_shell, CommonView, CreateError, GuestRef, InviteView, NewShare, Reach, Registry, ShareEvent, ShareView,
+};
 use super::server::{self, ScreenSource, ShareServer};
 use super::store::{self, Store};
+use super::talk::{GuestRequest, HostChatItem, ParticipantView};
 use super::tls::{Certificates, CustomTls, Identity, PrivateTls};
 use super::tunnel::{Launcher, Look, Tunnel, TunnelCheck, TunnelError};
 use super::{EndReason, HistoryItem, Status};
@@ -57,6 +60,9 @@ pub enum ErrorCode {
     Shell,
     /// The tab shows its shell's prompt.
     NoAgent,
+    /// The system does not say what is in front of the tab, on Windows never, so guests' requests
+    /// cannot be allowed.
+    NoLook,
     /// The share is paused or lost its connection: resume it first.
     Paused,
     /// The tab's share was ended or paused while this was still starting.
@@ -66,6 +72,14 @@ pub enum ErrorCode {
     NotReady,
     /// Development build without `npm run build:share`.
     GuestPageMissing,
+    /// No such guest (any more).
+    ParticipantNotFound,
+    /// The share has no common token.
+    CommonOff,
+    /// Empty, or with control characters.
+    TextInvalid,
+    TextTooLong,
+    ChatOff,
     PortBusy,
     /// The address is not a private one, or this computer does not have it (any more).
     PrivateAddressMissing,
@@ -230,6 +244,14 @@ pub struct SharedTab {
     pub link: Option<String>,
     /// How many are watching now.
     pub guests: usize,
+    /// Guests may ask for something to be typed. False whenever it is not live.
+    pub allow_requests: bool,
+    /// Which guests: `personal` or `all`. `personal` while they are off.
+    pub requests_from: super::talk::RequestsFrom,
+    pub allow_chat: bool,
+    /// Everybody who was here since the share exists, without those thrown out.
+    pub participants: Vec<ParticipantView>,
+    pub common: Option<CommonView>,
     pub invites: Vec<InviteView>,
 }
 
@@ -261,19 +283,54 @@ pub struct GuestView {
     pub share_id: String,
     pub invite_id: String,
     pub name: String,
+    /// These two only for a guest with the common token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub participant_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub common: Option<bool>,
 }
 
 impl From<GuestRef> for GuestView {
     fn from(who: GuestRef) -> Self {
-        let GuestRef { terminal_id, share_id, invite_id, name } = who;
-        Self { terminal_id, share_id, invite_id, name }
+        let GuestRef { terminal_id, share_id, participant_id, name, common } = who;
+        let (invite_id, participant_id) =
+            if common { (COMMON_INVITE.to_string(), Some(participant_id)) } else { (participant_id, None) };
+        Self { terminal_id, share_id, invite_id, name, participant_id, common: common.then_some(true) }
     }
+}
+
+/// Stands for the common token where a notice has the id of a personal invite. No such id is
+/// that short.
+const COMMON_INVITE: &str = "common";
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypingNews {
+    pub share_id: String,
+    pub ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatNews {
+    pub share_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<HostChatItem>,
+    /// Instead of an item: some were missed, and the window has to read all of them again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload: Option<bool>,
 }
 
 /// What the app is told.
 pub enum News {
     State(HostView),
     Notice(Notice),
+    /// For the main window alone.
+    Request(GuestRequest),
+    /// For the main window alone, too.
+    Withdrawn(super::talk::Withdrawn),
+    Typing(TypingNews),
+    Chat(ChatNews),
 }
 
 /// One of the two answers that hold a token. No `Debug`.
@@ -631,11 +688,37 @@ impl ShareHost {
         let mut events = self.registry.subscribe();
         loop {
             let notice = match events.recv().await {
-                Ok(ShareEvent::Changed) | Err(RecvError::Lagged(_)) => None,
+                Ok(ShareEvent::Changed) => None,
+                // Chat may have been among what was lost.
+                Err(RecvError::Lagged(_)) => {
+                    self.tell_state();
+                    for share in self.registry.states() {
+                        let news = ChatNews { share_id: share.share_id, item: None, reload: Some(true) };
+                        (self.parts.tell)(News::Chat(news));
+                    }
+                    continue;
+                }
                 Ok(ShareEvent::Connected(who)) => Some(Notice::Connected { guest: who.into() }),
                 Ok(ShareEvent::Replaced(who)) => Some(Notice::Replaced { guest: who.into() }),
                 Ok(ShareEvent::Disconnected(who, reason)) => {
                     Some(Notice::Disconnected { guest: who.into(), reason })
+                }
+                // The rest changes nothing in the state.
+                Ok(ShareEvent::Request(request)) => {
+                    (self.parts.tell)(News::Request(request));
+                    continue;
+                }
+                Ok(ShareEvent::Withdrawn(withdrawn)) => {
+                    (self.parts.tell)(News::Withdrawn(withdrawn));
+                    continue;
+                }
+                Ok(ShareEvent::Typing { share_id, ids }) => {
+                    (self.parts.tell)(News::Typing(TypingNews { share_id, ids }));
+                    continue;
+                }
+                Ok(ShareEvent::Chat { share_id, item }) => {
+                    (self.parts.tell)(News::Chat(ChatNews { share_id, item: Some(item), reload: None }));
+                    continue;
                 }
                 Err(RecvError::Closed) => return,
             };
@@ -674,7 +757,12 @@ impl ShareHost {
                 private_tls: s.reach.private_tls().map(PrivateTls::name),
                 cert_fingerprint: listening.and_then(|l| l.identity.as_ref()?.fingerprint.clone()),
                 link: base.map(|base| format!("{base}/share/{}", s.share_id)),
-                guests: s.invites.iter().filter(|i| i.connected).count(),
+                guests: s.participants.iter().filter(|p| p.connected).count(),
+                allow_requests: s.allow_requests,
+                requests_from: s.requests_from,
+                allow_chat: s.allow_chat,
+                participants: s.participants,
+                common: s.common,
                 state,
                 paused_by,
                 reach: s.reach.name(),
@@ -700,36 +788,45 @@ impl ShareHost {
 
     /// Invites somebody. The first invite of a tab starts sharing it.
     pub async fn invite(self: &Arc<Self>, new: NewGuest) -> Result<Invitation, ShareError> {
-        self.loaded().await?;
-        // Whatever can be refused is refused before a tunnel opens for it.
-        if is_shell(&new.cli_type) {
-            return Err(CreateError::Shell.into());
-        }
-        let start = self.starting(&new.terminal_id);
-        self.unless_cancelled(&start, || self.may_invite(&new)).await?;
-        self.check_address(new.reach).await?;
-        let mut run = self.run_for(&start).await?;
-        let created = async {
-            self.unless_cancelled(&start, || Ok(())).await?;
-            self.start(&mut run, new.reach, &start).await?;
-            let NewGuest { terminal_id, tab_name, cli_type, guest_name, reach, .. } = &new;
-            let share = NewShare { terminal_id, tab_name, cli_type, guest_name, reach: *reach };
-            let go = || {
-                // Again: from here on a revoke waits, see `revoke_now`.
-                self.may_invite(&new)?;
-                Ok(self.registry.create(share)?)
-            };
-            self.unless_cancelled(&start, go).await
-        }
-        .await;
-        self.stop_if_idle(&mut run).await;
-        let created = created?;
+        let created = self.let_in(&new, |share| self.registry.create(share)).await?;
         Ok(Invitation {
             link: self.link(&created.share_id).ok_or_else(ShareError::not_found)?,
             share_id: created.share_id,
             invite_id: created.invite_id,
             token: created.token.expose().to_string(),
         })
+    }
+
+    /// Everything a new token needs. `create` puts it into the registry.
+    async fn let_in<T>(
+        self: &Arc<Self>,
+        new: &NewGuest,
+        create: impl FnOnce(NewShare<'_>) -> Result<T, CreateError>,
+    ) -> Result<T, ShareError> {
+        self.loaded().await?;
+        // Whatever can be refused is refused before a tunnel opens for it.
+        if is_shell(&new.cli_type) {
+            return Err(CreateError::Shell.into());
+        }
+        let start = self.starting(&new.terminal_id);
+        self.unless_cancelled(&start, || self.may_invite(new)).await?;
+        self.check_address(new.reach).await?;
+        let mut run = self.run_for(&start).await?;
+        let created = async {
+            self.unless_cancelled(&start, || Ok(())).await?;
+            self.start(&mut run, new.reach, &start).await?;
+            let NewGuest { terminal_id, tab_name, cli_type, guest_name, reach, .. } = new;
+            let share = NewShare { terminal_id, tab_name, cli_type, guest_name, reach: *reach };
+            let go = || {
+                // Again: from here on a revoke waits, see `revoke_now`.
+                self.may_invite(new)?;
+                Ok(create(share)?)
+            };
+            self.unless_cancelled(&start, go).await
+        }
+        .await;
+        self.stop_if_idle(&mut run).await;
+        created
     }
 
     fn may_invite(&self, new: &NewGuest) -> Result<(), ShareError> {
@@ -906,6 +1003,8 @@ impl ShareHost {
         if let Some(server) = &shown.server_name {
             *server.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = name.clone();
         }
+        // No guest may call himself that.
+        self.registry.set_host_name(&name);
         shown.host_name = name;
     }
 
@@ -1107,6 +1206,13 @@ impl ShareHost {
         Ok(())
     }
 
+    /// Whether the terminal runs, `None` when there is no answer in time.
+    async fn runs(&self, terminal_id: &str) -> Option<bool> {
+        let (exists, id) = (self.parts.terminal_exists.clone(), terminal_id.to_string());
+        let exists = timeout(LOOK_PATIENCE, tokio::task::spawn_blocking(move || exists(&id))).await;
+        Some(exists.ok()?.unwrap_or(false))
+    }
+
     async fn loaded(&self) -> Result<(), ShareError> {
         let mut ready = self.ready.subscribe();
         let loaded = timeout(LOAD_PATIENCE, ready.wait_for(|ready| *ready)).await;
@@ -1149,9 +1255,7 @@ impl ShareHost {
         go: impl FnOnce() -> Result<T, ShareError>,
     ) -> Result<T, ShareError> {
         let no_answer = || ShareError::new(ErrorCode::Internal, "the app cannot tell what runs in this tab now");
-        let (exists, id) = (self.parts.terminal_exists.clone(), start.terminal_id.clone());
-        let exists = timeout(LOOK_PATIENCE, tokio::task::spawn_blocking(move || exists(&id))).await;
-        if !exists.map_err(|_| no_answer())?.unwrap_or(false) {
+        if !self.runs(&start.terminal_id).await.ok_or_else(no_answer)? {
             return Err(ShareError::new(ErrorCode::TerminalGone, "this terminal does not run"));
         }
         let (shell, _) = self.look(&start.terminal_id).await;
@@ -1338,6 +1442,9 @@ impl ShareHost {
         (self.parts.tell)(News::Notice(Notice::TunnelLost));
     }
 }
+
+#[path = "host_talk.rs"]
+pub mod host_talk;
 
 #[cfg(all(test, unix))]
 #[path = "host_tests.rs"]

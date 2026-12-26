@@ -144,6 +144,7 @@
   grid-template:
     "head tools tools tools" auto
     "main main rail side" minmax(0, 1fr)
+    "ask ask rail side" auto
     / minmax(0, 1fr) auto 50px var(--share-side);
 }
 .share-layout[data-hidden] {
@@ -252,6 +253,7 @@
   grid-template:
     "head" auto
     "main" minmax(0, 1fr)
+    "ask" auto
     "tools" auto
     / minmax(0, 1fr);
 }
@@ -309,6 +311,7 @@
   grid-template:
     ". tools" auto
     ". side" minmax(0, 1fr)
+    ". ask" auto
     / minmax(0, 1fr) var(--share-panel);
 }
 [data-layout="short"] .share-main {

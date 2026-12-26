@@ -7,19 +7,27 @@
 //! Saving is left to a subscriber: on every [`ShareEvent::Changed`] (or a lagged receiver) it
 //! writes [`Registry::stored`] somewhere, and gives that back to [`Registry::load`] at startup.
 
+use super::talk::{GuestRequest, HostChatItem, Participant, ParticipantView, Patience, Perm, Room, TakenBack, Whose};
+use super::talk::MAX_MAIL;
 use super::tls::PrivateTls;
-use super::{EndReason, HistoryItem, Status};
+use super::words::{clean_own_name, is_guest_key, name_key};
+use super::{ChatItem, EndReason, HistoryItem, Person, RefusedReason, ServerMsg, Status};
 use crate::agent_gateway::ct_eq;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use rand::RngCore as _;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
+
+/// How many people may be connected with the common token at once. Each has one connection.
+pub const COMMON_MAX: RangeInclusive<usize> = 2..=50;
+const COMMON_MAX_DEFAULT: usize = 10;
 
 /// Usable (not revoked) invites per tab.
 pub const MAX_INVITES: usize = 20;
@@ -47,6 +55,62 @@ pub struct Share {
     #[serde(flatten)]
     pub reach: Reach,
     pub invites: Vec<Invite>,
+    /// Missing in what app versions without a common token saved. One that cannot be read is
+    /// left out, so that it does not cost the personal invites.
+    #[serde(default, deserialize_with = "readable", skip_serializing_if = "Option::is_none")]
+    pub common: Option<Common>,
+    /// Keys of guests of the common token that open nothing any more, whatever the token is.
+    #[serde(default, skip_serializing_if = "KickedKeys::is_empty")]
+    pub kicked: KickedKeys,
+}
+
+/// One token for everybody who gets it. Its guests choose their names.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Common {
+    /// SHA-256 of the token, base64url.
+    pub token_hash: String,
+    /// Within [`COMMON_MAX`].
+    pub max: usize,
+    /// Milliseconds since the epoch.
+    pub created_at: i64,
+    /// False since somebody was thrown out: only people we know get in, until the host opens it
+    /// again. Missing in what earlier builds saved.
+    #[serde(default = "yes")]
+    pub open: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl std::fmt::Debug for Common {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut shown = f.debug_struct("Common");
+        shown.field("max", &self.max).field("created_at", &self.created_at).finish_non_exhaustive()
+    }
+}
+
+fn readable<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Common>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(value)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
+/// Hashes, in the same form as those of tokens.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct KickedKeys(pub Vec<String>);
+
+impl KickedKeys {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for KickedKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} kicked", self.0.len())
+    }
 }
 
 /// From where a share can be watched, besides this computer.
@@ -245,27 +309,59 @@ pub enum Refused {
     TooOften,
     /// A valid token, but the host paused the share.
     Paused,
+    /// The common token, and as many others as the host allows are connected with it.
+    Full,
+    /// The common token, and somebody we do not know who gave no usable name.
+    Name,
+    /// The common token, and somebody we do not know while it takes nobody new.
+    Closed,
+}
+
+/// What a guest says of himself. No `Debug`: it holds the token.
+#[derive(Clone, Copy)]
+pub struct Caller<'a> {
+    pub token: &'a str,
+    /// These two count only with the common token.
+    pub guest: Option<&'a str>,
+    pub name: Option<&'a str>,
+}
+
+impl<'a> From<&'a str> for Caller<'a> {
+    fn from(token: &'a str) -> Self {
+        Self { token, guest: None, name: None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuestRef {
     pub terminal_id: String,
     pub share_id: String,
-    pub invite_id: String,
+    /// For a personal invite its id.
+    pub participant_id: String,
     pub name: String,
+    /// Came with the common token.
+    pub common: bool,
 }
 
-/// What the host is told. Per invite, `Connected` and `Disconnected` always alternate;
+/// What the host is told. Per participant, `Connected` and `Disconnected` always alternate;
 /// `Replaced` comes in between and means "still connected, but from a new connection"; it is
-/// reported once a minute per invite at most.
+/// reported once a minute per participant at most.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShareEvent {
     Connected(GuestRef),
     Replaced(GuestRef),
     /// `reason` is empty when the guest left by itself or broke the protocol.
     Disconnected(GuestRef, Option<EndReason>),
-    /// Shares or invites changed: read [`Registry::stored`] and [`Registry::states`] again.
+    /// Shares, invites, participants or what they may do changed: read [`Registry::stored`] and
+    /// [`Registry::states`] again.
     Changed,
+    /// For the main window alone, which has to answer in time.
+    Request(GuestRequest),
+    /// For the main window too.
+    Withdrawn(super::talk::Withdrawn),
+    /// The participants who are writing a request now.
+    Typing { share_id: String, ids: Vec<String> },
+    Chat { share_id: String, item: HostChatItem },
 }
 
 /// A share as the UI and commands may see it: no tokens and no hashes.
@@ -279,6 +375,23 @@ pub struct ShareView {
     pub reach: Reach,
     pub paused: bool,
     pub invites: Vec<InviteView>,
+    pub allow_requests: bool,
+    /// `Personal` while they are off.
+    pub requests_from: super::talk::RequestsFrom,
+    pub allow_chat: bool,
+    pub participants: Vec<ParticipantView>,
+    pub common: Option<CommonView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommonView {
+    pub created_at: i64,
+    pub max: usize,
+    /// People, which is what `max` limits.
+    pub connected: usize,
+    /// False: nobody new gets in, see [`Common::open`].
+    pub open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -291,9 +404,13 @@ pub struct InviteView {
     pub connected: bool,
 }
 
-struct Entry {
-    share: Share,
-    paused: bool,
+pub(super) struct Entry {
+    pub share: Share,
+    pub paused: bool,
+    /// Who was here and what they said. Gone with the share, and with the app.
+    pub room: Room,
+    /// The plain common token, only when it was made in this run.
+    common_token: Option<Token>,
     status: watch::Sender<Option<Status>>,
     history: watch::Sender<Arc<Vec<HistoryItem>>>,
     /// Changes when the app says the terminal started (again).
@@ -301,10 +418,65 @@ struct Entry {
 }
 
 impl Entry {
+    /// The keys of the names that a guest cannot choose. `host`: the key of the host's name.
+    pub fn taken_names(&self, host: String) -> Vec<String> {
+        let invited = self.share.invites.iter().filter(|i| i.revoked_at.is_none()).map(|i| name_key(&i.name));
+        invited.chain([host]).filter(|key| !key.is_empty()).collect()
+    }
+
+    /// Nobody could get in any more.
+    fn is_useless(&self) -> bool {
+        self.share.common.is_none() && self.share.invites.iter().all(|i| i.revoked_at.is_some())
+    }
+
+    /// Who has this key, or somebody new.
+    fn common_guest(
+        &mut self,
+        caller: Caller<'_>,
+        host: String,
+        live: &BTreeMap<u64, Live>,
+        now: Instant,
+    ) -> Result<&mut Participant, Refused> {
+        let (max, open) = self.share.common.as_ref().map_or((0, false), |c| (c.max, c.open));
+        if caller.guest.is_some_and(|key| !is_guest_key(key)) {
+            return Err(Refused::Token);
+        }
+        // Without a key it is somebody new each time.
+        let key = caller.guest.map(hash);
+        if key.as_ref().is_some_and(|key| self.share.kicked.0.contains(key)) {
+            return Err(Refused::Token);
+        }
+        let known = self.room.people.iter().position(|p| p.common && p.key.is_some() && p.key == key);
+        if known.is_none() && !open {
+            return Err(Refused::Closed);
+        }
+        // His own connection is the one that this one takes the place of.
+        let own = known.map(|at| self.room.people[at].id.as_str());
+        let other = |l: &&Live| l.counts_as_common(&self.share.share_id) && Some(l.participant.as_str()) != own;
+        let full = live.values().filter(other).count() >= max;
+        if let Some(at) = known {
+            return if full { Err(Refused::Full) } else { Ok(&mut self.room.people[at]) };
+        }
+        let name = caller.name.and_then(clean_own_name).filter(|name| name_key(name) != host);
+        let name = name.ok_or(Refused::Name)?;
+        if full {
+            return Err(Refused::Full);
+        }
+        if !self.room.newcomers.take(now) {
+            return Err(Refused::TooOften);
+        }
+        // Not made from the key, or two shares could tell that it is the same person.
+        let id = random_id::<12>().map_err(|_| Refused::Full)?;
+        let taken = self.taken_names(host);
+        Ok(self.room.newcomer(id, &name, key, &taken))
+    }
+
     fn new(share: Share, paused: bool) -> Self {
         Self {
             share,
             paused,
+            room: Room::default(),
+            common_token: None,
             status: watch::channel(None).0,
             history: watch::channel(Arc::default()).0,
             started: watch::channel(()).0,
@@ -320,30 +492,48 @@ impl Entry {
     }
 }
 
-/// What one invite did lately.
-#[derive(Default)]
-struct Recent {
-    /// Accepted connections inside the window.
-    connects: VecDeque<Instant>,
-    replaced_told: Option<Instant>,
+/// An open connection, and what is on its way to it.
+pub(super) struct Live {
+    pub share_id: String,
+    pub participant: String,
+    common: bool,
+    pub kill: watch::Sender<Option<EndReason>>,
+    pub perm: watch::Sender<Perm>,
+    pub people: watch::Sender<Arc<Vec<Person>>>,
+    pub typing: watch::Sender<Vec<String>>,
+    pub mail: mpsc::Sender<ServerMsg>,
 }
 
-struct Live {
-    connection: u64,
-    kill: watch::Sender<Option<EndReason>>,
+impl Live {
+    fn counts_as_common(&self, share_id: &str) -> bool {
+        self.common && self.share_id == share_id && self.kill.borrow().is_none()
+    }
+}
+
+/// The registration itself ends when the connection is really gone (see `Guest::drop`). A guest
+/// who was thrown out hears that, and nothing that came after it.
+pub(super) fn cut(live: &Live, reason: EndReason) {
+    live.kill.send_if_modified(|current| {
+        let new = *current != Some(EndReason::Revoked);
+        if new {
+            *current = Some(reason);
+        }
+        new
+    });
 }
 
 #[derive(Default)]
-struct Inner {
+pub(super) struct Inner {
     /// By share id.
-    shares: HashMap<String, Entry>,
-    /// Open connections by invite id.
-    live: HashMap<String, Live>,
+    pub shares: HashMap<String, Entry>,
+    /// Open connections by their number, so in the order they came. One per participant.
+    pub live: BTreeMap<u64, Live>,
     /// Plain tokens by invite id, only for invites created in this run.
     tokens: HashMap<String, Token>,
-    /// By invite id, for usable invites that connected before.
-    recent: HashMap<String, Recent>,
     next_connection: u64,
+    pub host_name: String,
+    pub patience: Patience,
+    pub to_tidy: watch::Sender<()>,
 }
 
 /// Cheap to clone; all clones are the same registry.
@@ -364,12 +554,12 @@ impl Registry {
         Self { inner: Arc::default(), events: broadcast::channel(EVENT_CAPACITY).0 }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Always called with the lock held, so events come in the order things happened.
-    fn emit(&self, event: ShareEvent) {
+    pub(super) fn emit(&self, event: ShareEvent) {
         let _ = self.events.send(event);
     }
 
@@ -381,7 +571,10 @@ impl Registry {
     /// Adds shares saved by an earlier run. They stay paused until [`Registry::resume`].
     pub fn load(&self, saved: Vec<Share>) {
         let mut inner = self.lock();
-        for share in saved {
+        for mut share in saved {
+            if let Some(common) = &mut share.common {
+                common.max = common.max.clamp(*COMMON_MAX.start(), *COMMON_MAX.end());
+            }
             let known = inner.shares.contains_key(&share.share_id)
                 || inner.shares.values().any(|e| e.share.terminal_id == share.terminal_id);
             if !known && !is_shell(&share.cli_type) {
@@ -398,7 +591,18 @@ impl Registry {
     /// Everything a UI needs to show.
     pub fn states(&self) -> Vec<ShareView> {
         let inner = self.lock();
+        let connected = |id: &str| inner.live.values().any(|l| l.participant == id);
+        let common = |e: &Entry| {
+            let Common { max, created_at, open, .. } = *e.share.common.as_ref()?;
+            let connected = inner.live.values().filter(|l| l.counts_as_common(&e.share.share_id)).count();
+            Some(CommonView { created_at, max, connected, open })
+        };
         let view = |e: &Entry| ShareView {
+            allow_requests: e.room.requests.is_some(),
+            requests_from: e.room.requests.map(|allowed| allowed.from).unwrap_or_default(),
+            allow_chat: e.room.allows_chat(),
+            participants: e.room.views(connected),
+            common: common(e),
             terminal_id: e.share.terminal_id.clone(),
             share_id: e.share.share_id.clone(),
             tab_name: e.share.tab_name.clone(),
@@ -414,7 +618,7 @@ impl Registry {
                     name: i.name.clone(),
                     created_at: i.created_at,
                     revoked_at: i.revoked_at,
-                    connected: inner.live.contains_key(&i.id),
+                    connected: connected(&i.id),
                 })
                 .collect(),
         };
@@ -441,21 +645,85 @@ impl Registry {
         let new_share_id = random_id::<12>()?;
 
         let mut inner = self.lock();
-        let existing = inner
-            .shares
-            .values()
-            .find(|e| e.share.terminal_id == new.terminal_id)
-            .map(|e| e.share.share_id.clone());
-        let share_id = existing.unwrap_or(new_share_id);
-        let entry = inner.shares.entry(share_id.clone()).or_insert_with(|| {
+        let entry = self.open(&mut inner, &new, new_share_id, MAX_INVITES)?;
+        let share_id = entry.share.share_id.clone();
+        let (invite_id, key) = (invite.id.clone(), name_key(&invite.name));
+        entry.share.invites.push(invite);
+        inner.tokens.insert(invite_id.clone(), token.clone());
+        self.emit(ShareEvent::Changed);
+        self.make_way(&mut inner, &share_id, &key);
+        self.refresh(&mut inner, &share_id);
+        Ok(NewInvite { share_id, invite_id, token })
+    }
+
+    /// Makes the one token for everybody, and starts sharing the tab if it is not shared yet. The
+    /// one before it stops working and its guests are cut. The guest name in `new` counts for
+    /// nothing; without `max` it stays as it was. A yes to requests of everyone does not hold for
+    /// this token, whether or not there was one before.
+    pub fn create_common(&self, new: NewShare<'_>, max: Option<usize>) -> Result<(String, Token), CreateError> {
+        if is_shell(new.cli_type) {
+            return Err(CreateError::Shell);
+        }
+        let token = Token(format!("bbg_{}", random_id::<24>()?));
+        let new_share_id = random_id::<12>()?;
+        let mut inner = self.lock();
+        // The limit is one for personal invites.
+        let entry = self.open(&mut inner, &new, new_share_id, usize::MAX)?;
+        let share_id = entry.share.share_id.clone();
+        let before = entry.share.common.as_ref().map(|c| c.max);
+        let max = max.or(before).unwrap_or(COMMON_MAX_DEFAULT).clamp(*COMMON_MAX.start(), *COMMON_MAX.end());
+        // Whoever was thrown out does not have this one.
+        entry.share.common = Some(Common { token_hash: hash(token.expose()), max, created_at: now_ms(), open: true });
+        entry.common_token = Some(token.clone());
+        self.cut_common(&mut inner, &share_id);
+        self.refresh(&mut inner, &share_id);
+        self.emit(ShareEvent::Changed);
+        Ok((share_id, token))
+    }
+
+    /// Whether the common token lets in people we do not know, see [`Common::open`]. False when
+    /// there is no common token.
+    ///
+    /// Opening it lets in people the host has not seen, maybe the one who was thrown out. If
+    /// everybody may send requests, that goes back to those with a personal invite.
+    pub fn set_common_open(&self, share_id: &str, open: bool) -> bool {
+        let mut inner = self.lock();
+        let Inner { shares, live, .. } = &mut *inner;
+        let Some((entry, was_open)) = shares.get_mut(share_id).and_then(|e| {
+            let was_open = std::mem::replace(&mut e.share.common.as_mut()?.open, open);
+            Some((e, was_open))
+        }) else {
+            return false;
+        };
+        if open && !was_open {
+            self.others_may_come(entry, live);
+            self.refresh(&mut inner, share_id);
+        }
+        self.emit(ShareEvent::Changed);
+        true
+    }
+
+    /// The tab's share, ready for one more invite; a new one when there is none yet.
+    fn open<'a>(
+        &self,
+        inner: &'a mut Inner,
+        new: &NewShare<'_>,
+        new_id: String,
+        max_invites: usize,
+    ) -> Result<&'a mut Entry, CreateError> {
+        let share_id = inner.of_terminal(new.terminal_id).map_or(new_id, |e| e.share.share_id.clone());
+        let Inner { shares, live, .. } = inner;
+        let entry = shares.entry(share_id.clone()).or_insert_with(|| {
             Entry::new(
                 Share {
                     terminal_id: new.terminal_id.to_string(),
-                    share_id: share_id.clone(),
+                    share_id,
                     tab_name: String::new(),
                     cli_type: String::new(),
                     reach: Reach::Local,
                     invites: Vec::new(),
+                    common: None,
+                    kicked: KickedKeys::default(),
                 },
                 false,
             )
@@ -463,18 +731,68 @@ impl Registry {
         if entry.paused {
             return Err(CreateError::Paused);
         }
-        if entry.share.invites.iter().filter(|i| i.revoked_at.is_none()).count() >= MAX_INVITES {
+        if entry.share.invites.iter().filter(|i| i.revoked_at.is_none()).count() >= max_invites {
             return Err(CreateError::TooManyInvites);
         }
         // A new entry is a local one, so this never leaves one without invites behind.
-        entry.share.reach = entry.share.reach.with(new.reach).ok_or(CreateError::OtherReach)?;
+        let reach = entry.share.reach.with(new.reach).ok_or(CreateError::OtherReach)?;
+        // Requests were allowed for what ran there, and for those who could get in.
+        if entry.share.cli_type != new.cli_type {
+            self.stop_requests(entry, live, TakenBack::Changed, RefusedReason::Cancelled);
+        } else if entry.share.reach != reach {
+            self.stop_requests(entry, live, TakenBack::Off, RefusedReason::Cancelled);
+        }
+        entry.share.reach = reach;
         entry.share.tab_name = new.tab_name.to_string();
         entry.share.cli_type = new.cli_type.to_string();
-        let invite_id = invite.id.clone();
-        entry.share.invites.push(invite);
-        inner.tokens.insert(invite_id.clone(), token.clone());
+        Ok(entry)
+    }
+
+    /// Their token works no more, and nothing they asked for is typed. Who has another one, now or
+    /// later, may not ask before the host says so.
+    fn cut_common(&self, inner: &mut Inner, share_id: &str) {
+        let Inner { shares, live, .. } = inner;
+        if let Some(entry) = shares.get_mut(share_id) {
+            // First, since they were thrown out and are not only refused.
+            self.take_back(entry, live, Whose::Common, TakenBack::Removed, None);
+            self.others_may_come(entry, live);
+        }
+        live.values().filter(|l| l.counts_as_common(share_id)).for_each(|l| cut(l, EndReason::Revoked));
+    }
+
+    /// The plain common token again, `None` when it is from an earlier run.
+    pub fn common_token(&self, share_id: &str) -> Option<Token> {
+        self.lock().shares.get(share_id)?.common_token.clone()
+    }
+
+    /// Whoever is connected stays. False when there is no common token.
+    pub fn set_common_max(&self, share_id: &str, max: usize) -> bool {
+        let mut inner = self.lock();
+        let Some(common) = inner.shares.get_mut(share_id).and_then(|e| e.share.common.as_mut()) else {
+            return false;
+        };
+        common.max = max.clamp(*COMMON_MAX.start(), *COMMON_MAX.end());
         self.emit(ShareEvent::Changed);
-        Ok(NewInvite { share_id, invite_id, token })
+        true
+    }
+
+    /// The common token stops working and its guests are cut. The share ends when nobody has an
+    /// invite either. False when there was no common token.
+    pub fn end_common(&self, share_id: &str) -> bool {
+        let mut inner = self.lock();
+        let Some(entry) = inner.shares.get_mut(share_id).filter(|e| e.share.common.is_some()) else {
+            return false;
+        };
+        entry.share.common = None;
+        entry.common_token = None;
+        let last = entry.is_useless();
+        self.cut_common(&mut inner, share_id);
+        if last {
+            self.end_locked(&mut inner, share_id);
+        } else {
+            self.emit(ShareEvent::Changed);
+        }
+        true
     }
 
     /// The plain token again, so the host can copy it a second time. Only for invites created in
@@ -488,16 +806,21 @@ impl Registry {
     /// False when there is no such share, or when it would be a plain shell.
     pub fn update(&self, share_id: &str, tab_name: &str, cli_type: &str, reach: Reach) -> bool {
         let mut inner = self.lock();
-        let Some(entry) = inner.shares.get_mut(share_id).filter(|_| !is_shell(cli_type)) else {
+        let Inner { shares, live, .. } = &mut *inner;
+        let Some(entry) = shares.get_mut(share_id).filter(|_| !is_shell(cli_type)) else {
             return false;
         };
         let closed = entry.share.reach != Reach::Local && entry.share.reach != reach;
+        let why = if entry.share.cli_type == cli_type { TakenBack::Off } else { TakenBack::Changed };
         entry.share.tab_name = tab_name.to_string();
         entry.share.cli_type = cli_type.to_string();
         entry.share.reach = reach;
+        // Allowed for what ran there before.
+        self.stop_requests(entry, live, why, RefusedReason::Cancelled);
         if closed {
             inner.cut_all(share_id, EndReason::Closing);
         }
+        self.refresh(&mut inner, share_id);
         self.emit(ShareEvent::Changed);
         true
     }
@@ -515,13 +838,17 @@ impl Registry {
 
     fn set_paused(&self, share_id: &str, paused: bool) -> bool {
         let mut inner = self.lock();
-        let Some(entry) = inner.shares.get_mut(share_id).filter(|e| e.paused != paused) else {
+        let Inner { shares, live, .. } = &mut *inner;
+        let Some(entry) = shares.get_mut(share_id).filter(|e| e.paused != paused) else {
             return false;
         };
         entry.paused = paused;
+        // Off after a pause and after a resume alike: the host has to allow it anew.
+        self.stop_requests(entry, live, TakenBack::Paused, RefusedReason::Cancelled);
         if paused {
             inner.cut_all(share_id, EndReason::Closing);
         }
+        self.refresh(&mut inner, share_id);
         self.emit(ShareEvent::Changed);
         true
     }
@@ -530,7 +857,8 @@ impl Registry {
     /// invite. False when there was nothing to revoke.
     pub fn revoke(&self, share_id: &str, invite_id: &str) -> bool {
         let mut inner = self.lock();
-        let Some(entry) = inner.shares.get_mut(share_id) else {
+        let Inner { shares, live, .. } = &mut *inner;
+        let Some(entry) = shares.get_mut(share_id) else {
             return false;
         };
         let invites = &mut entry.share.invites;
@@ -538,13 +866,13 @@ impl Registry {
             return false;
         };
         invite.revoked_at = Some(now_ms());
-        let last = invites.iter().all(|i| i.revoked_at.is_some());
+        self.throw_out(entry, live, invite_id);
+        let last = entry.is_useless();
         inner.tokens.remove(invite_id);
-        inner.recent.remove(invite_id);
-        inner.cut(invite_id, EndReason::Revoked);
         if last {
             self.end_locked(&mut inner, share_id);
         } else {
+            self.refresh(&mut inner, share_id);
             self.emit(ShareEvent::Changed);
         }
         true
@@ -563,15 +891,15 @@ impl Registry {
     }
 
     fn end_locked(&self, inner: &mut Inner, share_id: &str) -> bool {
-        let Some(entry) = inner.shares.remove(share_id) else {
+        let Some(mut entry) = inner.shares.remove(share_id) else {
             return false;
         };
-        // The revoked ones have been told already, and why.
-        for invite in entry.share.invites.iter().filter(|i| i.revoked_at.is_none()) {
+        self.stop_requests(&mut entry, &inner.live, TakenBack::Paused, RefusedReason::Cancelled);
+        for invite in &entry.share.invites {
             inner.tokens.remove(&invite.id);
-            inner.recent.remove(&invite.id);
-            inner.cut(&invite.id, EndReason::Ended);
         }
+        inner.cut_all(share_id, EndReason::Ended);
+        self.typing_ended(share_id, &entry.room);
         self.emit(ShareEvent::Changed);
         true
     }
@@ -590,10 +918,13 @@ impl Registry {
     }
 
     /// Checks a token and, in the same step, registers the connection. An older connection of the
-    /// same invite is told `replaced` and cut. Dropping the [`Guest`] ends the registration.
+    /// same participant is told `replaced` and cut. Dropping the [`Guest`] ends the registration.
     /// A share that is not open to those who come this way is one that does not exist.
-    pub fn admit(&self, share_id: &str, token: &str, way: Way) -> Result<Guest, Refused> {
-        self.admit_at(share_id, token, way, Instant::now())
+    ///
+    /// The participant is the one of the personal invite. With the common token it is whoever has
+    /// the caller's key, and without a key somebody new each time.
+    pub fn admit<'a>(&self, share_id: &str, caller: impl Into<Caller<'a>>, way: Way) -> Result<Guest, Refused> {
+        self.admit_at(share_id, caller, way, Instant::now())
     }
 
     #[cfg(test)]
@@ -601,64 +932,102 @@ impl Registry {
         self.admit(share_id, token, Way::Local)
     }
 
-    fn admit_at(&self, share_id: &str, token: &str, way: Way, now: Instant) -> Result<Guest, Refused> {
-        let hashed = hash(token);
+    pub(super) fn admit_at<'a>(
+        &self,
+        share_id: &str,
+        caller: impl Into<Caller<'a>>,
+        way: Way,
+        now: Instant,
+    ) -> Result<Guest, Refused> {
+        let caller = caller.into();
+        let hashed = hash(caller.token);
         let mut inner = self.lock();
-        let Inner { shares, live, recent, next_connection, .. } = &mut *inner;
-        let entry = shares.get(share_id).filter(|e| e.is_open_to(way)).ok_or(Refused::Token)?;
+        let Inner { shares, live, next_connection, host_name, .. } = &mut *inner;
+        let entry = shares.get_mut(share_id).filter(|e| e.is_open_to(way)).ok_or(Refused::Token)?;
         // Every hash is compared, so the time does not tell which one was close.
         let mut found = None;
         for invite in &entry.share.invites {
             if ct_eq(&invite.token_hash, &hashed) && invite.revoked_at.is_none() {
-                found = Some(invite);
+                found = Some((invite.id.clone(), invite.name.clone()));
             }
         }
-        let invite = found.ok_or(Refused::Token)?;
+        let common = entry.share.common.as_ref().is_some_and(|c| ct_eq(&c.token_hash, &hashed));
+        if found.is_none() && !common {
+            return Err(Refused::Token);
+        }
         if entry.paused {
             return Err(Refused::Paused);
         }
-        let recent = recent.entry(invite.id.clone()).or_default();
-        recent.connects.retain(|at| now.saturating_duration_since(*at) < CONNECT_WINDOW);
-        if recent.connects.len() >= MAX_CONNECTS {
+        let terminal_id = entry.share.terminal_id.clone();
+        let person = match found {
+            Some((id, name)) => {
+                let person = entry.room.invited(&id, &name);
+                // For a revoke: the common token must not let him in again.
+                if let Some(key) = caller.guest.filter(|key| is_guest_key(key)) {
+                    person.key = Some(hash(key));
+                }
+                person
+            }
+            None => entry.common_guest(caller, name_key(host_name), live, now)?,
+        };
+        person.connects.retain(|at| now.saturating_duration_since(*at) < CONNECT_WINDOW);
+        if person.connects.len() >= MAX_CONNECTS {
             return Err(Refused::TooOften);
         }
-        recent.connects.push_back(now);
+        person.connects.push_back(now);
+        person.gone = None;
         let who = GuestRef {
-            terminal_id: entry.share.terminal_id.clone(),
+            terminal_id,
             share_id: share_id.to_string(),
-            invite_id: invite.id.clone(),
-            name: invite.name.clone(),
+            participant_id: person.id.clone(),
+            name: person.name.clone(),
+            common: person.common,
         };
-        let (kill, killed) = watch::channel(None);
-        let (tab_name, cli_type) = (entry.share.tab_name.clone(), entry.share.cli_type.clone());
-        let (status, history) = (entry.status.subscribe(), entry.history.subscribe());
-        let started = entry.started.subscribe();
 
-        *next_connection += 1;
-        let connection = *next_connection;
-        match live.insert(who.invite_id.clone(), Live { connection, kill }) {
+        let older = live.iter().find(|(_, l)| l.participant == who.participant_id).map(|(number, _)| *number);
+        match older {
+            None => self.emit(ShareEvent::Connected(who.clone())),
             Some(older) => {
-                older.kill.send_replace(Some(EndReason::Replaced));
-                let told = recent.replaced_told;
-                if told.is_none_or(|at| now.saturating_duration_since(at) >= CONNECT_WINDOW) {
-                    recent.replaced_told = Some(now);
+                if let Some(older) = live.remove(&older) {
+                    cut(&older, EndReason::Replaced);
+                }
+                if person.replaced_told.is_none_or(|at| now.saturating_duration_since(at) >= CONNECT_WINDOW) {
+                    person.replaced_told = Some(now);
                     self.emit(ShareEvent::Replaced(who.clone()));
                 }
             }
-            None => self.emit(ShareEvent::Connected(who.clone())),
         }
-        Ok(Guest {
-            who,
-            tab_name,
-            cli_type,
+
+        let (kill, killed) = watch::channel(None);
+        let (perm, may) = watch::channel(Perm::default());
+        let (people, others) = watch::channel(Arc::default());
+        let (typing, writing) = watch::channel(Vec::new());
+        let (mail, letters) = mpsc::channel(MAX_MAIL);
+        *next_connection += 1;
+        let connection = *next_connection;
+        let guest = Guest {
+            tab_name: entry.share.tab_name.clone(),
+            cli_type: entry.share.cli_type.clone(),
             killed,
-            status,
-            history,
-            started,
+            status: entry.status.subscribe(),
+            history: entry.history.subscribe(),
+            started: entry.started.subscribe(),
+            perm: may,
+            people: others,
+            typing: writing,
+            // In the same step as the registration: nothing is missing and nothing comes twice.
+            chats: entry.room.chats_of(&who.participant_id),
+            mail: letters,
             reason: None,
             connection,
             registry: self.clone(),
-        })
+            who,
+        };
+        let (share_id, participant) = (share_id.to_string(), guest.who.participant_id.clone());
+        let common = guest.who.common;
+        live.insert(connection, Live { share_id, participant, common, kill, perm, people, typing, mail });
+        self.refresh(&mut inner, &guest.who.share_id);
+        Ok(guest)
     }
 
     /// Only the newest value is kept; a guest who joins later gets it too. Guests hear about it
@@ -681,7 +1050,7 @@ impl Registry {
     }
 }
 
-fn replace_if_new<T: PartialEq>(channel: &watch::Sender<T>, value: T) {
+pub(super) fn replace_if_new<T: PartialEq>(channel: &watch::Sender<T>, value: T) {
     channel.send_if_modified(|current| {
         let new = *current != value;
         if new {
@@ -708,6 +1077,9 @@ fn trim_history(mut items: Vec<HistoryItem>) -> Vec<HistoryItem> {
     for item in &mut items {
         cut_chars(&mut item.id, MAX_WORD_CHARS);
         cut_chars(&mut item.name, MAX_NAME_CHARS);
+        if let Some(from) = &mut item.from {
+            cut_chars(from, MAX_WORD_CHARS);
+        }
         if cut_chars(&mut item.text, MAX_HISTORY_TEXT_CHARS) {
             item.truncated = Some(true);
         }
@@ -732,18 +1104,8 @@ impl Inner {
         self.shares.values().find(|e| e.share.terminal_id == terminal_id)
     }
 
-    /// The slot itself is freed by the connection when it is really gone (see `Guest::drop`).
-    fn cut(&self, invite_id: &str, reason: EndReason) {
-        if let Some(live) = self.live.get(invite_id) {
-            live.kill.send_replace(Some(reason));
-        }
-    }
-
     fn cut_all(&self, share_id: &str, reason: EndReason) {
-        let invites = self.shares.get(share_id).map(|e| e.share.invites.as_slice()).unwrap_or_default();
-        for invite in invites.iter().filter(|i| i.revoked_at.is_none()) {
-            self.cut(&invite.id, reason);
-        }
+        self.live.values().filter(|l| l.share_id == share_id).for_each(|l| cut(l, reason));
     }
 }
 
@@ -757,20 +1119,41 @@ pub struct Guest {
     pub status: watch::Receiver<Option<Status>>,
     pub history: watch::Receiver<Arc<Vec<HistoryItem>>>,
     pub started: watch::Receiver<()>,
+    pub perm: watch::Receiver<Perm>,
+    /// Everybody who is connected, in the order they came.
+    pub people: watch::Receiver<Arc<Vec<Person>>>,
+    /// The others who are writing a request.
+    pub typing: watch::Receiver<Vec<String>>,
+    /// What was said before this connection.
+    pub chats: Vec<ChatItem>,
+    /// Answers and chat, from then on.
+    pub mail: mpsc::Receiver<ServerMsg>,
     /// Set by the server before it lets go, for `ShareEvent::Disconnected`.
     pub reason: Option<EndReason>,
-    connection: u64,
+    pub connection: u64,
     registry: Registry,
 }
 
 impl Drop for Guest {
     fn drop(&mut self) {
         let mut inner = self.registry.lock();
-        // A replaced connection no longer owns the slot and must not report the new one as gone.
-        if inner.live.get(&self.who.invite_id).is_some_and(|l| l.connection == self.connection) {
-            inner.live.remove(&self.who.invite_id);
-            self.registry.emit(ShareEvent::Disconnected(self.who.clone(), self.reason));
+        // A replaced connection is out already and must not report the new one as gone.
+        if inner.live.remove(&self.connection).is_none() {
+            return;
         }
+        let GuestRef { share_id, participant_id, .. } = &self.who;
+        if inner.live.values().any(|l| l.participant == *participant_id) {
+            self.registry.emit(ShareEvent::Changed);
+        } else {
+            let mut who = self.who.clone();
+            let room = inner.shares.get_mut(share_id).map(|e| &mut e.room);
+            if let Some(person) = room.and_then(|room| room.person_mut(participant_id)) {
+                person.leave();
+                who.name.clone_from(&person.name);
+            }
+            self.registry.emit(ShareEvent::Disconnected(who, self.reason));
+        }
+        self.registry.refresh(&mut inner, share_id);
     }
 }
 
@@ -780,17 +1163,18 @@ pub(super) fn is_shell(cli_type: &str) -> bool {
     cli_type.is_empty() || cli_type.eq_ignore_ascii_case("shell")
 }
 
-fn hash(token: &str) -> String {
+/// The form in which tokens and guest keys are kept.
+pub(super) fn hash(token: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
 }
 
-fn random_id<const BYTES: usize>() -> Result<String, CreateError> {
+pub(super) fn random_id<const BYTES: usize>() -> Result<String, CreateError> {
     let mut bytes = [0u8; BYTES];
     rand::rngs::OsRng.try_fill_bytes(&mut bytes).map_err(|_| CreateError::Random)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -996,6 +1380,8 @@ mod tests {
             cli_type: cli_type.into(),
             reach: Reach::Tunnel,
             invites: Vec::new(),
+            common: None,
+            kicked: KickedKeys::default(),
         };
         registry.load(vec![
             share("t1", "s1", "claude"),
@@ -1127,9 +1513,8 @@ mod tests {
             at,
             name: "Host".into(),
             host: true,
-            automatic: None,
             text: text.into(),
-            truncated: None,
+            ..HistoryItem::default()
         };
         let limit = MAX_HISTORY_ITEMS as i64;
 

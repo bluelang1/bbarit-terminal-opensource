@@ -1,8 +1,8 @@
 // Request history per Claude tab: the prompts Claude received, when and by whom, newest first.
-// Shown by the History tab of the prompt panel (PromptLibraryPanel). Stage 1 of
-// docs/superpowers/specs/2026-11-23-collab-ai-typing-design.md: only the owner's own prompts;
-// the entry shape already has the fields that guests need later. The prompts come from Claude
-// Code's UserPromptSubmit hook (claudePromptReport.ts), never from keystrokes.
+// Shown by the History tab of the prompt panel (PromptLibraryPanel).
+// docs/superpowers/specs/2026-11-23-collab-ai-typing-design.md. The owner's prompts come from Claude
+// Code's UserPromptSubmit hook (claudePromptReport.ts), never from keystrokes; requests of guests
+// of a shared tab come from the line they wait in (src/share/host/collabQueue.ts).
 //
 // Unlike the prompt library (one row per text, with a use count) the same text sent twice is
 // two rows, so the two stores stay separate.
@@ -33,7 +33,7 @@ export interface SharedRequest {
   /** The app typed it (scheduler, bbarit-ctl, messenger …), not a person at this computer. */
   automatic?: boolean;
   status: 'queued' | 'sent' | 'refused';
-  refusedReason?: 'not-allowed' | 'blocked' | 'typing' | 'no-writer' | 'cancelled' | 'stale' | 'queue-full';
+  refusedReason?: 'not-allowed' | 'blocked' | 'typing' | 'no-writer' | 'cancelled' | 'stale' | 'queue-full' | 'no-agent';
 }
 
 export const REQUEST_HISTORY_LIMIT = 200;
@@ -53,7 +53,7 @@ export const STORAGE_RETRY_MS = 30_000;
 export const requestHistoryKey = (terminalId: string) => `octo-request-history:${terminalId}`;
 
 const EMPTY: readonly SharedRequest[] = [];
-const REFUSED_REASONS = ['not-allowed', 'blocked', 'typing', 'no-writer', 'cancelled', 'stale', 'queue-full'];
+const REFUSED_REASONS = ['not-allowed', 'blocked', 'typing', 'no-writer', 'cancelled', 'stale', 'queue-full', 'no-agent'];
 
 const oneOf = (v: unknown, allowed: readonly string[]) => typeof v === 'string' && allowed.includes(v);
 const optionalOneOf = (v: unknown, allowed: readonly string[]) => v === undefined || oneOf(v, allowed);
@@ -113,6 +113,8 @@ interface TerminalHistory {
   loaded: boolean;
   /** `entries` has something the database is not known to have. */
   dirty: boolean;
+  /** What was typed for guests, oldest first. Claude reports it when it gets to it. */
+  guestLines: { text: string; at: number }[];
 }
 
 const histories = new Map<string, TerminalHistory>();
@@ -144,7 +146,7 @@ function retryLater(terminalId: string, work: () => void): void {
 function historyOf(terminalId: string): TerminalHistory {
   let h = histories.get(terminalId);
   if (!h) {
-    h = { entries: EMPTY, loaded: false, dirty: false };
+    h = { entries: EMPTY, loaded: false, dirty: false, guestLines: [] };
     histories.set(terminalId, h);
   }
   return h;
@@ -162,6 +164,10 @@ async function storeConfirmed(key: string, value: string): Promise<boolean> {
   return await kvGet(key) === value && !kvKeyDegraded(key);
 }
 
+/** The line a request waits in is gone with the app that had it. */
+const cancelLeftOver = (r: SharedRequest): SharedRequest =>
+  (r.status === 'queued' ? { ...r, status: 'refused', refusedReason: 'cancelled' } : r);
+
 /** Read the saved entries if that has not worked yet, then save what is new. */
 function sync(terminalId: string): void {
   const h = historyOf(terminalId);
@@ -176,7 +182,7 @@ function sync(terminalId: string): void {
       if (closed()) return;
       if (kvKeyDegraded(key)) { again(); return; }
       h.loaded = true;
-      const stored = parseStoredRequests(raw, terminalId);
+      const stored = parseStoredRequests(raw, terminalId).map(cancelLeftOver);
       if (stored.length > 0) {
         h.entries = mergeRequests(h.entries, stored);
         notify();
@@ -204,6 +210,37 @@ export function addRequest(entry: SharedRequest): void {
   notify();
 }
 
+/** What became of a guest's request. Nothing happens when the entry, or the whole tab, is gone. */
+export function updateRequest(terminalId: string, id: string, change: Pick<SharedRequest, 'status' | 'refusedReason'>): void {
+  const h = histories.get(terminalId);
+  const old = h?.entries.find((r) => r.id === id);
+  if (!h || !old) return;
+  h.entries = h.entries.map((r) => (r === old ? { ...old, ...change } : r));
+  h.dirty = true;
+  sync(terminalId);
+  notify();
+}
+
+/** How long a line typed for a guest is known as the guest's. */
+export const GUEST_LINE_MS = 6 * 3_600_000;
+const MAX_GUEST_LINES = 50;
+const comparable = (text: string) => text.normalize('NFC').replace(/\r\n?/g, '\n').trim();
+
+/**
+ * `line` is typed for a guest now, exactly as it is. Also when its Enter does not come: the host
+ * may send what is left in the box, and that does not make it the host's words.
+ */
+export function noteGuestLine(terminalId: string, line: string): void {
+  const h = historyOf(terminalId);
+  const text = comparable(line);
+  h.guestLines = [...h.guestLines.filter((l) => l.text !== text), { text, at: Date.now() }].slice(-MAX_GUEST_LINES);
+}
+
+const isGuestLine = (h: TerminalHistory, text: string): boolean => {
+  const reported = comparable(text);
+  return h.guestLines.some((l) => l.text === reported && Date.now() - l.at <= GUEST_LINE_MS);
+};
+
 let idSeq = 0;
 
 /** Claude received `text` in this tab. `truncated`: it is already cut. */
@@ -212,6 +249,9 @@ export function recordHostPrompt(
 ): void {
   const trimmed = text.trim();
   if (!terminalId || !trimmed) return;
+  // A guest's request has its row already. Claude reports it when it gets to it, which can be long
+  // after it was typed and more than once, and it must never turn up as the host's own.
+  if (isGuestLine(historyOf(terminalId), text)) return;
   const at = opts.at ?? Date.now();
   const points = trimmed.length > MAX_PROMPT_TEXT ? Array.from(trimmed) : null;
   const tooLong = !!points && points.length > MAX_PROMPT_TEXT;

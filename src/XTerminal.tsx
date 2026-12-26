@@ -42,6 +42,7 @@ import {
 import { decodeOsc52Payload } from './terminal/osc52';
 import { createSelectionCopyState, type SelectionCopyState } from './terminal/selectionCopy';
 import { writePasteChunked } from './terminal/pasteChunks';
+import { markInputBox } from './terminal/inputBox';
 import { disposeInputGate, noteHumanInput, setInputGateHost, writeHumanInput, type LineTap } from './terminal/inputGate';
 import {
   agentProgramRunning,
@@ -61,7 +62,7 @@ import {
 } from './terminal/programStatusHandler';
 import { AGENT_STATUS_EVENT, decideAgentAlert, isUserLooking, readAgentStatusLog, recordAgentStatusLog, type AgentStatusEventDetail } from './terminal/agentAlert';
 import { probeRestoredPty } from './terminal/restoredPty';
-import { awaitingRestartBanner, clearAwaitingRestart, decsetPrefix, decsetReset, exitedBannerText, isAliveInHolderError, markAwaitingRestart, markRecoveredHandled, omittedBytesLine, planAfterProbe, recoveredPtyFor, recoveredStartPlan, type RecoveredPty } from './terminal/ptyRecovery';
+import { awaitingRestartBanner, clearAwaitingRestart, createShellUnlessAlive, decsetPrefix, decsetReset, exitedBannerText, markAwaitingRestart, markRecoveredHandled, omittedBytesLine, planAfterProbe, recoveredPtyFor, recoveredStartPlan, type RecoveredPty } from './terminal/ptyRecovery';
 import { shouldNotifyReady } from './terminal/readyNotify';
 import { claudeSessionArgsToFlags, isLocalWorkDir, resolveClaudeSessionArgs, type ClaudeSessionSource, type ClaudeTranscript } from './terminal/claudeSessionDir';
 import { claudeChildSessionsIo, loadClaudeChildSessionIds, openClaudeSessionIds } from './terminal/claudeChildSessions';
@@ -4178,8 +4179,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           if (shouldResetExistingPty) {
             await invoke('destroy_pty', { terminalId }).catch(() => invoke('close_pty', { terminalId }).catch(() => {}));
           }
-          let aliveInHolder = false;
-          try {
+          const shell = await createShellUnlessAlive(terminalId, async () => {
             await invoke('create_shell', {
               terminalId,
               workDir,
@@ -4188,12 +4188,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
               shellType: effectiveShellType,
               githubAccount: githubAccountRef.current || undefined,
             });
-          } catch (err) {
-            // The holder still runs this id (the recovery list was missed): attach to it.
-            if (!isAliveInHolderError(err)) throw err;
-            aliveInHolder = true;
-          }
-          if (aliveInHolder) {
+          });
+          // The holder still runs this id (the recovery list was missed): attach to it.
+          if (shell === 'alive') {
             recoveredAttach = true;
             const buffered = await invoke<string>('pty_attach_snapshot', { terminalId }).catch(() => '');
             await finishAttach(undefined, buffered);
@@ -4778,6 +4775,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           const ticks = takeWheelTicks(e, cellH, t.rows || 24);
           const scrollLines = Math.abs(ticks);
           const arrowKey = ticks < 0 ? '\x1b[A' : '\x1b[B'; // Up / Down arrow
+          // For the program these are keys of the person: Up may bring back an old prompt.
+          if (scrollLines > 0) { markInputBox(terminalId); noteHumanInput(terminalId); }
           for (let i = 0; i < scrollLines; i++) {
             invoke('write_to_pty', { terminalId, data: arrowKey }).catch(() => {});
           }

@@ -1,6 +1,7 @@
 // Reattach to terminals that outlived the previous app run in the PTY holder
 // (docs/PTY_HOLDER_DAEMON.md 3.5). App.tsx loads the list once before restoring
 // projects; XTerminal asks it whether to attach instead of creating a shell.
+import { attachInputBox, dropInputBox } from './inputBox';
 
 export interface PtyModes {
   decset: number[];
@@ -80,6 +81,8 @@ export function setPtyRecovery(next: PtyRecovery): void {
   current = { ...next, recovered: [...next.recovered] };
   byId = new Map(next.recovered.map((e) => [e.id, e]));
   handled.clear();
+  // Before anything can be typed there: a guest's text may be in the input box since the last run.
+  for (const e of next.recovered) if (!e.exited) attachInputBox(e.id);
 }
 
 export function getPtyRecovery(): PtyRecovery {
@@ -211,6 +214,21 @@ export function resetPtyRecoveryForTests(): void {
 /** `create_shell` refused because the id still runs in the holder: attach to it instead. */
 export function isAliveInHolderError(err: unknown): boolean {
   return String((err as { message?: string })?.message ?? err).includes('PTY alive in holder');
+}
+
+/**
+ * Runs `create` (create_shell). 'alive': the id still runs in the holder, so attach to it. A new
+ * shell has nothing in its input box, whatever is remembered of the terminal that had the id before.
+ */
+export async function createShellUnlessAlive(id: string, create: () => Promise<unknown>): Promise<'created' | 'alive'> {
+  try {
+    await create();
+  } catch (err) {
+    if (!isAliveInHolderError(err)) throw err;
+    return 'alive';
+  }
+  dropInputBox(id);
+  return 'created';
 }
 
 // ── exited terminals waiting for Enter (survives remounts of the same tab) ──

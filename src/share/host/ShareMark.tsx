@@ -5,11 +5,17 @@ import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from 
 import { fill, privateAddressText, useShareStrings, type ShareStrings } from './strings';
 import './share-host.css';
 
+/** How many are connected, and who can come. The common invite is for any number of people. */
+export function shareCountText(share: SharedTab, s: ShareStrings): string {
+  const invited = activeInvites(share).length;
+  const text = !share.common ? s.barCount : invited > 0 ? s.barCountBoth : s.barCountCommon;
+  return fill(text, { connected: share.guests, invited });
+}
+
 function shareMarkText(share: SharedTab | undefined, s: ShareStrings): string {
   if (!share) return '';
   if (share.state !== 'live') return share.state === 'lost' ? s.stateLost : s.statePaused;
-  const count = fill(s.barCount, { connected: share.guests, invited: activeInvites(share).length });
-  return [s.stateLive, count, privateAddressText(share, s)].filter(Boolean).join(' · ');
+  return [s.stateLive, shareCountText(share, s), privateAddressText(share, s)].filter(Boolean).join(' · ');
 }
 
 /**

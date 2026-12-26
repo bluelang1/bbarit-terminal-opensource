@@ -1,7 +1,7 @@
 //! Where shares survive a restart of the app: one entry of the kv store, holding token hashes
 //! and never a token.
 
-use super::registry::Share;
+use super::registry::{KickedKeys, Share};
 use super::tls::CustomTls;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,8 @@ pub fn decode_custom_tls(text: &str) -> Option<CustomTls> {
 
 /// An entry that cannot be read counts as empty: the guests need new invites then.
 pub fn decode(text: &str) -> Vec<Share> {
-    match serde_json::from_str::<Saved>(text) {
+    let saved = serde_json::from_str(text).map(without_lost_kicks).and_then(serde_json::from_value::<Saved>);
+    match saved {
         Ok(saved) if saved.v == VERSION => usable(saved.shares),
         _ => {
             crate::safe_eprintln!("[share] the saved invites cannot be read; starting without them");
@@ -60,11 +61,25 @@ pub fn decode(text: &str) -> Vec<Share> {
     }
 }
 
+/// Where it cannot be read who was thrown out, the common token goes: it would let them in again.
+/// The personal invites stay.
+fn without_lost_kicks(mut saved: serde_json::Value) -> serde_json::Value {
+    let shares = saved.get_mut("shares").and_then(|shares| shares.as_array_mut());
+    for share in shares.into_iter().flatten().filter_map(|share| share.as_object_mut()) {
+        let lost = |kicked: &serde_json::Value| KickedKeys::deserialize(kicked).is_err();
+        if share.get("kicked").is_some_and(lost) {
+            share.remove("kicked");
+            share.remove("common");
+        }
+    }
+    saved
+}
+
 fn usable(mut shares: Vec<Share>) -> Vec<Share> {
     for share in &mut shares {
         share.invites.retain(|i| i.revoked_at.is_none());
     }
-    shares.retain(|s| !s.invites.is_empty());
+    shares.retain(|s| !s.invites.is_empty() || s.common.is_some());
     shares
 }
 
@@ -125,6 +140,33 @@ mod tests {
         let new =
             NewShare { terminal_id, tab_name: "api", cli_type: "claude", guest_name: "Mina", reach: Reach::Tunnel };
         registry.create(new).unwrap()
+    }
+
+    #[test]
+    fn the_common_token_is_saved_as_a_hash_and_costs_no_invite() {
+        let registry = Registry::new();
+        invite(&registry, "t1");
+        let new =
+            NewShare { terminal_id: "t1", tab_name: "api", cli_type: "claude", guest_name: "", reach: Reach::Tunnel };
+        let (_, token) = registry.create_common(new, Some(5)).unwrap();
+        let text = encode(registry.stored(), None, Vec::new());
+        assert!(!text.contains(token.expose()) && !text.contains("bbg_"));
+        let saved = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+        assert_eq!(saved["shares"][0]["common"]["max"], 5);
+        let back = decode(&text).remove(0);
+        assert!(back.common.is_some() && back.invites.len() == 1);
+
+        // An older version saved neither, and what cannot be read counts as not there.
+        let mut older = saved.clone();
+        let share = older["shares"][0].as_object_mut().unwrap();
+        share.remove("common");
+        share.remove("kicked");
+        let mut odd = saved;
+        odd["shares"][0]["common"] = "x".into();
+        for text in [older.to_string(), odd.to_string()] {
+            let back = decode(&text).remove(0);
+            assert!(back.common.is_none() && back.invites.len() == 1, "{text}");
+        }
     }
 
     #[test]

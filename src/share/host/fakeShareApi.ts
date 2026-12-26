@@ -1,9 +1,10 @@
 // A share server that exists only in memory, for the tests and the development page (dev.tsx).
 // Not imported by anything that ships. It follows src-tauri/src/share/host.rs in who can reach a
 // share, and when a share ends.
-import type {
-  CustomTls, PrivateAddress, PrivateTls, ShareApi, SharedTab, ShareErrorCode, ShareHostView, ShareInviteView, ShareNotice,
-  ShareWay, TunnelState, InstallPlan,
+import {
+  COMMON_MAX, type ChatSendArgs, type CollabRequest, type CommonInvite, type CustomTls, type HostChatItem, type InstallPlan,
+  type PrivateAddress, type PrivateTls, type RefusedReason, type RequestGate, type ShareApi, type SharedTab, type ShareErrorCode,
+  type ShareHostView, type ShareInviteView, type ShareNotice, type ShareParticipant, type ShareWay, type TunnelState,
 } from './shareApi';
 
 type TlsErrorCode = Extract<ShareErrorCode, `tls${string}`>;
@@ -24,6 +25,22 @@ export const fakeInvite = (name: string, more: Partial<ShareInviteView> = {}): S
   ...more,
 });
 
+/** Connected, with a personal invite of the same name unless told otherwise. */
+export const fakeParticipant = (name: string, more: Partial<ShareParticipant> = {}): ShareParticipant => ({
+  id: `p-${name}`,
+  name,
+  invite: 'personal',
+  ...(more.invite === 'common' ? {} : { inviteId: `inv-${name}` }),
+  connected: true,
+  chatMuted: false,
+  waiting: 0,
+  ...more,
+});
+
+export const fakeCommon = (more: Partial<CommonInvite> = {}): CommonInvite => ({
+  createdAt: 1_766_556_000_000, max: COMMON_MAX.usual, connected: 0, open: true, ...more,
+});
+
 /**
  * Its link, fingerprint and number of guests follow from the rest (see createFakeShareApi). A
  * private one is without HTTPS unless told otherwise.
@@ -41,13 +58,31 @@ export const fakeShare = (more: Partial<SharedTab> = {}): SharedTab => ({
   link: null,
   guests: 0,
   invites: [],
+  allowRequests: false,
+  allowChat: true,
+  participants: [],
+  common: null,
+  requestsFrom: 'personal',
   ...more,
 });
 
 export interface FakeShareApi extends ShareApi {
+  /** Some chat messages were lost on the way to the window. */
+  reloadChat(shareId: string): void;
   /** What the Rust side would say on its own. */
   setView(change: Partial<ShareHostView>): void;
   notify(notice: ShareNotice): void;
+  /** What guests do. A guest that is not there yet comes with the common invite. */
+  join(shareId: string, name: string): ShareParticipant;
+  leave(shareId: string, participantId: string): void;
+  typing(shareId: string, ids: string[]): void;
+  /** Another program is in front in the tab: the server turns requests off. */
+  agentChanged(shareId: string): void;
+  /** Returns the id of the request. Sent even when requests are off, unlike the real server. */
+  request(shareId: string, participantId: string, text: string, more?: Partial<CollabRequest>): string;
+  chat(shareId: string, participantId: string, text: string, room?: HostChatItem['room']): HostChatItem;
+  /** What the app answered about requests, in order. */
+  readonly answers: { requestId: string; accepted?: boolean; status?: 'sent' | 'refused'; reason?: RefusedReason }[];
 }
 
 export interface FakeOptions {
@@ -64,6 +99,10 @@ export interface FakeOptions {
   tlsFails?: TlsErrorCode;
   /** Left out: our own script, as on a computer without Homebrew. */
   installPlan?: InstallPlan;
+  /** The first messages of the only share. */
+  chats?: HostChatItem[];
+  /** What a look at the terminal says. Can be changed later. */
+  gate?: RequestGate;
 }
 
 const isLive = (s: SharedTab) => s.state === 'live';
@@ -75,6 +114,14 @@ const tunnelFor = (shares: SharedTab[]): TunnelState => {
 };
 
 const refusal = (code: string) => ({ code, message: `made-up ${code}` });
+
+function listeners<T>() {
+  const all = new Set<(value: T) => void>();
+  return {
+    tell: (value: T) => { all.forEach((fn) => fn(value)); },
+    on: async (fn: (value: T) => void) => { all.add(fn); return () => { all.delete(fn); }; },
+  };
+}
 
 export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options: FakeOptions = {}): FakeShareApi {
   const { fails, restarted = false, delayMs = 0 } = options;
@@ -88,31 +135,80 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
   const complete = (v: ShareHostView): ShareHostView => ({
     ...v,
     linkBase: v.tunnel === 'on' ? PUBLIC_BASE : v.shares.some(isLive) ? LOCAL_BASE : null,
-    shares: v.shares.map((s) => ({
-      ...s,
-      link: isLive(s) ? `${baseOf(s)}/share/${s.shareId}` : null,
-      certFingerprint: isLive(s) && s.privateTls === 'self' ? FINGERPRINT : null,
-      guests: s.invites.filter((i) => i.connected).length,
-    })),
+    shares: v.shares.map((s) => {
+      const withCommon = s.participants.filter((p) => p.invite === 'common' && p.connected).length;
+      return {
+        ...s,
+        link: isLive(s) ? `${baseOf(s)}/share/${s.shareId}` : null,
+        certFingerprint: isLive(s) && s.privateTls === 'self' ? FINGERPRINT : null,
+        guests: s.invites.filter((i) => i.connected).length + withCommon,
+        common: s.common && { ...s.common, connected: withCommon },
+        // The last choice is not kept.
+        requestsFrom: s.allowRequests ? s.requestsFrom : 'personal',
+      };
+    }),
   });
 
   const first = initial.shares ?? [];
   let view = complete({ ready: true, tunnel: tunnelFor(first), linkBase: null, unsaved: false, shares: first, ...initial });
-  const forgotten = new Set(restarted ? first.flatMap((s) => s.invites.map((i) => i.id)) : []);
+  const forgotten = new Set(restarted ? first.flatMap((s) => [s.shareId, ...s.invites.map((i) => i.id)]) : []);
   let made = 0;
-  const stateListeners = new Set<(v: ShareHostView) => void>();
-  const noticeListeners = new Set<(n: ShareNotice) => void>();
+  const commonTokens = new Map<string, string>();
+  const chats = new Map<string, HostChatItem[]>(first[0] && options.chats ? [[first[0].shareId, options.chats]] : []);
+  const answers: FakeShareApi['answers'] = [];
+  const authors = new Map<string, { shareId: string; participantId: string }>();
+  const states = listeners<ShareHostView>();
+  const notices = listeners<ShareNotice>();
+  const requests = listeners<CollabRequest>();
+  const typings = listeners<{ shareId: string; ids: string[] }>();
+  const chatNews = listeners<{ shareId: string; item: HostChatItem }>();
+  const chatReloads = listeners<{ shareId: string }>();
   const wait = () => (delayMs ? new Promise<void>((done) => { setTimeout(done, delayMs); }) : Promise.resolve());
   const addresses = () => options.addresses ?? [VPN, LAN];
 
+  const withdrawals = listeners<Parameters<Parameters<ShareApi['onWithdrawn']>[0]>[0]>();
+  /** Requests that wait, of people who are gone or may not ask any more. */
+  const withdraw = () => {
+    for (const [requestId, { shareId, participantId }] of [...authors]) {
+      const share = view.shares.find((s) => s.shareId === shareId);
+      const why = !share || !isLive(share) ? 'paused' : !share.allowRequests ? 'off'
+        : share.participants.some((p) => p.id === participantId) ? null : 'removed';
+      if (why && authors.delete(requestId)) withdrawals.tell({ shareId, requestIds: [requestId], why });
+    }
+  };
   const setView = (change: Partial<ShareHostView>) => {
     view = complete({ ...view, ...change });
-    stateListeners.forEach((fn) => fn(view));
+    states.tell(view);
+    withdraw();
   };
   const setShares = (shares: SharedTab[]) => setView({ shares, tunnel: tunnelFor(shares) });
   const change = (shareId: string, fn: (s: SharedTab) => SharedTab) =>
     setShares(view.shares.map((s) => (s.shareId === shareId ? fn(s) : s)));
-  const without = (shareId: string) => setShares(view.shares.filter((s) => s.shareId !== shareId));
+  const without = (shareId: string) => { chats.delete(shareId); setShares(view.shares.filter((s) => s.shareId !== shareId)); };
+  const find = (shareId: string) => {
+    const share = view.shares.find((s) => s.shareId === shareId);
+    if (!share) throw refusal('notFound');
+    return share;
+  };
+  const changePerson = (shareId: string, id: string, fn: (p: ShareParticipant) => ShareParticipant) =>
+    change(shareId, (s) => ({ ...s, participants: s.participants.map((p) => (p.id === id ? fn(p) : p)) }));
+  const waits = (requestId: string, more: 1 | -1) => {
+    const author = authors.get(requestId);
+    if (!author) return;
+    if (more === -1) authors.delete(requestId);
+    changePerson(author.shareId, author.participantId, (p) => ({ ...p, waiting: Math.max(0, p.waiting + more) }));
+  };
+  /** A share without any usable invite ends. */
+  const endIfEmpty = (shareId: string) => {
+    const share = find(shareId);
+    if (!share.common && share.invites.every((i) => i.revokedAt !== null)) without(shareId);
+  };
+  const say = (shareId: string, from: HostChatItem['from'], room: HostChatItem['room'], peer: string | undefined, text: string) => {
+    const item: HostChatItem = { id: `m-new-${++made}`, at: Date.now(), room, ...(peer ? { peer } : {}), from, text };
+    chats.set(shareId, [...(chats.get(shareId) ?? []), item]);
+    chatNews.tell({ shareId, item });
+    return item;
+  };
 
   const tlsOf = ({ reach, privateTls }: ShareWay): PrivateTls | null => (reach === 'private' ? privateTls ?? null : null);
   const start = async (way: ShareWay) => {
@@ -142,44 +238,127 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     if (reach !== 'local' && !same) throw refusal('reachMismatch');
     return {};
   };
+  /** The share of the tab, or a new one, with another invite. */
+  const addTo = (tab: Pick<SharedTab, 'terminalId' | 'tabName' | 'cliType'>, way: ShareWay, add: (s: SharedTab) => Partial<SharedTab>) => {
+    const old = view.shares.find((s) => s.terminalId === tab.terminalId);
+    const share = old ?? fakeShare({ ...tab, shareId: `share-${tab.terminalId}`, reach: 'local' });
+    const next = { ...share, ...joined(share, way), ...add(share) };
+    setShares(old ? view.shares.map((s) => (s === old ? next : s)) : [...view.shares, next]);
+    return find(share.shareId);
+  };
   const shareOf = (inviteId: string) => view.shares.find((s) => s.invites.some((i) => i.id === inviteId));
   const checkCustomTls = async () => {
     await wait();
     if (options.tlsFails) throw refusal(options.tlsFails);
     return { expiresAt: CERT_ENDS };
   };
+  /** `cut_common` in registry.rs: a yes to everyone was for those people. */
+  const noCommon = (s: SharedTab): SharedTab =>
+    ({ ...s, participants: s.participants.filter((p) => p.invite !== 'common'), requestsFrom: 'personal' });
+  /** Nobody new gets in with the common token any more: `throw_out` and `mute` in talk.rs. */
+  const closeDoor = (shareId: string) => change(shareId, (s) => ({ ...s, common: s.common && { ...s.common, open: false } }));
+  const inviteRevoke = async ({ inviteId }: { inviteId: string }) => {
+    const share = shareOf(inviteId);
+    if (!share) throw refusal('notFound');
+    closeDoor(share.shareId);
+    change(share.shareId, (s) => ({
+      ...s,
+      invites: s.invites.map((i) => (i.id === inviteId ? { ...i, revokedAt: Date.now(), connected: false } : i)),
+      participants: s.participants.filter((p) => p.inviteId !== inviteId),
+    }));
+    endIfEmpty(share.shareId);
+  };
 
   return {
     setView,
-    notify: (notice) => { noticeListeners.forEach((fn) => fn(notice)); },
+    answers,
+    notify: notices.tell,
+    join(shareId, name) {
+      const known = find(shareId).participants.find((p) => p.name === name);
+      const person = { ...(known ?? fakeParticipant(name, { invite: 'common' })), connected: true };
+      change(shareId, (s) => ({
+        ...s,
+        participants: known ? s.participants.map((p) => (p === known ? person : p)) : [...s.participants, person],
+        invites: s.invites.map((i) => (i.id === person.inviteId ? { ...i, connected: true } : i)),
+      }));
+      return person;
+    },
+    leave(shareId, participantId) {
+      const inviteId = find(shareId).participants.find((p) => p.id === participantId)?.inviteId;
+      change(shareId, (s) => ({
+        ...s,
+        participants: s.participants.map((p) => (p.id === participantId ? { ...p, connected: false } : p)),
+        invites: s.invites.map((i) => (i.id === inviteId ? { ...i, connected: false } : i)),
+      }));
+    },
+    typing: (shareId, ids) => typings.tell({ shareId, ids }),
+    request(shareId, participantId, text, more = {}) {
+      const share = view.shares.find((s) => s.shareId === shareId);
+      const person = share?.participants.find((p) => p.id === participantId);
+      const requestId = more.requestId ?? `rq-${++made}`;
+      authors.set(requestId, { shareId, participantId });
+      waits(requestId, 1);
+      requests.tell({
+        requestId,
+        shareId,
+        terminalId: share?.terminalId ?? 't1',
+        at: Date.now(),
+        text,
+        author: { id: participantId, name: person?.name ?? participantId, invite: person?.invite ?? 'personal' },
+        via: 'web',
+        ...more,
+      });
+      return requestId;
+    },
+    chat(shareId, participantId, text, room = 'all') {
+      const { name, invite } = find(shareId).participants.find((p) => p.id === participantId)!;
+      const from = { id: participantId, name, ...(invite === 'common' ? { common: true as const } : {}) };
+      return say(shareId, from, room, room === 'direct' ? participantId : undefined, text);
+    },
     state: async () => view,
     async inviteCreate({ terminalId, tabName, cliType, guestName, reach, privateAddress, privateTls }) {
       const way = { reach, privateAddress, privateTls };
       await start(way);
       const invite = fakeInvite(guestName, { id: `inv-new-${++made}`, createdAt: Date.now() });
-      const old = view.shares.find((s) => s.terminalId === terminalId);
-      const share = old ?? fakeShare({ terminalId, tabName, cliType, shareId: `share-${terminalId}`, reach: 'local' });
-      const next = { ...share, ...joined(share, way), invites: [...share.invites, invite] };
-      setShares(old ? view.shares.map((s) => (s === old ? next : s)) : [...view.shares, next]);
-      const { shareId, link } = shareOf(invite.id)!;
+      const { shareId, link } = addTo({ terminalId, tabName, cliType }, way, (s) => ({ invites: [...s.invites, invite] }));
       return { shareId, inviteId: invite.id, link: link!, token: `tok-of-${invite.id}` };
     },
     async inviteSecret({ inviteId }) {
       const share = shareOf(inviteId);
       return share && !forgotten.has(inviteId) ? { link: share.link, token: `tok-of-${inviteId}` } : null;
     },
-    async inviteRevoke({ inviteId }) {
-      const share = shareOf(inviteId);
-      if (!share) throw refusal('notFound');
-      const invites = share.invites.map((i) => (i.id === inviteId ? { ...i, revokedAt: Date.now(), connected: false } : i));
-      if (invites.every((i) => i.revokedAt !== null)) without(share.shareId);
-      else change(share.shareId, (s) => ({ ...s, invites }));
+    inviteRevoke,
+    async commonCreate({ terminalId, tabName, cliType, max = COMMON_MAX.usual, reach, privateAddress, privateTls }) {
+      const way = { reach, privateAddress, privateTls };
+      await start(way);
+      const { shareId, link } = addTo({ terminalId, tabName, cliType }, way, (s) => ({
+        participants: noCommon(s).participants, requestsFrom: 'personal', common: fakeCommon({ createdAt: Date.now(), max }),
+      }));
+      forgotten.delete(shareId);
+      commonTokens.set(shareId, `tok-of-common-${++made}`);
+      return { shareId, link: link!, token: commonTokens.get(shareId)! };
+    },
+    async commonSecret({ shareId }) {
+      const { common, link } = find(shareId);
+      if (!common) throw refusal('commonOff');
+      return forgotten.has(shareId) ? null : { link, token: commonTokens.get(shareId) ?? `tok-of-common-${shareId}` };
+    },
+    async commonSetMax({ shareId, max }) {
+      if (max < COMMON_MAX.min || max > COMMON_MAX.max) throw refusal('invalid');
+      if (!find(shareId).common) throw refusal('commonOff');
+      change(shareId, (s) => ({ ...s, common: s.common && { ...s.common, max } }));
+    },
+    async commonOff({ shareId }) {
+      if (!find(shareId).common) throw refusal('commonOff');
+      change(shareId, (s) => ({ ...noCommon(s), common: null }));
+      endIfEmpty(shareId);
     },
     async resume({ shareId, tabName, cliType, reach, privateAddress, privateTls }) {
       const way = { reach, privateAddress, privateTls };
       await start(way);
       change(shareId, (s) => ({
         ...s, tabName, cliType, reach, privateAddress: privateAddress ?? null, privateTls: tlsOf(way), state: 'live', pausedBy: undefined,
+        allowRequests: false,
       }));
       return { shareId, link: view.shares.find((s) => s.shareId === shareId)!.link! };
     },
@@ -188,11 +367,17 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       // The first reason stays.
       if (!share || !isLive(share)) return;
       const reason = agentQuit ? 'agentQuit' : agentUnknown ? 'agentUnknown' : null;
-      const invites = share.invites.map((i) => ({ ...i, connected: false }));
-      change(shareId, (s) => ({ ...s, state: 'paused', pausedBy: reason ?? 'host', invites }));
+      change(shareId, (s) => ({
+        ...s,
+        state: 'paused',
+        pausedBy: reason ?? 'host',
+        allowRequests: false,
+        invites: s.invites.map((i) => ({ ...i, connected: false })),
+        participants: s.participants.map((p) => ({ ...p, connected: false, waiting: 0 })),
+      }));
       if (!reason) return;
       const { terminalId, tabName } = share;
-      noticeListeners.forEach((fn) => fn({ kind: 'paused', tab: { terminalId, shareId, tabName }, reason }));
+      notices.tell({ kind: 'paused', tab: { terminalId, shareId, tabName }, reason });
     },
     async end({ shareId }) { without(shareId); },
     async endForTerminal({ terminalId }) {
@@ -202,6 +387,59 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     },
     publish: async ({ terminalId }) => view.shares.some((s) => s.terminalId === terminalId),
     async setHostName() {},
+    async allowRequests({ shareId, on, who = 'personal' }) {
+      if (!isLive(find(shareId))) throw refusal('paused');
+      change(shareId, (s) => ({ ...s, allowRequests: on, requestsFrom: who }));
+    },
+    async allowChat({ shareId, on }) { find(shareId); change(shareId, (s) => ({ ...s, allowChat: on })); },
+    async commonOpen({ shareId, open }) {
+      if (!find(shareId).common) throw refusal('commonOff');
+      // The token stays the same, but others may come with it than those who were allowed to ask.
+      change(shareId, (s) => ({
+        ...s, common: s.common && { ...s.common, open }, requestsFrom: open && !s.common?.open ? 'personal' : s.requestsFrom,
+      }));
+    },
+    agentChanged(shareId) {
+      const requestIds = [...authors].filter(([, author]) => author.shareId === shareId).map(([id]) => id);
+      requestIds.forEach((id) => authors.delete(id));
+      change(shareId, (s) => ({ ...s, allowRequests: false, participants: s.participants.map((p) => ({ ...p, waiting: 0 })) }));
+      // Never with an empty list. The server only looks when a request is about to be typed.
+      if (requestIds.length > 0) withdrawals.tell({ shareId, requestIds, why: 'changed' });
+    },
+    onChatReload: chatReloads.on,
+    reloadChat: (shareId) => chatReloads.tell({ shareId }),
+    async participantMute({ shareId, participantId, muted }) {
+      const person = find(shareId).participants.find((p) => p.id === participantId);
+      if (!person) throw refusal('participantNotFound');
+      if (muted) closeDoor(shareId);
+      // What this person has waiting is taken back.
+      changePerson(shareId, participantId, (p) => ({ ...p, chatMuted: muted, waiting: muted ? 0 : p.waiting }));
+    },
+    async participantKick({ shareId, participantId }) {
+      const person = find(shareId).participants.find((p) => p.id === participantId);
+      if (!person) throw refusal('participantNotFound');
+      if (person.inviteId) return inviteRevoke({ inviteId: person.inviteId });
+      closeDoor(shareId);
+      change(shareId, (s) => ({ ...s, participants: s.participants.filter((p) => p.id !== participantId) }));
+    },
+    async requestAck(answer) {
+      answers.push(answer);
+      if (!answer.accepted) waits(answer.requestId, -1);
+      return true;
+    },
+    async requestDone(answer) { answers.push(answer); waits(answer.requestId, -1); },
+    requestGate: async ({ shareId, requestId }) => {
+      const share = view.shares.find((s) => s.shareId === shareId);
+      if (!share || !isLive(share)) return { ok: false, reason: 'paused' };
+      if (share.allowRequests && !authors.has(requestId)) return { ok: false, reason: 'withdrawn' };
+      return share.allowRequests ? options.gate ?? { ok: true } : { ok: false, reason: 'notAllowed' };
+    },
+    onWithdrawn: withdrawals.on,
+    async chatSend(args: ChatSendArgs) {
+      if (!isLive(find(args.shareId))) throw refusal('paused');
+      return say(args.shareId, { id: 'host', name: '희성', host: true }, args.room, args.room === 'direct' ? args.participantId : undefined, args.text);
+    },
+    chatList: async ({ shareId }) => chats.get(shareId) ?? [],
     async tunnelCheck() {
       await wait();
       return { installed: fails !== 'tunnelMissing', path: null, version: null };
@@ -219,7 +457,10 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       return check;
     },
     async clearCustomTls() { own = null; },
-    async onState(fn) { stateListeners.add(fn); return () => { stateListeners.delete(fn); }; },
-    async onNotice(fn) { noticeListeners.add(fn); return () => { noticeListeners.delete(fn); }; },
+    onState: states.on,
+    onNotice: notices.on,
+    onRequest: requests.on,
+    onTyping: typings.on,
+    onChat: chatNews.on,
   };
 }

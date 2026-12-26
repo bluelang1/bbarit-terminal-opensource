@@ -1,8 +1,9 @@
-//! View-only sharing of one terminal tab with invited guests (collab stage 2).
+//! Sharing of one terminal tab with invited guests (collab stages 2 and 3).
 //!
 //! `registry` holds who may watch what, `server` is the small HTTP + WebSocket server guests
-//! reach through a tunnel. Guests can only watch: the server reads exactly one message from
-//! them, the token, and closes the connection on anything after it.
+//! reach through a tunnel. Guests watch, chat, and may ask for something to be typed when the
+//! host allows it: `talk` checks and remembers that, by the rules for texts and names in `words`.
+//! Nothing in here types anything. A request goes to the app's main window, which decides.
 //!
 //! `host` runs both on the host's side: it starts and stops the server and the tunnel (`tunnel`)
 //! with the shares, and keeps the saved invites (`store`) up to date. `source` and `assets` give
@@ -27,14 +28,16 @@ pub mod registry;
 pub mod server;
 mod source;
 mod store;
+mod talk;
 mod tls;
 mod tunnel;
+mod words;
 
 pub use store::KV_KEY;
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u8 = 1;
+pub const PROTOCOL_VERSION: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -53,8 +56,39 @@ pub struct Status {
     pub kind: Option<String>,
 }
 
+/// What became of a guest's request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestState {
+    Queued,
+    Sent,
+    Refused,
+}
+
+/// Why a request was not typed, or a chat message not passed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RefusedReason {
+    /// The host does not allow it, or muted this guest.
+    NotAllowed,
+    /// The agent is waiting for an approval.
+    Blocked,
+    /// The host kept typing.
+    Typing,
+    /// The host's app could not take or type it.
+    NoWriter,
+    /// The share paused or ended, or requests were switched off, while it waited.
+    Cancelled,
+    /// This guest has enough requests waiting.
+    QueueFull,
+    NoAgent,
+    Invalid,
+    TooLong,
+    Rate,
+}
+
 /// One earlier request in the shared tab.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HistoryItem {
     pub id: String,
     /// Milliseconds since the epoch.
@@ -66,6 +100,70 @@ pub struct HistoryItem {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
+    /// The participant who sent it; the host has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The guest chose the name itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<RequestState>,
+    /// Only for one that was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<RefusedReason>,
+}
+
+/// Without what somebody wrote.
+impl std::fmt::Debug for HistoryItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HistoryItem").field("id", &self.id).field("status", &self.status).finish_non_exhaustive()
+    }
+}
+
+/// A guest who is connected now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    /// Present when the guest chose the name itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatRoom {
+    All,
+    /// Between one guest and the host.
+    Host,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatAuthor {
+    /// A participant's, or "host".
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common: Option<bool>,
+}
+
+/// A message between people. Never typed anywhere.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatItem {
+    pub id: String,
+    pub at: i64,
+    pub room: ChatRoom,
+    pub from: ChatAuthor,
+    pub text: String,
+}
+
+/// Without what somebody wrote.
+impl std::fmt::Debug for ChatItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatItem").field("id", &self.id).field("room", &self.room).finish_non_exhaustive()
+    }
 }
 
 /// Why the server ends a connection.
@@ -74,7 +172,7 @@ pub struct HistoryItem {
 pub enum EndReason {
     /// The host stopped sharing the tab.
     Ended,
-    /// The host revoked this invite.
+    /// The host revoked this invite, or threw this guest out.
     Revoked,
     /// The same invite connected again somewhere else.
     Replaced,
@@ -83,11 +181,13 @@ pub enum EndReason {
     Closing,
     /// The guest could not keep up with the output.
     Slow,
-    /// This invite connected too often, or there are too many guests. Worth trying again in a
-    /// minute; the token stays valid.
+    /// This invite connected too often, or there are too many guests, or the common invite takes
+    /// nobody new until the host opens it again. Worth trying again later; the token stays valid.
     Busy,
     /// No valid token.
     Refused,
+    /// The common token needs a usable name; the token stays valid.
+    Name,
 }
 
 /// Everything the server sends. The keys are shared with the guest page through
@@ -95,76 +195,145 @@ pub enum EndReason {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum ServerMsg {
-    Hello { v: u8, guest: String, host: String, tab: String, cli: String },
+    Hello {
+        v: u8,
+        guest: String,
+        host: String,
+        tab: String,
+        cli: String,
+        /// This guest's participant id.
+        you: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        common: Option<bool>,
+    },
     Snapshot { cols: u16, rows: u16, decset: Vec<u16>, data: String },
     Out { data: String },
     Size { cols: u16, rows: u16 },
     Status { status: Option<Status> },
     History { items: Vec<HistoryItem> },
+    Perm { request: bool, chat: bool },
+    People { list: Vec<Person> },
+    Typing { ids: Vec<String> },
+    Result {
+        /// The guest's own id of what this answers.
+        id: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<RefusedReason>,
+        /// Our id of it.
+        #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+    },
+    Chats { items: Vec<ChatItem> },
+    Chat { item: ChatItem },
     End { reason: EndReason },
 }
 
-/// The only message a guest may send, once. No `Debug`: it holds the token.
+/// What a guest may send: `auth` once and first, the others after it. No `Debug`: it holds the
+/// token.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase", deny_unknown_fields)]
 pub enum ClientMsg {
-    Auth { v: u8, token: String },
+    Auth {
+        v: u8,
+        token: String,
+        /// A key the page made for itself. Tells people with the common token apart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    Request { id: String, text: String },
+    Chat { id: String, room: ChatRoom, text: String },
+    Typing { on: bool },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::de::DeserializeOwned;
     use serde_json::Value;
 
     const FIXTURE: &str = include_str!("../../../src/share/protocolFixture.json");
 
     #[test]
     fn fixture_round_trips_and_has_one_sample_per_message() {
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-
-        let server = fixture["server"].as_object().unwrap();
-        for (kind, sample) in server {
-            assert_eq!(&sample["t"], kind);
-            let msg: ServerMsg = serde_json::from_value(sample.clone()).unwrap();
-            assert_eq!(&serde_json::to_value(&msg).unwrap(), sample);
+        fn check<T: Serialize + DeserializeOwned>(samples: &Value, expected: &[&str]) {
+            let samples = samples.as_object().unwrap();
+            for (kind, sample) in samples {
+                assert_eq!(&sample["t"], kind);
+                let msg: T = serde_json::from_value(sample.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"));
+                assert_eq!(&serde_json::to_value(&msg).unwrap(), sample);
+            }
+            let mut kinds: Vec<_> = samples.keys().map(String::as_str).collect();
+            kinds.sort_unstable();
+            assert_eq!(kinds, expected);
         }
-        let mut kinds: Vec<_> = server.keys().map(String::as_str).collect();
-        kinds.sort_unstable();
-        assert_eq!(kinds, ["end", "hello", "history", "out", "size", "snapshot", "status"]);
-
-        let client = fixture["client"].as_object().unwrap();
-        assert_eq!(client.len(), 1);
-        let msg: ClientMsg = serde_json::from_value(client["auth"].clone()).unwrap();
-        assert_eq!(serde_json::to_value(&msg).unwrap(), client["auth"]);
+        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+        check::<ServerMsg>(
+            &fixture["server"],
+            &[
+                "chat", "chats", "end", "hello", "history", "out", "people", "perm", "result", "size", "snapshot",
+                "status", "typing",
+            ],
+        );
+        check::<ClientMsg>(&fixture["client"], &["auth", "chat", "request", "typing"]);
     }
 
     #[test]
     fn states_and_reasons_are_the_fixture_words() {
+        /// Word to variant and back, then variant to word, so neither side has an extra one.
+        fn check<T: Serialize + DeserializeOwned>(words: &Value, all: &[T]) {
+            for word in words.as_array().unwrap() {
+                let known: T = serde_json::from_value(word.clone()).unwrap();
+                assert_eq!(&serde_json::to_value(known).unwrap(), word);
+            }
+            assert_eq!(&serde_json::to_value(all).unwrap(), words);
+        }
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        // Word to variant and back, then variant to word, so neither side has an extra one.
-        for word in fixture["statusStates"].as_array().unwrap() {
-            let state: StatusKind = serde_json::from_value(word.clone()).unwrap();
-            assert_eq!(&serde_json::to_value(state).unwrap(), word);
-        }
-        for word in fixture["endReasons"].as_array().unwrap() {
-            let reason: EndReason = serde_json::from_value(word.clone()).unwrap();
-            assert_eq!(&serde_json::to_value(reason).unwrap(), word);
-        }
-        let states = [StatusKind::Working, StatusKind::Blocked, StatusKind::Done, StatusKind::Idle];
-        assert_eq!(serde_json::to_value(states).unwrap(), fixture["statusStates"]);
-        let reasons = [
-            EndReason::Ended,
-            EndReason::Revoked,
-            EndReason::Replaced,
-            EndReason::Closing,
-            EndReason::Slow,
-            EndReason::Refused,
-            EndReason::Busy,
-        ];
-        assert_eq!(serde_json::to_value(reasons).unwrap(), fixture["endReasons"]);
+        use {EndReason as E, RefusedReason as R};
+        check(
+            &fixture["statusStates"],
+            &[StatusKind::Working, StatusKind::Blocked, StatusKind::Done, StatusKind::Idle],
+        );
+        check(
+            &fixture["endReasons"],
+            &[E::Ended, E::Revoked, E::Replaced, E::Closing, E::Slow, E::Refused, E::Busy, E::Name],
+        );
+        check(&fixture["requestStates"], &[RequestState::Queued, RequestState::Sent, RequestState::Refused]);
+        check(
+            &fixture["refusedReasons"],
+            &[
+                R::NotAllowed, R::Blocked, R::Typing, R::NoWriter, R::Cancelled, R::QueueFull, R::NoAgent, R::Invalid,
+                R::TooLong, R::Rate,
+            ],
+        );
         assert_eq!(
             serde_json::to_string(&ServerMsg::Status { status: None }).unwrap(),
             r#"{"t":"status","status":null}"#
         );
+    }
+
+    #[test]
+    fn a_guest_message_has_no_field_we_do_not_know() {
+        for bad in [
+            r#"{"t":"request","id":"c1","text":"x","name":"Host"}"#,
+            r#"{"t":"chat","id":"c1","text":"x"}"#,
+            r#"{"t":"chat","id":"c1","room":"direct","text":"x"}"#,
+            r#"{"t":"typing","on":1}"#,
+            r#"{"t":"input","text":"ls"}"#,
+        ] {
+            assert!(serde_json::from_str::<ClientMsg>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn debug_output_does_not_quote_anybody() {
+        let (text, name) = ("private words".to_string(), "Mina".to_string());
+        let from = ChatAuthor { id: "p1".into(), name, host: None, common: None };
+        let chat = ChatItem { id: "m1".into(), at: 1, room: ChatRoom::Host, from, text: text.clone() };
+        let history = HistoryItem { id: "r1".into(), text, ..HistoryItem::default() };
+        let printed = format!("{:?} {:?}", ServerMsg::Chat { item: chat }, ServerMsg::History { items: vec![history] });
+        assert!(printed.contains("m1") && printed.contains("r1") && !printed.contains("private"), "{printed}");
     }
 }

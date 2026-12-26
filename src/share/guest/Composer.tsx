@@ -1,0 +1,102 @@
+// A field with a send button: for requests under the terminal, for messages in the chat.
+
+import { useLayoutEffect, type KeyboardEvent, type Ref, type RefObject } from 'react';
+import { textLength } from '../protocol';
+import { asDraft, type Draft } from './draft';
+import type { GuestStrings } from './strings';
+
+/** From here on the field says how many characters are left. */
+const COUNT_FROM = 200;
+
+/** A keyboard on the screen has no Shift + Enter: there Enter makes the new line and the button sends. */
+const touchKeyboard = (): boolean => window.matchMedia?.('(hover: none) and (pointer: coarse)').matches ?? false;
+
+/** The key is for the input method, which still puts letters together. Safari says it with 229. */
+const isComposing = (event: KeyboardEvent): boolean => event.nativeEvent.isComposing || event.keyCode === 229;
+
+export interface ComposerProps {
+  label: string;
+  placeholder: string;
+  draft: Draft;
+  onDraft(next: Draft): void;
+  max: number;
+  /** The text stays and can be copied, but not changed or sent. */
+  locked: boolean;
+  /** Can be written but not sent now. */
+  full?: boolean;
+  /** Id of the line that says why, or who gets it. */
+  describedBy: string;
+  onSend(): void;
+  /** Escape: the keyboard goes elsewhere, the text stays. */
+  onLeave(): void;
+  /** With every key: whether something is being written. */
+  onWriting?(on: boolean): void;
+  fieldRef: RefObject<HTMLTextAreaElement | null>;
+  strings: GuestStrings;
+}
+
+export function Composer({
+  label, placeholder, draft, onDraft, max, locked, full = false, describedBy, onSend, onLeave, onWriting, fieldRef, strings,
+}: ComposerProps) {
+  const { text, cut } = draft;
+  const left = max - textLength(text);
+  const ready = !locked && !full && left >= 0 && text.trim() !== '';
+
+  // As high as the text, up to max-height in collab.css.
+  useLayoutEffect(() => {
+    const field = fieldRef.current;
+    if (!field) return;
+    field.style.height = 'auto';
+    if (field.scrollHeight > 0) field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+  }, [text, fieldRef]);
+
+  const send = () => { if (ready) onSend(); };
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isComposing(event)) {
+      if (event.key === 'Escape') event.stopPropagation(); // nor for the sheet around it
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      event.preventDefault();
+      onLeave();
+      return;
+    }
+    if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
+    if (touchKeyboard() && !event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    if (!event.repeat) send();
+  };
+
+  return (
+    <div className="share-composer">
+      <textarea
+        ref={fieldRef as Ref<HTMLTextAreaElement>}
+        rows={1}
+        aria-label={label}
+        aria-describedby={describedBy}
+        placeholder={locked ? '' : placeholder}
+        value={text}
+        readOnly={locked}
+        enterKeyHint={touchKeyboard() ? 'enter' : 'send'}
+        onChange={event => {
+          const next = event.target.value;
+          // Cutting in the middle of a composed letter would break it: that waits for its end.
+          const composing = (event.nativeEvent as InputEvent).isComposing;
+          onDraft(composing ? { text: next, cut: false } : asDraft(next, max));
+          onWriting?.(next.trim() !== '');
+        }}
+        onCompositionEnd={event => onDraft(asDraft(event.currentTarget.value, max))}
+        onBlur={() => onWriting?.(false)}
+        onKeyDown={onKeyDown}
+      />
+      {/* Keeps the focus in the field, and with it the keyboard of a phone. */}
+      <button type="button" className="share-primary share-send" disabled={!ready} onMouseDown={event => event.preventDefault()} onClick={send}>
+        {strings.send}
+      </button>
+      <p className="share-left" aria-live="polite">
+        {cut ? strings.textCut(max) : !locked && left <= COUNT_FROM && strings.charsLeft(Math.max(0, left))}
+      </p>
+    </div>
+  );
+}

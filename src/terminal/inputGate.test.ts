@@ -756,3 +756,80 @@ describe('submit key (Claude Code with Enter rebound to newline)', () => {
     expect(t.writes.map((w) => w.data)).toEqual(['/cost', '\x1b[13;2u', '\x03']);
   });
 });
+
+describe('beforeSubmit', () => {
+  const send = (beforeSubmit: () => boolean | Promise<boolean>) =>
+    queueAutoInput(T, 'hello', { source: 'collab', submitDelayMs: 200, beforeSubmit });
+
+  it('is asked after the submit delay, and yes presses Enter', async () => {
+    const t = fakeTerminal({ state: 'idle' });
+    const ask = vi.fn(async () => true);
+    const p = send(ask);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(t.text()).toBe('hello');
+    expect(ask).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect((await p).ok).toBe(true);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(t.text()).toBe('hello\r');
+  });
+
+  it.each([
+    ['false', () => false], ['a late false', async () => false],
+    ['a throw', () => { throw new Error('x'); }], ['a rejection', () => Promise.reject(new Error('x'))],
+  ] as [string, () => boolean | Promise<boolean>][])('%s: no Enter, the text stays, held keys follow, the next request runs', async (_, ask) => {
+    const t = fakeTerminal({ state: 'idle' });
+    const p = send(ask);
+    await vi.advanceTimersByTimeAsync(100);
+    writeHumanInput(T, 'k', t.write);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await p).toEqual({ ok: false, reason: 'cancelled' });
+    expect(t.text()).toBe('hellok');
+    expect(pendingUnsentText(T)).toBeNull();
+    const q = queueAutoInput(T, 'next', { source: 'ctl', submitDelayMs: 200 });
+    await vi.advanceTimersByTimeAsync(QUIET_MS + 1000);
+    expect((await q).ok).toBe(true);
+    expect(t.text()).toBe('helloknext\r');
+  });
+
+  it('is asked before each of two presses', async () => {
+    const t = fakeTerminal({ state: 'idle' });
+    setInputGateSubmitKeyResolver(() => ({ key: 'E', presses: 2 }));
+    const answers = [true, false];
+    const p = send(() => answers.shift()!);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await p).toEqual({ ok: false, reason: 'cancelled' });
+    expect(t.text()).toBe('helloE');
+  });
+
+  it('the checks of the gate come after the wait: a dialog that opened during it gets no Enter', async () => {
+    const t = fakeTerminal({ state: 'idle' });
+    const p = send(async () => { t.env.state = 'blocked'; return true; });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await p).toMatchObject({ ok: false, reason: 'blocked', unsent: true });
+    expect(t.text()).toBe('hello');
+  });
+
+  it('is asked before the Enter that is owed after a dialog, too', async () => {
+    const t = fakeTerminal({ state: 'idle' });
+    let allowed = true;
+    const p = send(() => allowed);
+    await vi.advanceTimersByTimeAsync(100);
+    t.env.state = 'blocked';
+    await vi.advanceTimersByTimeAsync(500);
+    const res = await p;
+    allowed = false;
+    t.env.state = 'idle';
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(!res.ok && await res.pending).toEqual({ outcome: 'dropped', why: 'cancelled' });
+    expect(t.text()).toBe('hello');
+  });
+
+  it('left out: Enter comes in the same turn as the end of the delay', async () => {
+    const t = fakeTerminal({ state: 'idle' });
+    void queueAutoInput(T, 'hello', { source: 'ctl', submitDelayMs: 200 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.writes.map((w) => w.data)).toEqual(['hello', '\r']);
+    expect(t.writes[1].at - t.writes[0].at).toBeLessThanOrEqual(210);
+  });
+});

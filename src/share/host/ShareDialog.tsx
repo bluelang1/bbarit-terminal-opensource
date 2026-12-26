@@ -1,28 +1,28 @@
 // "Share this tab": invite people to watch one terminal, and end that again. View only.
 // Tokens are in this component's state while it is open, and nowhere else in the window.
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { useDialogFocus } from '../../a11y/dialogFocus';
 import { focusActiveTerminalSoon, keepKeyboardInDialog, noteTerminalNavigation } from '../../a11y/regions';
 import { CloudflaredInstall, type InstallHost } from './CloudflaredInstall';
-import { copyText } from './copyText';
+import { CommonInvite } from './CommonInvite';
 import { CustomCertificate } from './CustomCertificate';
 import { cleanName, guestNameProblem, NAME_MAX, nameLength } from './guestName';
+import { InviteSecret } from './InviteSecret';
 import { protectionToUse } from './ProtectionChoice';
 import { addressToUse, ReachChoice, usePrivateAddresses } from './ReachChoice';
 import {
-  linkWithToken, wayOf, type Reach, type ShareApi, type SharedTab, type ShareError, type ShareErrorCode, type ShareHostView,
+  wayOf, type NewCommonInvite, type Reach, type ShareApi, type SharedTab, type ShareError, type ShareErrorCode, type ShareHostView,
   type ShareInviteView, type ShareWay,
 } from './shareApi';
 import { isRevoked, shareStore, useAgentProblem, useShareForTerminal, useShareHostView, type ShareStore } from './shareStore';
 import { ShareConfirm } from './ShareConfirm';
 import { errorText, fill, privateAddressText, reachBadge, useShareStrings, type ShareStringKey, type ShareStrings } from './strings';
-import { useBriefly, useShareAction } from './useShareAction';
+import { useShareAction } from './useShareAction';
 import './share-host.css';
 
 /** localStorage, like the other notices that are shown once per installed app. */
 export const SHARE_WARNING_SEEN_KEY = 'bbarit-share-warning-seen';
-const COPIED_MS = 2_000;
 const CLOUDFLARED_DOWNLOADS = 'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/';
 
 function warningSeen(): boolean {
@@ -284,22 +284,34 @@ function ShareSettings({
     setNameProblem(problem);
     if (!problem && canInvite && canStart && view.ready) orAsk(() => { void create(name); });
   };
+  // Whose start it was that failed: what went wrong is said there.
+  const [startedCommon, setStartedCommon] = useState(false);
   const create = async (name: string) => {
+    setStartedCommon(false);
     const done = await opening.run(() => api.inviteCreate({ terminalId, tabName, cliType, guestName: name, ...way }));
     if (!done) return;
     const { inviteId, link, token } = done.value;
     setMade({ id: inviteId, name, link, token, createdAt: Date.now(), revokedAt: null, connected: false });
     setGuestName('');
   };
+  const createCommon = (max: number, onMade: (made: NewCommonInvite) => void) => orAsk(() => {
+    setStartedCommon(true);
+    void opening.run(() => api.commonCreate({ terminalId, tabName, cliType, max, ...way })).then((done) => { if (done) onMade(done.value); });
+  });
 
   const resume = () => {
     if (!share) return;
     orAsk(() => { void opening.run(() => api.resume({ shareId: share.shareId, tabName, cliType, ...way })); });
   };
 
+  const revokeText = (inviteId: string) => {
+    if (!share?.common) return invites.some((i) => i.id !== inviteId && !isRevoked(i)) ? s.revokeConfirmText : s.revokeLastText;
+    // Always, also when nobody used the invite: that person may have the common token as well.
+    return share.common.open ? `${s.revokeConfirmText} ${s.closesDoor}` : s.revokeConfirmText;
+  };
   const revoke = ({ id: inviteId, name }: ShareInviteView) => onAsk({
     title: fill(s.revokeConfirm, { name }),
-    message: invites.some((i) => i.id !== inviteId && !isRevoked(i)) ? s.revokeConfirmText : s.revokeLastText,
+    message: revokeText(inviteId),
     confirmLabel: s.revoke,
     onConfirm: () => {
       void cutting.run(() => api.inviteRevoke({ inviteId })).then((done) => {
@@ -396,12 +408,25 @@ function ShareSettings({
           )}
           onChange={(next) => { setChoice(next); opening.clearProblem(); }}
         />
-        {canInvite && openProblem}
+        {canInvite && !startedCommon && openProblem}
       </div>
+
+      <CommonInvite
+        s={s}
+        api={api}
+        share={share}
+        hasOthers={invites.some((i) => !isRevoked(i))}
+        canCreate={canInvite && canStart && view.ready && !opening.busy}
+        needsLive={!canInvite}
+        cutting={cutting}
+        problem={canInvite && startedCommon && openProblem}
+        onCreate={createCommon}
+        onAsk={onAsk}
+      />
 
       <section className="share-host-section" aria-labelledby={`${id}-invites`}>
         <h3 id={`${id}-invites`} className="share-host-label">{s.invites}</h3>
-        {invites.length === 0 ? <p className="share-host-note">{s.invitesEmpty}</p> : (
+        {invites.length === 0 ? <p className="share-host-note">{share?.common ? s.invitesNoPersonal : s.invitesEmpty}</p> : (
           <>
             <ul className="share-host-invites">
               {invites.map((invite) => {
@@ -539,48 +564,9 @@ interface InviteRowProps {
 }
 
 function InviteRow({ s, api, invite, link, token, busy, onRevoke }: InviteRowProps) {
-  const [copied, setCopied] = useBriefly<'link' | 'token' | 'both'>(COPIED_MS);
-  const [copyFailed, setCopyFailed] = useState(false);
   const { id: inviteId, name, connected } = invite;
   const revoked = isRevoked(invite);
-
-  // Is its token still there? Only the answer is kept: the token is asked for again when copied.
-  const [secretGone, setSecretGone] = useState(false);
-  const ask = !revoked && !token;
-  useEffect(() => {
-    if (!ask) return;
-    let left = false;
-    // Without an answer the buttons stay, and copying says what is wrong.
-    api.inviteSecret({ inviteId }).then((secret) => { if (!left) setSecretGone(!secret); }).catch(() => {});
-    return () => { left = true; };
-  }, [api, inviteId, ask]);
-
-  const copy = async (what: 'link' | 'token' | 'both') => {
-    setCopyFailed(false);
-    let text = link ?? '';
-    if (what !== 'link') {
-      let secret = token;
-      if (!secret) {
-        try {
-          const answer = await api.inviteSecret({ inviteId });
-          if (!answer) { setSecretGone(true); return; }
-          secret = answer.token;
-        } catch { setCopyFailed(true); return; }
-      }
-      text = what === 'token' ? secret : linkWithToken(text, secret);
-    }
-    if (await copyText(text)) setCopied(what); else setCopyFailed(true);
-  };
-  const button = (what: 'link' | 'token' | 'both', label: string) => (
-    <button
-      type="button"
-      className="ui-button"
-      disabled={what !== 'token' && !link}
-      onClick={() => { void copy(what); }}
-    >
-      {copied === what ? s.copied : label}
-    </button>
-  );
+  const ask = useCallback(() => api.inviteSecret({ inviteId }), [api, inviteId]);
 
   return (
     <li className="share-host-invite" data-state={revoked ? 'revoked' : connected ? 'connected' : 'waiting'}>
@@ -591,23 +577,7 @@ function InviteRow({ s, api, invite, link, token, busy, onRevoke }: InviteRowPro
           <button type="button" className="ui-button ui-button-danger" disabled={busy} aria-label={`${name}: ${s.revoke}`} onClick={onRevoke}>{s.revoke}</button>
         )}
       </div>
-      {!revoked && (
-        <>
-          {token && (
-            <dl className="share-host-secret">
-              {link && <><dt>{s.link}</dt><dd>{link}</dd></>}
-              <dt>{s.token}</dt><dd>{token}</dd>
-            </dl>
-          )}
-          <div className="share-host-row share-host-copy" role="group" aria-label={name}>
-            {button('link', s.copyLink)}
-            {!secretGone && button('token', s.copyToken)}
-            {!secretGone && button('both', s.copyBoth)}
-          </div>
-          {secretGone && <p className="share-host-note">{s.secretGone}</p>}
-          {copyFailed && <p className="share-host-note share-host-bad" role="alert">{s.copyFailed}</p>}
-        </>
-      )}
+      {!revoked && <InviteSecret s={s} label={name} link={link} token={token} ask={ask} goneText={s.secretGone} />}
     </li>
   );
 }

@@ -59,6 +59,10 @@ struct Front {
     others_shell: AtomicBool,
     /// Like Windows.
     never_tells: AtomicBool,
+    /// How often another program took the place of the one in front of "t1".
+    programs: AtomicUsize,
+    /// The connection to every terminal is lost.
+    lost: AtomicBool,
 }
 
 impl Foreground for Front {
@@ -67,7 +71,20 @@ impl Foreground for Front {
     }
 
     fn out_of_reach(&self, id: &str) -> bool {
-        self.real.get().is_some_and(|real| real.out_of_reach(id))
+        self.lost.load(SeqCst) || self.real.get().is_some_and(|real| real.out_of_reach(id))
+    }
+
+    /// Takes no answer away from the looks for the shell.
+    fn front_group(&self, id: &str) -> Option<i32> {
+        if let Some(real) = self.real.get() {
+            return real.front_group(id);
+        }
+        match locked(&self.says).first() {
+            _ if self.never_tells.load(SeqCst) || self.lost.load(SeqCst) => None,
+            Some(None) => None,
+            Some(Some(true)) => Some(1),
+            _ => Some(100 + self.programs.load(SeqCst) as i32),
+        }
     }
 
     fn shell_in_foreground(&self, id: &str) -> Option<bool> {
@@ -215,6 +232,10 @@ fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
                 let news = match news {
                     News::State(state) => serde_json::to_value(state),
                     News::Notice(notice) => serde_json::to_value(notice),
+                    News::Request(request) => serde_json::to_value(request),
+                    News::Withdrawn(gone) => serde_json::to_value(gone),
+                    News::Typing(typing) => serde_json::to_value(typing),
+                    News::Chat(chat) => serde_json::to_value(chat),
                 };
                 locked(&telling).push(news.unwrap());
             }),
@@ -533,7 +554,7 @@ async fn https_at_a_private_address_has_the_same_rules() {
     let _silent = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let stream = rig.encrypted(VPN, port).await.unwrap();
     let mut there = socket_over(stream, &invite.share_id, &[("host", &own), ("origin", &base)]).await.unwrap();
-    let auth = json!({ "t": "auth", "v": 1, "token": invite.token });
+    let auth = json!({ "t": "auth", "v": 2, "token": invite.token });
     there.send(Frame::text(auth.to_string())).await.unwrap();
     let hello = timeout(PATIENCE, there.next()).await.unwrap().unwrap().unwrap();
     assert!(hello.to_text().unwrap().contains(r#""t":"hello""#), "{hello:?}");
@@ -627,12 +648,18 @@ async fn join(link: &str, token: &str) -> Client {
 
 /// The way cloudflared does it: a connection to our port that names the link's own host.
 async fn join_at(port: u16, link: &str, token: &str) -> Client {
+    join_with(port, link, json!({ "t": "auth", "v": 2, "token": token })).await
+}
+
+#[path = "host_talk_tests.rs"]
+mod talk;
+
+async fn join_with(port: u16, link: &str, auth: Value) -> Client {
     let address = format!("ws://{}/ws", link.split_once("://").unwrap().1);
     let mut request = address.into_client_request().unwrap();
     request.headers_mut().insert("Origin", origin(link).parse().unwrap());
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut client = tokio_tungstenite::client_async(request, tcp).await.unwrap().0;
-    let auth = json!({ "t": "auth", "v": 1, "token": token });
     client.send(Frame::text(auth.to_string())).await.unwrap();
     client
 }
@@ -1813,13 +1840,16 @@ mod with_tunnel {
         let rig = rig_with(Arc::default(), Some(GOOD));
         rig.terminal("t1", PRINTS);
         let invite = rig.invite("t1", true).await.unwrap();
+        let everybody = crate::share::talk::RequestsFrom::All;
+        rig.host.allow_requests(&invite.share_id, true, everybody).await.unwrap();
+        assert!(rig.share().allow_requests);
         let pid = tunnel_pid(&rig).unwrap();
         assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
 
         rig.until("lost", |r| r.told_kind("tunnelLost")).await;
         let state = rig.host.state();
         assert_eq!((state.tunnel, state.link_base), (TunnelState::Lost, None));
-        assert_eq!(rig.share().state, ShareState::Lost);
+        assert_eq!((rig.share().state, rig.share().allow_requests), (ShareState::Lost, false));
         assert!(rig.host.run.lock().await.is_none());
         sleep(WAIT_FOR_NO_RESTART).await;
         assert!(tunnel_pid(&rig).is_none(), "it must not come back by itself");

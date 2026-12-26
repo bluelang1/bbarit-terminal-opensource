@@ -58,7 +58,7 @@ Build/test gotchas:
 - Product URLs come from src/config/endpoints.ts (VITE_BBARIT_*); do not add
   bbarit.com literals elsewhere. Local ports: bridge 19980/19981, design
   19985/19986, collab 19990, share 19995/19996, mcp-bridge 9223/9323.
-- Tab sharing, view only (user doc: docs/TAB_SHARING.md). Rust, src-tauri/src/share/: registry = who may watch, server =
+- Tab sharing (user doc: docs/TAB_SHARING.md). Rust, src-tauri/src/share/: registry = who may watch, server =
   guest page + WebSocket, host = starts/stops server and tunnel with the live shares, tunnel =
   our own cloudflared, store = kv key `octo-share-registry` (refused by the kv commands too),
   commands = `share_*` + events `share-state` / `share-notice`. Port 19995/19996 is bound only
@@ -99,6 +99,14 @@ Build/test gotchas:
   notice; the only reason that is saved, the others are `restart` after one). Nothing resumes a
   paused share but the host. Rust cannot tell which program is in front (vim, ssh, tmux, a second
   shell pass), answers nothing on Windows (reports only), and refuses a shell with job control off.
+- Tab sharing, guests' requests and chat: Rust checks and keeps people (talk.rs, words.rs, chats.rs,
+  host_talk.rs) and never types; `share-request` goes to the main window only, and collabQueue.ts types it
+  through `queueAutoInput` (source `collab`, never `force`; docs/AGENT_INPUT_GATE.md section 6). Any other
+  way for guest text into a PTY is a security bug. `allowRequests` is off after every pause, resume and
+  restart, refused on Windows (`noLook`), and bound to the front process group of when it was allowed.
+  `removeInvisible` (src/share/protocol.ts) must equal `is_hidden` (words.rs); a test compares them.
+  Kick, revoke and blocking a common guest set `common.open` false; `share_common_open` keeps the token.
+  Look at the host UI without the app: `npx vite --config vite.share.config.ts`, /share-host-dev.html.
 - tauri-plugin-mcp-bridge is vendored (src-tauri/vendor); upgrade by re-copying
   the crate and re-applying `upgrade_allowed` in websocket.rs.
 - Fork auto-update: `npm run tauri:build:fork` layers src-tauri/tauri.fork.conf.json

@@ -44,13 +44,15 @@ function forAgentsOnly(api: ShareApi, shares: () => readonly SharedTab[]): Share
     const code = agentProblem(terminalId);
     if (code) throw { code, message: '' };
   };
+  const intoLiveOrRefuse = <T extends { terminalId: string; shareId?: string }>(args: T): T => {
+    const live = shares().find((s) => s.terminalId === args.terminalId && s.state === 'live');
+    if (live && agentProblem(args.terminalId)) return { ...args, shareId: live.shareId };
+    refuse(args.terminalId);
+    return args;
+  };
   return Object.assign(Object.create(api) as ShareApi, {
-    inviteCreate: async (args) => {
-      const live = shares().find((s) => s.terminalId === args.terminalId && s.state === 'live');
-      if (live && agentProblem(args.terminalId)) return api.inviteCreate({ ...args, shareId: live.shareId });
-      refuse(args.terminalId);
-      return api.inviteCreate(args);
-    },
+    inviteCreate: async (args) => api.inviteCreate(intoLiveOrRefuse(args)),
+    commonCreate: async (args) => api.commonCreate(intoLiveOrRefuse(args)),
     resume: async (args) => {
       const share = shares().find((s) => s.shareId === args.shareId);
       // Gone by now: the Rust side says so.
