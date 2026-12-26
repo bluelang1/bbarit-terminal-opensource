@@ -32,7 +32,7 @@ vi.mock('../hooks/useKV', () => ({
 
 import { resetClaudeSubmitKey } from '../terminal/claudeSubmitKey';
 import { leftoverOf, markLeftover } from '../terminal/inputBox';
-import { resetInputGate, submitKeyFor, writeHumanInput } from '../terminal/inputGate';
+import { resetInputGate, setInputGateHost, submitKeyFor, writeHumanInput } from '../terminal/inputGate';
 import { requestHistoryOf } from '../terminal/requestHistory';
 import AgentTerminalPage from './AgentTerminalPage';
 
@@ -74,6 +74,8 @@ describe('a Claude tab in a window of its own', () => {
 
   it('ends the mark of a guest’s text with the report of the prompt, and writes no history', async () => {
     const page = await open('claude');
+    // As XTerminal does: the terminal is in this window.
+    setInputGateHost({ getWriter: () => () => {} });
     markLeftover(T, 'Bob', 1);
     const report = (terminalId: string) => tauri.listeners.get('claude-prompt-reported')?.({ payload: { terminalId, prompt: 'hello' } });
     // Only the report of exactly the text that is known to be in the box counts.

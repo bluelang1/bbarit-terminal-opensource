@@ -5,8 +5,9 @@
 // - text of a guest whose Enter was refused (`leftover`). Whoever writes next would send it along,
 //   so the input gate keeps every automatic writer waiting, clicks too.
 // In a Claude tab the app never concludes from keys that the box is empty. Two things end the marks:
-// Claude's report of a prompt that is exactly the text known to be in the box (`promptReported`), and
-// the host, who sees the box (`confirmInputBoxEmpty`). docs/AGENT_INPUT_GATE.md
+// Claude's report of a prompt that is exactly the text known to be in the box (`promptReported`), only in
+// the window that has the terminal, and the host, who sees the box (`confirmInputBoxEmpty`).
+// docs/AGENT_INPUT_GATE.md
 // Fed by the input gate with what people type (writeHumanInput) and with what it writes itself. This is
 // not hasPendingInput of lastCommand.ts: that one guesses a command and forgets it on agent status.
 import { isMainWindow } from '../mainWindow';
@@ -43,11 +44,13 @@ interface Box {
   /**
    * The key that sends was pressed behind this text, and Claude has not reported it yet. Only one: when
    * a second text is sent before that, nothing is known any more. `touched`: something came after the
-   * key. `isApps`: the app pressed it.
+   * key. `isApps`: the app pressed it. `outside`: `writtenOutside` at that moment.
    */
-  sent: { digest: TextDigest; touched: boolean; isApps: boolean } | null;
+  sent: { digest: TextDigest; touched: boolean; isApps: boolean; outside: string | null } | null;
   /** It was saved as empty (`isSavedEmpty`) until the text of the app that is being written came. */
   wasEmpty: boolean;
+  /** `writtenOutside` when that text came. */
+  outside: string | null;
   /**
    * Text was left in the box, which is known even when `typed` is not. `app`: only the app wrote there.
    * Ends with the key that sends, and when nothing is known any more.
@@ -75,7 +78,19 @@ const leftovers = new Map<string, Leftover>();
 const listeners = new Set<() => void>();
 const notify = () => { listeners.forEach((fn) => fn()); };
 
-const emptyText = () => ({ typed: startDigest(), back: [], breaks: 0, sent: null, wasEmpty: false, left: null }) satisfies Partial<Box>;
+/**
+ * Does this window have the terminal, so that the keys of the host come here? A tab can be in a window of
+ * its own while the main window writes into it. The one without it does not see the keys, so there no
+ * report and no Enter of its own ends a mark: it sets marks, and takes over what the other one says.
+ */
+let isHere: (terminalId: string) => boolean = () => false;
+/** The input gate knows it. */
+export function setTerminalIsHere(lookup: ((terminalId: string) => boolean) | null): void { isHere = lookup ?? (() => false); }
+export const isTerminalHere = (terminalId: string): boolean => isHere(terminalId);
+
+const emptyText = () => (
+  { typed: startDigest(), back: [], breaks: 0, sent: null, wasEmpty: false, outside: null, left: null }
+) satisfies Partial<Box>;
 const boxOf = (terminalId: string): Box => {
   let box = boxes.get(terminalId);
   if (!box) {
@@ -199,9 +214,9 @@ export function noteEnter(terminalId: string, isApps = false): void {
   const box = boxOf(terminalId);
   box.left = null;
   // It is pressed again, or behind nothing.
-  if (box.typed?.length === 0) return;
+  if (box.typed?.length === 0) { saveKnownText(terminalId); return; }
   const digest = box.sent ? undefined : digestOf(box.typed);
-  box.sent = digest ? { digest, touched: false, isApps } : null;
+  box.sent = digest ? { digest, touched: false, isApps, outside: writtenOutside(terminalId) } : null;
   box.typed = digest ? startDigest() : null;
   box.back = [];
   box.breaks = 0;
@@ -219,12 +234,15 @@ export interface ReportedPrompt {
 /**
  * Claude Code has got a prompt in this terminal. When it is exactly the text that was in the box at the
  * last Enter, that text is gone, and the box is empty if nothing came after it. Any other prompt says
- * nothing: Claude Code also starts by itself, and an Enter can take an entry of a menu.
+ * nothing: Claude Code also starts by itself, and an Enter can take an entry of a menu. Nor does it in a
+ * window that does not have the terminal: something may have been typed behind that text since.
  */
 export function promptReported(terminalId: string, { text, truncated = false, isApps = false }: ReportedPrompt): void {
   const box = boxes.get(terminalId);
-  if (!box?.sent || truncated || (isApps && !box.sent.isApps) || !isDigestOf(comparableInput(text), box.sent.digest)) return;
-  if (box.sent.touched) box.sent = null; else setEmpty(terminalId);
+  if (!box?.sent) return;
+  if (!isHere(terminalId)) { box.sent = null; return; }
+  if (truncated || (isApps && !box.sent.isApps) || !isDigestOf(comparableInput(text), box.sent.digest)) return;
+  if (box.sent.touched || box.sent.outside !== writtenOutside(terminalId)) box.sent = null; else setEmpty(terminalId);
 }
 
 const MOUSE_REPORT_RE = /\x1b\[(?:<(\d+);\d+;\d+M|M([\s\S])[\s\S]{2})/g;
@@ -272,7 +290,8 @@ export function automaticTextComes(terminalId: string, text: string): void {
   const box = boxOf(terminalId);
   addText(box, text.replace(/\r\n?/g, '\n'));
   // If the app goes away before the Enter, the text is still there after the restart.
-  if (isSavedEmpty(terminalId)) { box.wasEmpty = true; saveEmpty(terminalId, false); }
+  if (isSavedEmpty(terminalId)) { Object.assign(box, { wasEmpty: true, outside: writtenOutside(terminalId) }); saveEmpty(terminalId, false); }
+  if (!isHere(terminalId)) save(OUTSIDE_KEY + terminalId, Math.random().toString(36).slice(2));
   saveKnownText(terminalId);
 }
 
@@ -283,9 +302,12 @@ export function automaticTextComes(terminalId: string, text: string): void {
 export function automaticTextGone(terminalId: string, isSent = true): void {
   const box = boxOf(terminalId);
   if (box.mayHoldText || leftovers.has(terminalId)) return;
-  // The host may have begun a draft in another window meanwhile.
-  if (box.wasEmpty && isSent && !isTextSaved(terminalId)) saveEmpty(terminalId, true);
+  const { wasEmpty, outside } = box;
   Object.assign(box, emptyText());
+  if (!wasEmpty || !isSent || !isHere(terminalId)) return;
+  // Another window has written there meanwhile.
+  if (outside !== writtenOutside(terminalId) || isTextSaved(terminalId)) markInputBox(terminalId);
+  else saveEmpty(terminalId, true);
 }
 
 /** It is still there, and nobody will press its Enter. `isKnown` false: it only may be. */
@@ -406,14 +428,29 @@ function saveKnownText(terminalId: string): void {
 }
 
 /**
- * Takes over what is saved about a box in which something was typed that this window did not see. That
- * decides, not the news about it, which may be older than what was written since.
+ * Changes with each text that is written by a window without the terminal. Read again when a report comes,
+ * because the news of it may come later: that text may be in the box behind the one that was reported.
  */
-function takeOverSaved(terminalId: string): void {
+const OUTSIDE_KEY = 'octo-input-box-outside:';
+const writtenOutside = (terminalId: string) => saved(OUTSIDE_KEY + terminalId);
+
+/**
+ * Takes over what is saved about a box in which something was typed that this window did not see. That
+ * decides, not the news about it, which may be older than what was written since. `isNews`: another window
+ * wrote there, and all that the host types comes here. So the picture goes on with the keys. It lacks the
+ * text of the other window, and as long as that is in the box no report is equal to it.
+ */
+function takeOverSaved(terminalId: string, isNews = false): void {
   const isText = isTextSaved(terminalId);
   if (isSavedEmpty(terminalId) && !isText && saved(leftoverKey(terminalId)) === null) { setEmpty(terminalId); return; }
   const box = boxOf(terminalId);
-  addText(box, null);
+  if (isNews && isHere(terminalId) && box.typed) {
+    if (box.sent) box.sent.touched = true;
+    // What was typed here before went out with the Enter of the other window, or nobody knows. Its size
+    // is not known: Clear has to press as often as it can.
+    if (!isText) Object.assign(box, { typed: startDigest(), back: [], left: null });
+    box.breaks = MAX_CLEAR_PRESSES;
+  } else addText(box, null);
   if (isText) box.left = 'mixed';
   setMayHold(terminalId, true);
 }
@@ -439,7 +476,7 @@ export function followOtherWindows(): () => void {
     if (key && ofBox) {
       const terminalId = key.slice(ofBox.length);
       // Known here and there: this window may know more of it.
-      if (!isTextSaved(terminalId) || !knownTextOf(terminalId)) takeOverSaved(terminalId);
+      if (!isTextSaved(terminalId) || !knownTextOf(terminalId)) takeOverSaved(terminalId, true);
       return;
     }
     if (!key?.startsWith(LEFTOVER_KEY)) return;
@@ -462,6 +499,7 @@ export function followOtherWindows(): () => void {
 export function dropInputBox(terminalId: string, isNewShell = false): void {
   setEmpty(terminalId);
   boxes.delete(terminalId);
+  save(OUTSIDE_KEY + terminalId, null);
   if (!isNewShell) saveEmpty(terminalId, false);
 }
 

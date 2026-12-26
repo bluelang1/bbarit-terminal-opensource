@@ -4,7 +4,8 @@
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
   automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, dropInputBox, feedInputBox,
-  guestTextComes, guestTextGone, inputBoxMayHoldText, knownTextOf, leftoverOf, markLeftover, noteEnter, noteMouseReport, resetInputBoxes,
+  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalHere, knownTextOf, leftoverOf, markInputBox, markLeftover, noteEnter, noteMouseReport,
+  resetInputBoxes, setTerminalIsHere,
 } from './inputBox';
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
@@ -216,7 +217,10 @@ function gateFor(terminalId: string): GateState {
   return g;
 }
 
-export function setInputGateHost(next: InputGateHost | null): void { host = next; }
+export function setInputGateHost(next: InputGateHost | null): void {
+  host = next;
+  setTerminalIsHere(next && ((terminalId) => !!next.getWriter?.(terminalId)));
+}
 
 /**
  * App registers how to read a terminal's last rows. Right before a pending Enter the gate drops
@@ -520,10 +524,12 @@ export const noteMouse = noteMouseReport;
 /**
  * The app has pressed the key that sends, and no dialog got it. Text that it wrote into an empty box
  * counts as sent. With a mark, only the report of all that was in the box ends that. `isUncertain`: it may
- * have been a line break there, so that sets the mark, and the report ends it.
+ * have been a line break there, so that sets the mark, and the report ends it. While the terminal is in
+ * another window, the host may be typing there: that sets the mark, too, and only that window ends it.
  */
 function noteOwnEnter(terminalId: string, isUncertain = false): void {
   if (isReportNeeded(terminalId)) {
+    if (!isTerminalHere(terminalId)) { markInputBox(terminalId); return; }
     noteEnter(terminalId, true);
     if (isUncertain) automaticTextStays(terminalId, false);
   }
