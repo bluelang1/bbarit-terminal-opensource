@@ -184,8 +184,9 @@ export function followOtherWindows(): () => void {
   return () => { window.removeEventListener('storage', onStorage); };
 }
 
-/** The terminal was closed. */
+/** The terminal was closed, or a new shell has its id. */
 export function dropInputBox(terminalId: string): void {
+  setMayHold(terminalId, false);
   boxes.delete(terminalId);
   couldType.delete(terminalId);
   endLeftover(terminalId);

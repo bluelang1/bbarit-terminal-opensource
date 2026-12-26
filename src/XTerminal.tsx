@@ -62,7 +62,7 @@ import {
 } from './terminal/programStatusHandler';
 import { AGENT_STATUS_EVENT, decideAgentAlert, isUserLooking, readAgentStatusLog, recordAgentStatusLog, type AgentStatusEventDetail } from './terminal/agentAlert';
 import { probeRestoredPty } from './terminal/restoredPty';
-import { awaitingRestartBanner, clearAwaitingRestart, decsetPrefix, decsetReset, exitedBannerText, isAliveInHolderError, markAwaitingRestart, markRecoveredHandled, omittedBytesLine, planAfterProbe, recoveredPtyFor, recoveredStartPlan, type RecoveredPty } from './terminal/ptyRecovery';
+import { awaitingRestartBanner, clearAwaitingRestart, createShellUnlessAlive, decsetPrefix, decsetReset, exitedBannerText, markAwaitingRestart, markRecoveredHandled, omittedBytesLine, planAfterProbe, recoveredPtyFor, recoveredStartPlan, type RecoveredPty } from './terminal/ptyRecovery';
 import { shouldNotifyReady } from './terminal/readyNotify';
 import { claudeSessionArgsToFlags, isLocalWorkDir, resolveClaudeSessionArgs, type ClaudeSessionSource, type ClaudeTranscript } from './terminal/claudeSessionDir';
 import { claudeChildSessionsIo, loadClaudeChildSessionIds, openClaudeSessionIds } from './terminal/claudeChildSessions';
@@ -4179,8 +4179,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           if (shouldResetExistingPty) {
             await invoke('destroy_pty', { terminalId }).catch(() => invoke('close_pty', { terminalId }).catch(() => {}));
           }
-          let aliveInHolder = false;
-          try {
+          const shell = await createShellUnlessAlive(terminalId, async () => {
             await invoke('create_shell', {
               terminalId,
               workDir,
@@ -4189,12 +4188,9 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
               shellType: effectiveShellType,
               githubAccount: githubAccountRef.current || undefined,
             });
-          } catch (err) {
-            // The holder still runs this id (the recovery list was missed): attach to it.
-            if (!isAliveInHolderError(err)) throw err;
-            aliveInHolder = true;
-          }
-          if (aliveInHolder) {
+          });
+          // The holder still runs this id (the recovery list was missed): attach to it.
+          if (shell === 'alive') {
             recoveredAttach = true;
             const buffered = await invoke<string>('pty_attach_snapshot', { terminalId }).catch(() => '');
             await finishAttach(undefined, buffered);

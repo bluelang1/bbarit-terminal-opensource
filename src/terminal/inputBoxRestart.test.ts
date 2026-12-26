@@ -147,6 +147,43 @@ describe('text of a guest that was left in the box', () => {
   });
 });
 
+describe('a new shell under the id of a terminal that is gone', () => {
+  it('starts with an empty box, now and when it is attached again', async () => {
+    void guest();
+    await settle(500);
+    box.setGuestsMayType([T]);
+    await restart();
+    box.setGuestsMayType([]);
+    expect(await recovery.createShellUnlessAlive(T, async () => {})).toBe('created');
+    recovered();
+    expect(box.leftoverOf(T)).toBeUndefined();
+    expect(Object.keys(localStorage)).toEqual([]);
+    expect((await note()).ok).toBe(true);
+  });
+
+  it('ends a mark that is shown, and what the host may have typed', async () => {
+    void guest();
+    await settle(500);
+    box.markInputBox(T);
+    const told = vi.fn();
+    box.subscribeInputBox(told);
+    await recovery.createShellUnlessAlive(T, async () => {});
+    expect([box.leftoverOf(T), box.inputBoxMayHoldText(T)]).toEqual([undefined, false]);
+    expect(told).toHaveBeenCalled();
+  });
+
+  it('changes nothing when the old one still runs, or when no shell came', async () => {
+    void guest();
+    await settle(500);
+    await restart();
+    expect(await recovery.createShellUnlessAlive(T, async () => { throw new Error('PTY alive in holder'); })).toBe('alive');
+    await expect(recovery.createShellUnlessAlive(T, async () => { throw new Error('no such folder'); })).rejects.toThrow('no such folder');
+    recovered();
+    expect(box.leftoverOf(T)).toMatchObject({ name: 'Bob' });
+    expect(await note()).toEqual(TYPING);
+  });
+});
+
 describe('the mark in two windows', () => {
   const KEY = `octo-guest-text-left:${T}`;
   /** What this window hears after another one has changed the storage. */
