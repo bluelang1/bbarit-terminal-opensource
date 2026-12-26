@@ -1,0 +1,72 @@
+// Is the dialog at the bottom of the screen a yes/no permission request of Claude Code, with the
+// plain "Yes" selected? Automatic approval (autoApprove.ts) presses Enter only then, so whatever is
+// not known for sure is null: a plan to accept, a question with answers, another first option.
+
+export interface PermissionDialog {
+  question: string;
+}
+
+interface Option { number: number; marked: boolean; text: string }
+
+const MARKER = '❯';
+const OPTION = new RegExp(`^\\s*(${MARKER})?\\s*(\\d)\\. +(\\S.*)$`);
+/** The rest of an option that did not fit on its line: further in than the options themselves. */
+const CONTINUATION = /^ {4,}\S/;
+const RULE = /^[\s─━═╌╰╯╭╮]*$/;
+/** "Esc to cancel · Tab to amend · ctrl+e to explain" */
+const KEY_HINT = /^(?:esc|enter|tab|shift\+tab|ctrl\+[a-z]|[↑↓/]+) to [a-z ]+$/i;
+const QUESTION_START = /^Do you want to /;
+/** A question or an option takes no more rows than this, however narrow the window. */
+const MAX_WRAPPED_ROWS = 4;
+
+const isKeyHints = (line: string) => line.split('·').every((part) => !part.trim() || KEY_HINT.test(part.trim()));
+
+/** The options 1 to n that end at row `end`, and the row above them. */
+function optionsEndingAt(lines: string[], end: number): { options: Option[]; above: number } | null {
+  const options: Option[] = [];
+  let rest: string[] = [];
+  for (let i = end; i >= 0; i -= 1) {
+    const match = OPTION.exec(lines[i]);
+    if (!match) {
+      if (!CONTINUATION.test(lines[i]) || rest.length >= MAX_WRAPPED_ROWS) return null;
+      rest.unshift(lines[i].trim());
+      continue;
+    }
+    const number = Number(match[2]);
+    if (options.length > 0 && number !== options[0].number - 1) return null;
+    options.unshift({ number, marked: !!match[1], text: [match[3].trim(), ...rest].join(' ') });
+    rest = [];
+    if (number === 1) return { options, above: i - 1 };
+  }
+  return null;
+}
+
+function questionEndingAt(lines: string[], end: number): string | null {
+  const rows: string[] = [];
+  for (let i = end; i >= 0 && rows.length < MAX_WRAPPED_ROWS && lines[i].trim(); i -= 1) {
+    rows.unshift(lines[i].trim());
+    if (!QUESTION_START.test(rows[0])) continue;
+    const question = rows.join(' ');
+    return question.endsWith('?') ? question : null;
+  }
+  return null;
+}
+
+/** `screen`: the visible rows as text. Read from the bottom, as a command may show such a text above. */
+export function readPermissionDialog(screen: string): PermissionDialog | null {
+  const lines = screen.split('\n').map((line) => (
+    line.replace(/\u00a0/g, ' ').replace(/^\s*│/, '').replace(/│\s*$/, '').trimEnd()
+  ));
+  let end = lines.length - 1;
+  while (end >= 0 && (RULE.test(lines[end]) || isKeyHints(lines[end]))) end -= 1;
+
+  const found = optionsEndingAt(lines, end);
+  if (!found) return null;
+  const { options, above } = found;
+  const last = options.length - 1;
+  const isYesNo = last >= 1 && options.every(({ marked, text }, i) => (
+    marked === (i === 0) && (i === 0 ? text === 'Yes' : (i === last ? /^No\b/ : /^Yes\b/).test(text))
+  ));
+  const question = isYesNo ? questionEndingAt(lines, above) : null;
+  return question === null ? null : { question };
+}
