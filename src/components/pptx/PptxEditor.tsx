@@ -294,7 +294,7 @@ function PptxEditorView({ filePath, pptxData, style, onSaved, onModifiedChange, 
     cleanSlidesRef.current = [];
   }, []);
   // Also tells the parent whether there are unsaved edits.
-  const { written, loaded, isStale } = useEditorView({
+  const { written, loaded, startSave } = useEditorView({
     filePath, content: pptxData, modified, keep: keepDeck, onSaved, onModifiedChange, draft,
     markSaved: () => {
       cleanSlidesRef.current = slidesRef.current;
@@ -1862,7 +1862,7 @@ function PptxEditorView({ filePath, pptxData, style, onSaved, onModifiedChange, 
   // actually happened instead of assuming it always did.
   const saveNow = useCallback(async (saveAs?: boolean): Promise<string | false> => {
     // Until the deck is parsed the editor holds one blank slide; it must not replace the file.
-    if ((!saveAs && pptxData && !deckParsedRef.current) || isStale()) {
+    if ((!saveAs && pptxData && !deckParsedRef.current) || !startSave()) {
       showSaveToast('error', t('editor.saveFailedNotLoaded'));
       return false;
     }
@@ -1898,7 +1898,7 @@ function PptxEditorView({ filePath, pptxData, style, onSaved, onModifiedChange, 
     } finally {
       setSaving(false);
     }
-  }, [slides, slideSize, filePath, written, isStale, markSaved, showSaveToast, sourceGuarded, pptxData, t]);
+  }, [slides, slideSize, filePath, written, startSave, markSaved, showSaveToast, sourceGuarded, pptxData, t]);
   const handleSave = useEditorSave(filePath, editorRootRef, saveNow);
 
   useEffect(() => () => {

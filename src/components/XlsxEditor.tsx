@@ -5533,7 +5533,7 @@ function XlsxEditorView({ filePath, xlsxData, style, onSaved, onModifiedChange, 
   const keepWorkbook = useCallback((saved: string) => { savedDataRef.current = saved; }, []);
   // Also keeps the parent (EditorPanel) in sync with the dirty state.
   const cellInEdit = editingCell === null ? undefined : activeSheet?.cells[editingCell];
-  const { written, loaded, isStale } = useEditorView({
+  const { written, loaded, startSave } = useEditorView({
     filePath, content: xlsxData, modified, keep: keepWorkbook, onSaved, onModifiedChange, draft,
     markSaved: () => setModified(false),
     // Text being typed into a cell, which is committed only when the cell is left.
@@ -7210,7 +7210,7 @@ function XlsxEditorView({ filePath, xlsxData, style, onSaved, onModifiedChange, 
   const saveNow = useCallback(async (saveAs?: boolean): Promise<boolean> => {
     // Guard against overwriting the original file when the workbook never
     // loaded — its cells are empty and saving would destroy the source.
-    if (loadError || !sheetsRef.current.length || isStale()) {
+    if (loadError || !sheetsRef.current.length || !startSave()) {
       lastSaveErrorRef.current = `workbook ${loadError ? 'failed to load' : 'is not loaded yet'}; refusing to save`;
       showSaveToast('error', t('editor.saveFailedNotLoaded'));
       return false;
@@ -7259,7 +7259,7 @@ function XlsxEditorView({ filePath, xlsxData, style, onSaved, onModifiedChange, 
       showSaveToast('error', 'Save failed');
       return false;
     }
-  }, [loadError, editingCell, editValue, activeSheetIdx, pushHistory, filePath, written, isStale, showSaveToast, t]);
+  }, [loadError, editingCell, editValue, activeSheetIdx, pushHistory, filePath, written, startSave, showSaveToast, t]);
   const handleSave = useEditorSave(filePath, editorRootRef, saveNow);
 
   // ─── Editor control bridge (terminal agent → cell-level control) ──

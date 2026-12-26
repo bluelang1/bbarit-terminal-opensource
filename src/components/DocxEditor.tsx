@@ -206,7 +206,7 @@ function DocxEditorView({ filePath, docData: openData, style, onSaved, onModifie
   const blobUrlsRef = useRef<string[]>(draft?.images ?? []);
   // Whether the document is in the page: `htmlContent` gets there in an effect.
   const contentSetRef = useRef(false);
-  const { written, loaded, isStale, isLeft } = useEditorView({
+  const { written, loaded, startSave, isLeft } = useEditorView({
     filePath, content: openData, modified, keep: keepSource, onSaved, onModifiedChange, draft,
     markSaved: () => setModified(false),
     snapshot: (leaving): DocxDraft | null => {
@@ -1031,7 +1031,7 @@ function DocxEditorView({ filePath, docData: openData, style, onSaved, onModifie
     opts?: { fromBridge?: boolean },
   ): Promise<{ ok: boolean; path?: string; cancelled?: boolean; warning?: string; error?: string }> => {
     const el = contentRef.current ?? leftContentRef.current;
-    if (!el || isStale()) {
+    if (!el || !startSave()) {
       showToast({ type: 'error', message: t('editor.saveFailedNotLoaded') });
       return { ok: false, error: 'document not mounted' };
     }
@@ -1305,7 +1305,7 @@ function DocxEditorView({ filePath, docData: openData, style, onSaved, onModifie
       // instead of a false success.
       return { ok: false, error: String((err as any)?.message || err) };
     }
-  }, [filePath, written, isStale, keepSource, loadError, showToast, clearFindHighlights, pageSetup, docData, L, t]);
+  }, [filePath, written, startSave, keepSource, loadError, showToast, clearFindHighlights, pageSetup, docData, L, t]);
   const exportToDocx = useEditorSave(filePath, editorRootRef, exportNow);
 
   // ─── Editor control bridge (terminal agent → document control) ──

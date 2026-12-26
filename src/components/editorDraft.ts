@@ -30,6 +30,8 @@ export interface EditorView {
   modified: boolean;
   /** Another view wrote the file, and this one has not loaded that content yet. */
   stale: boolean;
+  /** It had no edits when its running (or last) save began. */
+  savesNoEdits?: boolean;
   /** The app is about to hand `savedBase64` over; this view is not to load it. */
   keep?: (savedBase64: string) => void;
   onModifiedChange?: (modified: boolean) => void;
@@ -122,7 +124,7 @@ function offerDraft(path: string): void {
  * its own in the meantime. `saving`: a save that may be writing these edits is still running.
  */
 export function leaveDraft(view: EditorView, path = view.path, saving = false): void {
-  // A stale view must not write the file (`isStale`), so its document must not come back either.
+  // A stale view must not write the file (`beginSave`), so its document must not come back either.
   if (view.left || view.stale || !isDirty(view)) return;
   if (isOutdated(view) && !saving) {
     view.modified = false;
@@ -161,6 +163,12 @@ export function forgetView(view: EditorView): void {
   view.keep = undefined;
 }
 
+/** A save of the view begins. False: it must not write, because it shows an older file (`stale`). */
+export function beginSave(view: EditorView): boolean {
+  view.savesNoEdits = !isDirty(view);
+  return !view.stale;
+}
+
 /** The view shows what is in the file now; its next edits are based on that. */
 export function startFromFile(view: EditorView): void {
   view.stale = false;
@@ -172,14 +180,16 @@ export function startFromFile(view: EditorView): void {
  * of other views are not in what was written, so they must not come back over it: a draft is
  * dropped now, and a view on screen keeps its edits only as long as it stays there. A view without
  * edits is not `outdated`: it loads what was written if that is new to it (`stale`).
- * `unchanged`: the file had this very content already.
+ * `unchanged`: the file had this very content already. `stillModified`: `self` has edits that were
+ * not written.
  */
-export function fileWritten(self: EditorView, path: string, unchanged: boolean): void {
+export function fileWritten(self: EditorView, path: string, unchanged: boolean, stillModified: boolean): void {
   const own = path === self.path;
   const { line } = idOf(self);
   if (own) line.outdated = false;
-  // It wrote what the file had: there is nothing to protect from the edits of others.
-  if (own && (unchanged || !isDirty(self))) {
+  // It wrote what the file had: there is nothing to protect from the edits of others. Edits it got
+  // during the save are not in the file; the next save writes them.
+  if (own && (unchanged || !isDirty(self) || (stillModified && self.savesNoEdits))) {
     // Later, because `self` is still to be marked: it may have been edited during the save.
     queueMicrotask(() => offerDraft(path));
     return;

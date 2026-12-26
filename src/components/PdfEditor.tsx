@@ -344,7 +344,7 @@ function PdfEditorView({ filePath, pdfData: openData, style, onSaved, onModified
     fileDataRef.current = saved;
     keepSource(saved);
   }, [keepSource]);
-  const { written, loaded, isStale } = useEditorView({
+  const { written, loaded, startSave } = useEditorView({
     filePath, content: openData, modified, keep: keepDocument, onSaved, onModifiedChange, draft,
     markSaved: () => setModified(false),
     snapshot: (): PdfDraft | null => (pagesRef.current.length ? {
@@ -809,7 +809,7 @@ function PdfEditorView({ filePath, pdfData: openData, style, onSaved, onModified
   // ── Save ───────────────────────────────────────────────────────
   const saveNow = useCallback(async (saveAs?: boolean) => {
     // No pages yet (still loading, or the load failed): saving would write one blank page.
-    if (!pagesRef.current.length || isStale()) {
+    if (!pagesRef.current.length || !startSave()) {
       showToast('err', t('editor.saveFailedNotLoaded'));
       return;
     }
@@ -1019,7 +1019,7 @@ function PdfEditorView({ filePath, pdfData: openData, style, onSaved, onModified
     } finally {
       setSaveBusy(false);
     }
-  }, [pdfData, filePath, written, isStale, keepSource, restartFrom, showToast, t]);
+  }, [pdfData, filePath, written, startSave, keepSource, restartFrom, showToast, t]);
   const handleSave = useEditorSave(filePath, editorRootRef, saveNow);
 
   // ── Keyboard shortcuts ─────────────────────────────────────────

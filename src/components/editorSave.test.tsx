@@ -914,6 +914,29 @@ describe.each(editors)('unsaved edits of a $kind file that is not shown', { time
     expect(await editsOnDisk()).toEqual([2, 2, 2]);
   });
 
+  it.each(['after', 'before'])('stay when another pane without edits saves and is edited meanwhile (left %s the save)', async (left) => {
+    await openApp();
+    await show('main', 'other');
+    await editIn('other', 1);
+    document.querySelector<HTMLElement>(`#main ${which.toolbar}`)!.focus();
+    const release = await saveAndHold();
+    await editIn('main', 1);
+    if (left === 'before') await show('main');
+    release();
+    await settle(1);
+    await settled();
+    if (left === 'after') await show('main');
+    expect(await editsOnDisk()).toEqual([0]);
+    expect(dropped).not.toHaveBeenCalled();
+    expect(heldDrafts()).toBe(1);
+    expect(app.file()!.modified).toBe(true);
+    await save('main', 2); // now it does save edits of its own
+    expect(await editsOnDisk()).toEqual([0, 1]);
+    expect(dropped).toHaveBeenCalledTimes(1);
+    expect(heldDrafts()).toBe(0);
+    expect(app.file()!.modified).toBe(false);
+  });
+
   it('stay when they are newer than the save that was running when the tab was left before', async () => {
     await openApp();
     await editIn('main', 1);
