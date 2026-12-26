@@ -6,6 +6,7 @@
 
 import { chatSendTarget, type ChatAccessConfig, type ChatMirrorConfig, type ChatService } from './chatAccess';
 import { tabsByChat, type ChatLinks } from './chatLinks';
+import { redactSecrets } from './remoteMirror';
 
 /** The `config.agent` fields that decide it. */
 export type ChatMirrorRules = ChatAccessConfig & ChatMirrorConfig
@@ -26,6 +27,15 @@ export interface ChatMirrorLink {
 }
 
 const LABEL_MAX_CHARS = 100;
+
+/**
+ * The label stands above the code block, so it must stay one line and not open a block itself. A
+ * tab can be named after a command, so secrets are hidden, before the cut; half a character that
+ * the cut leaves is dropped.
+ */
+const plainLabel = (names: string): string => redactSecrets(names.replace(/`/g, "'").replace(/\s+/g, ' ').trim())
+  .slice(0, LABEL_MAX_CHARS)
+  .replace(/\p{Surrogate}/gu, '');
 
 /** The channel, or '' (nothing is mirrored) unless the integration is on and it is on both lists. */
 export function chatMirrorTarget(service: ChatService, rules: ChatMirrorRules, channelId: string | null | undefined): string {
@@ -51,7 +61,7 @@ export function chatMirrorLink(
       enabled: true,
       mirrorCommands: rules[`${service}MirrorCommands`],
       mirrorOutput: rules[`${service}MirrorOutput`],
-      label: `${project.icon} ${project.displayName} / ${terminal.name}`.slice(0, LABEL_MAX_CHARS),
+      label: plainLabel(`${project.icon} ${project.displayName} / ${terminal.name}`),
       channelId: target,
     };
   }

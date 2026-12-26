@@ -10,6 +10,7 @@ import { it as italian } from '../i18n/it';
 import { ja } from '../i18n/ja';
 import { ko } from '../i18n/ko';
 import { zh } from '../i18n/zh';
+import { chatMayCommand, createChatCursors } from './chatAccess';
 import { acknowledgeChatMirror, currentChatMirrorLink, resetChatMirrorForTest, setChatMirrorProjects, stopChatMirror } from './chatMirror';
 import { chatMirrorToast, onChatMirrorNotice, type ChatMirrorNotice } from './chatMirrorNotice';
 import { enqueueDiscordCommand, enqueueDiscordOutput } from './discordMirror';
@@ -105,6 +106,37 @@ describe.each(SERVICES)('$service', ({ service, output, command, first, second }
     await t.show();
     expect(notices).toHaveLength(2);
     expect(t.sent()).toHaveLength(3);
+  });
+
+  it('closed by hand, the notice comes back with its button after 10 minutes, if something still leaves', async () => {
+    const t = tabs();
+    await t.show();
+    acknowledgeChatMirror(notices[0]);
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    t.rows[0] = 'two';
+    await t.show();
+    expect(notices).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(notices).toHaveLength(1);
+    t.rows[0] = 'three';
+    await t.show();
+    expect(notices).toHaveLength(2);
+    stopChatMirror(service, notices[1].channelId);
+    t.rows[0] = 'four';
+    await t.show();
+    expect(t.sent()).toHaveLength(3);
+  });
+
+  it('Stop does not touch commands that come from the channel', async () => {
+    const user = service === 'discord' ? '200000000000000001' : 'U0000001';
+    const access = { discordAllowedChannels: [], slackAllowedChannels: [], [`${service}AllowedChannels`]: [{ channelId: first, commands: true, allowedUserIds: [user] }] };
+    stopChatMirror(service, first);
+    expect(chatMayCommand(service, access, first, user)).toBe(true);
+    expect(createChatCursors(service).channels(access, [first])).toEqual([first]);
+    // The pollers in App.tsx never ask about a stop; the button is its only use there.
+    const app = readFileSync('src/App.tsx', 'utf8');
+    expect(app.match(/stopChatMirror/g)).toHaveLength(2);
+    expect(app).not.toContain('currentChatMirrorLink');
   });
 
   it('nothing is announced when nothing leaves', async () => {

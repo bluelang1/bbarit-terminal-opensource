@@ -7,9 +7,10 @@ import {
   flushRemoteScreen,
   enqueueRemoteOutput,
   enqueueRemoteCommand,
+  noteRemoteAgentState,
   type RemotePlatformConfig,
 } from './remoteMirror';
-import { currentChatMirrorLink, inCodeBlock, sendMirrored } from './chatMirror';
+import { currentChatMirrorLink, inCodeBlock, sendMirrored, splitLongScreen } from './chatMirror';
 
 /** Sends only while the tab mirrors to that channel. False when the message should have gone out and did not. */
 export const discordSendBestEffort = (text: string, channelId?: string, terminalId?: string): Promise<boolean> =>
@@ -22,6 +23,7 @@ const discordConfig: RemotePlatformConfig = {
   minGapMs: 30_000, // people read the channel: a program that repaints must not fill it
   link: (terminalId) => currentChatMirrorLink('discord', terminalId),
   format: inCodeBlock,
+  split: splitLongScreen,
 };
 
 export const flushDiscordScreen = (terminalId: string) =>
@@ -32,3 +34,6 @@ export const enqueueDiscordOutput = (terminalId: string, chunk: string) =>
 
 export const enqueueDiscordCommand = (terminalId: string, data: string) =>
   enqueueRemoteCommand(terminalId, data, discordConfig);
+
+export const noteDiscordAgentState = (terminalId: string, agentState: string) =>
+  noteRemoteAgentState(terminalId, agentState, discordConfig);

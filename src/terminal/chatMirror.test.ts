@@ -1,7 +1,7 @@
 // Discord and Slack mirroring from terminal output to the host's send command, through the shared engine.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Terminal } from 'xterm';
-import { inCodeBlock, setChatMirrorProjects } from './chatMirror';
+import { inCodeBlock, setChatMirrorProjects, splitLongScreen } from './chatMirror';
 import { enqueueDiscordCommand, enqueueDiscordOutput } from './discordMirror';
 import { clearRemoteTimers, setTerminalStatesGetter, type MirrorState } from './remoteMirror';
 import { enqueueSlackCommand, enqueueSlackOutput } from './slackMirror';
@@ -146,8 +146,23 @@ describe.each(SERVICES)('$service', ({ service, output, command, limit }) => {
       expect(text.length).toBeLessThanOrEqual(limit);
       expect(text).toMatch(/^\[P web \/ one\]\n```\n[^`]*\n```$/);
     }
-    expect(t.sent()[0].text).toContain('89 xxx');
-    expect(t.sent()[1].text).toContain('0 xxx');
+    // The top first, then the bottom, only whole rows, and how many are missing in between.
+    const [top, bottom] = t.sent().map(({ text }) => text.split('\n').slice(2, -1));
+    const missing = Number(top.pop()!.match(/^… (\d+) lines left out …$/)![1]);
+    const numbers = [...top, ...bottom].map((row) => Number(row.match(/^(\d+) x{100}$/)![1]));
+    expect(missing).toBeGreaterThan(0);
+    expect(numbers).toEqual([...Array(90).keys()].filter((i) => i < top.length || i >= top.length + missing));
+  });
+
+  it('the bottom of a long screen is not sent before the top has arrived', async () => {
+    const t = tab(Array.from({ length: 90 }, (_, i) => `${i} ${'x'.repeat(100)}`));
+    let arrived = () => {};
+    mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { arrived = resolve; }));
+    await t.show();
+    expect(t.sent()).toHaveLength(1);
+    arrived();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.sent()).toHaveLength(2);
   });
 
   it('a submitted command goes out in a code block, cut to one message, its secrets hidden first', async () => {
@@ -170,6 +185,27 @@ describe.each(SERVICES)('$service', ({ service, output, command, limit }) => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(t.sent()).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('splitLongScreen', () => {
+  it('says nothing is missing when both parts together hold everything', () => {
+    const rows = Array.from({ length: 12 }, () => 'x'.repeat(9));
+    const parts = splitLongScreen(rows.join('\n'), 100);
+    expect(parts.join('\n').split('\n')).toEqual(rows);
+  });
+
+  it('one missing line is one line', () => {
+    const rows = ['a', 'b', 'c'].map((c) => c.repeat(55));
+    expect(splitLongScreen(rows.join('\n'), 100)).toEqual([`${rows[0]}\n… 1 line left out …`, rows[2]]);
+  });
+
+  it('a line longer than a message is cut, with a mark', () => {
+    const parts = splitLongScreen('0123456789'.repeat(50), 100);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toMatch(/^0123.* …$/);
+    expect(parts[1]).toMatch(/^… .*6789$/);
+    for (const part of parts) expect(part.length).toBeLessThanOrEqual(100);
   });
 });
 

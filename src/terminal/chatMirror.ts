@@ -26,19 +26,30 @@ export function setChatMirrorProjects(get: () => readonly ChatMirrorProject[]): 
  * Nothing that arrives from a channel may remove one.
  */
 const stopped = new Set<string>();
-/** Mirrors whose notice was closed by hand. */
-const seen = new Set<string>();
+/** When the notice of a mirror was closed by hand. */
+const seen = new Map<string, number>();
+/** Closed by hand, the notice (and with it the Stop button) stays away this long. */
+const SEEN_MS = 10 * 60_000;
 
-/** Mirror nothing more to this channel, from any tab, until the app starts again. Takes effect at once. */
+/**
+ * Mirror nothing more to this channel, no screen and no command typed here, from any tab, until the
+ * app starts again. Takes effect at once. Commands that come from the channel, and the short
+ * answers to them, are not mirroring and go on.
+ */
 export function stopChatMirror(service: ChatService, channelId: string): void {
   stopped.add(`${service}:${channelId}`);
 }
 
 const seenKey = (n: Pick<ChatMirrorNotice, 'service' | 'channelId' | 'terminalId'>) => `${n.service}:${n.channelId}:${n.terminalId}`;
 
-/** The notice was closed by hand: it does not come again for this tab and channel. */
+/** The notice was closed by hand: for this tab and channel it comes again only after a while. */
 export function acknowledgeChatMirror(notice: ChatMirrorNotice): void {
-  seen.add(seenKey(notice));
+  seen.set(seenKey(notice), Date.now());
+}
+
+function noticeDue(notice: ChatMirrorNotice): boolean {
+  const since = Date.now() - (seen.get(seenKey(notice)) ?? -Infinity);
+  return since < 0 || since >= SEEN_MS;
 }
 
 export function resetChatMirrorForTest(): void {
@@ -77,13 +88,44 @@ export async function sendMirrored(
     if (!botToken || !link) return true;
     const channelLabel = chatChannelLabel(service, getConfigSnapshot().agent, link.channelId);
     const notice = { service, channelId: link.channelId, channelLabel, terminalId, tabLabel: link.label };
-    if (!seen.has(seenKey(notice))) showChatMirrorNotice(notice);
+    if (noticeDue(notice)) showChatMirrorNotice(notice);
     await send(botToken, link.channelId, t);
     return true;
   } catch (e) {
     reportChatSendFailure(service, e);
     return false;
   }
+}
+
+const NOTE_CHARS = 40;
+
+/** How many whole lines fit into `room`, counted from the start. */
+function fitting(lines: readonly string[], room: number): number {
+  let used = -1; // no line break before the first
+  let n = 0;
+  while (n < lines.length && used + 1 + lines[n].length <= room) used += 1 + lines[n++].length;
+  return n;
+}
+
+/**
+ * A screen too long for one message: its top, then its bottom, in whole lines, each at most `max`
+ * characters. The top ends with a note of how many lines between them are left out.
+ */
+export function splitLongScreen(text: string, max: number): string[] {
+  let rest = text.split('\n');
+  const room = max - NOTE_CHARS;
+  let top = rest.splice(0, fitting(rest, room));
+  if (top.length === 0) {
+    // One line is longer than that.
+    const cut = room - 2;
+    top = [`${rest[0].slice(0, cut)} …`];
+    rest = [rest[0].slice(cut), ...rest.slice(1)];
+  }
+  const kept = fitting([...rest].reverse(), max);
+  const bottom = kept > 0 ? rest.slice(-kept) : rest.slice(-1).map((line) => `… ${line.slice(-(max - 2))}`);
+  const missing = rest.length - bottom.length;
+  if (missing > 0) top.push(`… ${missing} line${missing === 1 ? '' : 's'} left out …`);
+  return [top, bottom].map((lines) => lines.join('\n')).filter((part) => part.trim());
 }
 
 /**

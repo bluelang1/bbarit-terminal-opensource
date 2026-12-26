@@ -124,6 +124,8 @@ export interface RemotePlatformConfig {
   stateKey: 'telegram' | 'discord' | 'slack';
   /** A chat gets one screen in this time at most, the newest one. None by default. */
   minGapMs?: number;
+  /** The messages for a text that is too long for one, in reading order. By default the bottom, then the top. */
+  split?: (text: string, max: number) => string[];
   /** Where the terminal mirrors to right now. Without it, what is stored on the terminal's state. */
   link?: (terminalId: string) => PlatformState | undefined;
   /** The message made of label and text; one after the other by default. May add a few characters to maxChunkSize. */
@@ -234,6 +236,7 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
   setScreenTimer(st, stateKey, null);
   setScreenFirstDirtyAt(st, stateKey, null);
   setScreenDirty(st, stateKey, false);
+  newsOf(st, stateKey).waiting = false;
 
   // The link may have gone since the output that set the timer.
   const ps = getPlatformState(terminalId, st, config);
@@ -283,7 +286,17 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
   const maxChunk = maxChunkSize - label.length;
 
   const sends: Array<void | Promise<boolean>> = [];
-  if (payload.length > maxChunk) {
+  if (payload.length > maxChunk && config.split) {
+    const parts = config.split(payload, maxChunk).map((part) => format(label, part));
+    const whole = parts.join('\n');
+    if (ss.lastSent === whole) return;
+    setLastSent(st, stateKey, whole);
+    // One after the other, so that they arrive in reading order.
+    sends.push((async () => {
+      for (const part of parts) if ((await sendFn(part, channel)) === false) return false;
+      return true;
+    })());
+  } else if (payload.length > maxChunk) {
     const bottomPayload = '...\n' + payload.slice(-maxChunk + 4);
     const topPayload = payload.slice(0, maxChunk);
 
@@ -308,10 +321,35 @@ export const flushRemoteScreen = (terminalId: string, config: RemotePlatformConf
 /** When each chat last got a screen, by service and chat: a link can move to another tab. */
 const lastScreenAt = new Map<string, number>();
 
+/** The shortest time between two screens when the agent just stopped to ask, or finished. */
+const AGENT_NEWS_GAP_MS = 5000;
+interface AgentNews { state?: string; waiting?: boolean }
+/** Per terminal and service: the agent's last state, and whether the screen with that news is still to be sent. */
+const agentNews = new WeakMap<MirrorState, Partial<Record<PlatformKey, AgentNews>>>();
+const newsOf = (st: MirrorState, key: PlatformKey): AgentNews => {
+  const all = agentNews.get(st) ?? {};
+  agentNews.set(st, all);
+  return (all[key] ??= {});
+};
+
+/** The agent in the tab reported its state (OSC 7501), not while saved output is replayed. */
+export const noteRemoteAgentState = (terminalId: string, agentState: string, config: RemotePlatformConfig) => {
+  const st = getStates().get(terminalId);
+  if (!st) return;
+  const news = newsOf(st, config.stateKey);
+  if (news.state === agentState) return;
+  news.state = agentState;
+  if (agentState !== 'blocked' && agentState !== 'done') return;
+  news.waiting = true;
+  // The dialog is often drawn after the report: this waits for the output to settle.
+  enqueueRemoteOutput(terminalId, '', config);
+};
+
 /** How long that chat must still wait for its next screen. A clock that was set back does not count. */
-const gapLeft = (config: RemotePlatformConfig, channel: string | undefined, now: number): number => {
+const gapLeft = (config: RemotePlatformConfig, channel: string | undefined, now: number, news: boolean): number => {
   const since = now - (lastScreenAt.get(`${config.stateKey}:${channel}`) ?? -Infinity);
-  return since < 0 ? 0 : Math.max(0, (config.minGapMs ?? 0) - since);
+  const gap = config.minGapMs ?? 0;
+  return since < 0 ? 0 : Math.max(0, (news ? Math.min(gap, AGENT_NEWS_GAP_MS) : gap) - since);
 };
 
 /** A tab that prints nothing more is looked at again after this long, this many times in a row. */
@@ -365,7 +403,7 @@ export const enqueueRemoteOutput = (terminalId: string, _chunk: string, config: 
 
   const firstDirty = getScreenState(state, config.stateKey).firstDirtyAt || now;
   const elapsed = now - firstDirty;
-  const gap = gapLeft(config, getPlatformChannel(ps), now);
+  const gap = gapLeft(config, getPlatformChannel(ps), now, !!newsOf(state, config.stateKey).waiting);
   if (elapsed >= SCREEN_MAX_WAIT_MS && gap === 0) {
     flushRemoteScreen(terminalId, config);
     return;

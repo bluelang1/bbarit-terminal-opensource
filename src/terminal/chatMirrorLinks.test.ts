@@ -74,6 +74,16 @@ describe.each([
     const long = [{ ...projects[0], displayName: 'x'.repeat(5000) }];
     expect(chatMirrorLink(service, rules, long, 't1')!.label).toHaveLength(100);
   });
+
+  it('names cannot open a code block or a new line, and their secrets are hidden before the cut', () => {
+    const label = (displayName: string, name: string) => chatMirrorLink(service, rules, [
+      { ...projects[0], displayName, terminals: [{ ...projects[0].terminals[0], name }] },
+    ], 't1')!.label;
+    expect(label('a```b', 'one\r\n\ttwo\u2028three')).toBe("P a'''b / one two three");
+    expect(label('web', 'GH_TOKEN=placeholder-value')).toBe('P web / GH_TOKEN=***');
+    expect(label('x'.repeat(80), `GH_TOKEN=${'v'.repeat(50)}`)).not.toContain('v');
+    expect(label(`${'x'.repeat(97)}😀`, 'one')).toBe(`P ${'x'.repeat(97)}`);
+  });
 });
 
 it('a link on the project alone mirrors no tab', () => {

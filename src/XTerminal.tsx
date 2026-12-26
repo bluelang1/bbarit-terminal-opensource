@@ -84,8 +84,8 @@ import { runClearAllInput, usesSingleLineClear } from './terminal/clearInputAll'
 import { codexLaunchCommand } from './terminal/codexSession';
 import { useTranslation } from './i18n';
 import 'xterm/css/xterm.css';
-import { enqueueDiscordCommand, enqueueDiscordOutput } from './terminal/discordMirror';
-import { enqueueSlackCommand, enqueueSlackOutput } from './terminal/slackMirror';
+import { enqueueDiscordCommand, enqueueDiscordOutput, noteDiscordAgentState } from './terminal/discordMirror';
+import { enqueueSlackCommand, enqueueSlackOutput, noteSlackAgentState } from './terminal/slackMirror';
 import { clearRemoteTimers, mirrorScreenText, readTerminalScreen, redactSecrets, setTerminalStatesGetter } from './terminal/remoteMirror';
 import { type GridSize } from './terminal/ptySize';
 import { createResizeSequencer, waitForQuietWrites, browserTimers, type ResizeJob, type ResizeSequencer } from './terminal/resizeSequencer';
@@ -485,7 +485,11 @@ const dispatchAgentStatus = (terminalId: string, store: ProgramStatusStore, extr
     ...extra,
   };
   // Last-command tracking in agent tabs commits on the working transition (terminal/lastCommand.ts).
-  if (!detail.replaying) noteAgentStatus(terminalId, detail.state, { cleared: detail.cleared });
+  if (!detail.replaying) {
+    noteAgentStatus(terminalId, detail.state, { cleared: detail.cleared });
+    noteDiscordAgentState(terminalId, detail.state);
+    noteSlackAgentState(terminalId, detail.state);
+  }
   recordAgentStatusLog(detail);
   window.dispatchEvent(new CustomEvent(AGENT_STATUS_EVENT, { detail }));
 };
