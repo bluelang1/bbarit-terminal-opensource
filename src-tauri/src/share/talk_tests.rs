@@ -10,8 +10,8 @@ fn after_somebody_was_thrown_out_the_common_token_takes_nobody_new() {
     assert!(open(&desk));
     desk.registry.kick(&desk.share_id, &juno.who.participant_id).unwrap();
     assert!(!open(&desk));
-    assert_eq!([1, 2, 3].map(|n| join(&desk, n)), [Some(Refused::Token), None, Some(Refused::Token)]);
-    assert_eq!(desk.join_as(None, Some("New")).err(), Some(Refused::Token), "nobody knows who that is");
+    assert_eq!([1, 2, 3].map(|n| join(&desk, n)), [Some(Refused::Token), None, Some(Refused::Closed)]);
+    assert_eq!(desk.join_as(None, Some("New")).err(), Some(Refused::Closed), "nobody knows who that is");
     desk.invited("Mina");
 
     // Still so after a restart of the app. An earlier build did not save it.

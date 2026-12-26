@@ -313,6 +313,8 @@ pub enum Refused {
     Full,
     /// The common token, and somebody we do not know who gave no usable name.
     Name,
+    /// The common token, and somebody we do not know while it takes nobody new.
+    Closed,
 }
 
 /// What a guest says of himself. No `Debug`: it holds the token.
@@ -447,7 +449,7 @@ impl Entry {
         }
         let known = self.room.people.iter().position(|p| p.common && p.key.is_some() && p.key == key);
         if known.is_none() && !open {
-            return Err(Refused::Token);
+            return Err(Refused::Closed);
         }
         // His own connection is the one that this one takes the place of.
         let own = known.map(|at| self.room.people[at].id.as_str());

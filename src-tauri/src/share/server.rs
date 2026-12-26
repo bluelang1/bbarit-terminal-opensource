@@ -856,7 +856,8 @@ fn admit(
     match shared.registry.admit(share_id, caller, way) {
         Ok(guest) => Ok((guest, slot)),
         Err(Refused::Token) => Err(EndReason::Refused),
-        Err(Refused::TooOften | Refused::Full) => Err(EndReason::Busy),
+        // Closed too: the page keeps its token and tries again, and the host may open the door.
+        Err(Refused::TooOften | Refused::Full | Refused::Closed) => Err(EndReason::Busy),
         Err(Refused::Paused) => Err(EndReason::Closing),
         Err(Refused::Name) => Err(EndReason::Name),
     }

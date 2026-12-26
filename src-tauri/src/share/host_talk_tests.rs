@@ -401,6 +401,43 @@ async fn a_share_with_only_a_common_token_is_there_after_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_closed_door_is_shown_after_a_restart_and_whoever_knocks_may_try_again() {
+    let store = Arc::<Memory>::default();
+    let first = rig_with(store.clone(), None);
+    first.terminal("t1", PRINTS);
+    let common = first.common("t1", None).await.unwrap();
+    let share = common.share_id.clone();
+    welcome(&mut join_common(&common, 1, "Juno").await).await;
+    first.host.set_common_open(&share, false).await.unwrap();
+    drop(first);
+
+    let rig = rig_with(store, None);
+    rig.terminal("t1", PRINTS);
+    // The first state with the share in it, not a later one.
+    let shown = |r: &Rig| locked(&r.told).iter().find(|news| news["shares"][0].is_object()).cloned();
+    rig.until("the saved share", |r| shown(r).is_some()).await;
+    let shown = shown(&rig).unwrap()["shares"][0].take();
+    assert_eq!((&shown["state"], &shown["common"]["open"]), (&json!("paused"), &json!(false)));
+
+    let link = rig.resume(&share, false).await.unwrap().link;
+    let wrong = CommonInvitation { share_id: share.clone(), link: link.clone(), token: "bbg_tok-of-nobody".into() };
+    let common = CommonInvitation { link, ..common };
+    // After `refused` the page would forget a token that is good again once the door opens.
+    assert_eq!(end_reason(&mut join_common(&common, 1, "Juno").await).await, "busy");
+    assert_eq!(end_reason(&mut join_common(&wrong, 1, "Juno").await).await, "refused");
+    rig.host.set_common_open(&share, true).await.unwrap();
+    welcome(&mut join_common(&common, 1, "Juno").await).await;
+    let saved = store::decode(&locked(&rig.store.text).clone().unwrap()).remove(0);
+    assert!(saved.common.unwrap().open && rig.share().common.unwrap().open);
+
+    let code = |result: Result<(), ShareError>| result.unwrap_err().code;
+    assert_eq!(code(rig.host.set_common_open("nothing", true).await), ErrorCode::NotFound);
+    rig.invite("t1", false).await.unwrap();
+    rig.host.end_common(&share).await.unwrap();
+    assert_eq!(code(rig.host.set_common_open(&share, true).await), ErrorCode::CommonOff);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_gate_opens_only_for_an_agent_in_a_live_share_that_takes_requests() {
     let rig = rig();
     rig.terminal("t1", PRINTS);
