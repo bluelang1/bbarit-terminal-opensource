@@ -225,7 +225,16 @@ export interface HostChatItem {
 
 export interface RequestGate {
   ok: boolean;
-  reason?: 'paused' | 'notAllowed' | 'shell' | 'unknown';
+  /** withdrawn: taken back, or not known. changed: another program than when requests were allowed. */
+  reason?: 'paused' | 'notAllowed' | 'shell' | 'unknown' | 'withdrawn' | 'changed';
+}
+
+/** Requests that the server took back. They must not be typed any more, whatever is allowed later. */
+export interface WithdrawnRequests {
+  shareId: string;
+  requestIds: string[];
+  /** For the log only: the window does the same for each. */
+  why: string;
 }
 
 export type ChatSendArgs = { shareId: string; text: string } & ({ room: 'all' } | { room: 'direct'; participantId: string });
@@ -276,7 +285,9 @@ export interface ShareApi {
   requestAck(args: { requestId: string; accepted: boolean; reason?: RefusedReason }): Promise<boolean>;
   requestDone(args: { requestId: string; status: 'sent' | 'refused'; reason?: RefusedReason }): Promise<void>;
   /** Right before a guest's text is typed: a fresh look at the share and at what runs in the tab. */
-  requestGate(args: { shareId: string }): Promise<RequestGate>;
+  requestGate(args: { shareId: string; requestId: string }): Promise<RequestGate>;
+  /** For the main window only. Resolves to the function that stops listening. */
+  onWithdrawn(fn: (withdrawn: WithdrawnRequests) => void): Promise<() => void>;
   chatSend(args: ChatSendArgs): Promise<HostChatItem>;
   /** All that is in memory, oldest first. */
   chatList(args: { shareId: string }): Promise<HostChatItem[]>;
@@ -316,7 +327,9 @@ const LIFE_STATES: readonly unknown[] = ['live', 'paused', 'lost'] satisfies Sha
 const TUNNEL_STATES: readonly unknown[] = ['off', 'starting', 'on', 'lost'] satisfies TunnelState[];
 const REACHES: readonly unknown[] = ['tunnel', 'private', 'local'] satisfies Reach[];
 const PRIVATE_TLS: readonly unknown[] = ['off', 'self', 'custom'] satisfies PrivateTls[];
-const GATE_REASONS: readonly unknown[] = ['paused', 'notAllowed', 'shell', 'unknown'] satisfies RequestGate['reason'][];
+const GATE_REASONS: readonly unknown[] = [
+  'paused', 'notAllowed', 'shell', 'unknown', 'withdrawn', 'changed',
+] satisfies RequestGate['reason'][];
 
 type Fields = Record<string, unknown>;
 const isObject = (v: unknown): v is Fields => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -528,6 +541,9 @@ export const tauriShareApi: ShareApi = {
     const reason = isObject(answer) && GATE_REASONS.includes(answer.reason) ? answer.reason as RequestGate['reason'] : 'unknown';
     return { ok: false, reason };
   },
+  onWithdrawn: (fn) => listenTo('share-request-withdrawn', (v) => (isObject(v) && text(v.shareId)
+    ? { shareId: text(v.shareId), requestIds: list(v.requestIds, (id) => text(id) || null), why: text(v.why) }
+    : null), fn),
   chatSend: (args) => invoke('share_chat_send', args),
   chatList: async (args) => list(await invoke('share_chat_list', args), toChatItem),
   tunnelCheck: (args) => invoke('share_tunnel_check', args),

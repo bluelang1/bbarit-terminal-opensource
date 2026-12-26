@@ -6,10 +6,11 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
 import { agentPresenceHere } from '../../terminal/agentPresence';
 import { looksLikePlainShellPrompt } from '../../terminal/agentReadiness';
-import { isBracketedPasteOn, isHumanTyping, pendingUnsentText, queueAutoInput } from '../../terminal/inputGate';
-import { hasPendingInput } from '../../terminal/lastCommand';
+import { inputBoxMayHoldText, leftoverOf } from '../../terminal/inputBox';
+import { cancelPendingUnsent, isBracketedPasteOn, isHumanTyping, pendingUnsentText, queueAutoInput } from '../../terminal/inputGate';
 import type { AgentTabState } from '../../terminal/programStatus';
-import { addRequest, lastPromptReportAt, updateRequest } from '../../terminal/requestHistory';
+import { addRequest, noteGuestLine, updateRequest } from '../../terminal/requestHistory';
+import { setCollabHold } from './collabHold';
 import { createCollabQueue } from './collabQueue';
 import type { ShareStore } from './shareStore';
 
@@ -32,46 +33,43 @@ export function isMainWindow(): boolean {
 export function startCollabQueue(store: ShareStore, typing: () => CollabTyping & { guestWord: string }, inMain = isMainWindow): () => void {
   if (!inMain()) return () => {};
 
-  // Claude reports each prompt it takes. For other agents a new round of work has to do.
-  const states = new Map<string, AgentTabState>();
-  const workStartedAt = new Map<string, number>();
-  const onStatus = (e: Event) => {
-    const d = (e as CustomEvent<AgentStatusEventDetail | undefined>).detail;
-    if (!d?.terminalId || d.replaying) return;
-    const before = states.get(d.terminalId);
-    states.set(d.terminalId, d.state);
-    const starts = d.state === 'working' && (before === 'idle' || before === 'done');
-    if (starts && store.shareForTerminal(d.terminalId)?.cliType !== 'claude') workStartedAt.set(d.terminalId, Date.now());
-  };
-  window.addEventListener(AGENT_STATUS_EVENT, onStatus);
-
   const queue = createCollabQueue({
     shareForTerminal: store.shareForTerminal,
     subscribe: store.subscribe,
     api: store.api,
     presence: agentPresenceHere,
-    isBlocked: (id) => typing().agentState(id) === 'blocked',
+    agentState: (id) => typing().agentState(id),
     isHumanTyping,
+    boxMayHoldText: inputBoxMayHoldText,
+    hasLeftover: (id) => leftoverOf(id) !== undefined,
     atShellPrompt: async (id) => looksLikePlainShellPrompt(await typing().readTail(id)),
     hasUnsent: (id) => pendingUnsentText(id) !== null,
-    lastSubmitAt: (id) => Math.max(lastPromptReportAt(id), workStartedAt.get(id) ?? 0),
-    hasDraft: hasPendingInput,
+    cancelUnsent: (id) => { cancelPendingUnsent(id, 'collab'); },
     takesPastes: isBracketedPasteOn,
     guestWord: () => typing().guestWord,
     prepare: (id) => typing().prepare(id).catch(() => {}),
     // Without a wait in the gate: a request that waits for the host is looked at anew each time.
-    type: (id, text, questions) => queueAutoInput(id, text, { source: 'collab', submit: true, maxWaitMs: 0, ...questions }),
+    type: (id, text, guestName, questions) =>
+      queueAutoInput(id, text, { source: 'collab', submit: true, maxWaitMs: 0, guestName, ...questions }),
+    noteLine: noteGuestLine,
     record: addRequest,
     update: updateRequest,
+    setHold: (id, kind) => setCollabHold(id, kind === 'noReaction' ? { kind, goOn: () => queue.goOn(id) } : kind && { kind }),
     now: () => Date.now(),
     sleep: (ms) => new Promise((done) => { setTimeout(done, ms); }),
   });
-  const listening = store.api.onRequest(queue.onRequest);
-  listening.catch(() => { console.error('[Share] listening for requests failed'); });
+
+  const onStatus = (e: Event) => {
+    const d = (e as CustomEvent<AgentStatusEventDetail | undefined>).detail;
+    if (d?.terminalId && !d.replaying) queue.onAgentState(d.terminalId, d.state);
+  };
+  window.addEventListener(AGENT_STATUS_EVENT, onStatus);
+  const listening = [store.api.onRequest(queue.onRequest), store.api.onWithdrawn(queue.onWithdrawn)];
+  listening.forEach((l) => { l.catch(() => { console.error('[Share] listening for requests failed'); }); });
 
   return () => {
     window.removeEventListener(AGENT_STATUS_EVENT, onStatus);
-    listening.then((unlisten) => unlisten()).catch(() => {});
+    listening.forEach((l) => { l.then((unlisten) => unlisten()).catch(() => {}); });
     queue.stop();
   };
 }

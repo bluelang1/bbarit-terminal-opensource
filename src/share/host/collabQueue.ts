@@ -3,28 +3,33 @@
 // state and not the event. Everything outside is handed in (CollabQueueDeps), so all rules are here
 // and can be tested without a terminal; collabQueueHost.ts connects it to the app.
 import type { AgentPresence } from '../../terminal/agentPresence';
-import type { AutoInputOptions, AutoInputResult } from '../../terminal/inputGate';
+import type { AutoInputOptions, AutoInputResult, UnsentOutcome } from '../../terminal/inputGate';
+import type { AgentTabState } from '../../terminal/programStatus';
 import type { SharedRequest } from '../../terminal/requestHistory';
 import { checkCollabText, REQUEST_TEXT_MAX, typedLine } from './collabText';
-import type { CollabRequest, RefusedReason, RequestGate, ShareApi, SharedTab } from './shareApi';
+import type { CollabRequest, RefusedReason, RequestGate, ShareApi, SharedTab, WithdrawnRequests } from './shareApi';
 
 /** Requests of one guest that wait at the same time. Same as in the Rust side. */
 export const MAX_WAITING_PER_GUEST = 3;
-/** How long a request waits for the host to stop typing, from its first try. */
+/** And of all guests of a tab together. */
+export const MAX_WAITING_PER_TAB = 20;
+/** How long a request waits for the host's input box, from its first try. */
 export const TYPING_LIMIT_MS = 120_000;
+/** How long it waits for anything: nobody expects an older one to be typed any more. */
+export const AGE_LIMIT_MS = 600_000;
 /** Between two looks at a tab whose input box is in use. */
 export const RETRY_MS = 500;
 /** For a tab that this window does not show: it may just be drawing its saved output again. */
 export const AWAY_LIMIT_MS = 7_000;
 /** How old the answer of `share_request_gate` may be when the first character is written. */
 export const LOOK_LIMIT_MS = 1_500;
-/** How long the look before Enter may take. The host's keys are held back for as long. */
-export const LAST_LOOK_MS = 1_500;
-/** After a request was sent: how long the agent gets to say that it took it. */
-export const TAKEN_LIMIT_MS = 1_500;
+/** After Enter: how long the agent gets to report that it works. */
+export const REACT_LIMIT_MS = 10_000;
 
 /** The questions of the input gate: before the first character, and before Enter. */
 export type TypeQuestions = Required<Pick<AutoInputOptions, 'stillWanted' | 'beforeSubmit'>>;
+/** Why the line stands still and only the host can help. */
+export type HoldKind = 'box' | 'noReaction';
 
 export interface CollabQueueDeps {
   /** The host's own last known state. */
@@ -34,28 +39,33 @@ export interface CollabQueueDeps {
   api: Pick<ShareApi, 'requestAck' | 'requestDone' | 'requestGate'>;
   /** undefined: the terminal is not in this window, or its saved output is being written again. */
   presence(terminalId: string): AgentPresence | undefined;
-  /** The agent waits for an approval or an answer. */
-  isBlocked(terminalId: string): boolean;
+  /** The last report of the agent. blocked: it waits for an approval or an answer. */
+  agentState(terminalId: string): AgentTabState | undefined;
   isHumanTyping(terminalId: string): boolean;
-  /** Text of the host is in the input box and not sent. Ours would go out behind it, as one prompt. */
-  hasDraft(terminalId: string): boolean;
+  /** Text of the host may be in the input box. Ours would go out behind it, as one prompt. */
+  boxMayHoldText(terminalId: string): boolean;
+  /** Text of a guest is in the input box and will not be sent. Kept by the input gate. */
+  hasLeftover(terminalId: string): boolean;
   /** Without it a paste is read as keys, and each line break as Enter. */
   takesPastes(terminalId: string): boolean;
   /** The last rows look like a shell prompt: the same check that keeps relay notes out of shells. */
   atShellPrompt(terminalId: string): Promise<boolean>;
   /** The input gate holds a pasted text whose Enter it still owes. */
   hasUnsent(terminalId: string): boolean;
-  /** When the agent last took what was in its input box. 0: never seen. */
-  lastSubmitAt(terminalId: string): number;
+  /** Not to press the Enter that is owed for a guest's text. */
+  cancelUnsent(terminalId: string): void;
   /** "guest" in the language of the host. */
   guestWord(): string;
   /** Before the last look, for example to learn which key sends the text. */
   prepare(terminalId: string): Promise<void>;
   /** Through the input gate. */
-  type(terminalId: string, text: string, questions: TypeQuestions): Promise<AutoInputResult>;
+  type(terminalId: string, text: string, guestName: string, questions: TypeQuestions): Promise<AutoInputResult>;
+  /** This is written now, and the agent will report it as a prompt. */
+  noteLine(terminalId: string, line: string): void;
   record(entry: SharedRequest): void;
-  /** `typed`: what the agent was given for it. */
-  update(terminalId: string, id: string, change: Pick<SharedRequest, 'status' | 'refusedReason'>, typed?: string): void;
+  update(terminalId: string, id: string, change: Pick<SharedRequest, 'status' | 'refusedReason'>): void;
+  /** For the bar under the terminal. null: the line goes on by itself. */
+  setHold(terminalId: string, hold: HoldKind | null): void;
   now(): number;
   sleep(ms: number): Promise<void>;
 }
@@ -63,13 +73,15 @@ export interface CollabQueueDeps {
 interface Item {
   request: CollabRequest;
   text: string;
-  /** With the label in front, once it was handed to the gate. */
-  typed?: string;
+  /** By the clock of this window. */
+  cameAt: number;
   /** The server knows by now that we took it. */
   accepted: Promise<boolean>;
   asked: boolean;
-  /** Its text is on its way into the terminal, so only the gate knows how it ends. */
-  typing: boolean;
+  /** Ended before that. It stays so, whatever is allowed again since. */
+  endedEarly?: End;
+  /** Its text is in the box, and the gate owes its Enter. */
+  owed: boolean;
   over: boolean;
   firstTryAt?: number;
   awaySince?: number;
@@ -78,17 +90,13 @@ interface Item {
 interface Line {
   items: Item[];
   running: boolean;
-  /**
-   * Since when text of a guest may be left in the input box without anybody owing its Enter. The
-   * next text would be pasted behind it, and two people's words would go out as one prompt.
-   */
-  leftoverSince: number | null;
-  /** When Enter was pressed for the last one, until the agent took it or had the time to. */
-  sentAt: number | null;
+  /** The last one that was sent, until the agent's turn is over. `worked`: it has reported work since. */
+  inAgent: { at: number; worked: boolean } | null;
+  hold: HoldKind | null;
 }
 
 const GATE_REASON = {
-  paused: 'cancelled', notAllowed: 'not-allowed', shell: 'no-agent', unknown: 'no-agent',
+  paused: 'cancelled', notAllowed: 'not-allowed', shell: 'no-agent', unknown: 'no-agent', withdrawn: 'cancelled', changed: 'cancelled',
 } satisfies Record<NonNullable<RequestGate['reason']>, RefusedReason>;
 
 type End = { status: 'sent' } | { status: 'refused'; reason: Exclude<RefusedReason, 'invalid' | 'too-long' | 'rate'> };
@@ -97,6 +105,11 @@ const SENT: End = { status: 'sent' };
 
 export interface CollabQueue {
   onRequest(request: CollabRequest): void;
+  onWithdrawn(withdrawn: Pick<WithdrawnRequests, 'shareId' | 'requestIds'>): void;
+  /** Each report of the agent, as it comes. */
+  onAgentState(terminalId: string, state: AgentTabState): void;
+  /** The host has seen that the agent did not react, and wants the next one typed. */
+  goOn(terminalId: string): void;
   stop(): void;
 }
 
@@ -106,22 +119,28 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
   const seen = new Set<string>();
   let stopped = false;
 
-  /** Why nothing of this share may be typed now, by what this window knows itself. */
-  const notNow = ({ terminalId, shareId }: CollabRequest): 'cancelled' | 'not-allowed' | null => {
+  /**
+   * Why nothing of this share may be typed now, by what this window knows itself. The author is not
+   * asked for when the request has just come: the news about a new guest may still be on its way.
+   */
+  const notNow = ({ terminalId, shareId, author }: CollabRequest, justCame = false): 'cancelled' | 'not-allowed' | null => {
     const share = deps.shareForTerminal(terminalId);
     if (stopped || !share || share.shareId !== shareId || share.state !== 'live') return 'cancelled';
-    return share.allowRequests ? null : 'not-allowed';
+    if (!share.allowRequests) return 'not-allowed';
+    return justCame || share.participants.some((p) => p.id === author.id) ? null : 'cancelled';
   };
+  const tooOld = (item: Item) => deps.now() - item.cameAt >= AGE_LIMIT_MS;
   /** The same and what it knows about the terminal, for the moment something is written to it. */
-  const notHere = (request: CollabRequest): End | null => {
-    const why = notNow(request);
-    if (why) return refused(why);
-    const { terminalId } = request;
+  const notHere = (item: Item): End | null => {
+    const why = notNow(item.request);
+    if (why || item.over || tooOld(item)) return refused(why ?? 'cancelled');
+    const { terminalId } = item.request;
     return deps.presence(terminalId) === 'running' && deps.takesPastes(terminalId) ? null : refused('no-agent');
   };
-  /** The agent has had the time to take the request before. */
-  const taken = (terminalId: string, line: Line) => line.sentAt === null
-    || deps.lastSubmitAt(terminalId) > line.sentAt || deps.now() - line.sentAt >= TAKEN_LIMIT_MS;
+  const forget = (terminalId: string, line: Line) => {
+    const idle = !line.running && line.items.length === 0 && !line.inAgent;
+    if (idle && lines.get(terminalId) === line) lines.delete(terminalId);
+  };
 
   const finish = (item: Item, end: End) => {
     if (item.over) return;
@@ -130,22 +149,35 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     const line = lines.get(terminalId);
     if (line) line.items = line.items.filter((other) => other !== item);
     const reason = end.status === 'refused' ? end.reason : undefined;
-    deps.update(terminalId, requestId, { status: end.status, ...(reason ? { refusedReason: reason } : {}) }, item.typed);
+    deps.update(terminalId, requestId, { status: end.status, ...(reason ? { refusedReason: reason } : {}) });
     deps.api.requestDone({ requestId, status: end.status, ...(reason ? { reason } : {}) })
       .catch(() => { console.error('[Share] share_request_done failed'); });
+  };
+  /**
+   * Ends it for good, wherever it is. If it is being typed right now, the questions of the gate are
+   * answered with no from here on.
+   */
+  const endNow = (item: Item, end: End) => {
+    if (!item.asked) { item.endedEarly ??= end; return; }
+    if (item.owed) deps.cancelUnsent(item.request.terminalId);
+    finish(item, end);
+  };
+  const endOld = (line: Line) => {
+    for (const item of [...line.items]) if (tooOld(item)) endNow(item, refused('cancelled'));
+  };
+
+  const entered = (line: Line, terminalId: string) => {
+    line.inAgent = { at: deps.now(), worked: deps.agentState(terminalId) === 'working' };
   };
 
   /** One look. null: not now, look again after a while. */
   const attempt = async (line: Line, item: Item): Promise<End | null> => {
     const { request, text } = item;
-    const { terminalId, shareId } = request;
+    const { terminalId, shareId, requestId } = request;
     const stop = notNow(request);
     if (stop) return refused(stop);
     // The gate still owes an Enter: whatever is typed now would go out together with that text.
-    if (deps.hasUnsent(terminalId) || !taken(terminalId, line)) return null;
-    line.sentAt = null;
-    item.firstTryAt ??= deps.now();
-    const tooLong = deps.now() - item.firstTryAt >= TYPING_LIMIT_MS;
+    if (deps.hasUnsent(terminalId)) return null;
 
     const presence = deps.presence(terminalId);
     if (presence === undefined) {
@@ -153,17 +185,27 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       return deps.now() - item.awaySince >= AWAY_LIMIT_MS ? refused('no-writer') : null;
     }
     item.awaySince = undefined;
-    // The input box went away with the agent.
-    if (presence !== 'running') { line.leftoverSince = null; return refused('no-agent'); }
-    if (deps.isBlocked(terminalId)) return refused('blocked');
-    if (line.leftoverSince !== null) {
-      if (deps.lastSubmitAt(terminalId) <= line.leftoverSince) return tooLong ? refused('typing') : null;
-      line.leftoverSince = null;
+    if (presence !== 'running') { line.inAgent = null; return refused('no-agent'); }
+    if (line.inAgent) {
+      if (!line.inAgent.worked && deps.now() - line.inAgent.at >= REACT_LIMIT_MS) line.hold = 'noReaction';
+      return null;
     }
-    if (deps.isHumanTyping(terminalId) || deps.hasDraft(terminalId)) return tooLong ? refused('typing') : null;
+    const state = deps.agentState(terminalId);
+    if (state === 'blocked') return refused('blocked');
+    if (state === 'working') return null;
+
+    item.firstTryAt ??= deps.now();
+    // Also when it is only other automatic input that keeps getting in before this.
+    if (deps.now() - item.firstTryAt >= TYPING_LIMIT_MS) return refused('typing');
+    // The bar shows what is left of a guest by itself.
+    if (deps.hasLeftover(terminalId)) return null;
+    if (deps.boxMayHoldText(terminalId)) { line.hold = 'box'; return null; }
+    if (deps.isHumanTyping(terminalId)) return null;
     if (await deps.atShellPrompt(terminalId)) return refused('no-agent');
+    const typed = typedLine(deps.guestWord(), request.author.name, text);
+    if (typed === null) return refused('no-agent');
     await deps.prepare(terminalId);
-    const gate = await deps.api.requestGate({ shareId });
+    const gate = await deps.api.requestGate({ shareId, requestId });
     if (!gate.ok) return refused(GATE_REASON[gate.reason ?? 'unknown']);
     const lookedAt = deps.now();
 
@@ -173,45 +215,48 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     const questions: TypeQuestions = {
       // Maybe after other automatic input that was in line before this.
       stillWanted() {
-        stoppedBy = item.over ? refused('cancelled') : notHere(request);
-        lookAgain = !stoppedBy && (deps.now() - lookedAt > LOOK_LIMIT_MS || deps.hasDraft(terminalId));
-        item.typing = !stoppedBy && !lookAgain;
-        return item.typing;
+        stoppedBy = notHere(item);
+        if (stoppedBy) return false;
+        lookAgain = deps.now() - lookedAt > LOOK_LIMIT_MS || deps.boxMayHoldText(terminalId)
+          || deps.agentState(terminalId) === 'working';
+        if (!lookAgain) deps.noteLine(terminalId, typed);
+        return !lookAgain;
       },
       // More than a second after the text: if the agent went away meanwhile, the shell that came
       // back has read the text, and our Enter would run it.
       async beforeSubmit() {
-        stoppedBy = notHere(request);
+        stoppedBy = notHere(item);
         if (stoppedBy) return false;
-        const last = await Promise.race([
-          deps.api.requestGate({ shareId }).catch((): RequestGate => ({ ok: false, reason: 'unknown' })),
-          deps.sleep(LAST_LOOK_MS).then((): RequestGate => ({ ok: false, reason: 'unknown' })),
-        ]);
-        stoppedBy = last.ok ? notHere(request) : refused(GATE_REASON[last.reason ?? 'unknown']);
+        // What it is when the gate stops waiting for the answer.
+        stoppedBy = refused('no-agent');
+        const last = await deps.api.requestGate({ shareId, requestId }).catch((): RequestGate => ({ ok: false, reason: 'unknown' }));
+        stoppedBy = last.ok ? notHere(item) : refused(GATE_REASON[last.reason ?? 'unknown']);
         return !stoppedBy;
       },
     };
-    const typed = typedLine(deps.guestWord(), request.author.name, text);
-    if (typed === null) return refused('no-agent');
-    item.typed = typed;
-    const result = await deps.type(terminalId, item.typed, questions);
+    deps.setHold(terminalId, null);
+    const result = await deps.type(terminalId, typed, request.author.name, questions);
     if (lookAgain) return null;
-    if (result.ok) { line.sentAt = deps.now(); return SENT; }
+    if (result.ok) { entered(line, terminalId); return SENT; }
     if (result.unsent) {
-      // The text is in the box and the gate presses Enter once the dialog is answered. For the
-      // guest it is sent; the next in line waits until the gate is done with it.
-      finish(item, SENT);
-      const outcome = await result.pending;
-      if (outcome?.outcome !== 'dropped') line.sentAt = deps.now();
-      else if (outcome.why !== 'gone') line.leftoverSince = deps.now();
-      return SENT;
+      // The text is in the box and the gate presses Enter once the dialog is answered. Until then
+      // it waits like the others, and can be taken back like them.
+      item.owed = true;
+      let outcome = null as UnsentOutcome | null;
+      const pending = result.pending?.then((o) => { outcome = o; });
+      while (pending && !outcome) {
+        await Promise.race([pending, deps.sleep(RETRY_MS)]);
+        if (!outcome) endOld(line);
+      }
+      item.owed = false;
+      if (outcome?.outcome !== 'dropped') { entered(line, terminalId); return SENT; }
+      if (outcome.why === 'gone') return refused('no-agent');
+      return outcome.why === 'disposed' ? refused('no-writer') : stoppedBy ?? refused('cancelled');
     }
-    const started = item.typing;
-    if (started) line.leftoverSince = deps.now();
-    if (result.reason === 'typing') return tooLong ? refused('typing') : null;
+    if (result.reason === 'typing') return null;
     if (result.reason === 'blocked') {
       // Not a dialog but text of somebody else in the box, since the look above.
-      return deps.hasUnsent(terminalId) && !deps.isBlocked(terminalId) ? null : refused('blocked');
+      return deps.hasUnsent(terminalId) && deps.agentState(terminalId) !== 'blocked' ? null : refused('blocked');
     }
     if (result.reason === 'cancelled') return stoppedBy ?? refused('cancelled');
     return refused('no-writer');
@@ -223,7 +268,9 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     while (line.items.length > 0) {
       const item = line.items[0];
       if (!await item.accepted) { line.items = line.items.filter((other) => other !== item); continue; }
+      endOld(line);
       if (item.over) continue;
+      line.hold = null;
       let end: End | null;
       try {
         end = await attempt(line, item);
@@ -231,18 +278,20 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
         end = refused('no-writer');
       }
       if (end) finish(item, end);
-      else if (!item.over) await deps.sleep(RETRY_MS);
+      deps.setHold(terminalId, item.over ? null : line.hold);
+      if (!item.over) await deps.sleep(RETRY_MS);
     }
     line.running = false;
-    if (line.leftoverSince === null && taken(terminalId, line) && lines.get(terminalId) === line) lines.delete(terminalId);
+    deps.setHold(terminalId, null);
+    forget(terminalId, line);
   };
 
-  /** What waits is told at once, not when its turn comes. */
+  /** What may not be typed any more is ended at once, not when its turn comes: it could be allowed again by then. */
   const onShares = () => {
     for (const line of lines.values()) {
       for (const item of [...line.items]) {
-        const why = item.asked && !item.typing && notNow(item.request);
-        if (why) finish(item, refused(why));
+        const why = notNow(item.request, !item.asked);
+        if (why) endNow(item, refused(why));
       }
     }
   };
@@ -265,12 +314,15 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       if (seen.size > 500) seen.delete(seen.values().next().value!);
 
       const checked = checkCollabText(request.text, REQUEST_TEXT_MAX);
-      const line = lines.get(terminalId) ?? { items: [], running: false, leftoverSince: null, sentAt: null };
+      const line = lines.get(terminalId) ?? { items: [], running: false, inAgent: null, hold: null };
       const waiting = line.items.filter((item) => item.request.author.id === author.id).length;
-      const why = notNow(request) ?? ('problem' in checked ? checked.problem : waiting >= MAX_WAITING_PER_GUEST ? 'queue-full' : null);
+      const full = waiting >= MAX_WAITING_PER_GUEST || line.items.length >= MAX_WAITING_PER_TAB;
+      const why = notNow(request, true) ?? ('problem' in checked ? checked.problem : full ? 'queue-full' : null);
       if (why || 'problem' in checked) { void answer(requestId, why ?? 'invalid'); return; }
 
-      const item: Item = { request, text: checked.text, accepted: Promise.resolve(false), asked: false, typing: false, over: false };
+      const item: Item = {
+        request, text: checked.text, cameAt: deps.now(), accepted: Promise.resolve(false), asked: false, owed: false, over: false,
+      };
       // In line right away: a later request must not get past it while the server is asked.
       line.items.push(item);
       lines.set(terminalId, line);
@@ -289,10 +341,31 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
           status: 'queued',
         });
         const changed = notNow(request);
-        if (changed) finish(item, refused(changed));
+        const end = item.endedEarly ?? (changed && refused(changed));
+        if (end) finish(item, end);
         return true;
       });
       void run(terminalId, line);
+    },
+    onWithdrawn({ shareId, requestIds }) {
+      for (const line of lines.values()) {
+        for (const item of [...line.items]) {
+          if (item.request.shareId === shareId && requestIds.includes(item.request.requestId)) endNow(item, refused('cancelled'));
+        }
+      }
+    },
+    onAgentState(terminalId, state) {
+      const line = lines.get(terminalId);
+      if (!line?.inAgent) return;
+      if (state === 'working') line.inAgent.worked = true;
+      // blocked: it asks something in the middle of its turn.
+      else if (state !== 'blocked' && line.inAgent.worked) { line.inAgent = null; forget(terminalId, line); }
+    },
+    goOn(terminalId) {
+      const line = lines.get(terminalId);
+      if (!line) return;
+      line.inAgent = null;
+      deps.setHold(terminalId, null);
     },
     stop() {
       stopped = true;

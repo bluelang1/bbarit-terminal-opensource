@@ -290,6 +290,14 @@ export const shareEn = {
   'share.host.quitText': 'The agent in this tab quit, so guests no longer see it. Start the agent again, then start sharing again in the bar below the terminal.',
   'share.host.hiddenTitle': 'Still sharing',
   'share.host.hiddenText': 'The window is hidden, but guests can still watch: {tabs}',
+
+  // input safety
+  'share.host.holdLeftover': 'Text from {name} is still in the input box',
+  'share.host.holdClear': 'Clear',
+  'share.host.holdBox': 'A request is waiting: your own text may be in the input box',
+  'share.host.holdBoxEmpty': 'The input box is empty',
+  'share.host.holdNoReaction': 'The agent did not react to the last request',
+  'share.host.holdGoOn': 'Go on',
 };
 
 export type ShareTextKey = keyof typeof shareEn;
@@ -567,4 +575,12 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.quitText': '이 탭의 에이전트가 끝나서 손님에게 더는 보이지 않습니다. 에이전트를 다시 실행한 뒤 터미널 아래 막대에서 공유를 다시 시작하세요.',
   'share.host.hiddenTitle': '계속 공유 중',
   'share.host.hiddenText': '창을 숨겨도 손님은 계속 볼 수 있습니다: {tabs}',
+
+  // input safety
+  'share.host.holdLeftover': '{name} 님의 글이 아직 입력창에 남아 있습니다',
+  'share.host.holdClear': '지우기',
+  'share.host.holdBox': '요청이 기다리는 중입니다. 내가 쓰던 글이 입력창에 있을 수 있습니다',
+  'share.host.holdBoxEmpty': '입력창이 비어 있음',
+  'share.host.holdNoReaction': '에이전트가 지난 요청에 반응하지 않았습니다',
+  'share.host.holdGoOn': '계속 진행',
 };

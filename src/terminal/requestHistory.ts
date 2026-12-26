@@ -113,10 +113,8 @@ interface TerminalHistory {
   loaded: boolean;
   /** `entries` has something the database is not known to have. */
   dirty: boolean;
-  /** Guests' requests that were typed and that Claude has not reported yet, oldest first. */
-  unreported: { id: string; text: string }[];
-  /** When Claude last reported a prompt here. */
-  reportedAt: number;
+  /** What was typed for guests, oldest first. Claude reports it when it gets to it. */
+  guestLines: { text: string; at: number }[];
 }
 
 const histories = new Map<string, TerminalHistory>();
@@ -148,7 +146,7 @@ function retryLater(terminalId: string, work: () => void): void {
 function historyOf(terminalId: string): TerminalHistory {
   let h = histories.get(terminalId);
   if (!h) {
-    h = { entries: EMPTY, loaded: false, dirty: false, unreported: [], reportedAt: 0 };
+    h = { entries: EMPTY, loaded: false, dirty: false, guestLines: [] };
     histories.set(terminalId, h);
   }
   return h;
@@ -212,30 +210,36 @@ export function addRequest(entry: SharedRequest): void {
   notify();
 }
 
-const MAX_UNREPORTED = 20;
-const comparable = (text: string) => text.normalize('NFC').replace(/\r\n?/g, '\n').trim();
-
-/**
- * What became of a guest's request. Nothing happens when the entry, or the whole tab, is gone.
- * `typed`: what the agent got, when that is not just the guest's text. Claude will report that.
- */
-export function updateRequest(
-  terminalId: string, id: string, change: Pick<SharedRequest, 'status' | 'refusedReason'>, typed?: string,
-): void {
+/** What became of a guest's request. Nothing happens when the entry, or the whole tab, is gone. */
+export function updateRequest(terminalId: string, id: string, change: Pick<SharedRequest, 'status' | 'refusedReason'>): void {
   const h = histories.get(terminalId);
   const old = h?.entries.find((r) => r.id === id);
   if (!h || !old) return;
   h.entries = h.entries.map((r) => (r === old ? { ...old, ...change } : r));
   h.dirty = true;
-  if (change.status === 'sent' && old.author.kind === 'guest' && old.kind === 'prompt') {
-    h.unreported = [...h.unreported, { id, text: comparable(typed ?? old.text) }].slice(-MAX_UNREPORTED);
-  }
   sync(terminalId);
   notify();
 }
 
-/** When Claude last reported a prompt of this tab, so its input box was sent. 0: not since the start. */
-export const lastPromptReportAt = (terminalId: string): number => histories.get(terminalId)?.reportedAt ?? 0;
+/** How long a line typed for a guest is known as the guest's. */
+export const GUEST_LINE_MS = 6 * 3_600_000;
+const MAX_GUEST_LINES = 50;
+const comparable = (text: string) => text.normalize('NFC').replace(/\r\n?/g, '\n').trim();
+
+/**
+ * `line` is typed for a guest now, exactly as it is. Also when its Enter does not come: the host
+ * may send what is left in the box, and that does not make it the host's words.
+ */
+export function noteGuestLine(terminalId: string, line: string): void {
+  const h = historyOf(terminalId);
+  const text = comparable(line);
+  h.guestLines = [...h.guestLines.filter((l) => l.text !== text), { text, at: Date.now() }].slice(-MAX_GUEST_LINES);
+}
+
+const isGuestLine = (h: TerminalHistory, text: string): boolean => {
+  const reported = comparable(text);
+  return h.guestLines.some((l) => l.text === reported && Date.now() - l.at <= GUEST_LINE_MS);
+};
 
 let idSeq = 0;
 
@@ -245,15 +249,9 @@ export function recordHostPrompt(
 ): void {
   const trimmed = text.trim();
   if (!terminalId || !trimmed) return;
-  const h = historyOf(terminalId);
-  h.reportedAt = Date.now();
   // A guest's request has its row already. Claude reports it when it gets to it, which can be long
-  // after it was typed, and it must not turn up as the host's own then.
-  const fromGuest = h.unreported.findIndex((r) => r.text === comparable(text));
-  if (fromGuest >= 0) {
-    h.unreported = h.unreported.filter((_, i) => i !== fromGuest);
-    return;
-  }
+  // after it was typed and more than once, and it must never turn up as the host's own.
+  if (isGuestLine(historyOf(terminalId), text)) return;
   const at = opts.at ?? Date.now();
   const points = trimmed.length > MAX_PROMPT_TEXT ? Array.from(trimmed) : null;
   const tooLong = !!points && points.length > MAX_PROMPT_TEXT;

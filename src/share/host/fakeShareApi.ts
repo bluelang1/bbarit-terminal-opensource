@@ -158,9 +158,20 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
   const wait = () => (delayMs ? new Promise<void>((done) => { setTimeout(done, delayMs); }) : Promise.resolve());
   const addresses = () => options.addresses ?? [VPN, LAN];
 
+  const withdrawals = listeners<Parameters<Parameters<ShareApi['onWithdrawn']>[0]>[0]>();
+  /** Requests that wait, of people who are gone or may not ask any more. */
+  const withdraw = () => {
+    for (const [requestId, { shareId, participantId }] of [...authors]) {
+      const share = view.shares.find((s) => s.shareId === shareId);
+      const why = !share || !isLive(share) ? 'paused' : !share.allowRequests ? 'off'
+        : share.participants.some((p) => p.id === participantId) ? null : 'removed';
+      if (why && authors.delete(requestId)) withdrawals.tell({ shareId, requestIds: [requestId], why });
+    }
+  };
   const setView = (change: Partial<ShareHostView>) => {
     view = complete({ ...view, ...change });
     states.tell(view);
+    withdraw();
   };
   const setShares = (shares: SharedTab[]) => setView({ shares, tunnel: tunnelFor(shares) });
   const change = (shareId: string, fn: (s: SharedTab) => SharedTab) =>
@@ -384,11 +395,13 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       return true;
     },
     async requestDone(answer) { answers.push(answer); waits(answer.requestId, -1); },
-    requestGate: async ({ shareId }) => {
+    requestGate: async ({ shareId, requestId }) => {
       const share = view.shares.find((s) => s.shareId === shareId);
       if (!share || !isLive(share)) return { ok: false, reason: 'paused' };
+      if (share.allowRequests && !authors.has(requestId)) return { ok: false, reason: 'withdrawn' };
       return share.allowRequests ? options.gate ?? { ok: true } : { ok: false, reason: 'notAllowed' };
     },
+    onWithdrawn: withdrawals.on,
     async chatSend(args: ChatSendArgs) {
       if (!isLive(find(args.shareId))) throw refusal('paused');
       return say(args.shareId, { id: 'host', name: '희성', host: true }, args.room, args.room === 'direct' ? args.participantId : undefined, args.text);

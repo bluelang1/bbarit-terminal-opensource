@@ -8,13 +8,16 @@ vi.mock('../../hooks/useKV', () => ({
 
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
 import { setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
+import { confirmInputBoxEmpty, leftoverOf } from '../../terminal/inputBox';
 import {
-  cancelPendingUnsent, noteHumanInput, pendingUnsentText, queueAutoInput, resetInputGate, setInputGateHost, writeHumanInput,
+  BEFORE_SUBMIT_LIMIT_MS, cancelPendingUnsent, noteHumanInput, pendingUnsentText, queueAutoInput, resetInputGate, setInputGateHost,
+  writeHumanInput,
 } from '../../terminal/inputGate';
-import { clearPendingCommand, dropLastCommand, feedTerminalInput } from '../../terminal/lastCommand';
+import { dropLastCommand } from '../../terminal/lastCommand';
 import type { AgentTabState } from '../../terminal/programStatus';
-import { dropRequestHistory, recordHostPrompt, requestHistoryOf } from '../../terminal/requestHistory';
-import { AWAY_LIMIT_MS, LAST_LOOK_MS, TAKEN_LIMIT_MS, TYPING_LIMIT_MS } from './collabQueue';
+import { dropRequestHistory, GUEST_LINE_MS, recordHostPrompt, requestHistoryOf } from '../../terminal/requestHistory';
+import { collabHoldOf } from './collabHold';
+import { AGE_LIMIT_MS, AWAY_LIMIT_MS, MAX_WAITING_PER_TAB, REACT_LIMIT_MS, TYPING_LIMIT_MS } from './collabQueue';
 import { startCollabQueue } from './collabQueueHost';
 import { checkCollabText, REQUEST_TEXT_MAX, typedLine } from './collabText';
 import { createFakeShareApi, fakeParticipant, fakeShare, type FakeOptions } from './fakeShareApi';
@@ -27,12 +30,24 @@ const [MINSU, JIYOUNG, CHULSU] = people.map((p) => p.id);
 
 let written = '';
 let agent: AgentTabState = 'idle';
+/** The agent starts to work on what it is sent, and is done with it soon after. */
+let reacts = true;
 let presence: AgentPresence | undefined = 'running';
 let tail = '';
 let hasWriter = true;
 let pastes = true;
 let onWrite: (data: string) => void = () => {};
-const write = (data: string) => { written += data; onWrite(data); };
+const report = (state: AgentTabState) => {
+  agent = state;
+  window.dispatchEvent(new CustomEvent(AGENT_STATUS_EVENT, { detail: { terminalId: 't1', state } }));
+};
+const write = (data: string) => {
+  written += data;
+  onWrite(data);
+  if (!reacts || !data.endsWith('\r')) return;
+  setTimeout(() => report('working'), 50);
+  setTimeout(() => report('done'), 400);
+};
 /** Without the marks of a paste and without the labels, which have tests of their own. */
 const bare = (text: string) => text.replace(/\x1b\[20[01]~/g, '').replace(/^\[손님 [^\]]*\] /, '').replace(' [/손님]', '');
 /** What the agent was sent, one entry for each Enter. */
@@ -41,20 +56,29 @@ const prompts = () => written.split('\r').slice(0, -1).map(bare);
 const unsent = () => bare(written.split('\r').at(-1) ?? '');
 const settle = (ms = 3_000) => vi.advanceTimersByTimeAsync(ms);
 const history = (id = 't1') => requestHistoryOf(id).map((r) => [r.text, r.status, ...(r.refusedReason ? [r.refusedReason] : [])]);
+const type = (data: string) => writeHumanInput('t1', data, write);
 
+type Api = ReturnType<typeof createFakeShareApi>;
 let stop: () => void = () => {};
 async function setup(share: Partial<SharedTab> = {}, options: FakeOptions = {}, inMain = true) {
-  const api = createFakeShareApi({ shares: [fakeShare({ allowRequests: true, participants: people, ...share })] }, options);
+  const invites = people.flatMap(({ inviteId: id, name }) => (id ? [{ id, name, createdAt: 1, revokedAt: null, connected: true }] : []));
+  const api = createFakeShareApi({ shares: [fakeShare({ allowRequests: true, invites, participants: people, ...share })] }, options);
+  const withdrawals = vi.spyOn(api, 'onWithdrawn');
   const store = createShareStore(api);
   const prepare = vi.fn(async () => {});
   stop = startCollabQueue(store, () => ({ readTail: async () => tail, agentState: () => agent, prepare, guestWord: '손님' }), () => inMain);
   await settle(0);
-  return { api, store, prepare, ask: (who: string, text: string) => api.request(S, who, text) };
+  return {
+    api, store, prepare,
+    ask: (who: string, text: string) => api.request(S, who, text),
+    /** The event alone, without a change of the state that says the same. */
+    withdraw: (...requestIds: string[]) => withdrawals.mock.calls[0][0]({ shareId: S, requestIds, why: 'changed' }),
+  };
 }
 
 beforeEach(() => {
   vi.useFakeTimers();
-  written = ''; agent = 'idle'; presence = 'running'; tail = ''; hasWriter = true; pastes = true; onWrite = () => {};
+  written = ''; agent = 'idle'; reacts = true; presence = 'running'; tail = ''; hasWriter = true; pastes = true; onWrite = () => {};
   setAgentPresenceHost(() => presence);
   setInputGateHost({
     getWriter: () => (hasWriter ? write : null),
@@ -145,6 +169,16 @@ describe('the line', () => {
     expect(history().map(([text]) => text)).toEqual(['mine', '3', '2', '1']);
   });
 
+  it('has room for twenty requests of all guests together', async () => {
+    noteHumanInput('t1');
+    const many = Array.from({ length: MAX_WAITING_PER_TAB + 1 }, (_, i) => fakeParticipant(`g${i}`));
+    const { api, ask } = await setup({ participants: many });
+    const ids = many.map((p) => ask(p.id, `of ${p.name}`));
+    await settle(0);
+    expect(MAX_WAITING_PER_TAB).toBe(20);
+    expect(api.answers.filter((a) => !a.accepted)).toEqual([{ requestId: ids[20], accepted: false, reason: 'queue-full' }]);
+  });
+
   it('types a request once, also when its event comes twice', async () => {
     const { api } = await setup();
     api.request(S, MINSU, 'once', { requestId: 'same' });
@@ -193,6 +227,7 @@ describe('what keeps a request out of the tab', () => {
   });
   it.each([
     ['paused', 'cancelled'], ['notAllowed', 'not-allowed'], ['shell', 'no-agent'], ['unknown', 'no-agent'],
+    ['withdrawn', 'cancelled'], ['changed', 'cancelled'],
   ] as const)('the look of the Rust side: %s', async (reason, refusedReason) => {
     const { ask } = await setup({}, { gate: { ok: false, reason } });
     ask(MINSU, 'a');
@@ -258,7 +293,7 @@ describe('when things change while requests wait', () => {
     ['the share is paused', 'cancelled', (api) => api.pause({ shareId: S })],
     ['the share ends', 'cancelled', (api) => api.end({ shareId: S })],
     ['the tab is closed', 'cancelled', (api) => api.endForTerminal({ terminalId: 't1' })],
-  ] as [string, string, (api: ReturnType<typeof createFakeShareApi>) => Promise<unknown>][])('refuses all of them at once: %s', async (_, reason, act) => {
+  ] as [string, string, (api: Api) => Promise<unknown>][])('refuses all of them at once: %s', async (_, reason, act) => {
     const { api, ask } = await setup();
     noteHumanInput('t1');
     ask(MINSU, 'a');
@@ -277,21 +312,69 @@ describe('when things change while requests wait', () => {
     await settle(10_000);
     expect([written, history()]).toEqual(['', [['a', 'refused', 'not-allowed']]]);
   });
+  it('ends those of a guest who was removed, and only those', async () => {
+    const { api, ask } = await setup();
+    noteHumanInput('t1');
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    ask(MINSU, 'c');
+    await settle(0);
+    await api.participantKick({ shareId: S, participantId: MINSU });
+    expect(history()).toEqual([['c', 'refused', 'cancelled'], ['b', 'queued'], ['a', 'refused', 'cancelled']]);
+    await settle(10_000);
+    expect(prompts()).toEqual(['b']);
+  });
+  it('ends what the server took back, also before its answer came', async () => {
+    const { api, ask, withdraw } = await setup();
+    noteHumanInput('t1');
+    const a = ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(0);
+    let answer: (ok: boolean) => void = () => {};
+    vi.spyOn(api, 'requestAck').mockImplementationOnce(() => new Promise((done) => { answer = done; }));
+    const c = ask(CHULSU, 'c');
+    withdraw(a, c);
+    expect(history()).toEqual([['b', 'queued'], ['a', 'refused', 'cancelled']]);
+    answer(true);
+    await settle(10_000);
+    expect(history()).toEqual([['c', 'refused', 'cancelled'], ['b', 'sent'], ['a', 'refused', 'cancelled']]);
+    expect(prompts()).toEqual(['b']);
+  });
+  it.each(['waits for the answer of the server', 'is typed'])('off and on again does not bring back a request that %s', async (when) => {
+    const { api, ask } = await setup();
+    const offAndOn = () => {
+      void api.allowRequests({ shareId: S, on: false });
+      void api.allowRequests({ shareId: S, on: true });
+    };
+    if (when === 'is typed') {
+      onWrite = (data) => { if (data.includes('201~')) offAndOn(); };
+      ask(MINSU, 'a');
+    } else {
+      let answer: (ok: boolean) => void = () => {};
+      vi.spyOn(api, 'requestAck').mockImplementationOnce(() => new Promise((done) => { answer = done; }));
+      ask(MINSU, 'a');
+      offAndOn();
+      answer(true);
+    }
+    await settle(10_000);
+    expect([prompts(), history()]).toEqual([[], [['a', 'refused', 'not-allowed']]]);
+  });
 });
 
 describe('text that is in the box while a dialog is open', () => {
   /** The dialog opens after the paste and before Enter. */
   const dialogAfterPaste = () => { onWrite = () => { agent = 'blocked'; onWrite = () => {}; }; };
 
-  it('counts as sent, is not pasted again, and holds the next one until its Enter', async () => {
-    const { ask } = await setup();
+  it('waits like the others until its Enter, is not pasted again, and holds the next one', async () => {
+    const { api, ask } = await setup();
     dialogAfterPaste();
     ask(MINSU, 'a');
     ask(JIYOUNG, 'b');
     await settle(60_000);
     expect([prompts(), unsent()]).toEqual([[], 'a']);
-    expect(history()).toEqual([['b', 'queued'], ['a', 'sent']]);
-    agent = 'working';
+    expect(history()).toEqual([['b', 'queued'], ['a', 'queued']]);
+    expect(api.answers.some((x) => x.status)).toBe(false);
+    report('working');
     await settle(10_000);
     expect(prompts()).toEqual(['a', 'b']);
     expect(history()).toEqual([['b', 'sent'], ['a', 'sent']]);
@@ -303,39 +386,36 @@ describe('text that is in the box while a dialog is open', () => {
     ask(MINSU, 'a');
     await settle(5_000);
     expect(pendingUnsentText('t1')).toBe('[손님 민수] a [/손님]');
-    agent = 'working';
-    if (how === 'the gate dropped it') cancelPendingUnsent('t1'); else writeHumanInput('t1', '!', write);
+    report('done');
+    if (how === 'the gate dropped it') cancelPendingUnsent('t1'); else type('!');
     ask(JIYOUNG, 'b');
     await settle(60_000);
     expect(prompts()).toEqual([]);
-    expect(history()[0]).toEqual(['b', 'queued']);
-    // Claude took what was in the box: it is empty now.
-    clearPendingCommand('t1');
-    recordHostPrompt('t1', 'a!');
+    expect(history()).toEqual([['b', 'queued'], ['a', 'refused', 'cancelled']]);
+    expect(leftoverOf('t1')?.name).toBe('민수');
+    // The host sends what is there.
+    type('\r');
     await settle(10_000);
     expect(written.endsWith('\x1b[200~[손님 지영] b [/손님]\x1b[201~\r')).toBe(true);
-    expect(history()[1]).toEqual(['b', 'sent']);
+    expect(history()[0]).toEqual(['b', 'sent']);
   });
 
-  it('knows from the next round of work that another agent took it', async () => {
-    const { ask } = await setup({ cliType: 'codex' });
-    const report = (state: AgentTabState) => {
-      agent = state;
-      window.dispatchEvent(new CustomEvent(AGENT_STATUS_EVENT, { detail: { terminalId: 't1', state } }));
-    };
+  it.each([
+    ['requests are switched off', 'not-allowed', (api) => api.allowRequests({ shareId: S, on: false })],
+    ['the share is paused', 'cancelled', (api) => api.pause({ shareId: S })],
+    ['the guest is removed', 'cancelled', (api) => api.participantKick({ shareId: S, participantId: MINSU })],
+    ['it is too old', 'cancelled', () => settle(AGE_LIMIT_MS)],
+  ] as [string, string, (api: Api) => Promise<unknown>][])('gets no Enter any more when %s', async (_, reason, act) => {
+    const { api, ask } = await setup();
     dialogAfterPaste();
     ask(MINSU, 'a');
     await settle(5_000);
+    await act(api);
+    expect(history()).toEqual([['a', 'refused', reason]]);
+    expect(leftoverOf('t1')).toMatchObject({ from: 'collab', name: '민수' });
     report('working');
-    cancelPendingUnsent('t1');
-    ask(JIYOUNG, 'b');
-    // The end of the round that was going on says nothing about the box.
-    report('done');
-    await settle(5_000);
-    expect(unsent()).toBe('a');
-    report('working');
-    await settle(5_000);
-    expect(history()[0]).toEqual(['b', 'sent']);
+    await settle(60_000);
+    expect([prompts(), unsent()]).toEqual([[], 'a']);
   });
 });
 
@@ -381,24 +461,41 @@ describe('the typed line', () => {
 });
 
 describe('the input box of the host', () => {
-  it('is left alone while a draft is in it, and used once it is empty', async () => {
+  it('is left alone while a draft is in it, whatever the agent reports, and used once it is sent', async () => {
     const { ask } = await setup();
-    feedTerminalInput('t1', '!');
+    type('!');
     ask(MINSU, 'a');
-    await settle(60_000);
-    expect([written, history()]).toEqual(['', [['a', 'queued']]]);
-    clearPendingCommand('t1');
+    await settle(10_000);
+    report('working');
+    await settle(1_000);
+    report('done');
+    await settle(40_000);
+    expect([written, history()]).toEqual(['!', [['a', 'queued']]]);
+    expect(collabHoldOf('t1')?.kind).toBe('box');
+    type('\r');
+    await settle(10_000);
+    expect(prompts()).toEqual(['!', 'a']);
+    expect(collabHoldOf('t1')).toBeUndefined();
+  });
+  it('is used when the host says that it is empty', async () => {
+    const { ask } = await setup();
+    type('\x1b[A');
+    ask(MINSU, 'a');
+    await settle(10_000);
+    expect(history()).toEqual([['a', 'queued']]);
+    confirmInputBoxEmpty('t1');
     await settle();
-    expect(prompts()).toEqual(['a']);
+    expect(history()).toEqual([['a', 'sent']]);
   });
   it('is not waited for longer than two minutes', async () => {
     const { ask } = await setup();
-    feedTerminalInput('t1', 'half a tho');
+    type('half a tho');
     ask(MINSU, 'a');
     await settle(TYPING_LIMIT_MS - 1_000);
     expect(history()).toEqual([['a', 'queued']]);
     await settle(2_000);
-    expect([written, history()]).toEqual(['', [['a', 'refused', 'typing']]]);
+    expect([unsent(), history()]).toEqual(['half a tho', [['a', 'refused', 'typing']]]);
+    expect(collabHoldOf('t1')).toBeUndefined();
   });
   it('gets nothing that would not arrive as a paste', async () => {
     const { ask } = await setup();
@@ -417,7 +514,7 @@ describe('the last looks', () => {
     const { api, ask } = await setup();
     const gate = vi.spyOn(api, 'requestGate');
     void other(2_000);
-    ask(MINSU, 'a');
+    const requestId = ask(MINSU, 'a');
     await settle(2_100);
     expect(prompts()).toEqual(['other']);
     expect(unsent()).toBe('');
@@ -426,22 +523,32 @@ describe('the last looks', () => {
     await settle();
     expect(prompts()).toEqual(['other', 'a']);
     // The second look, and the one before Enter.
-    expect(gate).toHaveBeenCalledTimes(3);
+    expect(gate.mock.calls).toEqual(Array(3).fill([{ shareId: S, requestId }]));
+  });
+  it('does not look again and again for longer than two minutes', async () => {
+    const { ask } = await setup();
+    reacts = false;
+    for (let i = 0; i < 80; i++) void other(2_000);
+    ask(MINSU, 'a');
+    await settle(200_000);
+    expect(new Set(prompts())).toEqual(new Set(['other']));
+    expect(history()).toEqual([['a', 'refused', 'typing']]);
   });
   it('sees a draft of the host that came meanwhile', async () => {
     const { ask } = await setup();
     void other(1_000);
     ask(MINSU, 'a');
     await settle(500);
-    feedTerminalInput('t1', 'mine');
+    type('mine');
     await settle(20_000);
-    expect([prompts(), history()]).toEqual([['other'], [['a', 'queued']]]);
+    expect([prompts(), unsent(), history()]).toEqual([['other'], 'mine', [['a', 'queued']]]);
   });
 
   it.each([
     ['the agent quit', 'no-agent', () => { presence = 'shell'; }],
     ['pastes are off', 'no-agent', () => { pastes = false; }],
     ['the Rust side sees a shell', 'no-agent', (options) => { options.gate = { ok: false, reason: 'shell' }; }],
+    ['another agent runs', 'cancelled', (options) => { options.gate = { ok: false, reason: 'changed' }; }],
   ] as [string, string, (options: FakeOptions) => void][])('does not press Enter when %s', async (_, reason, change) => {
     const options: FakeOptions = {};
     const { ask } = await setup({}, options);
@@ -452,6 +559,7 @@ describe('the last looks', () => {
     expect(prompts()).toEqual([]);
     expect(unsent()).toBe('a');
     expect(history().at(-1)).toEqual(['a', 'refused', reason]);
+    expect(leftoverOf('t1')?.name).toBe('민수');
     // Also with an agent that is back: nobody has emptied the box as far as we know.
     onWrite = () => {};
     options.gate = undefined;
@@ -462,70 +570,120 @@ describe('the last looks', () => {
   it.each([
     ['not-allowed', (api) => api.allowRequests({ shareId: S, on: false })],
     ['cancelled', (api) => api.pause({ shareId: S })],
-  ] as [string, (api: ReturnType<typeof createFakeShareApi>) => Promise<unknown>][])('does not press Enter once it is %s', async (reason, act) => {
+    ['cancelled', (api) => api.participantKick({ shareId: S, participantId: MINSU })],
+  ] as [string, (api: Api) => Promise<unknown>][])('does not press Enter once it is %s', async (reason, act) => {
     const { api, ask } = await setup();
     onWrite = (data) => { if (data.includes('201~')) void act(api); };
     ask(MINSU, 'a');
     await settle(10_000);
     expect([prompts(), unsent(), history()]).toEqual([[], 'a', [['a', 'refused', reason]]]);
   });
+  it('does not press Enter for a request that is taken back while it is typed', async () => {
+    const { ask, withdraw } = await setup();
+    let id = '';
+    onWrite = (data) => { if (data.includes('201~')) withdraw(id); };
+    id = ask(MINSU, 'a');
+    await settle(10_000);
+    expect([prompts(), unsent(), history()]).toEqual([[], 'a', [['a', 'refused', 'cancelled']]]);
+  });
   it('does not hold the keys of the host for an answer that does not come', async () => {
     const { api, ask } = await setup();
     onWrite = (data) => { if (data.includes('201~')) vi.spyOn(api, 'requestGate').mockReturnValue(new Promise(() => {})); };
     ask(MINSU, 'a');
     await settle(1_000);
-    writeHumanInput('t1', 'x', write);
-    await settle(LAST_LOOK_MS + 1_000);
+    type('x');
+    await settle(BEFORE_SUBMIT_LIMIT_MS + 1_000);
     expect(unsent()).toBe('ax');
     expect(history()).toEqual([['a', 'refused', 'no-agent']]);
   });
 });
 
-describe('two requests in a row', () => {
-  const firstEnterAt = async (ask: (who: string, text: string) => string) => {
-    ask(MINSU, 'a');
-    ask(JIYOUNG, 'b');
-    while (prompts().length === 0) await settle(10);
-  };
-  it('waits a moment for the agent to take the first', async () => {
+describe('one request in the agent at a time', () => {
+  it('waits until the agent has nothing to do', async () => {
+    agent = 'working';
     const { ask } = await setup();
-    await firstEnterAt(ask);
-    await settle(TAKEN_LIMIT_MS - 50);
-    expect(unsent()).toBe('');
+    ask(MINSU, 'a');
+    await settle(300_000);
+    expect([written, history()]).toEqual(['', [['a', 'queued']]]);
+    report('done');
+    await settle();
+    expect(prompts()).toEqual(['a']);
+  });
+  it('waits until the turn of the one before is over', async () => {
+    reacts = false;
+    const { ask } = await setup();
+    ask(MINSU, 'a');
+    await settle();
+    // Also for one that comes after the line was empty.
+    ask(JIYOUNG, 'b');
+    await settle(REACT_LIMIT_MS - 3_000);
+    report('working');
+    await settle(60_000);
+    report('blocked');
+    await settle(5_000);
+    report('working');
+    await settle(5_000);
+    expect(prompts()).toEqual(['a']);
+    expect(history()).toEqual([['b', 'queued'], ['a', 'sent']]);
+    report('done');
     await settle();
     expect(prompts()).toEqual(['a', 'b']);
   });
-  it('does not wait on when the agent has said so, and also not for one that comes later', async () => {
-    const { ask } = await setup();
-    await firstEnterAt(ask);
-    await settle(10);
-    recordHostPrompt('t1', '[손님 민수] a');
-    await settle(600);
-    expect(unsent()).toContain('b');
-  });
-  it('waits as well when the second comes after the line was empty', async () => {
+  it('stops when the agent does not react, until the host says to go on', async () => {
+    reacts = false;
     const { ask } = await setup();
     ask(MINSU, 'a');
-    while (prompts().length === 0) await settle(10);
     ask(JIYOUNG, 'b');
-    await settle(TAKEN_LIMIT_MS - 50);
-    expect(unsent()).toBe('');
+    await settle(REACT_LIMIT_MS);
+    expect(collabHoldOf('t1')).toBeUndefined();
+    await settle(3_000);
+    const hold = collabHoldOf('t1');
+    expect(hold?.kind).toBe('noReaction');
+    await settle(60_000);
+    expect(prompts()).toEqual(['a']);
+    if (hold?.kind === 'noReaction') hold.goOn();
     await settle();
     expect(prompts()).toEqual(['a', 'b']);
+  });
+  it('gives up ten minutes after a request came', async () => {
+    agent = 'working';
+    const { api, ask } = await setup();
+    const requestId = ask(MINSU, 'a');
+    await settle(AGE_LIMIT_MS - 1_000);
+    expect(history()).toEqual([['a', 'queued']]);
+    await settle(2_000);
+    expect(history()).toEqual([['a', 'refused', 'cancelled']]);
+    expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'cancelled' });
+    report('done');
+    await settle(10_000);
+    expect(written).toBe('');
   });
 });
 
 describe('the history', () => {
-  it('has one row for a request, although Claude reports it too', async () => {
+  const LINE = '[손님 민수] a / b [/손님]';
+  it('has one row for a request, however late and often Claude reports it', async () => {
     const { ask } = await setup();
     ask(MINSU, 'a\nb');
     await settle(10_000);
-    // Long after it was typed: the agent was busy.
-    await settle(300_000);
-    recordHostPrompt('t1', '[손님 민수] a / b [/손님]');
+    recordHostPrompt('t1', LINE);
+    await settle(GUEST_LINE_MS - 60_000);
+    recordHostPrompt('t1', `${LINE}\n`);
     expect(history()).toEqual([['a\nb', 'sent']]);
-    // The host sends the same words: that one is the host's.
-    recordHostPrompt('t1', '[손님 민수] a / b [/손님]');
+    // More than what was typed: the host has added something.
+    recordHostPrompt('t1', `${LINE} no`);
     expect(requestHistoryOf('t1').map((r) => r.author.kind)).toEqual(['host', 'guest']);
+    await settle(120_000);
+    recordHostPrompt('t1', LINE);
+    expect(requestHistoryOf('t1')).toHaveLength(3);
+  });
+  it('does not take text of a guest for the host’s when the host sends what was left in the box', async () => {
+    const { api, ask } = await setup();
+    onWrite = (data) => { if (data.includes('201~')) void api.allowRequests({ shareId: S, on: false }); };
+    ask(MINSU, 'a\nb');
+    await settle(10_000);
+    type('\r');
+    recordHostPrompt('t1', LINE);
+    expect(history()).toEqual([['a\nb', 'refused', 'not-allowed']]);
   });
 });

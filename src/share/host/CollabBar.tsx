@@ -6,6 +6,7 @@ import { Pause, Play, Users, type LucideIcon } from 'lucide-react';
 import { errorText, fill, noticeText, privateAddressText, reachBadge, useShareStrings, type GuestNotice, type ShareStrings } from './strings';
 import { wayOf, type SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
+import { CollabHoldNotice, LeftoverBar } from './CollabHoldNotice';
 import { GuestRow } from './GuestRow';
 import { ShareConfirm } from './ShareConfirm';
 import { useBriefly, useShareAction } from './useShareAction';
@@ -36,10 +37,10 @@ export interface CollabBarProps {
   store?: ShareStore;
 }
 
-/** Nothing while the terminal is not shared. */
+/** Nothing while the terminal is not shared, unless a guest's text is still in its input box. */
 export function CollabBar({ store = shareStore, guestRow = true, onChat, ...props }: CollabBarProps) {
   const share = useShareForTerminal(props.terminalId, store);
-  if (!share) return null;
+  if (!share) return <LeftoverBar terminalId={props.terminalId} language={props.language} height={COLLAB_BAR_HEIGHT} />;
   return (
     <>
       <Bar key={share.shareId} {...props} share={share} store={store} />
@@ -145,6 +146,7 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
       >
         {message}
       </span>
+      <CollabHoldNotice terminalId={terminalId} language={language} />
       {state !== 'live' && (
         <BarButton
           ref={toggleRef}
