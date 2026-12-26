@@ -248,6 +248,7 @@ import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
 import { SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
 import { watchAgentQuit } from './terminal/agentPresence';
+import { resendPrompt } from './terminal/historyResend';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -3832,13 +3833,20 @@ function App() {
   );
   const historyBlockOfRef = useRef(historyBlockOf);
   historyBlockOfRef.current = historyBlockOf;
-  // Not queueButtonInput: that one writes into a permission dialog too (force) and keeps trying.
   const sendHistoryPrompt = async (terminalId: string, text: string) => {
     const allowed = () => historyBlockOfRef.current(terminalId) === null;
     if (!allowed()) return;
     // An agent that was killed reports nothing: do not trust its last status over a shell prompt.
-    if (looksLikePlainShellPrompt(await readTerminalTail(terminalId, 12))) return;
-    await queueAutoInput(terminalId, text, { source: 'button', submit: true, quietMs: 0, stillWanted: allowed });
+    const isAtShell = looksLikePlainShellPrompt(await readTerminalTail(terminalId, 12));
+    const refusal = isAtShell ? 'notNow' : await resendPrompt(terminalId, text, allowed);
+    if (!refusal) return;
+    const id = `history-resend:${terminalId}`;
+    const toast = {
+      id, terminalId, title: t('terminal.historyResend.title'), prompt: t(`terminal.historyResend.${refusal}`), duration: '', kind: 'info' as const,
+    };
+    setTaskToasts((prev) => [...prev.filter((x) => x.id !== id), toast].slice(-4));
+    window.clearTimeout(taskToastTimersRef.current[id]);
+    taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 10_000);
   };
   // Display state: OSC 7501 when the terminal reports it, else I/O activity (busyTerminals).
   const agentStateOf = (terminalId: string): AgentTabState => {
