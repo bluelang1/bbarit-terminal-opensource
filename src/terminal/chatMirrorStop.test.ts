@@ -12,7 +12,7 @@ import { ko } from '../i18n/ko';
 import { zh } from '../i18n/zh';
 import { chatMayCommand, createChatCursors } from './chatAccess';
 import { acknowledgeChatMirror, currentChatMirrorLink, resetChatMirrorForTest, setChatMirrorProjects, stopChatMirror } from './chatMirror';
-import { chatMirrorToast, onChatMirrorNotice, type ChatMirrorNotice } from './chatMirrorNotice';
+import { chatMirrorToast, limitToasts, onChatMirrorNotice, type ChatMirrorNotice } from './chatMirrorNotice';
 import { enqueueDiscordCommand, enqueueDiscordOutput } from './discordMirror';
 import { setTerminalStatesGetter, type MirrorState } from './remoteMirror';
 import { enqueueSlackCommand, enqueueSlackOutput } from './slackMirror';
@@ -256,8 +256,21 @@ describe('the notice on screen', () => {
     expect(seen).toHaveBeenCalledWith({ ...notice, channelLabel: '#$& ops' });
   });
 
+  it('newer toasts do not push it out; there is one for each channel', () => {
+    const ids = (list: string[]) => limitToasts(list.map((id) => ({ id }))).map(({ id }) => id);
+    expect(ids(['a', 'b', 'c', 'd', 'e'])).toEqual(['b', 'c', 'd', 'e']);
+    expect(ids(['chat-mirror:slack:C1:t1', 'a', 'chat-mirror:discord:1:t2', 'b', 'c', 'd', 'e']))
+      .toEqual(['chat-mirror:slack:C1:t1', 'chat-mirror:discord:1:t2', 'b', 'c', 'd', 'e']);
+    // Stop is for the whole channel, so the newest of its toasts is enough.
+    expect(ids(['chat-mirror:slack:C1:t1', 'a', 'chat-mirror:slack:C1:t2', 'chat-mirror:slack:C2:t1']))
+      .toEqual(['a', 'chat-mirror:slack:C1:t2', 'chat-mirror:slack:C2:t1']);
+  });
+
   it('App.tsx shows it with its button, only in the main window (source text)', () => {
     const app = readFileSync('src/App.tsx', 'utf8');
+    // Every place that adds a toast goes through limitToasts.
+    expect(app).not.toContain('.slice(-4)');
+    expect(app.match(/limitToasts\(\[\.\.\.prev/g)).toHaveLength(9);
     expect(app).toContain('chatMirrorToast(notice, tLatestRef.current, { stop: stopChatMirror, seen: acknowledgeChatMirror })');
     expect(app).toContain('onClick={(e) => { e.stopPropagation(); toast.action?.run(); dismissTaskToast(toast.id); }}');
     expect(app).toContain('onClick={(e) => { e.stopPropagation(); toast.onClose?.(); dismissTaskToast(toast.id); }}');
