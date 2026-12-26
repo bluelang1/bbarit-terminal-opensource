@@ -23,7 +23,7 @@ beforeEach(() => {
   vi.setSystemTime(1_000_000);
   resetInputGate();
   written = ''; state = 'idle'; running = true;
-  setInputGateHost({ getWriter: () => write, getAgentState: () => state, isBracketedPaste: () => false, isAgentRunning: () => running });
+  setInputGateHost({ getWriter: () => write, getAgentState: () => state, isBracketedPaste: () => false, isAgentRunning: () => running, getColumns: () => 100 });
 });
 afterEach(() => { resetInputGate(); vi.useRealTimers(); });
 
@@ -190,7 +190,7 @@ describe('text of a guest without its Enter', () => {
       keys.forEach(human);
       await settle(500);
       const left = leftoverOf(T) !== undefined;
-      human('\x15');
+      human('\x03');
       return [written.slice(0, -1), left];
     };
     expect(await during('ab', '\r', 'cd')).toEqual(['helloab', isGuest]);

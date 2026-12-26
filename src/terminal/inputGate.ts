@@ -4,7 +4,7 @@
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
   automaticTextComes, automaticTextGone, CLEAR_PRESS_GAP_MS, dropInputBox, endLeftover, feedInputBox, guestTextComes, guestTextGone,
-  leftoverOf, markInputBox, markLeftover, notePresses, planClear, resetInputBoxes,
+  isEmptiedByCtrlU, leftoverOf, markInputBox, markLeftover, notePresses, planClear, resetInputBoxes,
 } from './inputBox';
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
@@ -387,26 +387,30 @@ export function holdHumanInput(terminalId: string, data: string, write: PtyWrite
 /**
  * What of the held keys may be written while text that was refused its Enter is in the box: all up
  * to the first key that would send it. The host pressed that one without having seen the text. A
- * line break in a paste sends nothing, and after a Ctrl+U the text is gone (not in a dialog).
+ * line break in a paste sends nothing, and after a Ctrl+U the text is gone if it was in one row (not
+ * in a dialog).
  */
 function upToSubmit(terminalId: string, held: HeldInput[]): HeldInput[] {
   // Enter and \n in any case: if the agent went away, a shell reads them.
   const sends = ['\r', '\n', '\x1b\r', '\x1b\n', submitKeyFor(terminalId).key];
   const kept: HeldInput[] = [];
   let inPaste = false;
+  let ahead = '';
   for (const item of held) {
     const { data } = item;
     for (let i = 0; i < data.length; i += 1) {
       if (data.startsWith(BRACKETED_PASTE_START, i)) inPaste = true;
       else if (data.startsWith(BRACKETED_PASTE_END, i)) inPaste = false;
       if (inPaste) continue;
-      if (data[i] === '\x15' && !isBlocked(terminalId)) return held;
+      if (data[i] === '\x15' && !isBlocked(terminalId)
+        && isEmptiedByCtrlU(terminalId, host?.getColumns?.(terminalId), ahead + data.slice(0, i))) return held;
       if (sends.some((key) => data.startsWith(key, i))) {
         if (i > 0) kept.push({ ...item, data: data.slice(0, i) });
         return kept;
       }
     }
     kept.push(item);
+    ahead += data;
   }
   return kept;
 }
@@ -459,7 +463,11 @@ function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap, type
   return (data) => {
     // 질의 응답·마우스·포커스 보고는 사람이 친 글이 아니다(마지막 명령에 섞이지 않게).
     if (isNonTypingInput(data)) { write(data); return; }
-    if (typed) feedInputBox(terminalId, data, { submitKey: submitKeyFor(terminalId).key, blocked: isBlocked(terminalId) });
+    if (typed) {
+      feedInputBox(terminalId, data, {
+        submitKey: submitKeyFor(terminalId).key, blocked: isBlocked(terminalId), columns: host?.getColumns?.(terminalId),
+      });
+    }
     feedTerminalInput(terminalId, data, tap);
     write(data);
   };
