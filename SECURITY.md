@@ -11,7 +11,14 @@ The invoke bridge refuses a few things even to local clients (`src-tauri/src/bri
 - The `kv_*` commands refuse keys that hold tokens, API keys, passwords, the prompt library, a tab's prompt history or the older agent settings. Other saved text, such as agent chats, scheduled jobs and memos, stays readable.
 - `telegram_send_message` sends only while Telegram is on and only to an allowed chat; `telegram_get_updates` is refused. `discord_send_message` and `slack_send_message` send only while that integration is on and only to a channel id on its list (`agent.discordAllowedChannels`, `agent.slackAllowedChannels`).
 
-Discord and Slack remote control runs only messages from a listed person in a listed channel (`src/terminal/chatAccess.ts`), and, like Telegram remote control, never one that is more than two minutes old, such as those that arrive together after sleep, an offline time, or a late permission to read the channel's history.
+Discord and Slack remote control runs only messages from a listed person in a listed channel or, when that is turned on, in that person's direct message with the bot (`src/terminal/chatAccess.ts`), and, like Telegram remote control, never one that is more than two minutes old, such as those that arrive together after sleep, an offline time, or a late permission to read the channel's history.
+
+Direct messages with the Discord or Slack bot (`src/terminal/chatDirectMessages.ts`) are off by default and work only while that service's remote control is on:
+
+- **Who:** only people listed on a channel that allows commands (`commands: true`). Being listed on a channel that only receives text is not enough. The app never opens a direct message with anyone else, and neither runs nor answers what anyone else writes to the bot. Taking a person off the list, or turning the setting off, ends it at once.
+- **Turning it on:** set `agent.discordDirectMessages` or `agent.slackDirectMessages` to `true` in `~/.config/octo/config.json`. There is no switch in Settings yet. Both are protected settings, so agents and the local bridge cannot change them, and a running app does not take over an edit of the file: edit it while the app is closed.
+- **Permissions:** the Slack bot needs the scopes `im:write` (to open a direct message) and `im:history` (to read it), and the Slack app has to be reinstalled to the workspace after adding them. It may also need messages to be allowed in the app's App Home tab. Discord needs no further scope; the person must accept direct messages from the bot.
+- **Limits:** only replies to commands arrive in a direct message; mirrored terminal output does not reach it yet. The local bridge cannot open a direct message, and refuses to send to one unless its channel id is itself on the list.
 
 None of this is a boundary against a hostile program running as the same user. The bridge also writes files and runs shell commands, and any such program can edit `~/.config/octo/config.json` or read `~/.config/octo/.env` directly.
 
