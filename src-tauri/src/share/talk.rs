@@ -683,13 +683,17 @@ impl Registry {
         })
     }
 
-    /// Blocks everything this guest sends, chat and requests, and takes back what waits.
+    /// Blocks everything this guest sends, chat and requests, and takes back what waits. With the
+    /// common token he could come back as somebody else, so that takes nobody new from then on.
     pub fn mute(&self, share_id: &str, participant: &str, muted: bool) -> Result<(), TalkError> {
         self.change(share_id, |entry, live| {
             let person = entry.room.person_mut(participant).ok_or(TalkError::NoParticipant)?;
             person.muted = muted;
             if muted {
                 person.typing_until = None;
+                if let Some(token) = entry.share.common.as_mut().filter(|_| person.common) {
+                    token.open = false;
+                }
                 let reason = Some(RefusedReason::NotAllowed);
                 self.take_back(entry, live, Whose::Of(participant), TakenBack::Removed, reason);
             }

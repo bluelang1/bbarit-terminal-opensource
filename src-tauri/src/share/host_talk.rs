@@ -135,8 +135,12 @@ impl ShareHost {
         }
     }
 
-    pub fn mute(&self, share_id: &str, participant: &str, muted: bool) -> Result<(), ShareError> {
-        Ok(self.registry.mute(share_id, participant, muted)?)
+    pub async fn mute(&self, share_id: &str, participant: &str, muted: bool) -> Result<(), ShareError> {
+        self.loaded().await?;
+        self.registry.mute(share_id, participant, muted)?;
+        // It may have closed the common token to new people.
+        self.save().await;
+        Ok(())
     }
 
     /// On: only for the program that is in front of the tab now. `from` counts only then.

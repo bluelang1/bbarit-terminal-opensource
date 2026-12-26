@@ -451,6 +451,16 @@ fn chat_can_be_switched_off_and_a_guest_muted() {
     desk.registry.mute(&desk.share_id, &juno.who.participant_id, false).unwrap();
     assert_eq!(shut(&asked[0]), Some(GateReason::Withdrawn));
 
+    // Nor does a new key help who came with the common token. One with an invite has no other.
+    let open = || desk.view().common.unwrap().open;
+    let again = |key: Option<&str>| desk.join_as(key, Some("Juno")).is_err();
+    assert!(!open() && again(Some(&key(2))) && again(None));
+    desk.registry.set_common_open(&desk.share_id, true);
+    let sora = desk.invited("Sora");
+    desk.registry.mute(&desk.share_id, &sora.who.participant_id, true).unwrap();
+    desk.registry.mute(&desk.share_id, &juno.who.participant_id, false).unwrap();
+    assert!(open());
+
     // One agent has twenty requests to work off, whoever they are from.
     let others: Vec<_> = (2..9).map(|n| desk.join(n, "Guest")).collect();
     let mut full = desk.join(9, "Guest");
@@ -737,6 +747,14 @@ fn people_who_come_and_go_do_not_pile_up() {
     let desk = desk();
     let muted = desk.join(9_000, "Muted").who.participant_id.clone();
     desk.registry.mute(&desk.share_id, &muted, true).unwrap();
+    desk.registry.set_common_open(&desk.share_id, true);
+    desk.registry.allow_requests(&desk.share_id, true).unwrap();
+    // Gone too, but what he asked for is still to be typed.
+    let waits = {
+        let guest = desk.join(9_002, "Waits");
+        desk.registry.request(guest.connection, "c1", "x");
+        guest.who.participant_id.clone()
+    };
     let stays = desk.join(9_001, "Stays");
     for n in 0..MAX_COMMON_PEOPLE + 20 {
         let caller = Caller { token: &desk.token, guest: Some(&key(n)), name: Some("Guest") };
@@ -745,7 +763,7 @@ fn people_who_come_and_go_do_not_pile_up() {
     }
     let people = desk.view().participants;
     assert_eq!(people.len(), MAX_COMMON_PEOPLE);
-    for id in [&muted, &stays.who.participant_id] {
+    for id in [&muted, &waits, &stays.who.participant_id] {
         assert!(people.iter().any(|p| p.id == *id));
     }
 }

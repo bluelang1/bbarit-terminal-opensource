@@ -222,14 +222,14 @@ pub fn share_allow_chat(host: Host<'_>, share_id: String, on: bool) -> Result<()
     host.allow_chat(&id(share_id, "shareId")?, on)
 }
 
-#[tauri::command(async)]
-pub fn share_participant_mute(
+#[tauri::command]
+pub async fn share_participant_mute(
     host: Host<'_>,
     share_id: String,
     participant_id: String,
     muted: bool,
 ) -> Result<(), ShareError> {
-    host.mute(&id(share_id, "shareId")?, &id(participant_id, "participantId")?, muted)
+    host.mute(&id(share_id, "shareId")?, &id(participant_id, "participantId")?, muted).await
 }
 
 #[tauri::command]

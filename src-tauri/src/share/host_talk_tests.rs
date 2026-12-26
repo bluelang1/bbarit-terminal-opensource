@@ -287,7 +287,10 @@ async fn what_one_guest_writes_to_the_host_no_other_guest_sees() {
     ] {
         assert_eq!(rig.host.chat(share, to, text).unwrap_err().code, code);
     }
-    rig.host.mute(share, &three_id, true).unwrap();
+    let saved_open = || store::decode(&locked(&rig.store.text).clone().unwrap())[0].common.as_ref().unwrap().open;
+    assert!(saved_open());
+    rig.host.mute(share, &three_id, true).await.unwrap();
+    assert!(!saved_open(), "or a restart would let him in as somebody new");
     say(&mut three, json!({ "t": "chat", "id": "c9", "room": "all", "text": "me too" })).await;
     assert_eq!(answer(&mut three, "c9").await["ok"], false);
     rig.host.allow_chat(share, false).unwrap();
