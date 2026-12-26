@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setAgentPresenceHost } from '../../terminal/agentPresence';
 import { COLLAB_BAR_HEIGHT, CollabBar } from './CollabBar';
-import { createFakeShareApi, fakeInvite, fakeShare, type FakeOptions } from './fakeShareApi';
+import { createFakeShareApi, fakeCommon, fakeInvite, fakeParticipant, fakeShare, type FakeOptions } from './fakeShareApi';
 import type { ShareHostView, ShareWay } from './shareApi';
 import { ShareMark, useShareRowTitle } from './ShareMark';
 import { createShareStore } from './shareStore';
@@ -49,6 +49,20 @@ describe('CollabBar', () => {
     }
   });
 
+  it('names the common invite instead of counting nobody as invited', async () => {
+    const common = fakeCommon();
+    const { bar, api, store } = await setup({ shares: [fakeShare({ common, participants: [fakeParticipant('하늘', { invite: 'common' })] })] });
+    const { container } = render(<ShareMark terminalId="t1" language="ko" store={store} />);
+    const mark = () => container.querySelector('.share-mark')!.getAttribute('title');
+    expect(bar()!.textContent).toContain('공유 중 · 접속 1명 / 공통 초대');
+    expect(mark()).toBe('공유 중 · 접속 1명 / 공통 초대');
+    act(() => api.setView({ shares: [fakeShare({ common, invites: guests })] }));
+    expect(bar()!.textContent).toContain('공유 중 · 접속 1명 / 초대 2명 + 공통 초대');
+    expect(mark()).toBe('공유 중 · 접속 1명 / 초대 2명 + 공통 초대');
+    act(() => api.setView({ shares: [fakeShare({ common, invites: guests, state: 'paused' })] }));
+    expect(bar()!.textContent).toContain('공유 일시 중지 · 민수, 지영, 공통 초대');
+  });
+
   it.each<ShareWay>([
     { reach: 'tunnel' }, { reach: 'private', privateAddress: '100.64.0.7', privateTls: 'self' }, { reach: 'local' },
   ])('paused: names the guests and starts again as it was: %j', async (way) => {
@@ -68,7 +82,8 @@ describe('CollabBar', () => {
   ])('pauses without a question, keeps the invites, and starts again as it was: %j', async (way) => {
     const { bar, api } = await setup({ shares: [fakeShare({ ...way, invites: guests })] });
     const calls = { pause: vi.spyOn(api, 'pause'), resume: vi.spyOn(api, 'resume') };
-    const buttons = () => screen.getAllByRole('button').map((b) => b.textContent);
+    // Without the row about guests below the bar.
+    const buttons = () => [...bar()!.querySelectorAll('button')].map((b) => b.textContent);
     expect(buttons()).toEqual([s.manage, s.pause, s.end]);
     await act(async () => { fireEvent.click(screen.getByText(s.pause)); });
     // Without a reason: it is the host's own doing.
@@ -207,7 +222,7 @@ describe('CollabBar', () => {
     act(() => api.notify({ kind: 'disconnected', guest, reason: null }));
     expect(said()).toBe('민수 연결 끊김');
     act(() => api.notify({ kind: 'replaced', guest }));
-    expect(said()).toContain('다른 곳에서 같은 초대로 접속해 기존 연결을 끊었습니다');
+    expect(said()).toContain('다른 곳에서 다시 접속해 기존 연결을 끊었습니다');
     act(() => { vi.advanceTimersByTime(5_000); });
     expect(said()).toBe(s.barOn);
   });

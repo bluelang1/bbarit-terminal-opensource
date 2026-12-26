@@ -10,10 +10,11 @@ const KEYS: Record<string, GuestKey> = {
   '?': 'settings',
 };
 
-/** Somebody is typing there. xterm's own field is read-only: a click on the terminal focuses it. */
+/** Somebody is typing there. xterm's own field is read-only: a click on the terminal focuses it. The
+ *  boxes of this page can become read-only in the middle of a word, which must not turn into keys. */
 function isField(target: EventTarget | null): boolean {
   if (target instanceof HTMLInputElement) return true;
-  if (target instanceof HTMLTextAreaElement) return !target.readOnly;
+  if (target instanceof HTMLTextAreaElement) return !target.readOnly || !!target.closest('.share-composer');
   return target instanceof HTMLElement && target.isContentEditable;
 }
 

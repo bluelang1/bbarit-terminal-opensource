@@ -1,0 +1,54 @@
+// In the bar under a terminal: why the requests of guests stand still, and the button that ends it.
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { queueButtonInput } from '../../terminal/buttonInput';
+import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, subscribeInputBox } from '../../terminal/inputBox';
+import { collabHoldOf, subscribeCollabHold } from './collabHold';
+import { fill, useShareStrings } from './strings';
+
+interface NoticeProps {
+  terminalId: string;
+  /** The app's language setting. */
+  language: string;
+}
+
+const useLeftover = (terminalId: string) => useSyncExternalStore(subscribeInputBox, () => leftoverOf(terminalId));
+
+export function CollabHoldNotice({ terminalId, language }: NoticeProps) {
+  const s = useShareStrings(language);
+  const leftover = useLeftover(terminalId);
+  const boxInUse = useSyncExternalStore(subscribeInputBox, () => inputBoxMayHoldText(terminalId));
+  const hold = useSyncExternalStore(subscribeCollabHold, () => collabHoldOf(terminalId));
+  const notice = (text: string, button: string, onClick: () => void) => (
+    <>
+      <span className="share-bar-label share-host-bad" role="alert" title={text}>{text}</span>
+      <button type="button" onClick={onClick}>{button}</button>
+    </>
+  );
+  if (leftover) {
+    // Ctrl+U. The input gate ends the mark once the key was written.
+    return notice(fill(s.holdLeftover, { name: leftover.name || s.guestFallback }), s.holdClear, () => {
+      void queueButtonInput(terminalId, '\x15', { submit: false });
+    });
+  }
+  if (hold?.kind === 'noReaction') return notice(s.holdNoReaction, s.holdGoOn, hold.goOn);
+  if (hold?.kind === 'box' && boxInUse) return notice(s.holdBox, s.holdBoxEmpty, () => confirmInputBoxEmpty(terminalId));
+  return null;
+}
+
+/**
+ * For a tab that is not shared any more: what a guest left in its input box still keeps every
+ * automatic input waiting, and nothing else would say why.
+ */
+export function LeftoverBar({ height, ...props }: NoticeProps & { height: number }) {
+  const shown = useLeftover(props.terminalId) !== undefined;
+  const ref = useRef<HTMLDivElement | null>(null);
+  // Like the bar of a shared tab (CollabBar).
+  useLayoutEffect(() => {
+    const terminal = shown ? ref.current?.previousElementSibling : null;
+    if (!terminal?.matches('[data-terminal-scope]')) return undefined;
+    terminal.classList.add('has-share-bar');
+    return () => terminal.classList.remove('has-share-bar');
+  }, [shown]);
+  if (!shown) return null;
+  return <div ref={ref} className="share-bar" data-state="paused" style={{ height }}><CollabHoldNotice {...props} /></div>;
+}

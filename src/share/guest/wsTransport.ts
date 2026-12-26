@@ -1,7 +1,9 @@
-// Guest connection over a WebSocket. It sends one message per connection, the token, and never
-// anything else: the server closes a guest that sends more.
+// Guest connection over a WebSocket. The first message is the token with who this browser is; after
+// the greeting only what the guest sends on purpose follows: requests, chat, and that a request is
+// being written. The server closes a guest that sends anything else.
 
 import { PROTOCOL_VERSION, parseServerMsg, type ClientMsg, type EndReason } from '../protocol';
+import { isCommonToken, type GuestIdentity } from './guestIdentity';
 import type { TokenStore } from './token';
 import type { ShareListener, ShareState, ShareTransport } from './transport';
 
@@ -15,6 +17,8 @@ export const STABLE_MS = 10_000;
 export const PAUSED_RETRY_MS = 30_000;
 /** After `busy`: the server counts connections per minute. */
 export const BUSY_RETRY_MS = 60_000;
+/** While a request is written. The server forgets the mark 6 s after the last message. */
+export const TYPING_EVERY_MS = 4_000;
 
 /** What to show while a connection is being made. A paused share keeps its message meanwhile. */
 type TryingState = Extract<ShareState, { phase: 'connecting' | 'waiting' | 'reconnecting' }> | typeof PAUSED;
@@ -30,19 +34,29 @@ export function shareSocketUrl(location: Pick<Location, 'protocol' | 'host'>, sh
   return `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/share/${shareId}/ws`;
 }
 
+/** Half of a character (an emoji cut in two) is no valid JSON for the server, which would close the connection. */
+const wholeCharacters = (text: string) => text.replace(/\p{Surrogate}/gu, '\ufffd');
+
 export interface WsTransportOptions {
   url: string;
   tokens: TokenStore;
+  identity: GuestIdentity;
   createSocket?: (url: string) => WebSocket;
 }
 
-export function createWsTransport({ url, tokens, createSocket = u => new WebSocket(u) }: WsTransportOptions): ShareTransport {
+export function createWsTransport({ url, tokens, identity, createSocket = u => new WebSocket(u) }: WsTransportOptions): ShareTransport {
   let listener: ShareListener | null = null;
   let socket: WebSocket | null = null;
+  /** `socket` once the server has greeted: only then may anything but `auth` be sent. */
+  let open: WebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
   // Outlives the store, which may be unable to keep anything.
   let token: string | null = null;
+  /** Never used twice, also not after a new connection: a late answer cannot be taken for another. */
+  let lastId = 0;
+  /** When the server last heard that a request is being written; null = it was told that it is not. */
+  let typingSince: number | null = null;
 
   const report = (state: ShareState) => listener?.onState(state);
 
@@ -51,7 +65,15 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
     clearTimeout(timer);
     const old = socket;
     socket = null;
+    open = null;
+    typingSince = null;
     old?.close();
+  };
+
+  const send = (msg: ClientMsg): boolean => {
+    if (!open) return false;
+    open.send(JSON.stringify(msg));
+    return true;
   };
 
   const connect = (trying: TryingState) => {
@@ -60,7 +82,12 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
       report({ phase: 'token' });
       return;
     }
-    const auth: ClientMsg = { t: 'auth', v: PROTOCOL_VERSION, token };
+    const name = identity.name();
+    if (!name && isCommonToken(token)) {
+      report({ phase: 'name' });
+      return;
+    }
+    const auth: ClientMsg = { t: 'auth', v: PROTOCOL_VERSION, token, guest: identity.key(), ...(name ? { name } : {}) };
     report(trying);
     const ws = createSocket(url);
     socket = ws;
@@ -95,7 +122,10 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
         end(msg.reason);
         return;
       }
-      if (msg.t === 'hello') greeted = true;
+      if (msg.t === 'hello') {
+        greeted = true;
+        open = ws;
+      }
       // The server sends the screen before these two, unless the host has no such terminal.
       if ((msg.t === 'status' || msg.t === 'history') && liveSince === null && !waiting) {
         waiting = true;
@@ -127,6 +157,12 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
       report({ phase: 'token', reason });
       return;
     }
+    if (reason === 'name') {
+      const refused = identity.name();
+      identity.setName(null); // or a reload would send it again
+      report({ phase: 'name', ...(refused ? { refused } : {}) });
+      return;
+    }
     if (reason === 'ended') forgetToken(); // the host ended the share: the token is void
     report({ phase: 'ended', reason });
     if (reason === 'closing') connectAfter(PAUSED_RETRY_MS, PAUSED);
@@ -136,6 +172,16 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
   const restart = () => {
     attempt = 0;
     connect({ phase: 'connecting' });
+  };
+
+  const setTyping = (on: boolean) => {
+    if (!on) {
+      if (typingSince !== null) send({ t: 'typing', on: false });
+      typingSince = null;
+      return;
+    }
+    if (typingSince !== null && Date.now() - typingSince < TYPING_EVERY_MS) return;
+    if (send({ t: 'typing', on: true })) typingSince = Date.now();
   };
 
   return {
@@ -154,6 +200,24 @@ export function createWsTransport({ url, tokens, createSocket = u => new WebSock
       tokens.save(next);
       if (listener) restart();
     },
+    submitName(name) {
+      identity.setName(name);
+      if (listener) restart();
+    },
     reconnect: restart,
+    sendRequest(text) {
+      setTyping(false);
+      const id = `c${lastId + 1}`;
+      if (!send({ t: 'request', id, text: wholeCharacters(text) })) return null;
+      lastId++;
+      return id;
+    },
+    sendChat(room, text) {
+      const id = `c${lastId + 1}`;
+      if (!send({ t: 'chat', id, room, text: wholeCharacters(text) })) return null;
+      lastId++;
+      return id;
+    },
+    setTyping,
   };
 }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixture from '../protocolFixture.json';
+import type { GuestIdentity } from './guestIdentity';
 import type { TokenStore } from './token';
 import type { ShareState } from './transport';
 import {
@@ -19,19 +20,25 @@ class FakeSocket {
   receive(msg: unknown) { this.onmessage?.({ data: JSON.stringify(msg) }); }
 }
 
-const { hello, snapshot, out, size, status, history } = fixture.server;
+const { hello, snapshot, out, size, status, history, perm, people, typing, result, chats, chat } = fixture.server;
 /** Device attributes, cursor position, colours, window size, mode reports. */
 const QUERIES = '\u001b[c\u001b[>c\u001b[6n\u001b]10;?\u0007\u001b]11;?\u0007\u001b[18t\u001b[?1$p';
 
-function setup(saved: string | null = 'tok-of-t1') {
+const { token: TOKEN, guest: GUEST_KEY, name: NAME } = fixture.client.auth;
+const COMMON_TOKEN = 'bbg_tok-of-t1';
+
+function setup(saved: string | null = TOKEN, savedName: string | null = null) {
   const sockets: FakeSocket[] = [];
   const states: ShareState[] = [];
   const messages: string[] = [];
   let stored = saved;
+  let name = savedName;
   const tokens: TokenStore = { load: () => stored, save: t => { stored = t; }, clear: () => { stored = null; } };
+  const identity: GuestIdentity = { key: () => GUEST_KEY, name: () => name, setName: next => { name = next; } };
   const transport = createWsTransport({
     url: 'wss://x.example/share/7f3a/ws',
     tokens,
+    identity,
     createSocket: url => {
       const socket = new FakeSocket(url);
       sockets.push(socket);
@@ -41,26 +48,146 @@ function setup(saved: string | null = 'tok-of-t1') {
   const close = transport.open({ onState: s => states.push(s), onMessage: m => messages.push(m.t) });
   const last = () => sockets[sockets.length - 1];
   const goLive = () => { last().onopen?.(); last().receive(hello); last().receive(snapshot); };
-  return { transport, close, sockets, states, messages, last, goLive, state: () => states[states.length - 1], stored: () => stored };
+  /** What the current connection has sent, without the first message. */
+  const sent = () => last().sent.slice(1).map(text => JSON.parse(text));
+  return {
+    transport, close, sockets, states, messages, last, goLive, sent,
+    state: () => states[states.length - 1], stored: () => stored, storedName: () => name,
+  };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe('createWsTransport', () => {
-  it('sends the token once and nothing else, whatever arrives', () => {
-    const { goLive, last, sockets, state } = setup();
+  it('sends the token once and nothing else by itself, whatever arrives', () => {
+    const { goLive, last, sockets, state, messages } = setup(TOKEN, NAME);
     expect(last().sent).toEqual([]);
     goLive();
     last().receive({ ...out, data: QUERIES });
     last().receive(size);
+    for (const msg of [perm, people, typing, result, chats, chat]) last().receive(msg);
     last().receive({ t: 'ask', data: 'something new' });
     last().onmessage?.({ data: new ArrayBuffer(8) });
     vi.advanceTimersByTime(600_000);
     expect(sockets).toHaveLength(1);
-    expect(last().sent).toEqual([JSON.stringify({ t: 'auth', v: 1, token: 'tok-of-t1' })]);
+    expect(last().sent).toHaveLength(1);
     expect(JSON.parse(last().sent[0])).toEqual(fixture.client.auth);
+    expect(messages).toEqual(['hello', 'snapshot', 'out', 'size', 'perm', 'people', 'typing', 'result', 'chats', 'chat']);
     expect(state()).toEqual({ phase: 'live' });
+  });
+
+  it('always sends the key of the browser, and a name only when there is one', () => {
+    const { last } = setup();
+    last().onopen?.();
+    expect(JSON.parse(last().sent[0])).toEqual({ t: 'auth', v: 2, token: TOKEN, guest: GUEST_KEY });
+  });
+
+  describe('the name for a token of several people', () => {
+    it('is asked for before connecting, then kept', () => {
+      const { transport, sockets, last, state, stored, storedName } = setup(COMMON_TOKEN);
+      expect([state(), sockets.length]).toEqual([{ phase: 'name' }, 0]);
+      transport.submitName(NAME);
+      expect([state(), storedName(), stored()]).toEqual([{ phase: 'connecting' }, NAME, COMMON_TOKEN]);
+      last().onopen?.();
+      expect(JSON.parse(last().sent[0])).toEqual({ ...fixture.client.auth, token: COMMON_TOKEN });
+    });
+
+    it('is not asked for again when it is known', () => {
+      const { sockets, state } = setup(COMMON_TOKEN, NAME);
+      expect([state(), sockets.length]).toEqual([{ phase: 'connecting' }, 1]);
+    });
+
+    it('is asked for when the server wants one, and the token stays', () => {
+      const { transport, sockets, last, goLive, state, stored, storedName } = setup(TOKEN, 'bad name');
+      last().onopen?.();
+      last().receive({ t: 'end', reason: 'name' });
+      last().onclose?.();
+      vi.advanceTimersByTime(600_000);
+      expect([state(), sockets.length]).toEqual([{ phase: 'name', refused: 'bad name' }, 1]);
+      expect([stored(), storedName()]).toEqual([TOKEN, null]);
+      transport.submitName(NAME);
+      expect(sockets).toHaveLength(2);
+      goLive();
+      expect(JSON.parse(last().sent[0])).toEqual(fixture.client.auth);
+      expect(state()).toEqual({ phase: 'live' });
+    });
+  });
+
+  describe('what the guest sends', () => {
+    it('is what the server expects, with an id for the answer', () => {
+      const { transport, goLive, sent } = setup();
+      goLive();
+      const { request, chat: message, typing: mark } = fixture.client;
+      expect(transport.sendRequest(request.text)).toBe(request.id);
+      expect(transport.sendChat(message.room as 'host', message.text)).toBe(message.id);
+      transport.setTyping(true);
+      expect(sent()).toEqual([request, message, mark]);
+    });
+
+    it('waits for the greeting, and is refused without a connection', () => {
+      const { transport, last, sent, close, goLive } = setup();
+      const tryAll = () => {
+        transport.setTyping(true);
+        transport.setTyping(false);
+        return [transport.sendRequest('x'), transport.sendChat('all', 'x')];
+      };
+      expect(tryAll()).toEqual([null, null]);
+      last().onopen?.();
+      expect(tryAll()).toEqual([null, null]);
+      expect(sent()).toEqual([]);
+      last().receive(hello);
+      expect(tryAll()).toEqual(['c1', 'c2']);
+      const old = last();
+      old.onclose?.();
+      expect(tryAll()).toEqual([null, null]);
+      vi.advanceTimersByTime(1_000);
+      goLive();
+      expect(tryAll()).toEqual(['c3', 'c4']); // no id is used again
+      expect(old.sent).toHaveLength(1 + 4);
+      close();
+      expect(tryAll()).toEqual([null, null]);
+    });
+
+    it('says that a request is written at the first key, then every 4 s, and when it stops', () => {
+      const { transport, goLive, sent } = setup();
+      goLive();
+      const on = { t: 'typing', on: true };
+      const off = { t: 'typing', on: false };
+      transport.setTyping(false); // nothing to take back
+      for (let ms = 0; ms < 9_000; ms += 500) {
+        transport.setTyping(true);
+        vi.advanceTimersByTime(500);
+      }
+      expect(sent()).toEqual([on, on, on]);
+      vi.advanceTimersByTime(60_000); // no key, no message
+      transport.setTyping(false);
+      transport.setTyping(false);
+      expect(sent()).toEqual([on, on, on, off]);
+      transport.setTyping(true);
+      transport.sendRequest('done');
+      expect(sent().slice(4)).toEqual([on, off, { t: 'request', id: 'c1', text: 'done' }]);
+    });
+
+    it('starts over with the mark on a new connection', () => {
+      const { transport, goLive, last, sent } = setup();
+      goLive();
+      transport.setTyping(true);
+      last().onclose?.();
+      vi.advanceTimersByTime(1_000);
+      goLive();
+      transport.setTyping(true);
+      expect(sent()).toEqual([{ t: 'typing', on: true }]);
+    });
+
+    it('has no half characters, which are no valid JSON for the server', () => {
+      const { transport, goLive, last, sent } = setup();
+      goLive();
+      transport.sendRequest('a\ud83d b 😀');
+      transport.sendChat('all', '\ude00');
+      expect(sent().map(msg => msg.text)).toEqual(['a\ufffd b 😀', '\ufffd']);
+      expect(last().sent.join('')).not.toMatch(/\\ud/i);
+    });
   });
 
   it('never puts the token in the address', () => {

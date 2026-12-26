@@ -2,6 +2,7 @@
 
 import { createRoot } from 'react-dom/client';
 import './page.css';
+import { storedGuestIdentity } from './guestIdentity';
 import { GuestShareView } from './GuestShareView';
 import { GUEST_STRINGS, guestLanguage } from './strings';
 import { applyPageTheme, WEB_GUEST_THEME } from './theme';
@@ -23,7 +24,8 @@ if (!shareId) {
   root.render(<p className="share-bad-link">{strings.badLink}</p>);
 } else {
   const tokens = sessionTokenStore(shareId);
-  const transport = createWsTransport({ url: shareSocketUrl(window.location, shareId), tokens });
+  const identity = storedGuestIdentity(shareId);
+  const transport = createWsTransport({ url: shareSocketUrl(window.location, shareId), tokens, identity });
   if (linkToken) transport.submitToken(linkToken);
   // Opening a link to the same share in this tab only changes the part after `#`: no reload.
   window.addEventListener('hashchange', () => {

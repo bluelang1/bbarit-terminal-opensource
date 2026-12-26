@@ -2,6 +2,7 @@
 // 터미널 PTY 에 쓰는 글자는 모두 여기를 거친다. 터미널마다 하나의 직렬 큐, 사람이 조용할
 // 때까지 대기, bracketed paste, Enter 는 따로, OSC 7501 blocked 면 거부.
 // 설계: docs/AGENT_INPUT_GATE.md
+import { dropInputBox, endLeftover, feedInputBox, leftoverOf, markInputBox, markLeftover, resetInputBoxes } from './inputBox';
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
 import { terminalSubmitDelayMs } from './terminalSubmit';
@@ -17,11 +18,19 @@ export const MIN_SUBMIT_DELAY_MS = 200;
 
 export type AutoInputSource =
   | 'ctl' | 'scheduler' | 'telegram' | 'discord' | 'slack'
-  | 'devreview' | 'hub' | 'editor' | 'kanban' | 'button' | 'agent' | 'model-fallback' | 'other';
+  | 'devreview' | 'hub' | 'editor' | 'kanban' | 'button' | 'agent' | 'model-fallback' | 'other'
+  // A guest of a shared tab (src/share/host/collabQueue.ts). Never forced.
+  | 'collab';
 
 export type PtyWriter = (data: string) => void;
 
 export interface AutoInputOptions {
+  /**
+   * The text is this guest's (source 'collab'). When it was written and its Enter does not come,
+   * the terminal is marked (`leftoverOf`, inputBox.ts): no other automatic input is written there,
+   * forced or not, until the person at this computer has sent or cleared the text.
+   */
+  guestName?: string;
   /** 기본 true. 텍스트 뒤에 Enter 를 따로 보낸다. */
   submit?: boolean;
   /** blocked 상태여도 쓴다(사용자가 직접 누른 버튼 등). */
@@ -50,6 +59,12 @@ export interface AutoInputOptions {
    * it waited in the queue, e.g. the soft budget note after a new assignment).
    */
   stillWanted?: () => boolean;
+  /**
+   * Asked after the submit delay and before every Enter press (the owed one after a dialog, too),
+   * ahead of the gate's own checks. False, or a failure: Enter is not pressed, the text stays in
+   * the input box and the result is 'cancelled'. Human keys are held meanwhile, so answer soon.
+   */
+  beforeSubmit?: () => boolean | Promise<boolean>;
 }
 
 export type AutoInputResult =
@@ -135,6 +150,8 @@ interface GateState {
   writing: boolean;
   /** 자동 쓰기 중 사람이 Ctrl-C 를 눌렀다 — 남은 Enter 를 보내지 않는다. */
   cancelled: boolean;
+  /** That Ctrl-C also emptied the input box: all of the text was there already. */
+  clearedByHuman?: boolean;
   held: HeldInput[];
   /** dropQueuedAutoInput 가 올린다 — 그 전에 들어온 요청은 쓰지 않고 'cancelled' 로 끝난다. */
   epoch: number;
@@ -247,6 +264,7 @@ export function resetInputGate(): void {
   automaticInputs.clear();
   for (const g of gates.values()) dropPending(g, 'disposed');
   gates.clear();
+  resetInputBoxes();
   host = null;
   fallbackWriterResolver = null;
   tailReader = null;
@@ -257,6 +275,7 @@ export function resetInputGate(): void {
 /** 터미널이 닫히면 기록과 보류 키를 버린다. 대기 중인 요청은 writer 가 없어 끝난다. */
 export function disposeInputGate(terminalId: string): void {
   automaticInputs.delete(terminalId);
+  dropInputBox(terminalId);
   const g = gates.get(terminalId);
   if (!g) return;
   g.held = [];
@@ -388,6 +407,7 @@ export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyW
     if (data.includes('\x03')) {
       g.held = [];
       g.cancelled = true;
+      g.clearedByHuman = !isBlocked(terminalId);
       write(data);
       return;
     }
@@ -400,10 +420,11 @@ export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyW
 /** Called with the line as it is right before the input reaches the PTY (libraryCapture.ts). */
 export type LineTap = Parameters<typeof feedTerminalInput>[2];
 
-function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap): PtyWriter {
+function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap, typed = true): PtyWriter {
   return (data) => {
     // 질의 응답·마우스·포커스 보고는 사람이 친 글이 아니다(마지막 명령에 섞이지 않게).
     if (isNonTypingInput(data)) { write(data); return; }
+    if (typed) feedInputBox(terminalId, data, { submitKey: submitKeyFor(terminalId).key, blocked: isBlocked(terminalId) });
     feedTerminalInput(terminalId, data, tap);
     write(data);
   };
@@ -416,11 +437,25 @@ function resolveWriter(terminalId: string, opts: AutoInputOptions): PtyWriter | 
     || null;
   // 자동 입력 중 사용자가 그 자리에서 누른 버튼(빠른 명령·스킬·저장된 명령 등)만 명령으로 센다.
   // 릴레이 알림·스케줄러·원격 메시지 같은 자동 입력은 마지막 명령이 아니다.
-  return write && opts.source === 'button' ? trackedWriter(terminalId, write) : write;
+  return write && opts.source === 'button' ? trackedWriter(terminalId, write, undefined, false) : write;
 }
 
 function isBlocked(terminalId: string): boolean {
   return host?.getAgentState?.(terminalId) === 'blocked';
+}
+
+/** The program in the terminal has asked for pastes between marks, so a paste is not read as keys. */
+export function isBracketedPasteOn(terminalId: string): boolean {
+  return !!host?.isBracketedPaste?.(terminalId);
+}
+
+/** How long `beforeSubmit` may take; after that it counts as no. The person's keys are held for as long. */
+export const BEFORE_SUBMIT_LIMIT_MS = 1_500;
+
+async function maySubmit(ask: NonNullable<AutoInputOptions['beforeSubmit']>): Promise<boolean> {
+  try {
+    return await Promise.race([ask(), clock.sleep(BEFORE_SUBMIT_LIMIT_MS).then(() => false)]);
+  } catch { return false; }
 }
 
 /** force, or the limit-dialog Esc exception (a lone Esc, no submit). */
@@ -455,12 +490,13 @@ async function runAutoInput(
   // 2b. Text left unsent behind a dialog sits in the input box. A forced request (a person's
   // click) with no dialog open takes the box over (queueAutoInput settles the record once this
   // request ended: `merged` if it submitted, else `human`); one aimed at the dialog leaves it.
-  // Others wait until the gate submitted or dropped it, so they are never pasted after it.
+  // Others wait until the gate submitted or dropped it, so they are never pasted after it. So does
+  // a click when the text is a guest's: `beforeSubmit` has to be asked before that is sent.
   const pg = gateFor(terminalId);
   if (pg.pending) {
-    if (opts.force) {
+    if (opts.force && pg.pending.opts.guestName === undefined) {
       if (!isBlocked(terminalId)) { takeover.rec = pg.pending; pg.pending = null; }
-    } else if (!mayWriteWhileBlocked(text, opts)) {
+    } else if (opts.force ? !isBlocked(terminalId) : !mayWriteWhileBlocked(text, opts)) {
       const waitStart = clock.now();
       while (pg.pending) {
         if (isBlocked(terminalId) || clock.now() - waitStart >= maxWaitMs) return { ok: false, reason: 'blocked' };
@@ -470,9 +506,14 @@ async function runAutoInput(
     }
   }
 
+  // 2c. Text of a guest whose Enter was refused: whatever is written now would go out with it. All
+  // wait like behind a typing person, but for the click that clears the box (not into a dialog).
+  const clears = opts.source === 'button' && !submit && text === '\x15';
+  if (clears && leftoverOf(terminalId) && isBlocked(terminalId)) return { ok: false, reason: 'blocked' };
+
   // 3. 사람이 조용할 때까지 대기
   const quietStart = clock.now();
-  while (isHumanTyping(terminalId, quietMs)) {
+  while (isHumanTyping(terminalId, quietMs) || (!clears && leftoverOf(terminalId))) {
     if (clock.now() - quietStart >= maxWaitMs) return { ok: false, reason: 'typing' };
     await clock.sleep(POLL_MS);
     if (dropped()) return { ok: false, reason: 'cancelled' };
@@ -491,6 +532,9 @@ async function runAutoInput(
   const g = gateFor(terminalId);
   g.writing = true;
   g.cancelled = false;
+  /** Text of a guest is in the box, or on its way there, and nobody owes its Enter. */
+  let unsent = opts.guestName !== undefined;
+  g.clearedByHuman = false;
   try {
     // 4. 본문. submit:false(write-raw)는 바이트 그대로 — 안의 \r 은 예전처럼 제출된다.
     if (!submit) noteAutomaticInput(terminalId, text, opts.source);
@@ -498,11 +542,16 @@ async function runAutoInput(
       if (!submit || isKeyInput(text) || isCommandToken(text)) {
         write(text);
       } else {
-        const bracketed = !!host?.isBracketedPaste?.(terminalId);
+        const bracketed = isBracketedPasteOn(terminalId);
         const body = bracketed ? stripBracketedPasteEnd(text).replace(/\r?\n/g, '\r') : text;
         const w = write;
         await writePasteChunked((data) => w(data), body, bracketed, clock.sleep);
       }
+      // A Ctrl+C before this has not cleared all of it.
+      g.clearedByHuman = false;
+      if (clears && !isBlocked(terminalId)) endLeftover(terminalId);
+      // A click that puts text there without sending it: from now on it is the host's.
+      else if (!submit && CLICKED_SOURCES.has(opts.source) && !/[\r\x03\x15\x1b]$/.test(text)) markInputBox(terminalId);
     }
     // 5. Enter 는 따로
     if (submit) {
@@ -511,6 +560,8 @@ async function runAutoInput(
       const spec = opts.submitKey !== undefined ? toSpec(opts.submitKey) : submitKeyFor(terminalId, text);
       for (let i = 0; i < (spec.presses ?? 1); i++) {
         if (i > 0) await clock.sleep(SUBMIT_REPEAT_GAP_MS);
+        // First: what follows must see the state after this wait.
+        if (opts.beforeSubmit && !await maySubmit(opts.beforeSubmit)) return { ok: false, reason: 'cancelled' };
         if (g.cancelled) return { ok: false, reason: 'cancelled' };
         // The paste and the submit delay take over a second: a permission dialog that opened
         // meanwhile would take this Enter as its answer. Not forced: stop before each press.
@@ -523,15 +574,21 @@ async function runAutoInput(
           const pending = holdUnsent(terminalId, g, {
             text, source: opts.source, key: spec.key, presses: (spec.presses ?? 1) - i, quietMs, opts,
           });
+          unsent = false;
           return { ok: false, reason: 'blocked', unsent: true, pending };
         }
+        // Left there since this request began (its owed Enter was cancelled).
+        if (leftoverOf(terminalId)) return { ok: false, reason: 'typing' };
         const enter = resolveWriter(terminalId, opts);
         if (!enter) return { ok: false, reason: 'disposed' };
         noteAutomaticInput(terminalId, text, opts.source);
         enter(spec.key);
       }
     }
+    unsent = false;
   } finally {
+    // Before the held keys, which may send or clear it.
+    if (unsent && !g.clearedByHuman) markLeftover(terminalId, opts.guestName ?? '', clock.now());
     // 6. 보류한 사람 키를 순서대로(쓰기 함수가 던져도)
     g.writing = false;
     g.cancelled = false;
@@ -549,7 +606,17 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
   dropPending(g, 'human');
   let settle: (o: UnsentOutcome) => void = () => {};
   const outcome = new Promise<UnsentOutcome>((resolve) => { settle = resolve; });
-  const rec: PendingUnsent = { ...fields, at: clock.now(), outcome, settle };
+  const rec: PendingUnsent = {
+    ...fields, at: clock.now(), outcome,
+    settle: (o) => {
+      // The text of a guest stays in the box, unless the box went away with the agent or the tab.
+      const { guestName } = fields.opts;
+      if (guestName !== undefined && o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed') {
+        markLeftover(terminalId, guestName, clock.now());
+      }
+      settle(o);
+    },
+  };
   g.pending = rec;
   void watchPending(terminalId, g, rec);
   return outcome;
@@ -609,7 +676,9 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
   g.cancelled = false;
   try {
     while (rec.presses > 0) {
+      const allowed = !rec.opts.beforeSubmit || await maySubmit(rec.opts.beforeSubmit);
       if (g.pending !== rec) return 'stopped';
+      if (!allowed) { dropPending(g, 'cancelled'); return 'stopped'; }
       if (g.cancelled) { dropPending(g, 'cancelled'); return 'stopped'; }
       if (isBlocked(terminalId) || host?.isReplaying?.(terminalId)) return 'blocked';
       const ended = agentEndedWhy(terminalId);

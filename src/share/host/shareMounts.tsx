@@ -166,6 +166,7 @@ export function PoppedOutShareBar({ terminalId, tabName, cliType, store = shareS
         cliType={cliType}
         language={locale}
         store={store}
+        guestRow={false}
         onManage={() => askMainWindow({ terminalId, what: 'manage' })}
         onEnd={() => askMainWindow({ terminalId, what: 'end' })}
       />
