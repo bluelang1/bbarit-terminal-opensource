@@ -52,6 +52,7 @@ function setup({ width = 1440, height = 900, items = ITEMS, onColorTheme = undef
   let listener!: ShareListener;
   const transport = {
     open: (next: ShareListener) => { listener = next; return () => {}; }, submitToken: vi.fn(), reconnect: vi.fn(),
+    submitName: vi.fn(), sendRequest: vi.fn(() => 'c1'), sendChat: vi.fn(() => 'c1'), setTyping: vi.fn(),
   } satisfies ShareTransport;
   const view = render(<GuestShareView transport={transport} strings={ko} theme={WEB_GUEST_THEME} onColorTheme={onColorTheme} />);
   const message = (msg: unknown) => act(() => listener.onMessage(msg as Exclude<ServerMsg, { t: 'end' }>));

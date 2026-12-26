@@ -58,6 +58,10 @@ function setup(strings = ko) {
     open: vi.fn((next: ShareListener) => { listener = next; return close; }),
     submitToken: vi.fn(),
     reconnect: vi.fn(),
+    submitName: vi.fn(),
+    sendRequest: vi.fn(() => 'c1'),
+    sendChat: vi.fn(() => 'c1'),
+    setTyping: vi.fn(),
   } satisfies ShareTransport;
   const view = render(<GuestShareView transport={transport} strings={strings} theme={WEB_GUEST_THEME} />);
   return {
@@ -236,6 +240,46 @@ describe('GuestShareView', () => {
     expect(transport.submitToken).toHaveBeenCalledExactlyOnceWith('tok-of-t1');
   });
 
+  describe('the name for an invitation of several people', () => {
+    const type = (value: string) => fireEvent.change(screen.getByLabelText(ko.nameLabel), { target: { value } });
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: ko.nameSubmit }));
+
+    it('is cleaned like the names of invites, and refused when it is empty or too long', () => {
+      const { state, transport } = setup();
+      state({ phase: 'name' });
+      expect(screen.queryByRole('alert')).toBeNull();
+      type(' \u200e ');
+      submit();
+      expect(screen.getByRole('alert').textContent).toBe(ko.nameEmpty);
+      type('가'.repeat(61));
+      submit();
+      expect(screen.getByRole('alert').textContent).toBe(ko.nameTooLong(60));
+      expect(transport.submitName).not.toHaveBeenCalled();
+      type(`  ${'민수'.normalize('NFD')}\u202e  2 `);
+      submit();
+      expect(transport.submitName).toHaveBeenCalledExactlyOnceWith('민수 2');
+    });
+
+    it('offers the refused name again and says that it was refused', () => {
+      const { state, message, container } = setup();
+      message(hello);
+      state({ phase: 'name', refused: '희성' });
+      expect(screen.getByRole('alert').textContent).toBe(ko.nameRefused);
+      expect((screen.getByLabelText(ko.nameLabel) as HTMLInputElement).value).toBe('희성');
+      expect(container.querySelector('h1')?.textContent).toBe(ko.loadingTitle);
+    });
+
+    it('does not go while a word is composed', () => {
+      const { state } = setup();
+      state({ phase: 'name' });
+      const field = screen.getByLabelText(ko.nameLabel);
+      // Not prevented = the browser sends the form.
+      expect(fireEvent.keyDown(field, { key: 'Enter' })).toBe(true);
+      expect(fireEvent.keyDown(field, { key: 'Enter', isComposing: true })).toBe(false);
+      expect(fireEvent.keyDown(field, { key: 'Enter', keyCode: 229 })).toBe(false);
+    });
+  });
+
   describe('by the size of the view', () => {
     const sized = (width: number, height: number) => {
       vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width);
@@ -370,7 +414,8 @@ describe('GuestShareView', () => {
     const sent: string[] = [];
     const socket = { send: (data: string) => sent.push(data), close() {} } as unknown as WebSocket;
     const tokens: TokenStore = { load: () => 'tok-of-t1', save() {}, clear() {} };
-    const transport = createWsTransport({ url: 'ws://x.example/share/a/ws', tokens, createSocket: () => socket });
+    const identity = { key: () => fixture.client.auth.guest, name: () => fixture.client.auth.name, setName() {} };
+    const transport = createWsTransport({ url: 'ws://x.example/share/a/ws', tokens, identity, createSocket: () => socket });
     const { container } = render(<GuestShareView transport={transport} strings={ko} theme={WEB_GUEST_THEME} />);
     const receive = (msg: unknown) => act(() => socket.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent));
     act(() => socket.onopen?.({} as Event));

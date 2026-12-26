@@ -19,6 +19,7 @@ import {
   roomAboveFor, savePrefs, type GuestPrefs,
 } from './layout';
 import { FontMenu, Menu, SettingsMenu } from './Menus';
+import { NameForm } from './NameForm';
 import { Stamp } from './Stamp';
 import type { GuestStamp, GuestStrings } from './strings';
 import { parseTokenInput } from './token';
@@ -56,7 +57,7 @@ const stampOf = (state: ShareState): GuestStamp => {
 };
 const TONES: Record<GuestStamp, ComponentProps<typeof Stamp>['tone']> = {
   connecting: 'cyan', waiting: 'yellow', reconnecting: 'red', token: 'mint',
-  ended: 'pink', closing: 'yellow', replaced: 'pink', slow: 'red', busy: 'yellow', refused: 'red', revoked: 'red',
+  ended: 'pink', closing: 'yellow', replaced: 'pink', slow: 'red', busy: 'yellow', refused: 'red', revoked: 'red', name: 'mint',
 };
 
 function TokenForm({ strings, stamp, message, onToken }: {
@@ -202,8 +203,8 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
       onState(next) {
         setState(next);
         if (next.phase !== 'live') setStatus(null); // unknown until the next connection says it
-        if (next.phase === 'token') {
-          // No longer allowed to watch: do not leave anything behind the form.
+        if (next.phase === 'token' || next.phase === 'name') {
+          // Not allowed to watch (any more): do not leave anything behind the form.
           setHello(null);
           setHistory([]);
           setMenu(null);
@@ -216,7 +217,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
         if (msg.t === 'hello') setHello(msg);
         else if (msg.t === 'status') setStatus(msg.status);
         else if (msg.t === 'history') setHistory(msg.items);
-        else {
+        else if (msg.t === 'snapshot' || msg.t === 'out' || msg.t === 'size') {
           lastScreen = Date.now();
           try {
             terminalRef.current?.show(msg);
@@ -284,7 +285,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
     return () => document.removeEventListener('keydown', onKey);
   }, [sheetOpen]);
 
-  const asksToken = state.phase === 'token';
+  const asksToken = state.phase === 'token' || state.phase === 'name';
   const font = view.font || theme.fontSize;
   const pressRef = useRef<(event: KeyboardEvent) => void>(() => {});
   pressRef.current = event => {
@@ -507,6 +508,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
           onToken={token => transport.submitToken(token)}
         />
       )}
+      {state.phase === 'name' && <NameForm strings={strings} refused={state.refused} onName={name => transport.submitName(name)} />}
     </div>
   );
 }

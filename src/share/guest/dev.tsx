@@ -28,6 +28,8 @@ function wantedState(name: string | null): ShareState {
   switch (name) {
     case 'token': return { phase: 'token' };
     case 'refused': case 'revoked': return { phase: 'token', reason: name };
+    case 'name': return { phase: 'name' };
+    case 'name-refused': return { phase: 'name', refused: '희성' };
     case 'connecting': case 'waiting': case 'reconnecting': return { phase: name };
     case 'ended': case 'replaced': case 'closing': case 'slow': case 'busy': return { phase: 'ended', reason: name };
     default: return { phase: 'live' };
@@ -140,7 +142,11 @@ function fakeTransport(): ShareTransport {
       return () => { clearInterval(timer); listener = null; };
     },
     submitToken: live,
+    submitName: live,
     reconnect: live,
+    sendRequest: () => null,
+    sendChat: () => null,
+    setTyping() {},
   };
 }
 
