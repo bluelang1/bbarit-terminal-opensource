@@ -3,7 +3,8 @@
 // 때까지 대기, bracketed paste, Enter 는 따로, OSC 7501 blocked 면 거부.
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
-  dropInputBox, endLeftover, feedInputBox, guestTextComes, guestTextGone, leftoverOf, markInputBox, markLeftover, resetInputBoxes,
+  automaticTextComes, automaticTextGone, CLEAR_PRESS_GAP_MS, dropInputBox, endLeftover, feedInputBox, guestTextComes, guestTextGone,
+  leftoverOf, markInputBox, markLeftover, notePresses, planClear, resetInputBoxes,
 } from './inputBox';
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
@@ -111,6 +112,8 @@ export interface InputGateHost {
   getWriter?: (terminalId: string) => PtyWriter | null | undefined;
   getAgentState?: (terminalId: string) => AgentTabState | undefined;
   isBracketedPaste?: (terminalId: string) => boolean;
+  /** The width of the terminal, which tells how many rows a text takes. Absent: not known. */
+  getColumns?: (terminalId: string) => number | undefined;
   /**
    * A status-reporting agent still runs in the tab (programStatus agentProgramRunning). After
    * Claude Code exits it sends `state=clear` and the rollup reads idle, so the state alone cannot
@@ -564,14 +567,26 @@ async function runAutoInput(
   const g = gateFor(terminalId);
   g.writing = true;
   g.cancelled = false;
+  const clearsLeftover = clears && leftoverOf(terminalId) !== undefined;
   /** Text is in the box, or on its way there, that wanted an Enter, and nobody owes it. */
-  let unsent = opts.guestName !== undefined || (submit && text !== '');
+  let unsent = opts.guestName !== undefined || (submit && text !== '') || clearsLeftover;
   g.clearedByHuman = false;
   if (opts.guestName !== undefined) guestTextComes(terminalId, opts.guestName, clock.now(), opts.guestCommon);
   try {
+    if (clearsLeftover) {
+      const stopped = await pressClear(terminalId, g, opts);
+      if (stopped) return { ok: false, reason: stopped };
+      unsent = leftoverOf(terminalId) !== undefined;
+      return { ok: true, waitedMs };
+    }
     // 4. 본문. submit:false(write-raw)는 바이트 그대로 — 안의 \r 은 예전처럼 제출된다.
     if (!submit) noteAutomaticInput(terminalId, text, opts.source);
     if (text) {
+      // Bytes that end with the key that sends leave nothing there, and a dialog gets all of them.
+      const key = submit ? '' : submitKeyFor(terminalId).key;
+      const isSentRaw = !submit && ((text.endsWith(key) && !text.endsWith(`\x1b${key}`)) || text.endsWith('\x03'));
+      const noteText = () => { if (isSentRaw) automaticTextGone(terminalId); else automaticTextComes(terminalId, text); };
+      if (submit || !isBlocked(terminalId)) noteText();
       if (!submit || isKeyInput(text) || isCommandToken(text)) {
         write(text);
       } else {
@@ -582,9 +597,9 @@ async function runAutoInput(
       }
       // A Ctrl+C before this has not cleared all of it.
       g.clearedByHuman = false;
-      if (clears && !isBlocked(terminalId)) endLeftover(terminalId);
+      if (g.cancelled) noteText();
       // A click that puts text there without sending it: from now on it is the host's.
-      else if (!submit && CLICKED_SOURCES.has(opts.source) && !/[\r\x03\x15\x1b]$/.test(text)) markInputBox(terminalId);
+      if (!submit && CLICKED_SOURCES.has(opts.source) && !/[\r\x03\x15\x1b]$/.test(text)) markInputBox(terminalId);
     }
     // 5. Enter 는 따로
     if (submit) {
@@ -617,6 +632,7 @@ async function runAutoInput(
         noteAutomaticInput(terminalId, text, opts.source);
         enter(spec.key);
       }
+      if (!isBlocked(terminalId)) automaticTextGone(terminalId);
     }
     unsent = false;
   } finally {
@@ -631,6 +647,25 @@ async function runAutoInput(
     flushHeld(terminalId, isTextLeft);
   }
   return { ok: true, waitedMs };
+}
+
+/**
+ * Empties the input box that holds a guest's text, with one Ctrl+U after the other (why so many:
+ * inputBox.ts). The mark ends only after the last one. Returns why it stopped before that.
+ */
+async function pressClear(terminalId: string, g: GateState, opts: AutoInputOptions): Promise<'blocked' | 'cancelled' | 'disposed' | null> {
+  const { presses, empties } = planClear(terminalId, host?.getColumns?.(terminalId));
+  for (let i = 0; i <= presses; i += 1) {
+    if (g.cancelled) return 'cancelled';
+    if (isBlocked(terminalId)) return 'blocked';
+    if (i === presses) break;
+    const press = resolveWriter(terminalId, opts);
+    if (!press) return 'disposed';
+    press('\x15');
+    await clock.sleep(CLEAR_PRESS_GAP_MS);
+  }
+  if (empties) { endLeftover(terminalId); automaticTextGone(terminalId); } else notePresses(terminalId, presses);
+  return null;
 }
 
 type UnsentFields = Pick<PendingUnsent, 'text' | 'source' | 'key' | 'presses' | 'quietMs' | 'opts'>;
@@ -653,6 +688,7 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
         if (o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed' && !isCleared) markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon);
         else guestTextGone(terminalId);
       }
+      if (o.outcome !== 'dropped' || o.why === 'gone') automaticTextGone(terminalId);
       settle(o);
     },
   };

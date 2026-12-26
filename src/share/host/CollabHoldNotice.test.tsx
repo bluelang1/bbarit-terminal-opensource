@@ -25,10 +25,11 @@ async function setup(shared = true) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   written = '';
   setInputGateHost({ getWriter: () => (data) => { written += data; }, getAgentState: () => 'idle' });
 });
-afterEach(() => { cleanup(); setCollabHold('t1', null); resetInputGate(); });
+afterEach(() => { cleanup(); setCollabHold('t1', null); resetInputGate(); vi.useRealTimers(); });
 
 describe('the bar of a tab whose line stands still', () => {
   it('says nothing about it otherwise', async () => {
@@ -44,7 +45,10 @@ describe('the bar of a tab whose line stands still', () => {
     act(() => { markInputBox('t1'); setCollabHold('t1', { kind: 'box' }); markLeftover('t1', '민수', 1, false); });
     expect(screen.getByRole('alert').textContent).toBe(fill(s.holdLeftover, { name: '민수' }));
     await act(async () => { fireEvent.click(screen.getByText(s.holdClear)); });
-    expect(written).toBe('\x15');
+    // Not again while the presses are written.
+    expect([written, screen.getByText<HTMLButtonElement>(s.holdClear).disabled]).toEqual(['\x15', true]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(written).toMatch(/^\x15{100,}$/);
     expect(leftoverOf('t1')).toBeUndefined();
     expect(screen.getByRole('alert').textContent).toBe(s.holdBox);
   });
@@ -82,7 +86,7 @@ describe('the bar of a tab whose line stands still', () => {
     act(() => markLeftover('t1', '민수', 1));
     expect(bar()!.textContent).toContain('민수');
     expect(scope.className).toBe('has-share-bar');
-    await act(async () => { fireEvent.click(screen.getByText(s.holdClear)); });
+    await act(async () => { fireEvent.click(screen.getByText(s.holdClear)); await vi.advanceTimersByTimeAsync(10_000); });
     expect(bar()).toBeNull();
     expect(scope.className).toBe('');
   });

@@ -1,5 +1,5 @@
 // In the bar under a terminal: why the requests of guests stand still, and the button that ends it.
-import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { queueButtonInput } from '../../terminal/buttonInput';
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, subscribeInputBox } from '../../terminal/inputBox';
 import { collabHoldOf, subscribeCollabHold } from './collabHold';
@@ -18,19 +18,22 @@ export function CollabHoldNotice({ terminalId, language }: NoticeProps) {
   const leftover = useLeftover(terminalId);
   const boxInUse = useSyncExternalStore(subscribeInputBox, () => inputBoxMayHoldText(terminalId));
   const hold = useSyncExternalStore(subscribeCollabHold, () => collabHoldOf(terminalId));
-  const notice = (text: string, button: string, onClick: () => void) => (
+  const [clearing, setClearing] = useState(false);
+  const notice = (text: string, button: string, onClick: () => void, disabled = false) => (
     <>
       <span className="share-bar-label share-host-bad" role="alert" title={text}>{text}</span>
-      <button type="button" onClick={onClick}>{button}</button>
+      <button type="button" onClick={onClick} disabled={disabled}>{button}</button>
     </>
   );
   if (leftover) {
     // Without a name there is nothing that somebody could have chosen.
     const name = shownName(leftover.name, leftover.common && !!leftover.name, s);
-    // Ctrl+U. The input gate ends the mark once the key was written.
+    // Ctrl+U. The input gate presses it as often as the text needs, which takes up to 5 seconds, and
+    // ends the mark after that. A second click meanwhile would take what the host writes next.
     return notice(fill(s.holdLeftover, { name }), s.holdClear, () => {
-      void queueButtonInput(terminalId, '\x15', { submit: false });
-    });
+      setClearing(true);
+      void queueButtonInput(terminalId, '\x15', { submit: false }).finally(() => setClearing(false));
+    }, clearing);
   }
   if (hold?.kind === 'noReaction') return notice(s.holdNoReaction, s.holdGoOn, hold.goOn);
   if (hold?.kind === 'box' && boxInUse) return notice(s.holdBox, s.holdBoxEmpty, () => confirmInputBoxEmpty(terminalId));

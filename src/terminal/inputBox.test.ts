@@ -156,8 +156,12 @@ describe('text of a guest without its Enter', () => {
     expect(await clear()).toEqual({ ok: false, reason: 'blocked' });
     expect([written, leftoverOf(T)?.name]).toEqual(['hello', 'Bob']);
     state = 'idle';
-    expect((await clear()).ok).toBe(true);
-    expect([written, leftoverOf(T)]).toEqual(['hello\x15', undefined]);
+    const cleared = clear();
+    await settle();
+    expect((await cleared).ok).toBe(true);
+    // How often: inputBoxRows.test.ts.
+    expect(written).toMatch(/^hello\x15+$/);
+    expect(leftoverOf(T)).toBeUndefined();
   });
 
   it('is marked when the agent is stopped or the host presses Ctrl+C before all of it is there', async () => {

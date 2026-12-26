@@ -23,7 +23,30 @@ interface Box {
   inPaste: boolean;
   /** The last character is a `\`, which makes a line break of the next Enter. */
   afterBackslash: boolean;
+  /** `cells` and `breaks` are at least all that is in the box, whoever wrote it. */
+  isSizeKnown: boolean;
+  cells: number;
+  breaks: number;
+  /** Ctrl+U takes only what is before the cursor. */
+  cursorMoved: boolean;
+  /** Ctrl+U presses that were not enough yet (`planClear`). */
+  pressed: number;
 }
+
+// ── Ctrl+U. Measured in Claude Code 2.1.358, and in no other agent: one press removes what is before
+// the cursor in its screen row, and in an empty row the line break before it. It does not empty the
+// box. 639 characters in 6 rows took 6 presses, 3 lines took 5, and more presses did no harm.
+/** Rows more than the text can have, for what the agent draws differently than counted here. */
+const SPARE_PRESSES = 8;
+/** At most this many for one click: 4,000 wide letters in 80 columns are 231. They take 5 seconds. */
+export const MAX_CLEAR_PRESSES = 240;
+/** Keys that come in one burst can be read as a paste. This is longer than one frame of a TUI. */
+export const CLEAR_PRESS_GAP_MS = 20;
+/**
+ * What a row holds at least. Less than half of the terminal: beside the prompt and the edges, a row
+ * ends before a word that does not fit.
+ */
+const cellsPerRow = (columns: number): number => Math.max(1, Math.floor((columns - 8) / 2));
 
 const boxes = new Map<string, Box>();
 const leftovers = new Map<string, Leftover>();
@@ -32,8 +55,23 @@ const notify = () => { listeners.forEach((fn) => fn()); };
 
 const boxOf = (terminalId: string): Box => {
   let box = boxes.get(terminalId);
-  if (!box) boxes.set(terminalId, box = { mayHoldText: false, inPaste: false, afterBackslash: false });
+  if (!box) {
+    box = {
+      mayHoldText: false, inPaste: false, afterBackslash: false, isSizeKnown: true, cells: 0, breaks: 0, cursorMoved: false, pressed: 0,
+    };
+    boxes.set(terminalId, box);
+  }
   return box;
+};
+const setEmptySize = (box: Box) => {
+  Object.assign(box, { isSizeKnown: true, cells: 0, breaks: 0, cursorMoved: false, pressed: 0 } satisfies Partial<Box>);
+};
+/** A letter that is not ASCII counts as a wide one, and a control character as a tab. */
+const addToSize = (box: Box, text: string) => {
+  for (const char of text) {
+    if (char === '\r' || char === '\n') box.breaks += 1;
+    else box.cells += char < ' ' ? 8 : char > '~' ? 2 : 1;
+  }
 };
 const setMayHold = (terminalId: string, mayHoldText: boolean) => {
   const box = boxOf(terminalId);
@@ -59,7 +97,7 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     if (data.startsWith(BRACKETED_PASTE_END, i)) { box.inPaste = false; i += BRACKETED_PASTE_END.length; continue; }
     const sends = data.startsWith(submitKey, i) && !box.afterBackslash;
     if (!box.inPaste && (sends || data[i] === '\x03' || data[i] === '\x15')) {
-      if (!blocked) { mayHold = false; emptied = true; }
+      if (!blocked) { mayHold = false; emptied = true; setEmptySize(box); }
       box.afterBackslash = false;
       i += sends ? submitKey.length : 1;
       // CRLF is one Enter.
@@ -71,7 +109,14 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     const escape = ESCAPE_RE.exec(data);
     // A key that moves the cursor does not take the backslash away.
     if (!escape) box.afterBackslash = data[i] === '\\';
-    i += escape ? escape[0].length : 1;
+    const key = escape ? escape[0] : data[i];
+    if (box.inPaste || /^(?:[^\x00-\x1f\x7f]|\x1b?[\r\n])$/.test(key)) addToSize(box, key.replace(/^\x1b(?=[\r\n])/, ''));
+    else if (key !== '\x7f' && key !== '\b') {
+      // It may have brought back an old prompt, or moved the cursor (not Esc, nor what a dialog got).
+      box.isSizeKnown = false;
+      if (!blocked && key !== '\x1b') box.cursorMoved = true;
+    }
+    i += key.length;
   }
   setMayHold(terminalId, mayHold);
   if (emptied) { couldType.delete(terminalId); endLeftover(terminalId); }
@@ -80,12 +125,48 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
 export const inputBoxMayHoldText = (terminalId: string): boolean => boxes.get(terminalId)?.mayHoldText ?? false;
 
 /** Something else than typing may have put text of the host there. */
-export function markInputBox(terminalId: string): void { setMayHold(terminalId, true); }
+export function markInputBox(terminalId: string): void {
+  boxOf(terminalId).isSizeKnown = false;
+  setMayHold(terminalId, true);
+}
 
 /** The host says that nothing of theirs is in the box. */
 export function confirmInputBoxEmpty(terminalId: string): void {
+  const box = boxOf(terminalId);
+  if (leftovers.has(terminalId)) box.isSizeKnown = false; else setEmptySize(box);
   setMayHold(terminalId, false);
 }
+
+/** Automatic input comes into the box. That makes it nobody's text, but it takes its rows. */
+export function automaticTextComes(terminalId: string, text: string): void {
+  if (text === '\x15') return;
+  const box = boxOf(terminalId);
+  if (/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/.test(text)) {
+    box.isSizeKnown = false;
+    if (text !== '\x1b') box.cursorMoved = true;
+  } else addToSize(box, text);
+}
+
+/** What automatic input put there was sent, or went away with the box. */
+export function automaticTextGone(terminalId: string): void {
+  const box = boxOf(terminalId);
+  if (!box.mayHoldText) setEmptySize(box);
+}
+
+/**
+ * How often Ctrl+U has to be pressed now to empty the box, and whether it is empty after that. It is
+ * not when the host may have moved the cursor, nor when the text may have more rows than one click
+ * takes: the next click takes the rest. Without knowing the text or the width, the most there is.
+ */
+export function planClear(terminalId: string, columns: number | undefined): { presses: number; empties: boolean } {
+  const box = boxOf(terminalId);
+  if (!box.isSizeKnown || !columns) return { presses: MAX_CLEAR_PRESSES, empties: !box.cursorMoved };
+  const needed = Math.ceil(box.cells / cellsPerRow(columns)) + 2 * box.breaks + SPARE_PRESSES - box.pressed;
+  return { presses: Math.min(MAX_CLEAR_PRESSES, Math.max(SPARE_PRESSES, needed)), empties: needed <= MAX_CLEAR_PRESSES && !box.cursorMoved };
+}
+
+/** All presses of `planClear` were written, and it did not promise an empty box. */
+export function notePresses(terminalId: string, presses: number): void { boxOf(terminalId).pressed += presses; }
 
 /** The same object until it ends (useSyncExternalStore snapshot). */
 export const leftoverOf = (terminalId: string): Leftover | undefined => leftovers.get(terminalId);
@@ -176,6 +257,7 @@ export function followOtherWindows(): () => void {
     if (newValue === null) {
       if (!leftover && leftovers.delete(terminalId)) notify();
     } else if (leftover) {
+      boxOf(terminalId).isSizeKnown = false;
       leftovers.set(terminalId, leftover);
       notify();
     }

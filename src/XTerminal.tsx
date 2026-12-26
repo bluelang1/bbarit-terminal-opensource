@@ -596,6 +596,7 @@ setInputGateHost({
   getWriter: (terminalId) => terminalStates.get(terminalId)?.writeToPty ?? null,
   getAgentState: getTerminalAgentState,
   isBracketedPaste: (terminalId) => !!terminalStates.get(terminalId)?.term?.modes?.bracketedPasteMode,
+  getColumns: (terminalId) => terminalStates.get(terminalId)?.term?.cols,
   isAgentRunning: isTerminalAgentRunning,
   isReplaying: (terminalId) => !!terminalStates.get(terminalId)?.replayingOutput,
 });
