@@ -178,6 +178,19 @@ describe('the last letter of the commit', () => {
     },
   );
 
+  it.each([['각', 'ㄱ', 'r', 'KeyR'], ['ㅋ', 'ㅋ', 'z', 'KeyZ'], ['각', 'ㄱ', 'Process', 'KeyR']])(
+    'after %s a typed %s arrives when the browser calls its key "%s"', async (text, letter, key, code) => {
+      vi.useFakeTimers();
+      await commit(text);
+      await press(key, { code });
+      await inputEvent(letter);
+      expect(input.value).toBe(letter); // held
+      await wait(HELD_JAMO_MS);
+      expect(tauri.typed).toEqual([text, letter]);
+      expect(input.value).toBe('');
+    },
+  );
+
   it('its own key before the commit does not count', async () => {
     vi.useFakeTimers();
     await fire('compositionstart', '');

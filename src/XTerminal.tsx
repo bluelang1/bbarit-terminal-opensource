@@ -1527,8 +1527,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   const imeBridgePendingEnterRef = useRef<'enter' | 'shift-enter' | 'cmd-enter' | false>(false);
   const imeBridgeLastCommittedRef = useRef('');
   const imeBridgeLastCommittedAtRef = useRef(0);
-  /** `key` of the last key pressed since that commit, without Ctrl or Cmd. */
-  const imeKeySinceCommitRef = useRef('');
+  /** The last key pressed since that commit, without Ctrl or Cmd. */
+  const imeKeySinceCommitRef = useRef({ key: '', code: '' });
   // 재동기화 게이트용 타임스탬프 — imeBridgeLastCommittedAtRef는 compositionstart가
   // 0으로 리셋하므로(중복 커밋 dedup 용도) 별도로 둔다.
   const imeLastPtySendAtRef = useRef(0);
@@ -5196,7 +5196,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
   const noteImeCommit = useCallback((text: string, at: number) => {
     imeBridgeLastCommittedRef.current = text;
     imeBridgeLastCommittedAtRef.current = at;
-    imeKeySinceCommitRef.current = '';
+    imeKeySinceCommitRef.current = { key: '', code: '' };
   }, []);
 
   const commitImeBridgeText = useCallback((raw: string) => {
@@ -5266,7 +5266,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     // While composing, let the IME handle most keys. If Enter is pressed, we defer sending it to
     // the terminal until the composition commits.
     let nativeIsComposing = isImeKeyEvent(e.nativeEvent);
-    if (!e.ctrlKey && !e.metaKey) imeKeySinceCommitRef.current = e.key;
+    if (!e.ctrlKey && !e.metaKey) imeKeySinceCommitRef.current = { key: e.key, code: e.code };
     const isJisYen = jisYenRef.current && !e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'IntlYen' || e.key === '¥');
     if (heldJamoRef.current && !imeBridgeComposingRef.current) {
       const action = isJisYen ? 'send' : heldJamoKey(e.key, keyChord(e), nativeIsComposing);
@@ -5656,7 +5656,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     const suppressWindowMs = IS_MAC_IME ? 1200 : 500;
     const timeSinceCommit = Date.now() - imeBridgeLastCommittedAtRef.current;
     const committed = imeBridgeLastCommittedRef.current;
-    if (IS_MAC_IME && isLoneJamo(value) && !isJamoEcho(committed, value, imeKeySinceCommitRef.current)) {
+    const { key: lastKey, code: lastCode } = imeKeySinceCommitRef.current;
+    if (IS_MAC_IME && isLoneJamo(value) && !isJamoEcho(committed, value, lastKey, lastCode)) {
       // A new letter (held below): what the input method sends from now on belongs to it.
       noteImeCommit('', 0);
     } else if (timeSinceCommit < suppressWindowMs) {

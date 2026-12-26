@@ -32,6 +32,24 @@ describe('isJamoEcho', () => {
   });
 });
 
+describe('isJamoEcho by the position of the last key, when its name is not Hangul', () => {
+  it.each<[boolean, string, string, string, string]>([
+    [false, '각', 'ㄱ', 'r', 'KeyR'],
+    [false, '각', '\u11A8', 'r', 'KeyR'],
+    [false, '각', 'ㄱ', 'Process', 'KeyR'],
+    [false, 'ㅋ', 'ㅋ', 'z', 'KeyZ'],
+    [false, '깎', 'ㄲ', 'R', 'KeyR'], // with Shift
+    [false, '게', 'ㅔ', 'p', 'KeyP'],
+    [false, '닭', 'ㄱ', 'r', 'KeyR'],
+    [true, '닭', 'ㄺ', 'r', 'KeyR'], // no key types both letters
+    [true, '각', 'ㄱ', 's', 'KeyS'], // another letter's key
+    [true, '각', 'ㄱ', ' ', 'Space'],
+    [true, '각', 'ㄱ', 'ㅏ', 'KeyR'], // another Hangul layout: the name decides
+  ])('%s: committed "%s", then %s, last key "%s" (%s)', (echo, committed, letter, key, code) => {
+    expect(isJamoEcho(committed, letter, key, code)).toBe(echo);
+  });
+});
+
 describe('heldJamoInput', () => {
   it.each([
     ['rewritten into a syllable', 'ㅎ', '하', { held: '하' }],

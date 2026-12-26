@@ -43,16 +43,25 @@ const lastJamo = (text: string): string => {
   return code % 28 ? FINALS[(code % 28) - 1] : VOWELS[Math.floor((code % 588) / 28)];
 };
 
+/** The 2-set layout by `event.code`: the letter of the key, then the one with Shift where it differs. */
+const LETTERS_OF_CODE: Readonly<Record<string, string>> = {
+  KeyQ: 'ㅂㅃ', KeyW: 'ㅈㅉ', KeyE: 'ㄷㄸ', KeyR: 'ㄱㄲ', KeyT: 'ㅅㅆ', KeyY: 'ㅛ', KeyU: 'ㅕ', KeyI: 'ㅑ', KeyO: 'ㅐㅒ', KeyP: 'ㅔㅖ',
+  KeyA: 'ㅁ', KeyS: 'ㄴ', KeyD: 'ㅇ', KeyF: 'ㄹ', KeyG: 'ㅎ', KeyH: 'ㅗ', KeyJ: 'ㅓ', KeyK: 'ㅏ', KeyL: 'ㅣ',
+  KeyZ: 'ㅋ', KeyX: 'ㅌ', KeyC: 'ㅊ', KeyV: 'ㅍ', KeyB: 'ㅠ', KeyN: 'ㅜ', KeyM: 'ㅡ',
+};
+
 /**
  * Right after a commit the input method may insert the end of the committed text again: 게, then ㅔ.
  * Is a lone `letter` that, or was it typed? Only the last letter of the commit can be the echo, and
- * not when `lastKey`, the last key pressed since the commit, was that letter's own.
+ * not when the last key pressed since the commit was that letter's own: by its name `lastKey`, or by
+ * its position `lastCode` when the browser gives no Hangul name ('r', 'Process').
  */
-export function isJamoEcho(committed: string, letter: string, lastKey: string): boolean {
+export function isJamoEcho(committed: string, letter: string, lastKey: string, lastCode = ''): boolean {
   const last = lastJamo(committed);
   const plain = plainJamo(letter);
   if (!last || (plain !== last && plain !== SECOND_KEY[last])) return false;
-  return lastKey === '' || plainJamo(lastKey) !== plain;
+  if (isLoneJamo(lastKey)) return plainJamo(lastKey) !== plain;
+  return !LETTERS_OF_CODE[lastCode]?.includes(plain);
 }
 
 export type HeldInput =
