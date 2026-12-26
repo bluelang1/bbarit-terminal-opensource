@@ -141,6 +141,12 @@ The bar below the terminal says when requests stand still and need you:
 | "Text from … is still in the input box" | A guest's text was written, but its Enter was held back, for example because you removed the guest at that moment. Press **Clear**. Until then the app types nothing there by itself, also no scheduled job. |
 | "The agent did not react to the last request" | The agent did not report any work within 10 seconds. Look at the tab, then press **Go on** to have the next request typed. |
 
+**After the app was restarted, or its window was loaded again**, it cannot know whether a guest's text is
+left in the input box of a tab in which requests were on. So the bar says "Text from Guest is still in the
+input box" there, even when the box is empty. Until you press Enter, Ctrl+C or Ctrl+U in the tab, or
+**Clear** in the bar, whatever the app would type there is refused: scheduled jobs, notes of other agents,
+and also buttons you click. Look at the box first: Enter sends what is in it.
+
 ### Blocking and removing somebody
 
 Press **N connected** in the row below the terminal for the list of participants.
@@ -154,6 +160,11 @@ Press **N connected** in the row below the terminal for the list of participants
 | After a restart of the app | **forgotten**, but the common invite stays closed | still holds |
 
 **Disconnect** next to a personal invite does the same as **Remove**.
+
+Somebody with a personal invite who also came in with the common token, in the same browser, is in the list
+twice. **Block input** is about one of the two: the other can still chat, and send requests if it may. Block
+both, or **Remove** the one with the personal invite, which cuts off both. Removing the one from the common
+invite (it says "chose this name themselves") leaves the personal invite as it is.
 
 The common invite closes because anybody who has the token could come in again from another browser, as
 somebody new. That goes for people with a personal invite too: they may have the common token as well.
