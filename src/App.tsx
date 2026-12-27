@@ -254,6 +254,7 @@ import { DetachedInputBar, SharedTerminalBar, ShareStatusItem, ShareTabMenuItems
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
 import { agentPresence } from './terminal/agentPresence';
 import { queueCtlInput } from './terminal/ctlInput';
+import { isTabNotStarted } from './terminal/tabNotStarted';
 import { resendPrompt } from './terminal/historyResend';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
@@ -3259,6 +3260,8 @@ function App() {
     const label = `term-detach-${terminal.id}`;
     const markDetached = () => {
       setDetachedTerminalIds(prev => prev.has(terminal.id) ? prev : new Set(prev).add(terminal.id));
+      // The popout starts the PTY of a tab that was put off at startup.
+      markTerminalStarted(terminal.id);
       // The PTY output channel is single-consumer: hand the stream over to the
       // popout by dropping this window's xterm/read-loop (PTY stays alive).
       releaseTerminalRuntime(terminal.id);
@@ -3309,7 +3312,7 @@ function App() {
       console.error('[detachTerminal] create failed:', e);
       markTerminalReattached(terminal.id);
     }
-  }, [markTerminalReattached]);
+  }, [markTerminalReattached, markTerminalStarted]);
 
   const reattachTerminal = useCallback(async (terminalId: string) => {
     try {
@@ -6729,8 +6732,12 @@ Office project scaffold created by BBARIT Terminal.
     void invoke('write_to_pty', { terminalId, data }).catch(() => {});
   };
   /** Restored with the app and not opened since: it has no PTY, and what is written there would be lost. */
-  const isTabNotStarted = (terminalId: string) => startupDeferredTerminalIdsRef.current.has(terminalId)
-    && !isTerminalPtyStarted(terminalId) && !detachedTerminalIdsRef.current.has(terminalId);
+  const hasNotStarted = (terminalId: string) => isTabNotStarted({
+    isDeferred: startupDeferredTerminalIdsRef.current.has(terminalId),
+    isStartedHere: isTerminalPtyStarted(terminalId),
+    isPoppedOut: detachedTerminalIdsRef.current.has(terminalId),
+    askAlive: () => invoke<boolean>('check_pty_alive', { terminalId }),
+  });
   // One for the life of the app, so it reads refs only.
   agentNotesRef.current ??= createAgentNotes({
     isTeamOn: () => agentTeamEnabled(getConfigSnapshot().agents),
@@ -8564,14 +8571,16 @@ Office project scaffold created by BBARIT Terminal.
         // force 없이는 거부한다. Enter 는 게이트가 본문과 따로 보낸다.
         const targetTerminal = projects.flatMap((p) => p.terminals).find((tt) => tt.id === terminalId);
         // Answers before the bridge cuts the request, and a refused text is not typed later (ctlInput.ts).
+        const startedAt = Date.now();
+        const isNotStarted = await hasNotStarted(terminalId);
         const result = await queueCtlInput(terminalId, text, {
           source: 'ctl',
           origin: 'own',
           submit: request?.submit !== false,
           submitDelayMs: gateSubmitDelayFor(targetTerminal?.cliType),
           force: request?.force === true,
-          fallbackWrite: isTabNotStarted(terminalId) ? undefined : write,
-        });
+          fallbackWrite: isNotStarted ? undefined : write,
+        }, Date.now() - startedAt);
         return { ...result, terminalId };
       }
       case 'terminal.read': {
@@ -8763,6 +8772,7 @@ Office project scaffold created by BBARIT Terminal.
         const callerTerm = caller ? findTerminalAnywhere(caller) : undefined;
         const wrapped = wrapAgentMessage(text, caller || undefined, callerTerm?.name);
         if (target.cliType === 'claude') await refreshClaudeSubmitKey(loadClaudeChatBindings);
+        const isNotStarted = await hasNotStarted(terminalId);
         const sentTurn = agentRelayStatusRef.current.get(terminalId)?.turn ?? 0;
         const sentWhileBlocked = getTerminalAgentState(terminalId) === 'blocked';
         const result = await queueCtlInput(terminalId, wrapped, {
@@ -8771,7 +8781,7 @@ Office project scaffold created by BBARIT Terminal.
           submit: true,
           force: request?.force === true,
           submitDelayMs: gateSubmitDelayFor(target.cliType),
-          fallbackWrite: isTabNotStarted(terminalId) ? undefined : terminalWritersRef.current[terminalId] || agentPtyFallbackWrite(terminalId),
+          fallbackWrite: isNotStarted ? undefined : terminalWritersRef.current[terminalId] || agentPtyFallbackWrite(terminalId),
         }, Date.now() - startedAt);
         logAgentRelay({
           event: 'send',
