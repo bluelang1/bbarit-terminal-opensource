@@ -291,6 +291,27 @@ it('Run now of a recurring job that is paused types it, unless it is deleted mea
   expect(written).toEqual({ [OWN]: 'deploy\rabc' });
 });
 
+it('Run now of a one-time job just before the timer comes for it types it once', async () => {
+  jobs = [once()];
+  expect(runner.runNow(jobs[0]).ok).toBe(true);
+  tick();
+  await settle(8_000);
+  tick();
+  await settle(15_000);
+  expect(written).toEqual({ [OWN]: 'deploy\r' });
+  expect(jobs[0]).toMatchObject({ enabled: false, waiting: undefined, lastRun: expect.any(String) });
+});
+
+it('Run now of a one-time job that is over types it again, and it stays off', async () => {
+  jobs = [once({ enabled: false })];
+  expect(runner.runNow(jobs[0]).ok).toBe(true);
+  await settle();
+  tick();
+  await settle(15_000);
+  expect(written).toEqual({ [OWN]: 'deploy\r' });
+  expect(jobs[0]).toMatchObject({ enabled: false, waiting: undefined, lastRun: expect.any(String) });
+});
+
 it('Run now is refused there with the reason, and the job is not marked as run', async () => {
   popOut();
   jobs = [once({ waiting: WAITING }), once({ id: 'daily', schedule: { kind: 'daily', hour: 9, minute: 0 } })];

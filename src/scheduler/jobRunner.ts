@@ -72,8 +72,8 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
     // As with the agent notes: meant for an agent, it must not land in the shell that is left.
     const hasQuit = watchAgentQuit(terminalId);
     // A one-time job is over only when it was typed or refused. Until then it is saved as waiting, and a
-    // restart starts it again.
-    const isOnce = job.schedule.kind === 'once' && (isDue || !!job.waiting);
+    // restart starts it again. A click may come between its time and the timer: that is this run, too.
+    const isOnce = job.schedule.kind === 'once' && (isDue || !!job.waiting || job.nextRun <= Date.now());
     const current = () => deps.jobs().find((j) => j.id === job.id);
     // Deleted or switched off meanwhile, no job is typed. One that was off already when the person clicked is
     // wanted all the same.
