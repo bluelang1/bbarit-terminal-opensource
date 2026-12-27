@@ -113,13 +113,16 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
     /** The tab went into another window while the gate had the job. */
     let isMoved = false;
     const isAway = () => { isMoved ||= deps.isPoppedOut(terminalId); return isMoved; };
+    /** The tab was closed meanwhile. `fallbackWrite` would write into nothing, and that looks like typed. */
+    const isTabClosed = () => { const tabs = deps.tabs(); return tabs.length > 0 && !tabs.some((tab) => tab.id === terminalId); };
     if (isOnce) { queued.set(job.id, waiting); noteJobTyped(job.id, false); }
     void queueAutoInput(terminalId, job.command, {
       source: 'scheduler', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(cliTypeOf(terminalId)),
-      stillWanted: () => !isAway() && !hasQuit() && isWanted() && !isEdited(),
+      stillWanted: () => !isTabClosed() && !isAway() && !hasQuit() && isWanted() && !isEdited(),
       onWriting: () => { isTyped = true; if (isOnce) noteJobTyped(job.id, true); }, fallbackWrite: deps.writeTo(terminalId),
     }).then(async (res) => {
       const isCalledOff = !isTyped && !isWanted();
+      const isClosed = !isTyped && !isCalledOff && isTabClosed();
       if (isOnce) queued.delete(job.id);
       if (isOnce && !isItsRun()) {
         // Typed before its time: that comes yet, and must not count as typed then.
@@ -128,10 +131,11 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
       } else if (isOnce) {
         // It is saved as waiting, and the timer starts it again when the tab is back, or with the new command.
         // Whoever clicked is told.
-        if (isDue && (isMoved || isEdited()) && !isTyped && !isCalledOff) return;
-        // A click that was refused leaves the job waiting, as it was.
-        if (isDue || isTyped || isCalledOff) finish(job, isTyped ? Date.now() : null);
+        if (isDue && (isMoved || isEdited()) && !isTyped && !isCalledOff && !isClosed) return;
+        // A click that was refused leaves the job waiting, as it was, unless its tab cannot come any more.
+        if (isDue || isTyped || isCalledOff || isClosed) finish(job, isTyped ? Date.now() : null);
       } else if (isTyped) markRun(job);
+      if (isClosed) { await deps.notify(FAILED, `${job.command} — ${autoInputRefusalMessage('disposed')}`); return; }
       if (isCalledOff) return;
       if (res.ok) { onSent?.(); return; }
       console.warn('[scheduler] not sent:', job.command, res.reason, res.unsent ? '(pending)' : '');

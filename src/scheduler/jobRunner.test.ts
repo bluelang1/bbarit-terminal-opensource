@@ -482,6 +482,56 @@ it.each([
   expect(jobs.map((job) => [job.enabled, job.lastRun])).toEqual([[false, undefined], [true, undefined]]);
 });
 
+describe('a tab that is closed while its jobs wait behind a draft', () => {
+  const CLOSED = autoInputRefusalMessage('disposed');
+  /** As the app does it: the input gate forgets the tab, too. */
+  const closeTab = async () => {
+    const { disposeInputGate } = await import('../terminal/inputGate');
+    disposeInputGate(OWN);
+    shown.delete(OWN); tabs = tabs.filter((tab) => tab.id !== OWN);
+  };
+
+  it('gets nothing: a due one-time job is off, a recurring one stays on, and neither is marked as run', async () => {
+    draft('abc');
+    jobs = [once(), often({ command: 'pull' })];
+    tick();
+    await settle(15_000);
+    await closeTab();
+    await settle(20_000);
+    expect(written).toEqual({ [OWN]: 'abc' });
+    expect([...notices].sort()).toEqual([`${REFUSED}: deploy — ${CLOSED}`, `${REFUSED}: pull — ${CLOSED}`]);
+    expect(jobs.map((job) => [job.enabled, job.waiting, job.lastRun])).toEqual([[false, undefined, undefined], [true, undefined, undefined]]);
+  });
+
+  it.each<[string, boolean, () => ScheduledJob]>([
+    ['that waited for it is off', false, () => once({ waiting: WAITING })],
+    ['that is not due yet stays on', true, () => once({ nextRun: Date.now() + 9_000_000 })],
+  ])('gets nothing from Run now either: a one-time job %s', async (_what, isOn, make) => {
+    draft('abc');
+    jobs = [make()];
+    runner.runNow(jobs[0]);
+    await settle(15_000);
+    await closeTab();
+    await settle(20_000);
+    expect([written, notices]).toEqual([{ [OWN]: 'abc' }, [`${REFUSED}: deploy — ${CLOSED}`]]);
+    expect([jobs[0].enabled, jobs[0].waiting, jobs[0].lastRun]).toEqual([isOn, undefined, undefined]);
+  });
+
+  it('is no failure while the list of tabs is empty: the projects are being loaded', async () => {
+    draft('abc');
+    jobs = [once()];
+    tick();
+    await settle();
+    const all = tabs;
+    tabs = [];
+    await settle();
+    tabs = all;
+    confirmInputBoxEmpty(OWN);
+    await settle();
+    expect(written).toEqual({ [OWN]: 'abcdeploy\r' });
+  });
+});
+
 it('without any terminal a job is refused', () => {
   shown.clear();
   expect(runner.runNow(once({ terminalId: undefined }))).toEqual({ ok: false, error: 'no live terminal to run the command in' });
