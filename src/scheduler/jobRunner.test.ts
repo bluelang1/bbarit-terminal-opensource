@@ -1,10 +1,11 @@
 // Which tab a scheduled job is typed into, and when a one-time job is over. With the real input gate.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setAgentPresenceHost } from '../terminal/agentPresence';
+import { agentPresenceOf, agentQuitToShell, setAgentPresenceHost } from '../terminal/agentPresence';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from '../terminal/claudeSubmitKey';
 import { attachInputBox, confirmInputBoxEmpty, notePoppedOut } from '../terminal/inputBox';
 import { autoInputRefusalMessage, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../terminal/inputGate';
 import type { AgentTabState } from '../terminal/programStatus';
+import { handleProgramStatusOsc, handleShellIntegrationOsc, type ProgramStatusHost } from '../terminal/programStatusHandler';
 import { createJobRunner, type JobRunner } from './jobRunner';
 import { createJob, normalizeLoadedSchedulerJobs, tickSchedulerJobs, type JobWaiting, type ScheduledJob } from './scheduler';
 
@@ -23,12 +24,14 @@ let state: AgentTabState = 'idle';
 let isAgentKnown = true;
 let notices: string[] = [];
 let runner: JobRunner;
+/** The state of the program in the tab, for the tests that use `tell`. */
+let told: ProgramStatusHost = { writeToPty: () => {} };
 
 const writeTo = (id: string) => (data: string) => { written[id] = (written[id] ?? '') + data; };
 const settle = (ms = 5_000) => vi.advanceTimersByTimeAsync(ms);
 const newRunner = () => createJobRunner({
   jobs: () => jobs, setJobs: (update) => { jobs = update(jobs); }, tabs: () => tabs, activeTerminalId: () => ACTIVE,
-  hasWriter: (id) => shown.has(id), isPoppedOut: (id) => poppedOut.has(id), writeTo,
+  hasWriter: (id) => shown.has(id), isPoppedOut: (id) => poppedOut.has(id), hasAgentQuit: () => agentQuitToShell(told), writeTo,
   notify: (title, body) => { notices.push(`${title}: ${body}`); },
 });
 const tick = () => { jobs = tickSchedulerJobs(jobs, Date.now(), (job) => runner.startDue(job)); };
@@ -64,7 +67,7 @@ beforeEach(async () => {
   await refreshClaudeSubmitKey(async () => ({}), { force: true });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   localStorage.clear();
-  jobs = []; written = {}; notices = []; state = 'idle'; isAgentKnown = true;
+  jobs = []; written = {}; notices = []; state = 'idle'; isAgentKnown = true; told = { writeToPty: () => {} };
   shown = new Set([OWN, ACTIVE]); poppedOut = new Set();
   tabs = [{ id: OWN, cliType: 'claude' }, { id: ACTIVE, cliType: 'claude' }];
   connect();
@@ -421,9 +424,33 @@ it('Run now of a waiting job whose tab is popped out before it is typed says so,
   expect(jobs[0]).toMatchObject({ enabled: true, waiting: WAITING });
 });
 
-it('Run now of a job that waits for an agent is refused in the shell that the agent has left', async () => {
+/** What the program in the tab has told: `state=…` is OSC 7501, `A` and `C` are OSC 133. */
+const tell = (...sequences: string[]) => {
+  told = { writeToPty: () => {} };
+  for (const data of sequences) (/^[A-D]/.test(data) ? handleShellIntegrationOsc : handleProgramStatusOsc)(told, data, { onChange: () => {} });
+  setAgentPresenceHost(() => agentPresenceOf(told));
+};
+
+it.each([
+  ['that marks prompts only', ['A']], ['that marks command starts, too', ['A', 'C']],
+])('Run now of a waiting job types it for an agent that never reports, in a shell %s', async (_what, sequences) => {
+  tabs = [{ id: OWN, cliType: 'codex' }];
+  tell(...sequences);
   jobs = [once({ waiting: WAITING })];
-  setAgentPresenceHost(() => 'shell');
+  tick();
+  await settle(15_000);
+  expect(written).toEqual({});
+  expect(runner.runNow(jobs[0]).ok).toBe(true);
+  await settle(15_000);
+  expect([written, notices]).toEqual([{ [OWN]: 'deploy\r' }, []]);
+  expect(jobs[0]).toMatchObject({ enabled: false, waiting: undefined, lastRun: expect.any(String) });
+});
+
+it.each([
+  ['reported', ['state=working', 'A']], ['never reported', ['A', 'C', 'D;0', 'A']],
+])('Run now of a job that waits for an agent is refused in the shell that is left of one that %s', async (_what, sequences) => {
+  jobs = [once({ waiting: WAITING })];
+  tell(...sequences);
   expect(runner.runNow(jobs[0])).toMatchObject({ ok: false, notice: expect.stringContaining('에이전트가 끝나'), error: expect.stringContaining('shell') });
   await settle(20_000);
   expect(written).toEqual({});

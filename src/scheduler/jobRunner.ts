@@ -22,6 +22,8 @@ export interface JobRunnerDeps {
   hasWriter: (terminalId: string) => boolean;
   /** The terminal is in a window of its own. */
   isPoppedOut: (terminalId: string) => boolean;
+  /** `agentQuitToShell`: surely only a shell is left. A prompt mark alone does not prove it for an agent that never reports. */
+  hasAgentQuit: (terminalId: string) => boolean;
   /** For a terminal that this window does not show. */
   writeTo: (terminalId: string) => PtyWriter;
   notify: (title: string, body: string) => void | Promise<void>;
@@ -79,7 +81,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
       return { ok: false, reason: 'no-writer', error: 'the tab of this job has not started yet: open it, then try again' };
     }
     // Where nothing is known, the person knows better. In a shell the text would be a command.
-    if (job.waiting?.forAgent && agentPresence(terminalId) === 'shell') {
+    if (job.waiting?.forAgent && deps.hasAgentQuit(terminalId)) {
       return {
         ok: false, notice: '에이전트가 끝나 보내지 않았습니다. 그 탭에서 에이전트를 다시 시작한 뒤 실행하세요',
         error: 'the job waits for an agent, and only a shell runs in its tab: start the agent there, then try again',

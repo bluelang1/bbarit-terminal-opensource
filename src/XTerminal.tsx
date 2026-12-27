@@ -582,6 +582,9 @@ export const getTerminalAgentState = (terminalId: string) => {
 /** Claude Code (or another 7501 agent) is running in this tab now — see agentProgramRunning. */
 export const isTerminalAgentRunning = (terminalId: string) => agentProgramRunning(terminalStates.get(terminalId)?.programStatus);
 
+/** The agent of this tab is known to have quit to the shell prompt — see agentQuitToShell. */
+export const hasTerminalAgentQuit = (terminalId: string) => agentQuitToShell(terminalStates.get(terminalId));
+
 // Sharing a tab asks whether an agent or a shell prompt is there. While saved output is written
 // again there is no answer yet.
 setAgentPresenceHost((terminalId) => {

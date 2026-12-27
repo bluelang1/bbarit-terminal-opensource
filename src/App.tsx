@@ -22,7 +22,7 @@ import { ClampedMenu } from './components/ClampedMenu';
 import StatusBarStats from './components/StatusBarStats';
 import { type OnMount } from '@monaco-editor/react';
 import { XTerminal, disposeTerminal, releaseTerminalRuntime, getTerminalRecentOutput, isTerminalBusy } from './XTerminal';
-import { getTerminalAgentState, isTerminalAgentRunning, isTerminalAgentUiReady, isTerminalPtyStarted, PTY_EXITED_EVENT, PTY_REPLAYED_EVENT } from './XTerminal';
+import { getTerminalAgentState, hasTerminalAgentQuit, isTerminalAgentRunning, isTerminalAgentUiReady, isTerminalPtyStarted, PTY_EXITED_EVENT, PTY_REPLAYED_EVENT } from './XTerminal';
 import { useRestoreFocusOnWindowFocus } from './hooks/useRestoreFocusOnWindowFocus';
 import { BROKER_AGENT_ROLES, startDevReviewPair, ROLE_LABEL as BROKER_ROLE_LABEL, normalizeBrokerAgentRole, shouldAcceptBrokerStatusUpdate, type BrokerReviewMode, type DevReviewRole, type BrokerStatusSnapshot, type PairEvent } from './devreview/devReviewPair';
 import { performAgentRestart } from './devreview/restartAgents';
@@ -5302,6 +5302,7 @@ Office project scaffold created by BBARIT Terminal.
     activeTerminalId: () => projectsRef.current.find((p) => p.id === activeProjectIdLatestRef.current)?.activeTerminalId || '',
     hasWriter: (id) => !!terminalWritersRef.current[id],
     isPoppedOut: (id) => detachedTerminalIdsRef.current.has(id),
+    hasAgentQuit: hasTerminalAgentQuit,
     writeTo: (terminalId) => (data) => { void invoke('write_to_pty', { terminalId, data }).catch(() => {}); },
     notify: notifySchedule,
   });
