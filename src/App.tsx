@@ -18506,7 +18506,7 @@ Office project scaffold created by BBARIT Terminal.
           onRunNow={(id) => {
             const job = schedulerJobs.find(j => j.id === id);
             const res = job && jobRunner.runNow(job);
-            if (res && !res.ok) void notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${res.reason ? autoInputRefusalMessage(res.reason) : res.error}`);
+            if (res && !res.ok) void notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${res.notice ?? (res.reason ? autoInputRefusalMessage(res.reason) : res.error)}`);
           }}
           onClose={() => setShowSchedulerPanel(false)}
         />

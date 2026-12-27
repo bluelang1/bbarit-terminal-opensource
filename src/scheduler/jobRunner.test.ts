@@ -349,11 +349,52 @@ it('Run now is refused there with the reason, and the job is not marked as run',
   expect(jobs[0].waiting).toEqual(WAITING);
 });
 
-it('a job without a tab of its own goes to the active tab, as does one whose tab is not there', async () => {
-  jobs = [once({ terminalId: undefined }), once({ id: 'other', command: 'test', terminalId: 'closed-tab' })];
+it('Run now of a waiting job whose tab is popped out before it is typed says so, and the job waits on', async () => {
+  draft('abc');
+  jobs = [once({ waiting: WAITING })];
+  expect(runner.runNow(jobs[0]).ok).toBe(true);
+  await settle();
+  popOut();
+  await settle(20_000);
+  expect([written, notices]).toEqual([{ [OWN]: 'abc' }, [`${REFUSED}: deploy — ${autoInputRefusalMessage('elsewhere')}`]]);
+  expect(jobs[0]).toMatchObject({ enabled: true, waiting: WAITING });
+});
+
+it('Run now of a job that waits for an agent is refused in the shell that the agent has left', async () => {
+  jobs = [once({ waiting: WAITING })];
+  setAgentPresenceHost(() => 'shell');
+  expect(runner.runNow(jobs[0])).toMatchObject({ ok: false, notice: expect.stringContaining('에이전트가 끝나'), error: expect.stringContaining('shell') });
+  await settle(20_000);
+  expect(written).toEqual({});
+  expect(jobs[0]).toMatchObject({ enabled: true, waiting: WAITING });
+  // One that was for the shell is typed there.
+  jobs = [once({ waiting: { ...WAITING, forAgent: false } })];
+  expect(runner.runNow(jobs[0]).ok).toBe(true);
+});
+
+it('a job without a tab of its own goes to the active tab', async () => {
+  jobs = [once({ terminalId: undefined })];
   tick();
   await settle(15_000);
-  expect(written).toEqual({ [ACTIVE]: 'deploy\rtest\r' });
+  expect(written).toEqual({ [ACTIVE]: 'deploy\r' });
+});
+
+it.each([
+  ['closed', () => { tabs = tabs.filter((tab) => tab.id !== OWN); }, 'disposed'],
+  ['not started', () => {}, 'no-writer'],
+] as const)('a job whose own tab is %s is refused, and not typed into the active tab', async (_what, change, reason) => {
+  shown.delete(OWN);
+  change();
+  jobs = [once(), often()];
+  expect(runner.runNow(jobs[1])).toMatchObject({ ok: false, reason });
+  tick();
+  await settle(15_000);
+  expect(written).toEqual({});
+  expect(notices).toEqual([0, 1].map(() => `${REFUSED}: deploy — ${autoInputRefusalMessage(reason)}`));
+  expect(jobs.map((job) => [job.enabled, job.lastRun])).toEqual([[false, undefined], [true, undefined]]);
+});
+
+it('without any terminal a job is refused', () => {
   shown.clear();
   expect(runner.runNow(once({ terminalId: undefined }))).toEqual({ ok: false, error: 'no live terminal to run the command in' });
 });

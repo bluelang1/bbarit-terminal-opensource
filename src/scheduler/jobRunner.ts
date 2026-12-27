@@ -33,6 +33,8 @@ export interface JobStart {
   error?: string;
   /** For the notice, where the gate has words for it. */
   reason?: Extract<AutoInputResult, { ok: false }>['reason'];
+  /** For the notice, where the gate has none. */
+  notice?: string;
   waiting?: JobWaiting;
 }
 
@@ -48,27 +50,44 @@ const FAILED = '⏰ 스케줄 실행 실패';
 export function createJobRunner(deps: JobRunnerDeps): JobRunner {
   /** One-time jobs that the input gate has now. The timer does not queue them again. */
   const queued = new Map<string, JobWaiting>();
-  const isReachable = (terminalId: string) => deps.hasWriter(terminalId) || deps.isPoppedOut(terminalId);
   const finish = (job: ScheduledJob, ranAt: number | null) => {
     deps.setJobs((prev) => prev.map((j) => (j.id === job.id ? finishOnceJob(j, ranAt) : j)));
   };
-  const targetOf = (job: ScheduledJob): string => (
-    job.waiting ? job.waiting.terminalId : job.terminalId && isReachable(job.terminalId) ? job.terminalId : deps.activeTerminalId()
-  );
+  /** A job with a tab of its own never goes to another one. */
+  const targetOf = (job: ScheduledJob): string => job.waiting?.terminalId ?? (job.terminalId || deps.activeTerminalId());
   const cliTypeOf = (terminalId: string) => deps.tabs().find((tab) => tab.id === terminalId)?.cliType;
   const waitingFor = (job: ScheduledJob, terminalId: string): JobWaiting => ({
     terminalId,
     forAgent: !!job.waiting?.forAgent || isInteractiveAgentTerminal(cliTypeOf(terminalId)) || agentPresence(terminalId) === 'running',
   });
 
-  /** `onSent`: the command was typed, maybe long after this returned (a draft was in the input box). */
-  const run = (job: ScheduledJob, isDue: boolean, onSent?: () => void): JobStart => {
-    const terminalId = targetOf(job);
-    if (!isReachable(terminalId)) return { ok: false, error: 'no live terminal to run the command in' };
+  /** Why the job cannot be typed into this tab now. null: it can. */
+  const refusalOf = (job: ScheduledJob, terminalId: string): JobStart | null => {
     // Nothing is typed into a tab in another window: here nobody knows what runs there, or whether it asks.
     if (deps.isPoppedOut(terminalId)) {
       return { ok: false, reason: 'elsewhere', error: 'the tab is open in another window: bring it back to the main window, then try again' };
     }
+    if (!deps.hasWriter(terminalId)) {
+      if (!job.waiting && !job.terminalId) return { ok: false, error: 'no live terminal to run the command in' };
+      const tabs = deps.tabs();
+      if (tabs.length > 0 && !tabs.some((tab) => tab.id === terminalId)) return { ok: false, reason: 'disposed', error: 'the tab of this job was closed' };
+      return { ok: false, reason: 'no-writer', error: 'the tab of this job has not started yet: open it, then try again' };
+    }
+    // Where nothing is known, the person knows better. In a shell the text would be a command.
+    if (job.waiting?.forAgent && agentPresence(terminalId) === 'shell') {
+      return {
+        ok: false, notice: '에이전트가 끝나 보내지 않았습니다. 그 탭에서 에이전트를 다시 시작한 뒤 실행하세요',
+        error: 'the job waits for an agent, and only a shell runs in its tab: start the agent there, then try again',
+      };
+    }
+    return null;
+  };
+
+  /** `onSent`: the command was typed, maybe long after this returned (a draft was in the input box). */
+  const run = (job: ScheduledJob, isDue: boolean, onSent?: () => void): JobStart => {
+    const terminalId = targetOf(job);
+    const refusal = refusalOf(job, terminalId);
+    if (refusal) return refusal;
     // As with the agent notes: meant for an agent, it must not land in the shell that is left.
     const hasQuit = watchAgentQuit(terminalId);
     // A one-time job is over only when it was typed or refused. Until then it is saved as waiting, and a
@@ -95,7 +114,8 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
       if (isOnce) {
         queued.delete(job.id);
         // It is saved as waiting, and the timer starts it again when the tab is back, or with the new command.
-        if ((isMoved || isEdited()) && !isTyped && !isCalledOff) return;
+        // Whoever clicked is told.
+        if (isDue && (isMoved || isEdited()) && !isTyped && !isCalledOff) return;
         // A click that was refused leaves the job waiting, as it was.
         if (isDue || isTyped || isCalledOff) finish(job, isTyped ? Date.now() : null);
       } else if (isTyped) {
@@ -129,7 +149,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
       const tabs = deps.tabs();
       if (tabs.length === 0) return null;
       const may = mayRunAgain(job.waiting, {
-        isOpen: tabs.some((tab) => tab.id === terminalId), hasWriter: isReachable(terminalId),
+        isOpen: tabs.some((tab) => tab.id === terminalId), hasWriter: deps.hasWriter(terminalId) || deps.isPoppedOut(terminalId),
         isAgentRunning: agentPresence(terminalId) === 'running',
       });
       if (may === 'later') return null;
@@ -148,16 +168,10 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
 
   const runNow = (job: ScheduledJob): JobStart => {
     if (queued.has(job.id)) return { ok: false, error: 'the job is waiting already until it can be typed into its tab' };
-    const { waiting } = job;
-    const tabs = deps.tabs();
-    if (waiting && tabs.length > 0 && !tabs.some((tab) => tab.id === waiting.terminalId)) {
-      finish(job, null);
-      return { ok: false, reason: 'disposed', error: 'the tab that the job waited for was closed' };
-    }
-    if (waiting && !isReachable(waiting.terminalId)) {
-      return { ok: false, reason: 'no-writer', error: 'the tab that the job waits for has not started yet: open it, then try again' };
-    }
-    return run(job, false);
+    const res = run(job, false);
+    // The tab that it waited for was closed: it cannot come any more.
+    if (job.waiting && res.reason === 'disposed') finish(job, null);
+    return res;
   };
 
   return { startDue, runNow };
