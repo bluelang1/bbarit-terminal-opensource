@@ -207,7 +207,7 @@ import { useGuideHost } from './guide/useGuideHost';
 import { agentTeamEnabled, agentTeamRefusal, gaugeButtonLabel, refusalAfterWorktree, showStopTeamButton, showTeamStatusButton, teamBadgeCount, teamGatedNoteSend } from './terminal/agentTeamSwitch';
 import { Spotlight } from './guide/Spotlight';
 import { anyRelayChildWorking, effectiveAgentState, markLinkStopped, restoreStopMark, selectStopTargets, stopAgentTerminal, type AgentStopResult } from './terminal/agentRelay';
-import { UNREPORTED_SETTLE_MS, orphanAgentLink, agentRunTerminalSpec, agentSettledBy, dedicatedClaudeSessionFields, canDeliverToParent, decideAgentNote, decideExitNote, dropParent, enqueueNote, flushNotes, formatAgentBrief, formatAgentNote, parentAcceptsNotes, restoreAgentLinks, resyncLinkAfterReplay, runAgentBrief, serializeAgentLinks, wrapAgentMessage, type AgentLink, type PersistedAgentLink, type AgentNoteState, type AgentStatusSnapshot, type PendingNotes } from './terminal/agentRelay';
+import { UNREPORTED_SETTLE_MS, areNotesUseless, letsNotesGo, orphanAgentLink, agentRunTerminalSpec, agentSettledBy, dedicatedClaudeSessionFields, canDeliverToParent, decideAgentNote, decideExitNote, dropParent, enqueueNote, flushNotes, formatAgentBrief, formatAgentNote, parentAcceptsNotes, restoreAgentLinks, resyncLinkAfterReplay, runAgentBrief, serializeAgentLinks, wrapAgentMessage, type AgentLink, type PersistedAgentLink, type AgentNoteState, type AgentStatusSnapshot, type PendingNotes } from './terminal/agentRelay';
 import { forgetTerminal as forgetSubmitWatch, noteAgentSubmit, noteSubmitWatchStatus, pruneSubmitWatch, submitNotStarted, submitWatching } from './terminal/submitWatch';
 import { agentWorktreeBaseDir, parseWorktreeRequest, prepareAgentWorktree } from './terminal/agentWorktree';
 import { agentDepth, createAgentRunReservations, normalizeAgentLimits } from './terminal/agentLimits';
@@ -6731,6 +6731,10 @@ Office project scaffold created by BBARIT Terminal.
     if (!agentTeamEnabled(getConfigSnapshot().agents)) { dropParent(agentNoteQueueRef.current, parentId); return; }
     // The new one waits behind those that are being sent: the notice counts it.
     if (agentNoteFlushingRef.current.has(parentId)) { waitingInputChanged(); return; }
+    const isNobodyThere = () => areNotesUseless({
+      presence: agentPresence(parentId), isPoppedOut: detachedTerminalIdsRef.current.has(parentId),
+    });
+    if (isNobodyThere()) { dropParent(agentNoteQueueRef.current, parentId); return; }
     if (!canDeliverToParent(getTerminalAgentState(parentId))) return;
     agentNoteFlushingRef.current.add(parentId);
     let again = false;
@@ -6745,7 +6749,7 @@ Office project scaffold created by BBARIT Terminal.
         if (isStopped()) return { ok: false, reason: 'disposed' };
         // It may wait for hours behind a draft. If the agent has quit meanwhile, a shell would run it.
         const hasQuit = watchAgentQuit(parentId);
-        const isUseless = () => !isTeamOn() || isStopped() || hasQuit();
+        const isUseless = () => !isTeamOn() || isStopped() || hasQuit() || isNobodyThere();
         const r = await queueAutoInput(parentId, note, {
           source: 'agent',
           origin: 'own',
@@ -6756,7 +6760,8 @@ Office project scaffold created by BBARIT Terminal.
           waitingCount: () => left + (agentNoteQueueRef.current.get(parentId)?.length ?? 0),
           stillWanted: () => !isUseless(),
         });
-        if (!r.ok && r.reason === 'cancelled' && isUseless()) return { ok: false, reason: 'disposed' };
+        // Also `elsewhere`, when the tab went into another window behind the paste: never typed again.
+        if (!r.ok && !r.unsent && (r.reason === 'elsewhere' || isUseless())) return { ok: false, reason: 'disposed' };
         // Pasted, then blocked before Enter: flushNotes must not paste it again.
         return r.ok ? { ok: true } : { ok: false, reason: r.unsent ? 'blocked-unsent' : r.reason };
       }));
@@ -6877,7 +6882,7 @@ Office project scaffold created by BBARIT Terminal.
         refreshRelayTeamWorking();
       }
       // 이 터미널이 부모라면 blocked 를 벗어날 때 쌓인 노트를 보낸다.
-      if (!d.cleared && d.state !== 'blocked' && agentNoteQueueRef.current.has(tid)) void flushAgentNotes(tid);
+      if (letsNotesGo(d) && agentNoteQueueRef.current.has(tid)) void flushAgentNotes(tid);
     };
     window.addEventListener(AGENT_STATUS_EVENT, onRelayStatus as EventListener);
     // PTY 종료는 XTerminal 이 read_from_pty 의 'PTY disconnected' 로 알아채 보낸다.

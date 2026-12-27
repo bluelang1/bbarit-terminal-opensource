@@ -1,6 +1,7 @@
 // 에이전트 간 위임(agent run / send / wait)의 순수 로직 — 자식에게 넣는 첫 메시지, 자식 →
 // 부모 노트 형식, 노트를 보낼 전이 판정, 부모별 대기열, 자식이 "끝났는지" 판정.
 // App.tsx 가 상태(agentLinks)와 입력 게이트 연결을 맡는다. 설계: docs/AGENT_RELAY.md
+import type { AgentPresence } from './agentPresence';
 import type { AgentTabState } from './programStatus';
 
 export interface AgentLink {
@@ -342,6 +343,19 @@ export function canDeliverToParent(parentState: AgentTabState | undefined): bool
   return parentState !== undefined && parentState !== 'blocked';
 }
 
+/**
+ * Notes for this parent are dropped, not kept: it is shown in another window, or no agent is known to run in
+ * it, so that a shell would get them. Asked before a flush, and again right before each note is typed.
+ */
+export const areNotesUseless = (p: { presence: AgentPresence; isPoppedOut: boolean }): boolean => (
+  p.isPoppedOut || p.presence !== 'running'
+);
+
+/** Does this report of a parent let its waiting notes go? Not one from saved output: that is history. */
+export const letsNotesGo = (s: Pick<AgentStatusSnapshot, 'state' | 'cleared' | 'replaying'>): boolean => (
+  !s.replaying && !s.cleared && s.state !== 'blocked'
+);
+
 /** 부모의 7501 보고가 이보다 오래됐으면 에이전트가 떠났을 수 있다(셸만 남음) — 노트를 넣지 않는다. */
 export const PARENT_REPORT_MAX_AGE_MS = 30 * 60 * 1000;
 
@@ -350,10 +364,7 @@ export const PARENT_REPORT_MAX_AGE_MS = 30 * 60 * 1000;
  * 보고가 30 분 안이다. idle(입력 대기 프롬프트일 수도, 에이전트가 끝나 셸일 수도)과 보고 없음은 거절.
  */
 export function parentAcceptsNotes(p: { cliType?: string; state?: AgentTabState; lastReportAt?: number; now: number; isRunning?: boolean }): boolean {
-  if (!p.cliType || p.cliType === 'shell') return false;
-  // Its reports go to the other window that shows it, which says that the agent runs. The note waits in the
-  // queue until the tab is back (canDeliverToParent).
-  if (p.state === undefined && p.isRunning) return true;
+  if (!p.cliType || p.cliType === 'shell' || p.isRunning === false) return false;
   if (p.state !== 'working' && p.state !== 'blocked' && p.state !== 'done') return false;
   return typeof p.lastReportAt === 'number' && p.now - p.lastReportAt <= PARENT_REPORT_MAX_AGE_MS;
 }

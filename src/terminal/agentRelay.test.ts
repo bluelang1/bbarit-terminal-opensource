@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   type AgentLink,
   agentLabel,
+  areNotesUseless,
+  letsNotesGo,
   canDeliverToParent,
   decideAgentNote,
   decideExitNote,
@@ -339,11 +341,24 @@ describe('parentAcceptsNotes', () => {
     expect(parentAcceptsNotes({ cliType: 'shell', state: 'working', lastReportAt: now, now })).toBe(false);
     expect(parentAcceptsNotes({ state: 'working', lastReportAt: now, now })).toBe(false);
   });
-  it('keeps the note for a parent whose agent runs in another window', () => {
-    expect(parentAcceptsNotes({ cliType: 'claude', now, isRunning: true })).toBe(true);
-    expect(parentAcceptsNotes({ cliType: 'claude', now, isRunning: false })).toBe(false);
-    expect(parentAcceptsNotes({ cliType: 'shell', now, isRunning: true })).toBe(false);
-    expect(parentAcceptsNotes({ cliType: 'claude', state: 'idle', now, isRunning: true })).toBe(false);
+  it('takes none for a parent whose agent runs in another window, or does not run any more', () => {
+    expect(parentAcceptsNotes({ cliType: 'claude', now, isRunning: true })).toBe(false);
+    expect(parentAcceptsNotes({ cliType: 'claude', state: 'done', lastReportAt: now, now, isRunning: true })).toBe(true);
+    expect(parentAcceptsNotes({ cliType: 'claude', state: 'done', lastReportAt: now, now, isRunning: false })).toBe(false);
+  });
+});
+
+describe('notes that wait for a parent', () => {
+  it('are dropped unless an agent is known to run there, in this window', () => {
+    expect(areNotesUseless({ presence: 'running', isPoppedOut: false })).toBe(false);
+    expect(areNotesUseless({ presence: 'running', isPoppedOut: true })).toBe(true);
+    (['shell', 'left', 'unknown'] as const).forEach((presence) => expect(areNotesUseless({ presence, isPoppedOut: false })).toBe(true));
+  });
+  it('are not let go by a report from saved output, by the end of the agent, or by a dialog', () => {
+    expect(letsNotesGo({ state: 'done' })).toBe(true);
+    expect(letsNotesGo({ state: 'done', replaying: true })).toBe(false);
+    expect(letsNotesGo({ state: 'idle', cleared: true })).toBe(false);
+    expect(letsNotesGo({ state: 'blocked' })).toBe(false);
   });
 });
 
