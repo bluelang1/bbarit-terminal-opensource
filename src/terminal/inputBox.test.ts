@@ -234,7 +234,7 @@ describe('text of a guest without its Enter', () => {
   it('waits no longer than a moment for the last question', async () => {
     const result = guest({ beforeSubmit: () => new Promise(() => {}) });
     await settle(200 + BEFORE_SUBMIT_LIMIT_MS + 100);
-    expect(await result).toEqual({ ok: false, reason: 'cancelled' });
+    expect(await result).toEqual({ ok: false, reason: 'cancelled', written: true });
     expect(leftoverOf(T)?.name).toBe('Bob');
   });
 

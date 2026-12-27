@@ -291,7 +291,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       if (outcome.why === 'gone') return refused('no-agent');
       return outcome.why === 'disposed' ? refused('no-writer') : stoppedBy ?? refused('cancelled');
     }
-    if (result.reason === 'typing') return null;
+    // Its text is in the box already: it must not be typed a second time.
+    if (result.reason === 'typing') return result.written ? refused('typing') : null;
     if (result.reason === 'blocked') {
       // Not a dialog but text of somebody else in the box, since the look above.
       return deps.hasUnsent(terminalId) && deps.agentState(terminalId) !== 'blocked' ? null : refused('blocked');

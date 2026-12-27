@@ -207,7 +207,8 @@ import { useGuideHost } from './guide/useGuideHost';
 import { agentTeamEnabled, agentTeamRefusal, gaugeButtonLabel, refusalAfterWorktree, showStopTeamButton, showTeamStatusButton, teamBadgeCount, teamGatedNoteSend } from './terminal/agentTeamSwitch';
 import { Spotlight } from './guide/Spotlight';
 import { anyRelayChildWorking, effectiveAgentState, markLinkStopped, restoreStopMark, selectStopTargets, stopAgentTerminal, type AgentStopResult } from './terminal/agentRelay';
-import { UNREPORTED_SETTLE_MS, areNotesUseless, letsNotesGo, orphanAgentLink, agentRunTerminalSpec, agentSettledBy, dedicatedClaudeSessionFields, canDeliverToParent, decideAgentNote, decideExitNote, dropParent, enqueueNote, flushNotes, formatAgentBrief, formatAgentNote, parentAcceptsNotes, restoreAgentLinks, resyncLinkAfterReplay, runAgentBrief, serializeAgentLinks, wrapAgentMessage, type AgentLink, type PersistedAgentLink, type AgentNoteState, type AgentStatusSnapshot, type PendingNotes } from './terminal/agentRelay';
+import { UNREPORTED_SETTLE_MS, orphanAgentLink, agentRunTerminalSpec, agentSettledBy, dedicatedClaudeSessionFields, decideAgentNote, decideExitNote, formatAgentBrief, formatAgentNote, parentAcceptsNotes, restoreAgentLinks, resyncLinkAfterReplay, runAgentBrief, serializeAgentLinks, wrapAgentMessage, type AgentLink, type PersistedAgentLink, type AgentNoteState, type AgentStatusSnapshot } from './terminal/agentRelay';
+import { createAgentNotes, type AgentNotes } from './terminal/agentNotes';
 import { forgetTerminal as forgetSubmitWatch, noteAgentSubmit, noteSubmitWatchStatus, pruneSubmitWatch, submitNotStarted, submitWatching } from './terminal/submitWatch';
 import { agentWorktreeBaseDir, parseWorktreeRequest, prepareAgentWorktree } from './terminal/agentWorktree';
 import { agentDepth, createAgentRunReservations, normalizeAgentLimits } from './terminal/agentLimits';
@@ -6144,7 +6145,7 @@ Office project scaffold created by BBARIT Terminal.
       .map((tm) => tm.claudeSessionId as string));
     return () => setOpenClaudeSessionsProvider(null);
   }, []);
-  const agentNoteQueueRef = useRef<PendingNotes>(new Map());
+  const agentNotesRef = useRef<AgentNotes | null>(null);
   /** agent run --worktree jobs (git runs past one bridge request); read by agent.run.result. */
   const agentRunJobsRef = useRef<Map<string, { done: boolean; at: number; result?: Record<string, unknown> }>>(new Map());
   /** agent.run slots taken between the limit check and the moment the child's link exists. */
@@ -6186,7 +6187,6 @@ Office project scaffold created by BBARIT Terminal.
   const agentRelayStatusRef = useRef<Map<string, AgentStatusSnapshot>>(new Map());
   /** Turn/state after a tab's output replay (links restored later are resynced to it). */
   const agentReplayedTurnRef = useRef<Map<string, { turn: number; state?: AgentTabState }>>(new Map());
-  const agentNoteFlushingRef = useRef<Set<string>>(new Set());
   const findTerminalAnywhere = (terminalId: string): TerminalInstance | undefined => {
     for (const p of projectsRef.current) {
       const term = p.terminals.find((tt) => tt.id === terminalId);
@@ -6726,57 +6726,15 @@ Office project scaffold created by BBARIT Terminal.
   const agentPtyFallbackWrite = (terminalId: string) => (data: string) => {
     void invoke('write_to_pty', { terminalId, data }).catch(() => {});
   };
-  const flushAgentNotes = async (parentId: string): Promise<void> => {
-    // Agent team off: queued notes are dropped quietly (child tabs stay as they are).
-    if (!agentTeamEnabled(getConfigSnapshot().agents)) { dropParent(agentNoteQueueRef.current, parentId); return; }
-    // The new one waits behind those that are being sent: the notice counts it.
-    if (agentNoteFlushingRef.current.has(parentId)) { waitingInputChanged(); return; }
-    const isNobodyThere = () => areNotesUseless({
-      presence: agentPresence(parentId), isPoppedOut: detachedTerminalIdsRef.current.has(parentId),
-    });
-    if (isNobodyThere()) { dropParent(agentNoteQueueRef.current, parentId); return; }
-    if (!canDeliverToParent(getTerminalAgentState(parentId))) return;
-    agentNoteFlushingRef.current.add(parentId);
-    let again = false;
-    const isTeamOn = () => agentTeamEnabled(getConfigSnapshot().agents);
-    try {
-      // Turned off mid-flush: the rest of this batch (already out of the queue) is dropped.
-      const res = await flushNotes(agentNoteQueueRef.current, parentId, teamGatedNoteSend(isTeamOn, async (note, left) => {
-        const parent = findTerminalAnywhere(parentId);
-        if (!parent) return { ok: false, reason: 'disposed' };
-        // A stopped child gets no queued notes from its own children (they would restart it).
-        const isStopped = () => !!agentLinksRef.current.get(parentId)?.stopped;
-        if (isStopped()) return { ok: false, reason: 'disposed' };
-        // It may wait for hours behind a draft. If the agent has quit meanwhile, a shell would run it.
-        const hasQuit = watchAgentQuit(parentId);
-        const isUseless = () => !isTeamOn() || isStopped() || hasQuit() || isNobodyThere();
-        const r = await queueAutoInput(parentId, note, {
-          source: 'agent',
-          origin: 'own',
-          submit: true,
-          submitDelayMs: gateSubmitDelayFor(parent.cliType),
-          fallbackWrite: agentPtyFallbackWrite(parentId),
-          waitForBox: true,
-          waitingCount: () => left + (agentNoteQueueRef.current.get(parentId)?.length ?? 0),
-          stillWanted: () => !isUseless(),
-        });
-        // Also `elsewhere`, when the tab went into another window behind the paste: never typed again.
-        if (!r.ok && !r.unsent && (r.reason === 'elsewhere' || isUseless())) return { ok: false, reason: 'disposed' };
-        // Pasted, then blocked before Enter: flushNotes must not paste it again.
-        return r.ok ? { ok: true } : { ok: false, reason: r.unsent ? 'blocked-unsent' : r.reason };
-      }));
-      // 사람이 치는 중이었거나 터미널이 아직 준비되지 않았다 → 잠시 뒤 다시. blocked 는 부모가
-      // blocked 를 벗어나는 상태 보고에서 다시 보낸다.
-      if (res.stoppedBy === 'typing' || res.stoppedBy === 'no-writer' || res.stoppedBy === 'cancelled') {
-        window.setTimeout(() => { void flushAgentNotes(parentId); }, 5000);
-      }
-      // 보내는 동안 새로 쌓인 노트.
-      again = !res.stoppedBy && agentNoteQueueRef.current.has(parentId);
-    } finally {
-      agentNoteFlushingRef.current.delete(parentId);
-    }
-    if (again) void flushAgentNotes(parentId);
-  };
+  // One for the life of the app, so it reads refs only.
+  agentNotesRef.current ??= createAgentNotes({
+    isTeamOn: () => agentTeamEnabled(getConfigSnapshot().agents),
+    tabOf: findTerminalAnywhere,
+    isStopped: (id) => !!agentLinksRef.current.get(id)?.stopped,
+    isPoppedOut: (id) => detachedTerminalIdsRef.current.has(id),
+    agentState: getTerminalAgentState,
+    writeTo: agentPtyFallbackWrite,
+  });
   const deliverAgentNote = async (link: AgentLink, state: AgentNoteState, snap?: AgentStatusSnapshot): Promise<void> => {
     if (!link.parentId || !agentTeamEnabled(getConfigSnapshot().agents)) return;
     // 부모가 셸 탭이거나 최근 7501 보고(working/blocked/done)가 없으면 넣지 않는다 — 에이전트가
@@ -6801,8 +6759,7 @@ Office project scaffold created by BBARIT Terminal.
       tail,
       branch: link.branch,
     });
-    enqueueNote(agentNoteQueueRef.current, link.parentId, note);
-    await flushAgentNotes(link.parentId);
+    await agentNotesRef.current?.add(link.parentId, note);
   };
   agentBudgetDepsRef.current = {
     // Live children whose brief was typed (agentBudget.ts skips shells, leads and replays).
@@ -6829,6 +6786,7 @@ Office project scaffold created by BBARIT Terminal.
       if (!term || !term.cliType || term.cliType === 'shell') return { ok: false, reason: 'disposed' };
       if (agentRelayStatusRef.current.get(c.id)?.replaying) return { ok: false, reason: 'replaying' };
       // The CLI may have exited to a shell (as describeAgentTerminal checks): do not type there.
+      if (detachedTerminalIdsRef.current.has(c.id)) return { ok: false, reason: 'elsewhere' };
       const tail = await readTerminalTail(c.id, 12).catch(() => '');
       if (looksLikePlainShellPrompt(tail)) return { ok: false, reason: 'shell-prompt' };
       if (term.cliType === 'claude') await refreshClaudeSubmitKey(loadClaudeChatBindings);
@@ -6839,9 +6797,9 @@ Office project scaffold created by BBARIT Terminal.
         force: false,
         submitDelayMs: gateSubmitDelayFor(term.cliType),
         fallbackWrite: terminalWritersRef.current[c.id] || agentPtyFallbackWrite(c.id),
-        stillWanted,
+        stillWanted: () => stillWanted() && !detachedTerminalIdsRef.current.has(c.id),
       });
-      return r.ok ? { ok: true } : { ok: false, reason: r.unsent ? 'blocked-unsent' : r.reason };
+      return r;
     },
     // Same path and checks as the child-state notes (deliverAgentNote).
     noteToLead: (c, text) => {
@@ -6854,8 +6812,7 @@ Office project scaffold created by BBARIT Terminal.
         lastReportAt: agentRelayStatusRef.current.get(c.parentId)?.at,
         now: Date.now(),
       })) return;
-      enqueueNote(agentNoteQueueRef.current, c.parentId, text);
-      void flushAgentNotes(c.parentId);
+      void agentNotesRef.current?.add(c.parentId, text);
     },
     log: (c, o) => logAgentRelay({
       event: 'budget',
@@ -6882,7 +6839,7 @@ Office project scaffold created by BBARIT Terminal.
         refreshRelayTeamWorking();
       }
       // 이 터미널이 부모라면 blocked 를 벗어날 때 쌓인 노트를 보낸다.
-      if (letsNotesGo(d) && agentNoteQueueRef.current.has(tid)) void flushAgentNotes(tid);
+      agentNotesRef.current?.onStatus(tid, d);
     };
     window.addEventListener(AGENT_STATUS_EVENT, onRelayStatus as EventListener);
     // PTY 종료는 XTerminal 이 read_from_pty 의 'PTY disconnected' 로 알아채 보낸다.
@@ -6927,7 +6884,7 @@ Office project scaffold created by BBARIT Terminal.
     };
   }, []);
   // Agent team turned off: notes waiting for parents are dropped quietly; links and tabs stay.
-  useEffect(() => { if (!agentTeamOn) agentNoteQueueRef.current.clear(); }, [agentTeamOn]);
+  useEffect(() => { if (!agentTeamOn) agentNotesRef.current?.clear(); }, [agentTeamOn]);
   // 탭이 닫히면: 부모가 사라진 링크와 대기열은 버린다(자식 탭은 그대로 둔다). 닫힌 자식의 링크도 버린다.
   useEffect(() => {
     const alive = new Set(projects.flatMap((p) => p.terminals.map((tt) => tt.id)));
@@ -6954,9 +6911,7 @@ Office project scaffold created by BBARIT Terminal.
       const link = agentLinksRef.current.get(childId);
       if (link) agentLinksRef.current.set(childId, orphanAgentLink(link, depth));
     }
-    for (const parentId of [...agentNoteQueueRef.current.keys()]) {
-      if (!alive.has(parentId)) dropParent(agentNoteQueueRef.current, parentId);
-    }
+    agentNotesRef.current?.keepOnly(alive);
     for (const tid of [...agentRelayStatusRef.current.keys()]) {
       if (!alive.has(tid)) agentRelayStatusRef.current.delete(tid);
     }
@@ -7058,7 +7013,7 @@ Office project scaffold created by BBARIT Terminal.
       const res = await stopAgentTerminal({
         dropQueuedInput: (id) => {
           dropQueuedAutoInput(id);
-          dropParent(agentNoteQueueRef.current, id);
+          agentNotesRef.current?.drop(id);
         },
         markStopped: (id) => {
           const l = agentLinksRef.current.get(id);

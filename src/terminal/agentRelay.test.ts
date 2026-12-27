@@ -266,7 +266,7 @@ describe('pending notes per parent', () => {
     enqueueNote(q, 'p1', 'b');
     enqueueNote(q, 'p1', 'c');
     let calls = 0;
-    const res = await flushNotes(q, 'p1', async () => (++calls === 2 ? { ok: false, reason: 'blocked-unsent' } : { ok: true }));
+    const res = await flushNotes(q, 'p1', async () => (++calls === 2 ? { ok: false, reason: 'blocked', written: true } : { ok: true }));
     expect(res).toEqual({ sent: 1, stoppedBy: 'blocked' });
     expect(takeNotes(q, 'p1')).toEqual(['c']);
   });
@@ -691,7 +691,7 @@ describe('agent stop wiring', () => {
     const stop = app.slice(app.indexOf('const stopRelayAgents ='), app.indexOf('/** agent.status / agent.list 의 항목 하나. */'));
     expect(stop).toContain('stopAgentTerminal(');
     expect(stop).toContain('dropQueuedAutoInput(id)');
-    expect(stop).toContain('dropParent(agentNoteQueueRef.current, id)');
+    expect(stop).toContain('agentNotesRef.current?.drop(id)');
     expect(stop).not.toContain("invoke('write_to_pty'");
     expect(app).toContain("case 'agent.stop':");
     const gateway = readFileSync(join(process.cwd(), 'src-tauri/src/agent_gateway.rs'), 'utf8');

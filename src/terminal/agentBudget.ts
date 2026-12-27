@@ -65,10 +65,11 @@ export const MAX_BUDGET_ATTEMPTS = 3;
  * - no-status: the child never reported OSC 7501, so the app cannot tell whether it waits on
  *   a dialog or went back to a shell; it is never typed into.
  * - shell: the tab looks like a plain shell prompt (the CLI may have exited).
- * - unsent: a dialog opened after the text was pasted; Enter was not pressed, so the text may
- *   be sitting unsent in the child's input box. Never retried (a retry would paste it twice).
+ * - unsent: the text was pasted and Enter was not pressed, so it may be sitting unsent in the
+ *   child's input box. Never retried (a retry would paste it twice).
+ * - elsewhere: the tab is open in another window; the app does not type into it.
  */
-export type BudgetLeadOnlyWhy = 'refused' | 'no-status' | 'shell' | 'unsent';
+export type BudgetLeadOnlyWhy = 'refused' | 'no-status' | 'shell' | 'unsent' | 'elsewhere';
 
 export interface BudgetOutcome {
   reason: BudgetReason;
@@ -197,8 +198,8 @@ export function afterAttempt(
 
 /** sendToChild refusal reasons that end the attempts at once (see BudgetLeadOnlyWhy). */
 export const BUDGET_GIVE_UP_REASONS: Readonly<Record<string, BudgetLeadOnlyWhy>> = {
-  'blocked-unsent': 'unsent',
   'shell-prompt': 'shell',
+  elsewhere: 'elsewhere',
 };
 
 const int = (n: number) => String(Math.max(0, Math.trunc(n)));
@@ -227,7 +228,8 @@ export function formatBudgetLeadNote(opts: {
   if (opts.delivered) what = 'passed its budget and was asked to wrap up.';
   else if (opts.why === 'no-status') what = `passed its budget. It was not told: it does not report its status, so the app does not type into it. Check it (${check}) and decide.`;
   else if (opts.why === 'shell') what = `passed its budget. It was not told: its tab looks like a shell prompt (the CLI may have exited). Check it (${check}) and decide.`;
-  else if (opts.why === 'unsent') what = `passed its budget. A prompt opened while the wrap-up request was typed, so Enter was not pressed; the text is sitting unsent in its input box and is submitted once the prompt is answered (unless someone types there first). Do not send it again; check it (${check}) if needed.`;
+  else if (opts.why === 'unsent') what = `passed its budget. The wrap-up request was typed, but Enter was not pressed: the text is sitting unsent in its input box. If a prompt opened meanwhile, it is submitted once that is answered (unless someone types there first). Do not send it again; check it (${check}) if needed.`;
+  else if (opts.why === 'elsewhere') what = `passed its budget. It was not told: its tab is open in another window, and the app does not type into it there. Check it (${check}) and decide.`;
   else what = `passed its budget; the wrap-up request could not be typed (check it: ${check}).`;
   return `<bbarit from="${from}" state="budget" reason="${opts.reason}" used="${int(opts.used)}" limit="${int(opts.limit)}">${what} `
     + `When it stops: read ${CTL_REF} agent task show <#> (or agent board read), then give the rest to a new child (agent run). Do not agent send it more work.</bbarit>`;
@@ -253,11 +255,11 @@ export interface BudgetChild {
 }
 
 /**
- * sendToChild's answer. Refusal reasons in BUDGET_GIVE_UP_REASONS end the attempts at once:
- * `blocked-unsent` (the gate pasted the text, then a dialog opened and it did not press Enter)
- * and `shell-prompt` (the tab looks like a plain shell). Any other refusal is retried.
+ * sendToChild's answer. `written` (the gate typed the text and did not press Enter, for whatever
+ * reason) and the reasons in BUDGET_GIVE_UP_REASONS end the attempts at once: `shell-prompt` (the tab
+ * looks like a plain shell) and `elsewhere`. Any other refusal is retried.
  */
-export type GateResult = { ok: true } | { ok: false; reason: string };
+export type GateResult = { ok: true } | { ok: false; reason: string; written?: true };
 
 export interface BudgetWatcherDeps {
   /** Live relay children (open tabs with a link, not exited). */
@@ -360,7 +362,7 @@ export function createAgentBudgetWatcher(deps: BudgetWatcherDeps): AgentBudgetWa
     // A new assignment arrived meanwhile: this result belongs to the old one.
     const cur = tracks.get(c.id);
     if (!cur || !current() || cur.outcome) return;
-    finish(c, afterAttempt(cur, d, res.ok, now(), res.ok ? undefined : BUDGET_GIVE_UP_REASONS[res.reason]));
+    finish(c, afterAttempt(cur, d, res.ok, now(), res.ok ? undefined : res.written ? 'unsent' : BUDGET_GIVE_UP_REASONS[res.reason]));
   };
 
   async function evaluate(): Promise<void> {

@@ -460,6 +460,7 @@ function createRelayWriter(opts: RelayWriterOptions): (id: string, text: string)
           opts.onGiveUp(id, text, outcome ? `unsent, ${outcome.why}` : 'blocked-unsent');
           return;
         }
+        if (res.written) { opts.onGiveUp(id, text, `written, ${res.reason}`); return; }
         if (res.reason !== 'blocked') {
           limited += 1;
           if (limited >= RELAY_RETRY_LIMIT) { opts.onGiveUp(id, text, res.reason); return; }

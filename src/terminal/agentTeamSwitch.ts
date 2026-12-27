@@ -75,7 +75,7 @@ export function gaugeButtonLabel(enabled: boolean, locale: string): { title: str
   return { title: ko ? '에이전트 대시보드 (대시보드 주소는 설정 > Hub)' : 'Agent Dashboard (dashboard URL in Settings > Hub)' };
 }
 
-type NoteSend = (note: string, left: number) => Promise<{ ok: true } | { ok: false; reason: string }>;
+type NoteSend = (note: string, left: number) => Promise<{ ok: true } | { ok: false; reason: string; written?: true }>;
 
 /**
  * Wraps a parent-note sender for flushNotes: once the team is off, the notes still in that

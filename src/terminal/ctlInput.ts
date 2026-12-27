@@ -45,9 +45,11 @@ export async function queueCtlInput(terminalId: string, text: string, opts: Auto
   clearTimeout(timer);
   if (!res) return isWriting ? { ok: true, note: 'the text is being typed, and its Enter follows in a few seconds: do not send it again' } : refused();
   if (res.ok) return { ok: true };
-  if (!isWriting && (res.reason === 'typing' || res.reason === 'elsewhere' || (res.reason === 'cancelled' && isHeld()))) return refused();
-  if (res.reason === 'elsewhere') return { ok: false, reason: 'elsewhere', error: `the text was typed, but Enter was not pressed: ${OTHER_WINDOW}. It is in the input box there: do not send it again` };
-  if (res.reason === 'typing') return { ok: false, reason: 'typing', error: 'the text was typed, but Enter was not pressed: text of a guest is in the input box, too' };
+  if (!res.written && (res.reason === 'typing' || res.reason === 'elsewhere' || (res.reason === 'cancelled' && isHeld()))) return refused();
+  if (res.written && !res.unsent) {
+    const why = res.reason === 'elsewhere' ? OTHER_WINDOW : res.reason === 'typing' ? 'text of a guest is in the input box, too' : res.reason;
+    return { ok: false, reason: res.reason, error: `the text was typed, but Enter was not pressed: ${why}. It may still be in the input box: do not send it again` };
+  }
   if (res.reason !== 'blocked') return { ok: false, reason: res.reason, error: `terminal not writable: ${res.reason}` };
   return {
     ok: false, reason: 'blocked',

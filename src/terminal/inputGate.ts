@@ -98,6 +98,12 @@ export type AutoInputResult =
       /** `elsewhere`: the tab is open in another window, and its key that sends is not known here. */
       reason: 'blocked' | 'typing' | 'no-writer' | 'disposed' | 'cancelled' | 'not-blocked' | 'elsewhere';
       /**
+       * With any reason: the text was written, or part of it, and its Enter was not pressed (or not as often
+       * as needed). Never send the same text again: it may still be in the input box. Not set: nothing was
+       * written. `unsent` is the one case in which the gate still presses the Enter itself.
+       */
+      written?: true;
+      /**
        * Only with 'blocked': the text was already pasted when the agent went blocked (a
        * permission dialog opened before Enter), so Enter was not pressed and the text is left
        * unsent in the input box. Do not send the same text again: it would be pasted twice.
@@ -959,8 +965,12 @@ export async function queueAutoInput(terminalId: string, text: string, opts: Aut
   };
   const run = async (isFromLane: boolean): Promise<AutoInputResult | 'held'> => {
     const takeover: { rec: PendingUnsent | null } = { rec: null };
-    const res = await runAutoInput(terminalId, text, opts, epoch, takeover, isFromLane)
+    let isWritten = false;
+    const onWriting = () => { isWritten = text !== ''; opts.onWriting?.(); };
+    const res = await runAutoInput(terminalId, text, { ...opts, onWriting }, epoch, takeover, isFromLane)
       .catch((): AutoInputResult => ({ ok: false, reason: 'disposed' }));
+    // Whatever stopped it: one place, so that no refusal can forget to say so.
+    if (isWritten && res !== 'held' && !res.ok) res.written = true;
     // A forced input written after pending text with no dialog open: if it pressed Enter (a
     // submitting request, or raw bytes carrying CR) the pending text went out with it.
     const rec = takeover.rec;
@@ -1024,6 +1034,7 @@ export function autoInputRefusalMessage(reason: Extract<AutoInputResult, { ok: f
 /** For a refused result: the refusal, or for text left pending behind a dialog, that it is queued. */
 export function autoInputResultMessage(res: Extract<AutoInputResult, { ok: false }>): string {
   if (res.unsent) return '에이전트가 승인을 기다리는 중이라 글은 입력창에 넣었고 Enter 는 승인 창에 답한 뒤 자동으로 누릅니다';
+  if (res.written) return '글은 입력창에 넣었지만 Enter 를 누르지 않았습니다. 다시 보내지 말고 입력창을 확인하세요';
   return autoInputRefusalMessage(res.reason);
 }
 

@@ -377,21 +377,16 @@ export async function flushNotes(
   queue: PendingNotes,
   parentId: string,
   /** `left`: how many of those taken are not sent yet, with this one. */
-  send: (note: string, left: number) => Promise<{ ok: true } | { ok: false; reason: string }>,
+  send: (note: string, left: number) => Promise<{ ok: true } | { ok: false; reason: string; written?: true }>,
 ): Promise<{ sent: number; stoppedBy?: string }> {
   const notes = takeNotes(queue, parentId);
   for (let i = 0; i < notes.length; i++) {
     const res = await send(notes[i], notes.length - i);
     if (res.ok) continue;
     if (res.reason === 'disposed') return { sent: i, stoppedBy: res.reason };
-    // The gate pasted this note, then the parent went blocked before Enter: it sits unsent in
-    // the input box and the gate presses its Enter once the dialog is answered (later gate
-    // requests wait for that). Pasting it again would double it, so only the rest waits.
-    if (res.reason === 'blocked-unsent') {
-      requeueFront(queue, parentId, notes.slice(i + 1));
-      return { sent: i, stoppedBy: 'blocked' };
-    }
-    requeueFront(queue, parentId, notes.slice(i));
+    // `written`: this note is in the input box without its Enter, whatever the reason. Typing it again
+    // would double it, so only the rest waits.
+    requeueFront(queue, parentId, notes.slice(res.written ? i + 1 : i));
     return { sent: i, stoppedBy: res.reason };
   }
   return { sent: notes.length };
