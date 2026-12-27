@@ -39,6 +39,7 @@ import {
   trimFeedForArchive,
   workflowBriefing,
 } from './devReviewPair';
+import { confirmInputBoxEmpty, markLeftover } from '../terminal/inputBox';
 import { pendingUnsentText, resetInputGate, setInputGateHost } from '../terminal/inputGate';
 
 beforeEach(() => {
@@ -2271,6 +2272,40 @@ describe('devReviewPair auto-input gate', () => {
       expect(data[standby + 1]).toBe('\r');
       expect(data.filter((d) => d.includes('This terminal is the REVIEW AGENT'))).toHaveLength(1);
       expect(events.some((e) => /could not deliver/.test(e.message || ''))).toBe(false);
+      handle?.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hands over a relay that was typed and got no Enter, and never types it twice', async () => {
+    vi.useFakeTimers();
+    const writes: string[] = [];
+    invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      const data = String(args?.data || '');
+      if (command === 'write_to_pty' && args?.terminalId === 'rev-term') {
+        writes.push(data);
+        // Text of a guest is left in the box after the paste, before its Enter.
+        if (data.includes('This terminal is the REVIEW AGENT')) markLeftover('rev-term', 'Bob', 1);
+      }
+      return '';
+    });
+    const messages: string[] = [];
+    try {
+      const handle = await startDevReviewPair(
+        {
+          developer: 'claude', reviewer: 'codex', goal: 'refused relay',
+          workDir: '/repo/.octo-tmp/broker-wt-refused', projectName: 'test-project', autoRelay: false,
+        },
+        () => ({ developerId: 'dev-term', reviewerId: 'rev-term' }),
+        (e) => { messages.push((e as { message?: string }).message || ''); },
+        { managed: { branch: 'broker/refused', worktreeDir: '/repo/.octo-tmp/broker-wt-refused', repoDir: '/repo' } },
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(messages.filter((m) => m.includes('(written, typing)'))).toHaveLength(1);
+      confirmInputBoxEmpty('rev-term');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(writes.filter((d) => d.includes('This terminal is the REVIEW AGENT'))).toHaveLength(1);
       handle?.stop();
     } finally {
       vi.useRealTimers();

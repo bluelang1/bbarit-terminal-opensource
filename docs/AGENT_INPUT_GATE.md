@@ -217,7 +217,7 @@ Rust 쪽 게이트가 필요해지면 `write_to_pty` 에 `origin` 을 추가하�
 | 호출 | `source` | `origin` | 아는 글이 있을 때 |
 |---|---|---|---|
 | 손님의 요청 (`collabQueueHost.ts`) | `collab` | `foreign` | 자기 규칙대로(위 표) |
-| 자식 에이전트의 알림 (`flushAgentNotes`) | `agent` | `own` | 끝날 때까지 기다림(`waitForBox`) |
+| 자식 에이전트의 알림 (`src/terminal/agentNotes.ts`) | `agent` | `own` | 끝날 때까지 기다림(`waitForBox`) |
 | 예약 실행 (`src/scheduler/jobRunner.ts`) | `scheduler` | `own` | 끝날 때까지. 같은 명령이 이미 기다리면 다음 것은 거부 |
 | 예산 알림, `agent run` 의 첫 글 | `agent` | `own` | 20초 뒤 `typing` |
 | `agent send`, `term write` (`ctlInput.ts`) | `agent`, `ctl` | `own` | 바로 거부하고 이유를 알림(아래 "ctl 의 답") |
@@ -282,6 +282,8 @@ Rust 쪽 게이트가 필요해지면 `write_to_pty` 에 `origin` 을 추가하�
 
 - 아는 글이 입력창에 있으면 기다리지 않고 바로 거부한다. 그 글을 보내거나 지우거나 `--force` 를 쓰라고 알린다. 손님의 글이
   남아 있으면 `--force` 도 바로 거부한다.
+- 앱을 켠 뒤 아직 열지 않아 PTY 가 없는 탭이면 4초 안에 열리기를 기다린 뒤 `no-writer` 와 "has not started yet: nothing was sent" 를
+  답한다. 앱이 PTY 가 없다고 확실히 아는 경우는 이것뿐이다. 셸이 끝난 탭에 쓴 글은 여전히 보낸 것으로 답할 수 있다.
 - 사람이 치는 중이거나 다른 자동 입력이 먼저면 4초까지 기다린 뒤 거부한다. "nothing was sent" 라고 답한 글은 줄에서 빠져
   나중에도 입력되지 않으므로 다시 보내도 두 번 가지 않는다.
 - 4초가 됐을 때 이미 쓰는 중이면(긴 글은 Enter 까지 최대 5초) `ok` 와 "do not send it again" 을 답한다. Enter 가 실제로

@@ -438,7 +438,7 @@ describe('queueAutoInput', () => {
     await vi.advanceTimersByTimeAsync(1000);
     wanted = false;
     await vi.advanceTimersByTimeAsync(QUIET_MS);
-    expect(await p).toMatchObject({ ok: false, reason: 'cancelled' });
+    expect(await p).toStrictEqual({ ok: false, reason: 'cancelled' });
     expect(t.writes).toHaveLength(0);
   });
 
@@ -531,7 +531,7 @@ describe('queueAutoInput', () => {
     writeHumanInput(T, '\x03', t.write);
     expect(t.writes.map((w) => w.data)).toEqual(['auto text', '\x03']);
     await vi.advanceTimersByTimeAsync(6000);
-    expect(await p).toMatchObject({ ok: false, reason: 'cancelled' });
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
     expect(t.writes.map((w) => w.data)).toEqual(['auto text', '\x03']);
     expect(isWriting(T)).toBe(false);
   });
@@ -544,7 +544,7 @@ describe('queueAutoInput', () => {
     writeHumanInput(T, 'b', t.write);
     writeHumanInput(T, '\x03', t.write);
     await vi.advanceTimersByTimeAsync(6000);
-    expect(await p).toMatchObject({ ok: false, reason: 'cancelled' });
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
     expect(t.writes.map((w) => w.data)).toEqual(['auto text', '\x03']);
     // 다음 자동 쓰기는 다시 Enter 를 보낸다(취소 플래그가 남지 않는다).
     const q = queueAutoInput(T, 'next one', { source: 'ctl', quietMs: 0 });
@@ -674,7 +674,7 @@ describe('dropQueuedAutoInput (agent stop)', () => {
     dropQueuedAutoInput(T);
     t.env.attached = true;
     await vi.advanceTimersByTimeAsync(200);
-    expect(await p).toMatchObject({ ok: false, reason: 'cancelled' });
+    expect(await p).toStrictEqual({ ok: false, reason: 'cancelled' });
     expect(t.writes).toHaveLength(0);
   });
 
@@ -685,7 +685,7 @@ describe('dropQueuedAutoInput (agent stop)', () => {
     expect(t.writes.map((w) => w.data)).toEqual(['continue the task']);
     dropQueuedAutoInput(T);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(await p).toMatchObject({ ok: false, reason: 'cancelled' });
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
     expect(t.writes.map((w) => w.data)).toEqual(['continue the task']);
   });
 
@@ -753,7 +753,7 @@ describe('submit key (Claude Code with Enter rebound to newline)', () => {
     await vi.advanceTimersByTimeAsync(250);
     writeHumanInput(T, '\x03', t.write);
     await vi.advanceTimersByTimeAsync(1000);
-    expect(await p).toMatchObject({ ok: false, reason: 'cancelled' });
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
     expect(t.writes.map((w) => w.data)).toEqual(['/cost', '\x1b[13;2u', '\x03']);
   });
 });
@@ -784,7 +784,7 @@ describe('beforeSubmit', () => {
     await vi.advanceTimersByTimeAsync(100);
     writeHumanInput(T, 'k', t.write);
     await vi.advanceTimersByTimeAsync(500);
-    expect(await p).toMatchObject({ ok: false, reason: 'cancelled' });
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
     expect(t.text()).toBe('hellok');
     expect(pendingUnsentText(T)).toBeNull();
     const q = queueAutoInput(T, 'next', { source: 'ctl', submitDelayMs: 200 });
@@ -799,7 +799,7 @@ describe('beforeSubmit', () => {
     const answers = [true, false];
     const p = send(() => answers.shift()!);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(await p).toMatchObject({ ok: false, reason: 'cancelled' });
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
     expect(t.text()).toBe('helloE');
   });
 

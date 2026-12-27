@@ -587,7 +587,7 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
     Do the work yourself in this tab … do not retry …" }`. `agent wait`(ctl 이 `agent.status` 폴링)는 이 코드를 받으면 다시 묻지 않고 바로
     끝난다(`agentStatusError`·`fatal`, 종료 코드 1). 같은 사용자 프로세스가 Tauri 커맨드(`agent_board_post` 등)를 직접 부르는 것은
     막지 않는다(위 "알려진 한계"와 같은 경계).
-  - 노트: 부모 대기열은 끄는 순간 비우고(`agentNoteQueueRef.clear`), `deliverAgentNote`·`flushAgentNotes` 는 꺼져 있으면 쌓지도 보내지도
+  - 노트: 부모 대기열은 끄는 순간 비우고(`agentNotes.ts` 의 `clear`), `deliverAgentNote`(App.tsx)와 `agentNotes.ts` 는 꺼져 있으면 쌓지도 보내지도
     않는다. 링크·자식 탭은 그대로다. 이미 대기열에서 꺼낸 묶음도 보내는 함수가 노트마다 스위치를 다시 보고(`teamGatedNoteSend`)
     꺼졌으면 나머지를 버린다. 게이트에 이미 넘어가 조용함을 기다리는 노트 하나만 그대로 간다(진행 중인 명령).
     꺼진 동안 끝난 자식은 나중에 다시 켜도 done 노트를 보내지 않는다(그 전이는 지나갔다). 상태는 다시 켠 뒤

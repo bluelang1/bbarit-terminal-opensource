@@ -9,7 +9,7 @@ vi.mock('../../hooks/useKV', () => ({
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
 import { setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from '../../terminal/claudeSubmitKey';
-import { confirmInputBoxEmpty, leftoverOf } from '../../terminal/inputBox';
+import { confirmInputBoxEmpty, leftoverOf, markLeftover } from '../../terminal/inputBox';
 import {
   BEFORE_SUBMIT_LIMIT_MS, cancelPendingUnsent, noteHumanInput, pendingUnsentText, queueAutoInput, resetInputGate, setInputGateHost,
   setInputGateSubmitKeyResolver, writeHumanInput,
@@ -241,6 +241,19 @@ describe('while the host types', () => {
     expect(history()).toEqual([['b', 'queued'], ['a', 'queued']]);
     await settle(10_000);
     expect(prompts()).toEqual(['a', 'b']);
+  });
+  it('is not typed again when it was typed and its Enter was refused', async () => {
+    const { api, ask } = await setup();
+    // Text of somebody else is left in the box between the paste and the Enter.
+    onWrite = (data) => { if (data.includes('once')) markLeftover('t1', '철수', 1); };
+    const requestId = ask(MINSU, 'once');
+    await settle();
+    expect(unsent()).toBe('once');
+    expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'typing' });
+    confirmInputBoxEmpty('t1');
+    await settle(TYPING_LIMIT_MS);
+    expect(written.split('once')).toHaveLength(2);
+    expect(prompts()).toEqual([]);
   });
   it('gives up two minutes after the first try', async () => {
     const { api, ask } = await setup();

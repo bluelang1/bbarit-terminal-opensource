@@ -1,6 +1,6 @@
 // A Claude tab in a window of its own, with Enter bound to a line break: the main window does not know what
 // runs there, so all it could press is a plain Enter, which sends nothing. It must not say that it did.
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from './claudeSubmitKey';
 import { queueCtlInput } from './ctlInput';
 import { attachInputBox, confirmInputBoxEmpty, notePoppedOut } from './inputBox';
@@ -88,6 +88,36 @@ it('a tab that moves away between the text and its Enter is not called ok', asyn
   await settle();
   expect(await reply).toMatchObject({ ok: false, reason: 'elsewhere', error: expect.stringMatching(/was typed, but Enter was not pressed.*do not send it again/) });
   expect(written).toBe('deploy');
+});
+
+describe('text of a guest', () => {
+  const guest = () => auto('GUEST', { source: 'collab', origin: 'foreign', guestName: 'Bob', maxWaitMs: 1_000 });
+  beforeEach(() => refreshClaudeSubmitKey(async () => ({ chat: {} }), { force: true }));
+
+  it('is not typed there, also when Enter sends, until the tab is back and attached', async () => {
+    const away = guest();
+    await settle();
+    bringBack();
+    const notAttached = guest();
+    await settle();
+    expect([await away, await notAttached, written]).toEqual([{ ok: false, reason: 'elsewhere' }, { ok: false, reason: 'elsewhere' }, '']);
+    attach();
+    confirmInputBoxEmpty(T);
+    const back = guest();
+    await settle();
+    expect([(await back).ok, written]).toEqual([true, 'GUEST\r']);
+  });
+
+  it('gets no Enter when the tab goes there after it was typed', async () => {
+    isHere = true; attach();
+    confirmInputBoxEmpty(T);
+    const moved = guest();
+    await settle(50);
+    isHere = false;
+    notePoppedOut(T);
+    await settle();
+    expect([await moved, written]).toEqual([{ ok: false, reason: 'elsewhere', written: true }, 'GUEST']);
+  });
 });
 
 it('goes there as before when Enter sends, when no Claude runs there, when the caller knows the key, or without an Enter', async () => {

@@ -45,7 +45,7 @@ import { CustomFontPicker } from './components/CustomFontPicker';
 import { looksLikePlainShellPrompt, looksLikeCompiling } from './terminal/agentReadiness';
 import { lastCommandOf, subscribeLastCommands, lastCommandsVersion } from './terminal/lastCommand';
 import { equalizeLayoutRatios } from './terminal/terminalLayoutEqualize';
-import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, queueAutoInput, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, setInputGateTailReader, waitingInputChanged, type AutoInputResult } from './terminal/inputGate';
+import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, queueAutoInput, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, setInputGateTailReader, type AutoInputResult } from './terminal/inputGate';
 import { claudeSubmitKey, claudeSubmitSpec, refreshClaudeSubmitKey, submitKeyForTerminal, type ClaudeKeybindings } from './terminal/claudeSubmitKey';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { resolveTerminalClickPath } from './terminal/openTerminalPath';
@@ -204,7 +204,7 @@ import { AGENT_STATE_LABEL, AGENT_STATUS_EVENT, BLOCKED_KIND_LABEL, blockedAlert
 import { collectBusyAgentTabs, formatBusyAgentWarning, updateInterruptsTerminals } from './terminal/busyAgentTabs';
 import { isAgentCli, newPetFeedMemory, petFeedTick, summaryEquals, type PetFeedRow, type PetSummary } from './pet/summary';
 import { useGuideHost } from './guide/useGuideHost';
-import { agentTeamEnabled, agentTeamRefusal, gaugeButtonLabel, refusalAfterWorktree, showStopTeamButton, showTeamStatusButton, teamBadgeCount, teamGatedNoteSend } from './terminal/agentTeamSwitch';
+import { agentTeamEnabled, agentTeamRefusal, gaugeButtonLabel, refusalAfterWorktree, showStopTeamButton, showTeamStatusButton, teamBadgeCount } from './terminal/agentTeamSwitch';
 import { Spotlight } from './guide/Spotlight';
 import { anyRelayChildWorking, effectiveAgentState, markLinkStopped, restoreStopMark, selectStopTargets, stopAgentTerminal, type AgentStopResult } from './terminal/agentRelay';
 import { UNREPORTED_SETTLE_MS, orphanAgentLink, agentRunTerminalSpec, agentSettledBy, dedicatedClaudeSessionFields, decideAgentNote, decideExitNote, formatAgentBrief, formatAgentNote, parentAcceptsNotes, restoreAgentLinks, resyncLinkAfterReplay, runAgentBrief, serializeAgentLinks, wrapAgentMessage, type AgentLink, type PersistedAgentLink, type AgentNoteState, type AgentStatusSnapshot } from './terminal/agentRelay';
@@ -252,7 +252,7 @@ import { ShareHostRoot } from './share/host/ShareHostRoot';
 import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
 import { DetachedInputBar, SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
-import { agentPresence, watchAgentQuit } from './terminal/agentPresence';
+import { agentPresence } from './terminal/agentPresence';
 import { queueCtlInput } from './terminal/ctlInput';
 import { resendPrompt } from './terminal/historyResend';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
@@ -2239,6 +2239,8 @@ function App() {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>([]);
   const [startupDeferredTerminalIds, setStartupDeferredTerminalIds] = useState<Set<string>>(() => new Set());
+  const startupDeferredTerminalIdsRef = useRef(startupDeferredTerminalIds);
+  startupDeferredTerminalIdsRef.current = startupDeferredTerminalIds;
   // Tabs created for a project that is not on screen; mounted off screen until it is shown
   // (src/terminal/backgroundStart.ts, renderBackgroundTerminalHost).
   const [backgroundStartIds, setBackgroundStartIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -6726,6 +6728,9 @@ Office project scaffold created by BBARIT Terminal.
   const agentPtyFallbackWrite = (terminalId: string) => (data: string) => {
     void invoke('write_to_pty', { terminalId, data }).catch(() => {});
   };
+  /** Restored with the app and not opened since: it has no PTY, and what is written there would be lost. */
+  const isTabNotStarted = (terminalId: string) => startupDeferredTerminalIdsRef.current.has(terminalId)
+    && !isTerminalPtyStarted(terminalId) && !detachedTerminalIdsRef.current.has(terminalId);
   // One for the life of the app, so it reads refs only.
   agentNotesRef.current ??= createAgentNotes({
     isTeamOn: () => agentTeamEnabled(getConfigSnapshot().agents),
@@ -8565,7 +8570,7 @@ Office project scaffold created by BBARIT Terminal.
           submit: request?.submit !== false,
           submitDelayMs: gateSubmitDelayFor(targetTerminal?.cliType),
           force: request?.force === true,
-          fallbackWrite: write,
+          fallbackWrite: isTabNotStarted(terminalId) ? undefined : write,
         });
         return { ...result, terminalId };
       }
@@ -8766,7 +8771,7 @@ Office project scaffold created by BBARIT Terminal.
           submit: true,
           force: request?.force === true,
           submitDelayMs: gateSubmitDelayFor(target.cliType),
-          fallbackWrite: terminalWritersRef.current[terminalId] || agentPtyFallbackWrite(terminalId),
+          fallbackWrite: isTabNotStarted(terminalId) ? undefined : terminalWritersRef.current[terminalId] || agentPtyFallbackWrite(terminalId),
         }, Date.now() - startedAt);
         logAgentRelay({
           event: 'send',

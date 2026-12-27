@@ -5,7 +5,7 @@
 import {
   automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, dropInputBox, feedInputBox,
   guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, markInputBox, markLeftover, noteEnter, noteEnterAfterStash,
-  noteMouseReport, noteStashKey, resetInputBoxes, setTerminalIsHere,
+  noteMouseReport, noteStashKey, resetInputBoxes, setTerminalIsHere, wasPoppedOut,
 } from './inputBox';
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
@@ -578,9 +578,13 @@ export const isHeldByInputBox = (terminalId: string, text: string, opts: AutoInp
 export const isSubmitKeyElsewhere = (terminalId: string): boolean => (
   isTerminalElsewhere(terminalId) && !!submitKeyFor(terminalId).isNotSending
 );
-/** For input that wants an Enter, unless its sender knows the key. */
+/**
+ * For input that wants an Enter, unless its sender knows the key. And for text of another person whatever its
+ * Enter does: this window does not see what the host types there.
+ */
 const isElsewhere = (terminalId: string, opts: AutoInputOptions): boolean => (
-  opts.submit !== false && opts.submitKey === undefined && isSubmitKeyElsewhere(terminalId)
+  (opts.submit !== false && opts.submitKey === undefined && isSubmitKeyElsewhere(terminalId))
+  || (!opts.force && (opts.origin ?? 'foreign') === 'foreign' && wasPoppedOut(terminalId) && isTerminalElsewhere(terminalId))
 );
 const isHeldBack = (terminalId: string, text: string, opts: AutoInputOptions): boolean => (
   isBoxHeld(terminalId, text, opts) || isElsewhere(terminalId, opts)

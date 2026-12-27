@@ -42,8 +42,7 @@ import {
 import { decodeOsc52Payload } from './terminal/osc52';
 import { createSelectionCopyState, type SelectionCopyState } from './terminal/selectionCopy';
 import { writePasteChunked } from './terminal/pasteChunks';
-import { markInputBox } from './terminal/inputBox';
-import { notePoppedOut } from './terminal/inputBox';
+import { markInputBox, notePoppedOut } from './terminal/inputBox';
 import { disposeInputGate, noteHumanInput, noteMouse, setInputGateHost, writeHumanInput, type LineTap } from './terminal/inputGate';
 import {
   agentProgramRunning,
