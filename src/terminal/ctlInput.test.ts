@@ -55,6 +55,24 @@ it('while somebody types it is refused before the bridge cuts it, and not typed 
   expect(written).toBe(`${ESC}xxxx`);
 });
 
+it('in a tab that has not started it says so, and types nothing when the tab starts later', async () => {
+  let isStarted = false;
+  setInputGateHost({ getWriter: () => (isStarted ? write : null), getAgentState: () => state, isAgentRunning: () => true });
+  // Where Enter is a line break, too: the tab is not in another window.
+  for (const isNotSending of [undefined, true] as const) {
+    setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true, isNotSending }));
+    const call = ctl('deploy');
+    await settle(CTL_REPLY_MS - 1);
+    expect(call.reply).toBeUndefined();
+    await settle(1);
+    expect(call.reply).toMatchObject({ ok: false, reason: 'no-writer', error: expect.stringMatching(/not started yet: nothing was sent/) });
+    isStarted = true;
+    await settle(60_000);
+    expect(written).toBe('');
+    isStarted = false;
+  }
+});
+
 it('goes out when nobody has typed for 3 seconds', async () => {
   human(ESC);
   const call = ctl('ls', { submitDelayMs: 200 });

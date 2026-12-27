@@ -516,6 +516,9 @@ function resolveWriter(terminalId: string, opts: AutoInputOptions): PtyWriter | 
   return write && opts.source === 'button' ? trackedWriter(terminalId, write, undefined, false) : write;
 }
 
+/** For whoever tells why nothing was sent: is there a way at all to write into the terminal now? */
+export const hasInputWriter = (terminalId: string, opts: AutoInputOptions): boolean => resolveWriter(terminalId, opts) !== null;
+
 function isBlocked(terminalId: string): boolean {
   return host?.getAgentState?.(terminalId) === 'blocked';
 }

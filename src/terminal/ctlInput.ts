@@ -1,7 +1,7 @@
 // `term write` and `agent send` of bbarit-ctl. The bridge cuts one request after 5 seconds (mcp-bridge,
 // execute_js.rs), whatever time ctl allows, and whoever got no answer sends the text again. So the answer
 // comes before that, and text that was called "not sent" is not typed later. docs/AGENT_INPUT_GATE.md
-import { isHeldByInputBox, isSubmitKeyElsewhere, queueAutoInput, type AutoInputOptions, type AutoInputResult } from './inputGate';
+import { hasInputWriter, isHeldByInputBox, isSubmitKeyElsewhere, queueAutoInput, type AutoInputOptions, type AutoInputResult } from './inputGate';
 
 /** From the start of the request. Longer than the 3 seconds in which nobody may have typed. */
 export const CTL_REPLY_MS = 4_000;
@@ -12,6 +12,7 @@ export type CtlInputReply =
   | { ok: false; error: string; reason: Extract<AutoInputResult, { ok: false }>['reason'] };
 
 const BUSY = 'user is typing, or other automatic input goes first: nothing was sent, try again';
+const NOT_STARTED = 'the terminal of this tab has not started yet: nothing was sent. Open the tab in the app, then try again';
 const inBox = (isForced: boolean) => (
   'text that was not sent may be in the input box of this tab: nothing was sent. Send or delete that text, or press "The input box is empty" below the terminal'
   + (isForced ? '' : ', or use --force to send it along')
@@ -22,10 +23,13 @@ const OTHER_WINDOW = 'this tab is open in another window, and the key that sends
 /** `spentMs`: how much of the time is gone already. */
 export async function queueCtlInput(terminalId: string, text: string, opts: AutoInputOptions, spentMs = 0): Promise<CtlInputReply> {
   const isHeld = () => isHeldByInputBox(terminalId, text, opts);
-  const isElsewhere = () => opts.submit !== false && isSubmitKeyElsewhere(terminalId);
-  const refused = (): CtlInputReply => (isElsewhere()
-    ? { ok: false, reason: 'elsewhere', error: `${OTHER_WINDOW}: nothing was sent. Bring the tab back to the main window, then try again` }
-    : { ok: false, reason: 'typing', error: isHeld() ? inBox(!!opts.force) : BUSY });
+  const isStarted = () => hasInputWriter(terminalId, opts);
+  const isElsewhere = () => opts.submit !== false && isStarted() && isSubmitKeyElsewhere(terminalId);
+  const refused = (): CtlInputReply => {
+    if (isElsewhere()) return { ok: false, reason: 'elsewhere', error: `${OTHER_WINDOW}: nothing was sent. Bring the tab back to the main window, then try again` };
+    if (isHeld()) return { ok: false, reason: 'typing', error: inBox(!!opts.force) };
+    return isStarted() ? { ok: false, reason: 'typing', error: BUSY } : { ok: false, reason: 'no-writer', error: NOT_STARTED };
+  };
   // Forced input waits in the gate itself, and only for the text of a guest.
   if (isElsewhere() || (opts.force && isHeld())) return refused();
   let isWriting = false;
