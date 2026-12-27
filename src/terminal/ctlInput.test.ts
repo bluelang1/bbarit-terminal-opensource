@@ -99,6 +99,23 @@ it('a long text is answered while it is typed, and is not called refused', async
   expect(written.replace(/L+/, 'L')).toBe('L\r');
 });
 
+it('in a window whose timers are late nothing is typed after the time is up', async () => {
+  human(ESC);
+  const call = ctl('deploy');
+  await settle(1_000);
+  // The clock went on, and the timer that ends the wait is still to come.
+  vi.setSystemTime(Date.now() + 10_000);
+  await settle(60_000);
+  expect(written).toBe(ESC);
+  expect(call.reply).toMatchObject({ ok: false, reason: 'typing', error: expect.stringContaining('nothing was sent') });
+});
+
+it('does not promise the Enter of a text that is still being typed', async () => {
+  const call = ctl('L'.repeat(12_000));
+  await settle(CTL_REPLY_MS);
+  expect(call.reply).toHaveProperty('note', expect.stringMatching(/its Enter should follow.*check the tab/));
+});
+
 it('forced, it goes along with a draft, but not with the text of a guest', async () => {
   human('abc');
   await settle(3_000);
