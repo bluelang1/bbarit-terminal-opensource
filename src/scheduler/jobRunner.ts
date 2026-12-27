@@ -72,10 +72,14 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
     // As with the agent notes: meant for an agent, it must not land in the shell that is left.
     const hasQuit = watchAgentQuit(terminalId);
     // A one-time job is over only when it was typed or refused. Until then it is saved as waiting, and a
-    // restart starts it again. Deleted or switched off meanwhile, it is not typed.
+    // restart starts it again.
     const isOnce = job.schedule.kind === 'once' && (isDue || !!job.waiting);
-    // One that was off already when the person clicked is wanted all the same.
-    const isWanted = () => !isOnce || deps.jobs().some((j) => j.id === job.id && (j.enabled || !job.enabled));
+    const current = () => deps.jobs().find((j) => j.id === job.id);
+    // Deleted or switched off meanwhile, no job is typed. One that was off already when the person clicked is
+    // wanted all the same.
+    const isWanted = () => { const j = current(); return !!j && (j.enabled || !job.enabled); };
+    /** Edited meanwhile: the old command is not typed. The timer types the new one when it is due. */
+    const isEdited = () => { const j = current(); return !!j && j.command !== job.command; };
     const waiting = waitingFor(job, terminalId);
     let isTyped = false;
     /** The tab went into another window while the gate had the job. */
@@ -84,14 +88,14 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
     if (isOnce) { queued.set(job.id, waiting); noteJobTyped(job.id, false); }
     void queueAutoInput(terminalId, job.command, {
       source: 'scheduler', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(cliTypeOf(terminalId)),
-      stillWanted: () => !isAway() && !hasQuit() && isWanted(),
+      stillWanted: () => !isAway() && !hasQuit() && isWanted() && !isEdited(),
       onWriting: () => { isTyped = true; if (isOnce) noteJobTyped(job.id, true); }, fallbackWrite: deps.writeTo(terminalId),
     }).then(async (res) => {
       const isCalledOff = !isTyped && !isWanted();
       if (isOnce) {
         queued.delete(job.id);
-        // It is saved as waiting, and the timer starts it again when the tab is back.
-        if (isMoved && !isTyped && !isCalledOff) return;
+        // It is saved as waiting, and the timer starts it again when the tab is back, or with the new command.
+        if ((isMoved || isEdited()) && !isTyped && !isCalledOff) return;
         // A click that was refused leaves the job waiting, as it was.
         if (isDue || isTyped || isCalledOff) finish(job, isTyped ? Date.now() : null);
       }
@@ -107,6 +111,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
         return;
       }
       const why = isMoved && !isTyped ? autoInputRefusalMessage('elsewhere')
+        : isEdited() && !isTyped ? '기다리는 동안 명령이 바뀌어 보내지 않았습니다'
         : res.reason === 'cancelled' && !res.written && hasQuit() ? '에이전트가 끝나 보내지 않았습니다' : autoInputResultMessage(res);
       await deps.notify(FAILED, `${job.command} — ${why}`);
     });

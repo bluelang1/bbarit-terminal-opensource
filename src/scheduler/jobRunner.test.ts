@@ -35,6 +35,7 @@ const tick = () => { jobs = tickSchedulerJobs(jobs, Date.now(), (job) => runner.
 const once = (more: Partial<ScheduledJob> = {}): ScheduledJob => (
   { ...createJob('deploy', { kind: 'once', at: Date.now() - 1 }, undefined, OWN), id: 'once', ...more }
 );
+const often = (more: Partial<ScheduledJob> = {}) => once({ id: 'often', schedule: { kind: 'interval', everyMs: 600_000 }, ...more });
 const restart = () => {
   resetInputGate(); connect();
   jobs = normalizeLoadedSchedulerJobs(JSON.parse(JSON.stringify(jobs)), Date.now());
@@ -226,6 +227,68 @@ describe.each([['Enter sends', async () => {}, '\r'], ['Enter is a line break', 
     await settle();
     expect(written).toEqual({ [OWN]: `deploy${key}` });
   });
+});
+
+/** Behind a draft for a while, then the list changes, then the box is free. */
+describe.each<[string, () => ScheduledJob, (job: ScheduledJob) => void]>([
+  ['a due one-time job', () => once(), tick],
+  ['a due recurring job', () => often(), tick],
+  ['Run now of a recurring job', () => often({ nextRun: Date.now() + 9_000_000 }), (job) => runner.runNow(job)],
+  ['Run now of a one-time job that is not due', () => once({ schedule: { kind: 'once', at: Date.now() + 9_000_000 }, nextRun: Date.now() + 9_000_000 }), (job) => runner.runNow(job)],
+])('%s that waits behind a draft', (_what, make, start) => {
+  const waitThen = async (change: () => void) => {
+    draft('abc');
+    jobs = [make()];
+    start(jobs[0]);
+    await settle(15_000);
+    change();
+    await settle();
+    confirmInputBoxEmpty(OWN);
+    await settle(20_000);
+  };
+
+  it('is typed when nothing has changed', async () => {
+    await waitThen(() => {});
+    expect(written).toEqual({ [OWN]: 'abcdeploy\r' });
+  });
+
+  it('is not typed once it is deleted, and says nothing', async () => {
+    await waitThen(() => { jobs = []; });
+    expect([written, notices, jobs]).toEqual([{ [OWN]: 'abc' }, [], []]);
+  });
+
+  it('is not typed once it is paused, and says nothing', async () => {
+    await waitThen(() => { jobs = jobs.map((job) => ({ ...job, enabled: false })); });
+    expect([written, notices]).toEqual([{ [OWN]: 'abc' }, []]);
+    expect(jobs[0]).toMatchObject({ enabled: false });
+  });
+
+  it('is not typed with its old command once that was edited, and stays on', async () => {
+    await waitThen(() => { jobs = jobs.map((job) => ({ ...job, command: 'test' })); });
+    expect(written).toEqual({ [OWN]: 'abc' });
+    expect(jobs[0]).toMatchObject({ enabled: true });
+    // A one-time job that is due says nothing: it still comes.
+    expect(notices).toEqual(jobs[0].waiting ? [] : [`${REFUSED}: deploy — 기다리는 동안 명령이 바뀌어 보내지 않았습니다`]);
+    // The new one is typed at its time: at once for a one-time job that is due.
+    jobs = [{ ...jobs[0], nextRun: Date.now() - 1 }];
+    tick();
+    await settle();
+    expect(written).toEqual({ [OWN]: 'abctest\r' });
+  });
+});
+
+it('Run now of a recurring job that is paused types it, unless it is deleted meanwhile', async () => {
+  jobs = [often({ enabled: false })];
+  expect(runner.runNow(jobs[0]).ok).toBe(true);
+  await settle();
+  expect(written).toEqual({ [OWN]: 'deploy\r' });
+  draft('abc');
+  runner.runNow(jobs[0]);
+  await settle();
+  jobs = [];
+  confirmInputBoxEmpty(OWN);
+  await settle(20_000);
+  expect(written).toEqual({ [OWN]: 'deploy\rabc' });
 });
 
 it('Run now is refused there with the reason, and the job is not marked as run', async () => {
