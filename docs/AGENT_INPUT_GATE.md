@@ -213,7 +213,7 @@ Rust 쪽 게이트가 필요해지면 `write_to_pty` 에 `origin` 을 추가하�
 |---|---|---|---|
 | 손님의 요청 (`collabQueueHost.ts`) | `collab` | `foreign` | 자기 규칙대로(위 표) |
 | 자식 에이전트의 알림 (`flushAgentNotes`) | `agent` | `own` | 끝날 때까지 기다림(`waitForBox`) |
-| 예약 실행 (`runSchedulerJob`) | `scheduler` | `own` | 끝날 때까지. 같은 명령이 이미 기다리면 다음 것은 거부 |
+| 예약 실행 (`src/scheduler/jobRunner.ts`) | `scheduler` | `own` | 끝날 때까지. 같은 명령이 이미 기다리면 다음 것은 거부 |
 | 예산 알림, `agent run` 의 첫 글 | `agent` | `own` | 20초 뒤 `typing` |
 | `agent send`, `term write` (`ctlInput.ts`) | `agent`, `ctl` | `own` | 바로 거부하고 이유를 알림(아래 "ctl 의 답") |
 | Telegram, Discord, Slack 의 글 | 각각 | `own` | 20초 뒤 `typing`, 같은 채팅으로 이유를 답함 |

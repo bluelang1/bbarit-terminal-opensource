@@ -45,7 +45,7 @@ import { CustomFontPicker } from './components/CustomFontPicker';
 import { looksLikePlainShellPrompt, looksLikeCompiling } from './terminal/agentReadiness';
 import { lastCommandOf, subscribeLastCommands, lastCommandsVersion } from './terminal/lastCommand';
 import { equalizeLayoutRatios } from './terminal/terminalLayoutEqualize';
-import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, isSubmitKeyElsewhere, queueAutoInput, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, setInputGateTailReader, waitingInputChanged, type AutoInputResult } from './terminal/inputGate';
+import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, queueAutoInput, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, setInputGateTailReader, waitingInputChanged, type AutoInputResult } from './terminal/inputGate';
 import { claudeSubmitKey, claudeSubmitSpec, refreshClaudeSubmitKey, submitKeyForTerminal, type ClaudeKeybindings } from './terminal/claudeSubmitKey';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { resolveTerminalClickPath } from './terminal/openTerminalPath';
@@ -222,9 +222,10 @@ import { isTelegramChatId, migrateTelegramAccess, saveTelegramLinkChat, telegram
 import { chatSendTarget, createChatCursors, type DiscordGetMessagesOutput, type SlackGetMessagesOutput } from './terminal/chatAccess';
 import { chatLinksFromSaved, chatLinksToSave, linkChatToTab, oneTabPerChat, tabsByChat } from './terminal/chatLinks';
 import { TASK_WRITE_SUBS, buildTaskOp, formatTaskList, formatTaskShow, formatTaskWrite, normalizeAgentBoardConfig, parseTaskListRequest, planStartupLeases, planTaskRead, planTaskWrite, taskAuditFields, type HeldTask, type TaskOp, type TaskWriteResult } from './terminal/agentTasks';
-import type { JobWaiting, ScheduledJob } from './scheduler/scheduler';
+import type { ScheduledJob } from './scheduler/scheduler';
+import { createJobRunner, type JobRunner } from './scheduler/jobRunner';
 import {
-  loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, finishOnceJob, mayRunAgain, noteJobTyped, parseNaturalSchedule,
+  loadSchedulerJobs, saveSchedulerJobs, computeNextRun, createJob as createSchedulerJob, parseNaturalSchedule,
   describeSchedule, normalizeLoadedSchedulerJobs, tickSchedulerJobs,
 } from './scheduler/scheduler';
 import { createStatusPoller } from './git/statusPoll';
@@ -251,7 +252,6 @@ import { ShareMark, useShareRowTitle } from './share/host/ShareMark';
 import { DetachedInputBar, SharedTerminalBar, ShareStatusItem, ShareTabMenuItems } from './share/host/shareMounts';
 import { endShareOfClosedTab } from './share/host/tabLifecycle';
 import { agentPresence, watchAgentQuit } from './terminal/agentPresence';
-import { isInteractiveAgentTerminal } from './terminal/terminalSubmit';
 import { queueCtlInput } from './terminal/ctlInput';
 import { resendPrompt } from './terminal/historyResend';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
@@ -5285,119 +5285,28 @@ Office project scaffold created by BBARIT Terminal.
   }, []);
   const schedulerJobsRef = useRef(schedulerJobs);
   schedulerJobsRef.current = schedulerJobs;
-  /** One-time jobs that the input gate has now. The timer does not queue them again. */
-  const queuedOnceRef = useRef(new Map<string, JobWaiting>());
   const detachedTerminalIdsRef = useRef(detachedTerminalIds);
   detachedTerminalIdsRef.current = detachedTerminalIds;
-  const isJobTabReachable = (terminalId: string) => !!terminalWritersRef.current[terminalId] || detachedTerminalIdsRef.current.has(terminalId);
-  const finishJob = (job: ScheduledJob, ranAt: number | null) => {
-    setSchedulerJobs((prev) => prev.map((j) => (j.id === job.id ? finishOnceJob(j, ranAt) : j)));
-  };
-  /** `onSent`: the command was typed, maybe long after this returned (a draft was in the input box). */
-  const runSchedulerJob = useCallback((job: ScheduledJob, onSent?: () => void, isDue = false): { ok: boolean; error?: string; reason?: Extract<AutoInputResult, { ok: false }>['reason']; waiting?: JobWaiting } => {
-    const project = projectsRef.current.find(p => p.id === activeProjectIdLatestRef.current);
-    const terminalId = job.waiting ? job.waiting.terminalId
-      : job.terminalId && isJobTabReachable(job.terminalId)
-        ? job.terminalId
-        : project?.activeTerminalId || '';
-    if (!isJobTabReachable(terminalId)) return { ok: false, error: 'no live terminal to run the command in' };
-    // What is due waits in the gate until the tab is back. Whoever clicked is told at once.
-    if (!isDue && isSubmitKeyElsewhere(terminalId)) {
-      return { ok: false, reason: 'elsewhere', error: 'the tab is open in another window: bring it back to the main window, then try again' };
-    }
-    // 게이트에 맡긴다(사람 입력 대기·blocked 거부). 결과는 비동기라 거부는 콘솔에만 남긴다.
-    const cliType = projectsRef.current.flatMap((p) => p.terminals).find((t) => t.id === terminalId)?.cliType;
-    // As with the agent notes: meant for an agent, it must not land in the shell that is left.
-    const hasQuit = watchAgentQuit(terminalId);
-    // A one-time job is over only when it was typed or refused. Until then it is saved as waiting, and a
-    // restart starts it again. Deleted or switched off meanwhile, it is not typed.
-    const isOnce = job.schedule.kind === 'once' && (isDue || !!job.waiting);
-    // One that was off already when the person clicked is wanted all the same.
-    const isWanted = () => !isOnce || schedulerJobsRef.current.some((j) => j.id === job.id && (j.enabled || !job.enabled));
-    const waiting: JobWaiting = {
-      terminalId, forAgent: !!job.waiting?.forAgent || isInteractiveAgentTerminal(cliType) || agentPresence(terminalId) === 'running',
-    };
-    let isTyped = false;
-    if (isOnce) { queuedOnceRef.current.set(job.id, waiting); noteJobTyped(job.id, false); }
-    void queueAutoInput(terminalId, job.command, {
-      source: 'scheduler', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(cliType), stillWanted: () => !hasQuit() && isWanted(),
-      onWriting: () => { isTyped = true; if (isOnce) noteJobTyped(job.id, true); },
-      // For a tab in a window of its own.
-      fallbackWrite: (data) => { void invoke('write_to_pty', { terminalId, data }).catch(() => {}); },
-    }).then(async (res) => {
-      const isCalledOff = !isTyped && !isWanted();
-      if (isOnce) {
-        queuedOnceRef.current.delete(job.id);
-        // A click that was refused leaves the job waiting, as it was.
-        if (isDue || isTyped || isCalledOff) finishJob(job, isTyped ? Date.now() : null);
-      }
-      if (isCalledOff) return;
-      if (res.ok) { onSent?.(); return; }
-      console.warn('[scheduler] not sent:', job.command, res.reason, res.unsent ? '(pending)' : '');
-      // Text left behind an approval dialog is queued, not failed: the gate submits it once the
-      // dialog is answered. Report the final outcome then.
-      if (followUnsent(res, (o) => {
-        if (o.outcome === 'dropped') void notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${unsentOutcomeMessage(o)}`); else onSent?.();
-      })) {
-        await notifySchedule('⏰ 스케줄 대기', `${job.command} — ${autoInputResultMessage(res)}`);
-        return;
-      }
-      const why = res.reason === 'cancelled' && hasQuit() ? '에이전트가 끝나 보내지 않았습니다' : autoInputRefusalMessage(res.reason);
-      await notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${why}`);
-    });
-    return { ok: true, waiting };
-  }, [notifySchedule]);
-  /** null: a job that waited when the app went away, and its tab is not ready yet. */
-  const startDueJob = (job: ScheduledJob): { ok: boolean; waiting?: JobWaiting } | null => {
-    const queued = queuedOnceRef.current.get(job.id);
-    if (queued) return { ok: true, waiting: queued };
-    if (job.waiting) {
-      const { terminalId } = job.waiting;
-      const tabs = projectsRef.current.flatMap((p) => p.terminals);
-      // The projects are still being loaded.
-      if (tabs.length === 0) return null;
-      const may = mayRunAgain(job.waiting, {
-        isOpen: tabs.some((tab) => tab.id === terminalId), hasWriter: isJobTabReachable(terminalId),
-        isAgentRunning: agentPresence(terminalId) === 'running',
-      });
-      if (may === 'later') return null;
-      if (may === 'gone') {
-        void notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${autoInputRefusalMessage('disposed')}`);
-        return { ok: false };
-      }
-    }
-    const res = runSchedulerJob(job, () => { void notifySchedule('⏰ 스케줄 실행', job.command); }, true);
-    if (!res.ok) void notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${res.error}`);
-    return res;
-  };
-  const startDueJobRef = useRef(startDueJob);
-  startDueJobRef.current = startDueJob;
-  /** The person asked for it now. */
-  const runJobNow = (job: ScheduledJob): ReturnType<typeof runSchedulerJob> => {
-    if (queuedOnceRef.current.has(job.id)) return { ok: false, error: 'the job is waiting already until it can be typed into its tab' };
-    const { waiting } = job;
-    const tabs = projectsRef.current.flatMap((p) => p.terminals);
-    if (waiting && tabs.length > 0 && !tabs.some((tab) => tab.id === waiting.terminalId)) {
-      finishJob(job, null);
-      return { ok: false, reason: 'disposed', error: 'the tab that the job waited for was closed' };
-    }
-    if (waiting && !isJobTabReachable(waiting.terminalId)) {
-      return { ok: false, reason: 'no-writer', error: 'the tab that the job waits for has not started yet: open it, then try again' };
-    }
-    const res = runSchedulerJob(job);
-    // One that waited is over when it was typed.
-    if (res.ok && !waiting) {
-      setSchedulerJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, lastRun: new Date().toISOString() } : j)));
-    }
-    return res;
-  };
+  // One for the life of the app: it knows which one-time jobs the input gate has. So it reads refs only.
+  const jobRunnerRef = useRef<JobRunner | null>(null);
+  jobRunnerRef.current ??= createJobRunner({
+    jobs: () => schedulerJobsRef.current,
+    setJobs: setSchedulerJobs,
+    tabs: () => projectsRef.current.flatMap((p) => p.terminals),
+    activeTerminalId: () => projectsRef.current.find((p) => p.id === activeProjectIdLatestRef.current)?.activeTerminalId || '',
+    hasWriter: (id) => !!terminalWritersRef.current[id],
+    isPoppedOut: (id) => detachedTerminalIdsRef.current.has(id),
+    writeTo: (terminalId) => (data) => { void invoke('write_to_pty', { terminalId, data }).catch(() => {}); },
+    notify: notifySchedule,
+  });
+  const jobRunner = jobRunnerRef.current;
   useEffect(() => {
     const timer = window.setInterval(() => {
       const now = Date.now();
-      setSchedulerJobs(prev => tickSchedulerJobs(prev, now, (job) => startDueJobRef.current(job)));
+      setSchedulerJobs(prev => tickSchedulerJobs(prev, now, jobRunner.startDue));
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [jobRunner]);
 
   // Collab: subscribe to remote note changes (writes files locally)
   useEffect(() => {
@@ -9411,7 +9320,7 @@ Office project scaffold created by BBARIT Terminal.
         const jobId = String(request?.jobId || '').trim();
         const target = schedulerJobs.find((j) => j.id === jobId);
         if (!target) return { ok: false, error: `job not found: ${jobId}` };
-        const res = runJobNow(target);
+        const res = jobRunner.runNow(target);
         if (!res.ok) return { ok: false, error: res.error };
         return { ok: true, jobId, command: target.command };
       }
@@ -18621,7 +18530,7 @@ Office project scaffold created by BBARIT Terminal.
             : j))}
           onRunNow={(id) => {
             const job = schedulerJobs.find(j => j.id === id);
-            const res = job && runJobNow(job);
+            const res = job && jobRunner.runNow(job);
             if (res && !res.ok) void notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${res.reason ? autoInputRefusalMessage(res.reason) : res.error}`);
           }}
           onClose={() => setShowSchedulerPanel(false)}
