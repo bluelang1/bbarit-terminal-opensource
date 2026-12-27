@@ -1,9 +1,11 @@
 // Types scheduled commands into terminals, through the input gate only (docs/AGENT_INPUT_GATE.md). App.tsx
 // has the list, the timer and the terminals. Here is which tab gets a job, and when a one-time job is over.
+// Only the timer and a click start a job, never a report of an agent, so nothing here can be set off by the
+// replay of saved output.
 import { agentPresence, watchAgentQuit } from '../terminal/agentPresence';
 import { gateSubmitDelayFor } from '../terminal/buttonInput';
 import {
-  autoInputRefusalMessage, autoInputResultMessage, followUnsent, isSubmitKeyElsewhere, queueAutoInput, unsentOutcomeMessage,
+  autoInputRefusalMessage, autoInputResultMessage, followUnsent, queueAutoInput, unsentOutcomeMessage,
   type AutoInputResult, type PtyWriter,
 } from '../terminal/inputGate';
 import { isInteractiveAgentTerminal } from '../terminal/terminalSubmit';
@@ -50,17 +52,23 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
   const finish = (job: ScheduledJob, ranAt: number | null) => {
     deps.setJobs((prev) => prev.map((j) => (j.id === job.id ? finishOnceJob(j, ranAt) : j)));
   };
+  const targetOf = (job: ScheduledJob): string => (
+    job.waiting ? job.waiting.terminalId : job.terminalId && isReachable(job.terminalId) ? job.terminalId : deps.activeTerminalId()
+  );
+  const cliTypeOf = (terminalId: string) => deps.tabs().find((tab) => tab.id === terminalId)?.cliType;
+  const waitingFor = (job: ScheduledJob, terminalId: string): JobWaiting => ({
+    terminalId,
+    forAgent: !!job.waiting?.forAgent || isInteractiveAgentTerminal(cliTypeOf(terminalId)) || agentPresence(terminalId) === 'running',
+  });
 
   /** `onSent`: the command was typed, maybe long after this returned (a draft was in the input box). */
   const run = (job: ScheduledJob, isDue: boolean, onSent?: () => void): JobStart => {
-    const terminalId = job.waiting ? job.waiting.terminalId
-      : job.terminalId && isReachable(job.terminalId) ? job.terminalId : deps.activeTerminalId();
+    const terminalId = targetOf(job);
     if (!isReachable(terminalId)) return { ok: false, error: 'no live terminal to run the command in' };
-    // What is due waits in the gate until the tab is back. Whoever clicked is told at once.
-    if (!isDue && isSubmitKeyElsewhere(terminalId)) {
+    // Nothing is typed into a tab in another window: here nobody knows what runs there, or whether it asks.
+    if (deps.isPoppedOut(terminalId)) {
       return { ok: false, reason: 'elsewhere', error: 'the tab is open in another window: bring it back to the main window, then try again' };
     }
-    const cliType = deps.tabs().find((tab) => tab.id === terminalId)?.cliType;
     // As with the agent notes: meant for an agent, it must not land in the shell that is left.
     const hasQuit = watchAgentQuit(terminalId);
     // A one-time job is over only when it was typed or refused. Until then it is saved as waiting, and a
@@ -68,18 +76,22 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
     const isOnce = job.schedule.kind === 'once' && (isDue || !!job.waiting);
     // One that was off already when the person clicked is wanted all the same.
     const isWanted = () => !isOnce || deps.jobs().some((j) => j.id === job.id && (j.enabled || !job.enabled));
-    const waiting: JobWaiting = {
-      terminalId, forAgent: !!job.waiting?.forAgent || isInteractiveAgentTerminal(cliType) || agentPresence(terminalId) === 'running',
-    };
+    const waiting = waitingFor(job, terminalId);
     let isTyped = false;
+    /** The tab went into another window while the gate had the job. */
+    let isMoved = false;
+    const isAway = () => { isMoved ||= deps.isPoppedOut(terminalId); return isMoved; };
     if (isOnce) { queued.set(job.id, waiting); noteJobTyped(job.id, false); }
     void queueAutoInput(terminalId, job.command, {
-      source: 'scheduler', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(cliType), stillWanted: () => !hasQuit() && isWanted(),
+      source: 'scheduler', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(cliTypeOf(terminalId)),
+      stillWanted: () => !isAway() && !hasQuit() && isWanted(),
       onWriting: () => { isTyped = true; if (isOnce) noteJobTyped(job.id, true); }, fallbackWrite: deps.writeTo(terminalId),
     }).then(async (res) => {
       const isCalledOff = !isTyped && !isWanted();
       if (isOnce) {
         queued.delete(job.id);
+        // It is saved as waiting, and the timer starts it again when the tab is back.
+        if (isMoved && !isTyped && !isCalledOff) return;
         // A click that was refused leaves the job waiting, as it was.
         if (isDue || isTyped || isCalledOff) finish(job, isTyped ? Date.now() : null);
       }
@@ -94,7 +106,8 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
         await deps.notify('⏰ 스케줄 대기', `${job.command} — ${autoInputResultMessage(res)}`);
         return;
       }
-      const why = res.reason === 'cancelled' && hasQuit() ? '에이전트가 끝나 보내지 않았습니다' : autoInputRefusalMessage(res.reason);
+      const why = isMoved && !isTyped ? autoInputRefusalMessage('elsewhere')
+        : res.reason === 'cancelled' && !res.written && hasQuit() ? '에이전트가 끝나 보내지 않았습니다' : autoInputResultMessage(res);
       await deps.notify(FAILED, `${job.command} — ${why}`);
     });
     return { ok: true, waiting };
@@ -117,8 +130,11 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
         return { ok: false };
       }
     }
+    // Its tab is in another window: only what is saved waits, and nothing in memory.
+    const target = targetOf(job);
+    if (job.schedule.kind === 'once' && deps.isPoppedOut(target)) return { ok: true, waiting: job.waiting ?? waitingFor(job, target) };
     const res = run(job, true, () => { void deps.notify('⏰ 스케줄 실행', job.command); });
-    if (!res.ok) void deps.notify(FAILED, `${job.command} — ${res.error}`);
+    if (!res.ok) void deps.notify(FAILED, `${job.command} — ${res.reason ? autoInputRefusalMessage(res.reason) : res.error}`);
     return res;
   };
 

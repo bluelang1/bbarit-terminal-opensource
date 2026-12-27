@@ -1,9 +1,9 @@
 // Which tab a scheduled job is typed into, and when a one-time job is over. With the real input gate.
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setAgentPresenceHost } from '../terminal/agentPresence';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from '../terminal/claudeSubmitKey';
 import { attachInputBox, confirmInputBoxEmpty, notePoppedOut } from '../terminal/inputBox';
-import { resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../terminal/inputGate';
+import { autoInputRefusalMessage, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../terminal/inputGate';
 import type { AgentTabState } from '../terminal/programStatus';
 import { createJobRunner, type JobRunner } from './jobRunner';
 import { createJob, normalizeLoadedSchedulerJobs, tickSchedulerJobs, type JobWaiting, type ScheduledJob } from './scheduler';
@@ -162,22 +162,73 @@ it('a due one-time job that the gate refuses is off, and not marked as run', asy
   expect(notices).toEqual([expect.stringContaining(REFUSED)]);
 });
 
-it('a job whose own tab is popped out waits until it is back when Enter does not send there', async () => {
-  await bindEnterToNewline();
-  popOut();
-  jobs = [once()];
-  tick();
-  await settle(60_000);
-  expect(written).toEqual({});
-  expect(jobs[0]).toMatchObject({ enabled: true, waiting: WAITING });
-  bringBack();
-  await settle();
-  expect(written).toEqual({ [OWN]: 'deploy\x1b[13;2u' });
-  expect(jobs[0]).toMatchObject({ enabled: false, lastRun: expect.any(String) });
+/** What a tab in another window does not get, whatever its Enter does. */
+describe.each([['Enter sends', async () => {}, '\r'], ['Enter is a line break', bindEnterToNewline, '\x1b[13;2u']])('a tab in another window, %s', (_what, bind, key) => {
+  beforeEach(bind);
+
+  it('a due one-time job is only saved as waiting, and is typed by the timer once the tab is back and its agent is known', async () => {
+    popOut();
+    jobs = [once()];
+    tick(); tick();
+    await settle(60_000);
+    expect(jobs[0]).toMatchObject({ enabled: true, waiting: WAITING });
+    // The app is started again meanwhile: what is saved is all there is.
+    restart(); tick();
+    // Back, but its saved output is still being replayed: nobody knows yet what runs there.
+    isAgentKnown = false;
+    bringBack();
+    tick();
+    await settle(60_000);
+    expect([written, notices]).toEqual([{}, []]);
+    isAgentKnown = true;
+    await settle(60_000);
+    // Nothing in memory waits for the agent: only the timer types it.
+    expect(written).toEqual({});
+    tick();
+    await settle();
+    expect(written).toEqual({ [OWN]: `deploy${key}` });
+    expect(jobs[0]).toMatchObject({ enabled: false, waiting: undefined, lastRun: expect.any(String) });
+  });
+
+  it('a one-time job that waits behind a draft goes back to waiting when the tab is popped out', async () => {
+    draft('abc');
+    jobs = [once()];
+    tick();
+    await settle();
+    popOut();
+    confirmInputBoxEmpty(OWN);
+    await settle(60_000);
+    bringBack();
+    confirmInputBoxEmpty(OWN);
+    await settle(60_000);
+    expect([written, notices]).toEqual([{ [OWN]: 'abc' }, []]);
+    expect(jobs[0]).toMatchObject({ enabled: true, waiting: WAITING });
+    expect(jobs[0].lastRun).toBeUndefined();
+    tick();
+    await settle();
+    expect(written).toEqual({ [OWN]: `abcdeploy${key}` });
+  });
+
+  it('a due recurring job is refused with a notice, and comes again next time', async () => {
+    popOut();
+    jobs = [once({ id: 'often', schedule: { kind: 'interval', everyMs: 60_000 } })];
+    tick();
+    await settle(30_000);
+    expect(notices).toEqual([`${REFUSED}: deploy — ${autoInputRefusalMessage('elsewhere')}`]);
+    expect(jobs[0].enabled).toBe(true);
+    expect(jobs[0].nextRun).toBeGreaterThan(Date.now());
+    bringBack();
+    confirmInputBoxEmpty(OWN);
+    await settle(20_000);
+    expect(written).toEqual({});
+    await settle(60_000);
+    tick();
+    await settle();
+    expect(written).toEqual({ [OWN]: `deploy${key}` });
+  });
 });
 
 it('Run now is refused there with the reason, and the job is not marked as run', async () => {
-  await bindEnterToNewline();
   popOut();
   jobs = [once({ waiting: WAITING }), once({ id: 'daily', schedule: { kind: 'daily', hour: 9, minute: 0 } })];
   for (const job of jobs) {
@@ -187,14 +238,6 @@ it('Run now is refused there with the reason, and the job is not marked as run',
   expect(written).toEqual({});
   expect(jobs.map(({ enabled, lastRun }) => [enabled, lastRun])).toEqual([[true, undefined], [true, undefined]]);
   expect(jobs[0].waiting).toEqual(WAITING);
-});
-
-it('a popped-out tab where Enter sends gets its job, not the active tab', async () => {
-  popOut();
-  jobs = [once()];
-  tick();
-  await settle(10_000);
-  expect(written).toEqual({ [OWN]: 'deploy\r' });
 });
 
 it('a job without a tab of its own goes to the active tab, as does one whose tab is not there', async () => {
