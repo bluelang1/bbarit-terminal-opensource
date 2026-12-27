@@ -111,7 +111,8 @@ export function tickSchedulerJobs(
     const res = start(job);
     if (!res || (job.waiting && res.waiting === job.waiting)) return job;
     if (job.schedule.kind === 'once') return res.ok && res.waiting ? { ...job, waiting: res.waiting } : finishOnceJob(job, res.ok ? now : null);
-    return { ...job, lastRun: new Date(now).toISOString(), nextRun: computeNextRun(job.schedule, now) };
+    // `lastRun` comes when it was typed (jobRunner.ts): it may be refused yet.
+    return { ...job, nextRun: computeNextRun(job.schedule, now) };
   });
   // The same list when nothing has changed: a new one is saved.
   return next.some((job, i) => job !== jobs[i]) ? next : jobs;

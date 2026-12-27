@@ -165,7 +165,9 @@ describe('a one-time job that waits behind a draft', () => {
     const daily = due({ id: 'daily', schedule: { kind: 'daily', hour: 9, minute: 0 } });
     const [once, next] = tickSchedulerJobs([due(), daily], NOW, (job) => (job.id === 'once' ? { ok: false } : { ok: true, waiting: WAITING }));
     expect([once.enabled, once.lastRun]).toEqual([false, undefined]);
-    expect(next).toMatchObject({ enabled: true, lastRun: new Date(NOW).toISOString(), nextRun: new Date(2026, 6, 9, 9, 0, 0).getTime() });
+    expect(next).toMatchObject({ enabled: true, nextRun: new Date(2026, 6, 9, 9, 0, 0).getTime() });
+    // Only started: whoever types it says when it has run.
+    expect(next.lastRun).toBeUndefined();
     expect(next.waiting).toBeUndefined();
     const jobs = [due({ nextRun: NOW + 1 }), due({ enabled: false })];
     expect(tickSchedulerJobs(jobs, NOW, () => ({ ok: true }))).toBe(jobs);

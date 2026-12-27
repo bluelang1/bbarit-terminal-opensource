@@ -216,7 +216,8 @@ describe.each([['Enter sends', async () => {}, '\r'], ['Enter is a line break', 
     tick();
     await settle(30_000);
     expect(notices).toEqual([`${REFUSED}: deploy — ${autoInputRefusalMessage('elsewhere')}`]);
-    expect(jobs[0].enabled).toBe(true);
+    expect(jobs[0]).toMatchObject({ enabled: true });
+    expect(jobs[0].lastRun).toBeUndefined();
     expect(jobs[0].nextRun).toBeGreaterThan(Date.now());
     bringBack();
     confirmInputBoxEmpty(OWN);
@@ -226,6 +227,7 @@ describe.each([['Enter sends', async () => {}, '\r'], ['Enter is a line break', 
     tick();
     await settle();
     expect(written).toEqual({ [OWN]: `deploy${key}` });
+    expect(jobs[0].lastRun).toEqual(expect.any(String));
   });
 });
 
@@ -260,13 +262,15 @@ describe.each<[string, () => ScheduledJob, (job: ScheduledJob) => void]>([
   it('is not typed once it is paused, and says nothing', async () => {
     await waitThen(() => { jobs = jobs.map((job) => ({ ...job, enabled: false })); });
     expect([written, notices]).toEqual([{ [OWN]: 'abc' }, []]);
-    expect(jobs[0]).toMatchObject({ enabled: false });
+    expect(jobs[0].enabled).toBe(false);
+    expect(jobs[0].lastRun).toBeUndefined();
   });
 
   it('is not typed with its old command once that was edited, and stays on', async () => {
     await waitThen(() => { jobs = jobs.map((job) => ({ ...job, command: 'test' })); });
     expect(written).toEqual({ [OWN]: 'abc' });
-    expect(jobs[0]).toMatchObject({ enabled: true });
+    expect(jobs[0].enabled).toBe(true);
+    expect(jobs[0].lastRun).toBeUndefined();
     // A one-time job that is due says nothing: it still comes.
     expect(notices).toEqual(jobs[0].waiting ? [] : [`${REFUSED}: deploy — 기다리는 동안 명령이 바뀌어 보내지 않았습니다`]);
     // The new one is typed at its time: at once for a one-time job that is due.
@@ -289,6 +293,27 @@ it('Run now of a recurring job that is paused types it, unless it is deleted mea
   confirmInputBoxEmpty(OWN);
   await settle(20_000);
   expect(written).toEqual({ [OWN]: 'deploy\rabc' });
+});
+
+it.each<[string, (job: ScheduledJob) => void]>([
+  ['due', tick], ['Run now', (job) => runner.runNow(job)],
+])('a recurring job, %s, is marked as run when it was typed, not when the gate refuses it or while it waits', async (_what, start) => {
+  jobs = [often()];
+  state = 'blocked';
+  start(jobs[0]);
+  await settle(15_000);
+  expect([written, notices]).toEqual([{}, [`${REFUSED}: deploy — ${autoInputRefusalMessage('blocked')}`]]);
+  expect(jobs[0].lastRun).toBeUndefined();
+  state = 'idle';
+  draft('abc');
+  jobs = [often()];
+  start(jobs[0]);
+  await settle(15_000);
+  expect(jobs[0].lastRun).toBeUndefined();
+  confirmInputBoxEmpty(OWN);
+  await settle();
+  expect(written).toEqual({ [OWN]: 'abcdeploy\r' });
+  expect(Date.now() - Date.parse(jobs[0].lastRun ?? '')).toBeLessThan(5_000);
 });
 
 it('Run now of a one-time job just before the timer comes for it types it once', async () => {

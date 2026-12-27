@@ -98,6 +98,9 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
         if ((isMoved || isEdited()) && !isTyped && !isCalledOff) return;
         // A click that was refused leaves the job waiting, as it was.
         if (isDue || isTyped || isCalledOff) finish(job, isTyped ? Date.now() : null);
+      } else if (isTyped) {
+        const lastRun = new Date().toISOString();
+        deps.setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, lastRun } : j)));
       }
       if (isCalledOff) return;
       if (res.ok) { onSent?.(); return; }
@@ -154,12 +157,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
     if (waiting && !isReachable(waiting.terminalId)) {
       return { ok: false, reason: 'no-writer', error: 'the tab that the job waits for has not started yet: open it, then try again' };
     }
-    const res = run(job, false);
-    // One that waited is over when it was typed.
-    if (res.ok && !waiting) {
-      deps.setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, lastRun: new Date().toISOString() } : j)));
-    }
-    return res;
+    return run(job, false);
   };
 
   return { startDue, runNow };
