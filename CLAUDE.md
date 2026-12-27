@@ -207,7 +207,9 @@ Build/test gotchas:
   docs/AGENT_INPUT_GATE.md.
 - Re-attaching a terminal replays saved PTY output through the parsers with
   `replayingOutput` set; output-driven handlers must not alert or reply during it.
-- `bbarit-ctl term write` waits up to 40 s (gate) and takes `--force`.
+- `bbarit-ctl term write` / `agent send` answer within ~4 s (src/terminal/ctlInput.ts): refused at once behind
+  known text in the input box (`--force` sends it along, except behind a guest's text) and, as `elsewhere`, for
+  a tab open in another window where Enter does not send (also with `--force`). Refused text is never typed later.
 - One ctl request is cut at 5 s by the mcp-bridge (vendored `execute_js.rs`), whatever
   timeout ctl passes: an app handler must reply at once, and anything slower is polled from
   ctl (`agent send` polls `agent.status` for the submit watch, src/terminal/submitWatch.ts).
