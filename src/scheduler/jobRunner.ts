@@ -53,6 +53,11 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
   const finish = (job: ScheduledJob, ranAt: number | null) => {
     deps.setJobs((prev) => prev.map((j) => (j.id === job.id ? finishOnceJob(j, ranAt) : j)));
   };
+  /** It was typed, and its next time is still to come. */
+  const markRun = (job: ScheduledJob) => {
+    const lastRun = new Date().toISOString();
+    deps.setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, lastRun } : j)));
+  };
   /** A job with a tab of its own never goes to another one. */
   const targetOf = (job: ScheduledJob): string => job.waiting?.terminalId ?? (job.terminalId || deps.activeTerminalId());
   const cliTypeOf = (terminalId: string) => deps.tabs().find((tab) => tab.id === terminalId)?.cliType;
@@ -91,9 +96,11 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
     // As with the agent notes: meant for an agent, it must not land in the shell that is left.
     const hasQuit = watchAgentQuit(terminalId);
     // A one-time job is over only when it was typed or refused. Until then it is saved as waiting, and a
-    // restart starts it again. A click may come between its time and the timer: that is this run, too.
-    const isOnce = job.schedule.kind === 'once' && (isDue || !!job.waiting || job.nextRun <= Date.now());
+    // restart starts it again.
+    const isOnce = job.schedule.kind === 'once';
     const current = () => deps.jobs().find((j) => j.id === job.id);
+    // A click is its run, too, when its time has come by the end: the timer has left the job to the click.
+    const isItsRun = () => isDue || !!job.waiting || (current() ?? job).nextRun <= Date.now();
     // Deleted or switched off meanwhile, no job is typed. One that was off already when the person clicked is
     // wanted all the same.
     const isWanted = () => { const j = current(); return !!j && (j.enabled || !job.enabled); };
@@ -111,17 +118,18 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
       onWriting: () => { isTyped = true; if (isOnce) noteJobTyped(job.id, true); }, fallbackWrite: deps.writeTo(terminalId),
     }).then(async (res) => {
       const isCalledOff = !isTyped && !isWanted();
-      if (isOnce) {
-        queued.delete(job.id);
+      if (isOnce) queued.delete(job.id);
+      if (isOnce && !isItsRun()) {
+        // Typed before its time: that comes yet, and must not count as typed then.
+        noteJobTyped(job.id, false);
+        if (isTyped) markRun(job);
+      } else if (isOnce) {
         // It is saved as waiting, and the timer starts it again when the tab is back, or with the new command.
         // Whoever clicked is told.
         if (isDue && (isMoved || isEdited()) && !isTyped && !isCalledOff) return;
         // A click that was refused leaves the job waiting, as it was.
         if (isDue || isTyped || isCalledOff) finish(job, isTyped ? Date.now() : null);
-      } else if (isTyped) {
-        const lastRun = new Date().toISOString();
-        deps.setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, lastRun } : j)));
-      }
+      } else if (isTyped) markRun(job);
       if (isCalledOff) return;
       if (res.ok) { onSent?.(); return; }
       console.warn('[scheduler] not sent:', job.command, res.reason, res.unsent ? '(pending)' : '');

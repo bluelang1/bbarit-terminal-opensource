@@ -327,6 +327,67 @@ it('Run now of a one-time job just before the timer comes for it types it once',
   expect(jobs[0]).toMatchObject({ enabled: false, waiting: undefined, lastRun: expect.any(String) });
 });
 
+describe('Run now of a one-time job that is not due yet', () => {
+  const soon = () => once({ schedule: { kind: 'once', at: Date.now() + 20_000 }, nextRun: Date.now() + 20_000 });
+
+  it('is its run when its time comes while it waits behind a draft: typed once, and over', async () => {
+    draft('abc');
+    jobs = [soon()];
+    expect(runner.runNow(jobs[0]).ok).toBe(true);
+    for (let i = 0; i < 3; i += 1) { await settle(15_000); tick(); }
+    expect([written, notices]).toEqual([{ [OWN]: 'abc' }, []]);
+    expect(jobs[0]).toMatchObject({ enabled: true, waiting: WAITING });
+    expect(jobs[0].lastRun).toBeUndefined();
+    expect(runner.runNow(jobs[0])).toMatchObject({ ok: false, error: expect.stringContaining('waiting already') });
+    confirmInputBoxEmpty(OWN);
+    await settle(20_000);
+    tick(); restart(); tick();
+    await settle(20_000);
+    expect(written).toEqual({ [OWN]: 'abcdeploy\r' });
+    expect(jobs[0]).toMatchObject({ enabled: false, lastRun: expect.any(String) });
+    expect(jobs[0].waiting).toBeUndefined();
+  });
+
+  it('is one more run when it was typed before its time: it stays on, also over a restart', async () => {
+    jobs = [soon()];
+    runner.runNow(jobs[0]);
+    await settle();
+    expect(written).toEqual({ [OWN]: 'deploy\r' });
+    expect(jobs[0]).toMatchObject({ enabled: true, lastRun: expect.any(String) });
+    expect(jobs[0].waiting).toBeUndefined();
+    // Its time comes while the tab is in another window, so it is only saved as waiting.
+    popOut();
+    await settle(20_000);
+    tick(); restart();
+    expect(jobs[0]).toMatchObject({ enabled: true, waiting: WAITING });
+    bringBack();
+    confirmInputBoxEmpty(OWN);
+    tick();
+    await settle();
+    expect(written).toEqual({ [OWN]: 'deploy\rdeploy\r' });
+    expect(jobs[0]).toMatchObject({ enabled: false, waiting: undefined });
+  });
+
+  it('leaves the job to the timer when it is refused after its time has come', async () => {
+    draft('abc');
+    jobs = [soon()];
+    runner.runNow(jobs[0]);
+    await settle(30_000);
+    tick();
+    state = 'blocked';
+    confirmInputBoxEmpty(OWN);
+    await settle();
+    expect(notices).toEqual([`${REFUSED}: deploy — ${autoInputRefusalMessage('blocked')}`]);
+    expect(jobs[0]).toMatchObject({ enabled: true, waiting: WAITING });
+    expect(jobs[0].lastRun).toBeUndefined();
+    state = 'idle';
+    tick();
+    await settle();
+    expect(written).toEqual({ [OWN]: 'abcdeploy\r' });
+    expect(jobs[0]).toMatchObject({ enabled: false, waiting: undefined });
+  });
+});
+
 it('Run now of a one-time job that is over types it again, and it stays off', async () => {
   jobs = [once({ enabled: false })];
   expect(runner.runNow(jobs[0]).ok).toBe(true);
