@@ -210,6 +210,7 @@ Build/test gotchas:
 - `bbarit-ctl term write` / `agent send` answer within ~4 s (src/terminal/ctlInput.ts): refused at once behind
   known text in the input box (`--force` sends it along, except behind a guest's text) and, as `elsewhere`, for
   a tab open in another window where Enter does not send (also with `--force`). Refused text is never typed later.
+  `no-writer`: the tab has no PTY yet (restored and never opened; src/terminal/tabNotStarted.ts asks `check_pty_alive`).
 - One ctl request is cut at 5 s by the mcp-bridge (vendored `execute_js.rs`), whatever
   timeout ctl passes: an app handler must reply at once, and anything slower is polled from
   ctl (`agent send` polls `agent.status` for the submit watch, src/terminal/submitWatch.ts).

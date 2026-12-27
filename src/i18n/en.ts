@@ -3103,7 +3103,7 @@ export const en = {
   'terminal.inputHold.isEmpty': "The input box is empty",
   'terminal.inputHold.otherWindow': "Automatic input is waiting ({count}): this tab is open in another window, and the app cannot press the key that sends from here. Bring the tab back and it is typed",
   'terminal.inputHold.stashUsed': "Ctrl+S was pressed in this tab, so a draft that was put away can come back into the box. After every prompt the app waits here until you press this button",
-  'terminal.inputHold.poppedOut':"This tab was opened in its own window, so the app can no longer tell by itself that the box is empty. Only this button says so",
+  'terminal.inputHold.poppedOut': "This tab was opened in its own window, so the app can no longer tell by itself that the box is empty. Only this button says so",
   'terminal.historyResend.title': "The prompt was not sent",
   'terminal.historyResend.textInBox': "There is text in the input box of this tab that was not sent. Send or delete it, then click the prompt again",
   'terminal.historyResend.notNow': "This tab cannot take a prompt right now. Look at the tab, then click the prompt again",

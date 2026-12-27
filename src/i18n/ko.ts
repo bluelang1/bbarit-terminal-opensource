@@ -3104,7 +3104,7 @@ export const ko: Record<TranslationKey, string> = {
   'terminal.inputHold.isEmpty': "입력창이 비어 있음",
   'terminal.inputHold.otherWindow': "자동 입력 {count}건이 기다리는 중입니다. 탭이 다른 창에 열려 있어 여기서는 보내는 키를 누를 수 없습니다. 탭을 되돌리면 입력합니다",
   'terminal.inputHold.stashUsed': "이 탭에서 Ctrl+S를 누른 적이 있어, 치워 둔 글이 입력창에 다시 나타날 수 있습니다. 프롬프트를 보낼 때마다 이 버튼을 눌러야 비었다고 봅니다",
-  'terminal.inputHold.poppedOut':"별도 창으로 떼어 낸 적이 있는 탭이라 입력창이 비었는지 앱이 스스로 알 수 없습니다. 이 버튼을 눌러야만 비었다고 봅니다",
+  'terminal.inputHold.poppedOut': "별도 창으로 떼어 낸 적이 있는 탭이라 입력창이 비었는지 앱이 스스로 알 수 없습니다. 이 버튼을 눌러야만 비었다고 봅니다",
   'terminal.historyResend.title': "프롬프트를 보내지 않았습니다",
   'terminal.historyResend.textInBox': "이 탭의 입력창에 보내지 않은 글이 있습니다. 그 글을 보내거나 지운 뒤 프롬프트를 다시 누르세요",
   'terminal.historyResend.notNow': "지금은 이 탭에 프롬프트를 보낼 수 없습니다. 탭을 확인한 뒤 프롬프트를 다시 누르세요",

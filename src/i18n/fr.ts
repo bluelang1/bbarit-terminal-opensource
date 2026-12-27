@@ -3046,7 +3046,7 @@ export const fr: Record<TranslationKey, string> = {
   'terminal.inputHold.isEmpty': "La zone de saisie est vide",
   'terminal.inputHold.otherWindow': "Saisie automatique en attente ({count}) : cet onglet est ouvert dans une autre fenêtre et l’application ne peut pas appuyer d’ici sur la touche d’envoi. Ramenez l’onglet pour lancer la saisie",
   'terminal.inputHold.stashUsed': "Ctrl+S a été utilisé dans cet onglet : un brouillon mis de côté peut revenir dans la zone. Après chaque prompt, l’application attend ici que vous appuyiez sur ce bouton",
-  'terminal.inputHold.poppedOut':"Cet onglet a été ouvert dans sa propre fenêtre : l’application ne peut plus savoir d’elle-même si la zone est vide. Seul ce bouton le confirme",
+  'terminal.inputHold.poppedOut': "Cet onglet a été ouvert dans sa propre fenêtre : l’application ne peut plus savoir d’elle-même si la zone est vide. Seul ce bouton le confirme",
   'terminal.historyResend.title': "Le prompt n’a pas été envoyé",
   'terminal.historyResend.textInBox': "La zone de saisie de cet onglet contient du texte non envoyé. Envoyez-le ou supprimez-le, puis cliquez à nouveau sur le prompt",
   'terminal.historyResend.notNow': "Cet onglet ne peut pas recevoir de prompt pour le moment. Vérifiez l’onglet, puis cliquez à nouveau sur le prompt",
