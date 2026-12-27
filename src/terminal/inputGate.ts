@@ -4,8 +4,8 @@
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
   automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, dropInputBox, feedInputBox,
-  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, markLeftover, noteEnter, noteEnterElsewhere, noteMouseReport,
-  resetInputBoxes, setTerminalIsHere,
+  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, markInputBox, markLeftover, noteEnter, noteEnterAfterStash,
+  noteMouseReport, noteStashKey, resetInputBoxes, setTerminalIsHere,
 } from './inputBox';
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
@@ -532,11 +532,14 @@ export const noteMouse = noteMouseReport;
  * The app has pressed the key that sends, and no dialog got it. Text that it wrote into an empty box
  * counts as sent. With a mark, only the report of all that was in the box ends that. `isUncertain`: it may
  * have been a line break there, so that sets the mark, and the report ends it. While the terminal is in
- * another window, the host may be typing there: that sets the mark, too, and only that window ends it.
+ * another window, the host may be typing there: that sets the mark, too. There, and in a tab in which Ctrl+S
+ * was ever pressed, no report ends it, only the host's button (`onlyButtonEnds`).
  */
 function noteOwnEnter(terminalId: string, isUncertain = false): void {
-  if (isReportNeeded(terminalId)) {
-    if (!isTerminalHere(terminalId)) { noteEnterElsewhere(terminalId); return; }
+  const needsReport = isReportNeeded(terminalId);
+  if (needsReport && !isTerminalHere(terminalId)) { markInputBox(terminalId); return; }
+  if (noteEnterAfterStash(terminalId)) return;
+  if (needsReport) {
     noteEnter(terminalId, true);
     if (isUncertain) automaticTextStays(terminalId, false);
   }
@@ -719,6 +722,7 @@ async function runAutoInput(
       // Raw bytes that end with the key that sends. A dialog gets all of them.
       const raw = submit ? null : submitKeyFor(terminalId);
       const endsWithEnter = !!raw && text.endsWith(raw.key) && !text.endsWith(`\x1b${raw.key}`);
+      if (isReportNeeded(terminalId)) noteStashKey(terminalId, text);
       if (!intoDialog) automaticTextComes(terminalId, endsWithEnter ? text.slice(0, -raw.key.length) : text);
       if (!submit || isKeyInput(text) || isCommandToken(text)) {
         write(text);
@@ -729,7 +733,7 @@ async function runAutoInput(
         await writePasteChunked((data) => w(data), body, bracketed, clock.sleep);
       }
       if (endsWithEnter) {
-        if (!intoDialog) noteOwnEnter(terminalId, raw.uncertain);
+        if (intoDialog) noteEnterAfterStash(terminalId, true); else noteOwnEnter(terminalId, raw.uncertain);
       } else if (raw?.needsReport) automaticBytesStay(terminalId, text, { blocked: intoDialog, isKeys: KEY_SEQUENCE.test(text) });
       // At a shell only a click counts that puts text there without sending it: from now on it is the host's.
       else if (raw && CLICKED_SOURCES.has(opts.source) && !/[\r\x03\x15\x1b]$/.test(text)) automaticTextStays(terminalId);
@@ -770,7 +774,7 @@ async function runAutoInput(
         const isDialogs = !intoDialog && text !== '' && isBlocked(terminalId);
         enter(spec.key);
         if (isDialogs) { intoDialog = true; if (isReportNeeded(terminalId)) automaticTextStays(terminalId); }
-        if (!intoDialog && !isBlocked(terminalId)) noteOwnEnter(terminalId, spec.uncertain);
+        if (intoDialog || isBlocked(terminalId)) noteEnterAfterStash(terminalId, true); else noteOwnEnter(terminalId, spec.uncertain);
       }
     }
     unsent = false;

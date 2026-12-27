@@ -1,22 +1,37 @@
-// Ctrl+S in Claude Code puts the draft away, and Claude puts it back into the box right after the next prompt
-// was sent. So the box can be empty, as the host says, and hold text again without a key for it.
+// Ctrl+S in Claude Code puts the draft away, and Claude puts it back into the box right after a later prompt
+// was sent, without a key for it. The app does not follow where it is: after one Ctrl+S in a tab every Enter
+// there sets the mark, and only the host's button ends it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { attachInputBox, confirmInputBoxEmpty, dropInputBox, inputBoxMayHoldText, knownTextOf, promptReported } from './inputBox';
-import { queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from './inputGate';
+import {
+  attachInputBox, confirmInputBoxEmpty, dropInputBox, inputBoxMayHoldText, isStashUsed, knownTextOf, promptReported,
+} from './inputBox';
+import {
+  queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput, type AutoInputOptions,
+} from './inputGate';
 
 const T = 'term-1';
 const STASH = '\x13';
+const FLAG = `octo-input-box-stash-used:${T}`;
 let written = '';
+let state: 'idle' | 'blocked' = 'idle';
+let isAgentTab = true;
 const write = (data: string) => { written += data; };
 const human = (...typed: string[]) => typed.forEach((data) => writeHumanInput(T, data, write));
 const settle = (ms = 5_000) => vi.advanceTimersByTimeAsync(ms);
 const guest = () => queueAutoInput(T, 'GUEST', {
   source: 'collab', origin: 'foreign', guestName: 'Bob', submitDelayMs: 200, maxWaitMs: 0,
 });
-const start = () => {
-  setInputGateHost({ getWriter: () => write, getAgentState: () => 'idle', isAgentRunning: () => true, isBracketedPaste: () => false });
-  setInputGateSubmitKeyResolver(() => ({ key: '\r', presses: 1, needsReport: true }));
+const app = async (text: string, opts: Partial<AutoInputOptions> = {}) => {
+  const res = queueAutoInput(T, text, { source: 'agent', origin: 'own', ...opts });
+  await settle();
+  expect((await res).ok).toBe(true);
 };
+const start = () => {
+  setInputGateHost({ getWriter: () => write, getAgentState: () => state, isAgentRunning: () => true, isBracketedPaste: () => false });
+  setInputGateSubmitKeyResolver(() => ({ key: '\r', presses: 1, ...(isAgentTab ? { needsReport: true } : {}) }));
+};
+/** The app is started again. The terminal goes on, and is not attached yet. */
+const restart = () => { resetInputGate(); start(); };
 const guestIsHeld = async () => {
   await settle();
   const before = written;
@@ -24,127 +39,166 @@ const guestIsHeld = async () => {
   await settle();
   expect([await res, written]).toEqual([{ ok: false, reason: 'typing' }, before]);
 };
+const send = (text: string) => { human(...text, '\r'); promptReported(T, { text }); };
 
 beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
   written = '';
+  state = 'idle';
+  isAgentTab = true;
   start();
   confirmInputBoxEmpty(T);
 });
 afterEach(() => { resetInputGate(); localStorage.clear(); vi.useRealTimers(); });
 
-describe('a draft that was put away with Ctrl+S', () => {
-  it('is back after the next prompt of the host, also when the button was pressed before it', async () => {
-    human('d', 'r', 'a', 'f', 't', STASH);
-    confirmInputBoxEmpty(T);
-    expect(inputBoxMayHoldText(T)).toBe(false);
-    human('h', 'i', '\r');
-    promptReported(T, { text: 'hi' });
-    expect([inputBoxMayHoldText(T), knownTextOf(T)]).toEqual([true, null]);
-    await guestIsHeld();
-    // Once: it is not away any more.
-    confirmInputBoxEmpty(T);
-    human('o', 'k', '\r');
-    promptReported(T, { text: 'ok' });
-    expect(inputBoxMayHoldText(T)).toBe(false);
-  });
-
-  it('is back after a prompt that the app sent', async () => {
-    human('d', 'r', 'a', 'f', 't', STASH);
-    confirmInputBoxEmpty(T);
-    await settle();
-    const first = guest();
-    await settle();
-    expect((await first).ok).toBe(true);
-    promptReported(T, { text: 'GUEST', isApps: true });
-    expect(inputBoxMayHoldText(T)).toBe(true);
+describe('after a Ctrl+S in an agent tab', () => {
+  it('no report ends the mark, however often: each Enter needs the button again', async () => {
+    human('d', 'r', STASH);
+    for (const text of ['hi', 'ok', 'go']) {
+      confirmInputBoxEmpty(T);
+      expect(inputBoxMayHoldText(T)).toBe(false);
+      send(text);
+      expect(inputBoxMayHoldText(T)).toBe(true);
+    }
     await guestIsHeld();
   });
 
-  it('keeps the mark without the button, too', async () => {
-    human('d', 'r', 'a', 'f', 't', STASH);
+  it('pressed between a restart and the attach', async () => {
+    human('d', 'r');
+    restart();
+    human(STASH);
+    attachInputBox(T);
+    confirmInputBoxEmpty(T);
+    send('hi');
     await guestIsHeld();
-    human('h', 'i', '\r');
-    promptReported(T, { text: 'hi' });
-    expect(inputBoxMayHoldText(T)).toBe(true);
   });
 
-  it('is still away after an Enter in the empty box, which sends nothing', () => {
-    human('d', STASH);
+  it('with a late report of a prompt from before it, after an Enter that sent nothing', async () => {
+    human('A', '\r', 'd', 'r', STASH, '\r');
+    promptReported(T, { text: 'A' });
     confirmInputBoxEmpty(T);
-    human('\r');
-    confirmInputBoxEmpty(T);
-    human('h', 'i', '\r');
-    promptReported(T, { text: 'hi' });
-    expect(inputBoxMayHoldText(T)).toBe(true);
+    send('hi');
+    await guestIsHeld();
   });
 
-  it('is still away after an Enter that only picked an entry of a menu: only a report proves that a prompt was sent', async () => {
-    human('d', 'r', 'a', 'f', 't', STASH);
+  it('with an Enter that only picked an entry of a menu', async () => {
+    human('d', 'r', STASH);
     confirmInputBoxEmpty(T);
     human('/', 'm', '\r');
-    expect(inputBoxMayHoldText(T)).toBe(true);
+    // Claude has started by itself.
+    promptReported(T, { text: 'go on' });
     confirmInputBoxEmpty(T);
-    human('h', 'i', '\r');
-    promptReported(T, { text: 'hi' });
-    expect([inputBoxMayHoldText(T), knownTextOf(T)]).toEqual([true, null]);
+    send('hi');
     await guestIsHeld();
   });
 
-  it('is still away after the late report of a prompt from before it', () => {
-    human('a', '\r', 'd', STASH);
-    confirmInputBoxEmpty(T);
-    promptReported(T, { text: 'a' });
-    confirmInputBoxEmpty(T);
-    human('/', '\r');
-    confirmInputBoxEmpty(T);
-    human('h', 'i', '\r');
-    promptReported(T, { text: 'hi' });
-    expect(inputBoxMayHoldText(T)).toBe(true);
-  });
-
-  it('is back when the button was pressed between the Enter and the report', () => {
-    human('d', STASH);
-    confirmInputBoxEmpty(T);
-    human('h', 'i', '\r');
-    confirmInputBoxEmpty(T);
-    promptReported(T, { text: 'hi' });
-    expect(inputBoxMayHoldText(T)).toBe(true);
-  });
-
-  it('comes back with another Ctrl+S in the empty box', () => {
-    human('d', STASH);
-    confirmInputBoxEmpty(T);
+  it('in an empty box in which nobody has typed: an older draft may have been put away', async () => {
     human(STASH);
+    expect([localStorage.getItem(FLAG), inputBoxMayHoldText(T)]).toEqual(['1', true]);
+    confirmInputBoxEmpty(T);
+    send('hi');
+    await guestIsHeld();
+  });
+
+  it('an Enter alone sets the mark, also one that answers a dialog', () => {
+    human(STASH);
+    for (const next of ['idle', 'blocked'] as const) {
+      confirmInputBoxEmpty(T);
+      state = next;
+      human('\r');
+      expect(inputBoxMayHoldText(T)).toBe(true);
+    }
+  });
+
+  it('pressed while a dialog was open counts, too: its report may be an old one', () => {
+    state = 'blocked';
+    human(STASH);
+    expect(isStashUsed(T)).toBe(true);
+  });
+
+  it('a prompt of the app, or of a guest, sets the mark', async () => {
+    human('d', 'r', STASH);
+    confirmInputBoxEmpty(T);
+    await settle();
+    await app('note');
+    promptReported(T, { text: 'note', isApps: true });
+    await guestIsHeld();
+    confirmInputBoxEmpty(T);
+    const res = guest();
+    await settle();
+    expect((await res).ok).toBe(true);
+    promptReported(T, { text: 'GUEST', isApps: true });
+    await guestIsHeld();
+  });
+
+  it('an Enter of the app sets it as raw bytes and into a dialog, too', async () => {
+    human(STASH);
+    await settle();
+    confirmInputBoxEmpty(T);
+    await app('x\r', { submit: false });
+    expect(inputBoxMayHoldText(T)).toBe(true);
+    confirmInputBoxEmpty(T);
+    state = 'blocked';
+    await app('', { force: true });
+    expect(inputBoxMayHoldText(T)).toBe(true);
+    confirmInputBoxEmpty(T);
+    await app('\r', { force: true, submit: false });
     expect(inputBoxMayHoldText(T)).toBe(true);
   });
 
-  it('is remembered when the app is started again', () => {
+  it('the app presses it', async () => {
+    await app(STASH, { submit: false });
+    expect(isStashUsed(T)).toBe(true);
+    confirmInputBoxEmpty(T);
+    send('hi');
+    await guestIsHeld();
+  });
+
+  it('a draft typed after the Enter still holds the notes of the app, and they go on when it is sent', async () => {
+    human('d', 'r', STASH);
+    send('hi');
+    expect(knownTextOf(T)).toBeNull();
+    human('n', 'e', 'w');
+    expect(knownTextOf(T)).toBe('mixed');
+    human('\r');
+    expect([inputBoxMayHoldText(T), knownTextOf(T)]).toEqual([true, null]);
+  });
+
+  it('is remembered when the app is started again', async () => {
     human('d', STASH);
     confirmInputBoxEmpty(T);
-    resetInputGate();
-    start();
+    restart();
     attachInputBox(T);
     expect(inputBoxMayHoldText(T)).toBe(false);
-    human('h', 'i', '\r');
-    promptReported(T, { text: 'hi' });
-    expect(inputBoxMayHoldText(T)).toBe(true);
+    send('hi');
+    await guestIsHeld();
+  });
+
+  it('is remembered when nothing can be saved', () => {
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
+    human(STASH);
+    set.mockRestore();
+    expect(isStashUsed(T)).toBe(true);
   });
 
   it.each([['a new shell', true], ['closing the tab', false]])('is forgotten with %s', (_what, isNewShell) => {
     human('d', STASH);
+    expect(localStorage.getItem(FLAG)).toBe('1');
     dropInputBox(T, isNewShell);
-    human('h', 'i', '\r');
-    promptReported(T, { text: 'hi' });
+    expect([isStashUsed(T), localStorage.getItem(FLAG)]).toEqual([false, null]);
+    send('hi');
     expect(inputBoxMayHoldText(T)).toBe(false);
   });
 });
 
-it('Ctrl+S in an empty box without a mark changes nothing', () => {
-  human(STASH);
-  expect(inputBoxMayHoldText(T)).toBe(false);
-  human('h', 'i', '\r');
-  promptReported(T, { text: 'hi' });
+it('at a shell Ctrl+S only stops the output: nothing is remembered', () => {
+  isAgentTab = false;
+  human('l', 's', STASH, '\r');
+  expect([isStashUsed(T), localStorage.getItem(FLAG), inputBoxMayHoldText(T)]).toEqual([false, null, false]);
+});
+
+it('without a Ctrl+S the report ends the mark', () => {
+  send('hi');
   expect(inputBoxMayHoldText(T)).toBe(false);
 });

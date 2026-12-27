@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getTranslation, type Locale } from '../../i18n';
 import { queueButtonInput } from '../../terminal/buttonInput';
-import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, subscribeInputBox, wasPoppedOut } from '../../terminal/inputBox';
+import { confirmInputBoxEmpty, inputBoxMayHoldText, isStashUsed, leftoverOf, subscribeInputBox, wasPoppedOut } from '../../terminal/inputBox';
 import { isSubmitKeyElsewhere, subscribeWaitingInput, waitingInputCount } from '../../terminal/inputGate';
 import { collabHoldOf, setCollabHold, subscribeCollabHold } from './collabHold';
 import { fill, shownName, useShareStrings } from './strings';
@@ -30,9 +30,10 @@ export function CollabHoldNotice({ terminalId, language }: NoticeProps) {
   const hold = useSyncExternalStore(subscribeCollabHold, () => collabHoldOf(terminalId));
   const waiting = useWaiting(terminalId);
   const [clearing, setClearing] = useState(false);
-  const holdText = (key: 'waiting' | 'isEmpty' | 'poppedOut' | 'otherWindow') => getTranslation(language as Locale, `terminal.inputHold.${key}`);
-  /** Sending the text ends the mark elsewhere, but not in such a tab. */
-  const onlyButton = useSyncExternalStore(subscribeInputBox, () => wasPoppedOut(terminalId)) ? holdText('poppedOut') : undefined;
+  const holdText = (key: 'waiting' | 'isEmpty' | 'poppedOut' | 'stashUsed' | 'otherWindow') => getTranslation(language as Locale, `terminal.inputHold.${key}`);
+  /** Sending the text ends the mark elsewhere, but not in such a tab (`onlyButtonEnds`). Ctrl+S asks for more. */
+  const why = useSyncExternalStore(subscribeInputBox, () => (isStashUsed(terminalId) ? 'stashUsed' : wasPoppedOut(terminalId) ? 'poppedOut' : null));
+  const onlyButton = why ? holdText(why) : undefined;
   const notice = (text: string, button: string, onClick: () => void, { disabled = false, hint }: { disabled?: boolean; hint?: string } = {}) => (
     <>
       <span className="share-bar-label share-host-bad" role="alert" title={hint ? `${text}\n${hint}` : text}>{text}</span>

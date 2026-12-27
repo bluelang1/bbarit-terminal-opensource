@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutoInputOptions } from './inputGate';
 
 const T = 'term-1';
-const KEYS = ['empty', 'text'].map((kind) => `octo-input-box-${kind}:${T}`);
+const KEYS = ['empty', 'text', 'stash-used'].map((kind) => `octo-input-box-${kind}:${T}`);
 let written = '';
 const write = (data: string) => { written += data; };
 const settle = (ms = 5_000) => vi.advanceTimersByTimeAsync(ms);
@@ -215,6 +215,55 @@ describe('in a tab that was once in a window of its own, no report ends the mark
     popOut();
     set.mockRestore();
     expect([shown.box.wasPoppedOut(T), other.box.wasPoppedOut(T)]).toEqual([true, true]);
+  });
+});
+
+describe('Ctrl+S in one window counts in the other one', () => {
+  const guestIsHeld = async () => {
+    const before = written;
+    const guest = shown.guest();
+    await settle();
+    expect([await guest, written]).toEqual([{ ok: false, reason: 'typing' }, before]);
+  };
+
+  it('pressed in the window of its own before that has attached the terminal', async () => {
+    shown.human('d', 'r');
+    news(); shown.box.notePoppedOut(T); changedBy(shown); handOver();
+    shown.human('\x13');
+    attach();
+    pressButton();
+    bringBack();
+    expect(shown.knows()[0]).toBe(false);
+    shown.human('h', 'i', '\r');
+    report('hi');
+    await guestIsHeld();
+  });
+
+  it('the main window has not seen the key, and sets the mark with its own Enter after Bring Back', async () => {
+    popOut();
+    shown.human('\x13');
+    news();
+    bringBack();
+    expect([shown.box.isStashUsed(T), other.box.isStashUsed(T)]).toEqual([true, true]);
+    pressButton();
+    const note = shown.auto('note');
+    await settle();
+    expect((await note).ok).toBe(true);
+    changedBy(shown);
+    report('note', true);
+    expect([shown.knows()[0], other.knows()[0]]).toEqual([true, true]);
+    await guestIsHeld();
+  });
+
+  it('and a new shell in one window ends it in both', () => {
+    popOut();
+    shown.human('\x13');
+    news();
+    bringBack();
+    shown.box.dropInputBox(T, true);
+    changedBy(shown);
+    news();
+    expect([shown.box.isStashUsed(T), other.box.isStashUsed(T)]).toEqual([false, false]);
   });
 });
 

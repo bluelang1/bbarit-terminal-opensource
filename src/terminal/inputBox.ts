@@ -6,8 +6,8 @@
 //   so the input gate keeps every automatic writer waiting, clicks too.
 // In a Claude tab the app never concludes from keys that the box is empty. Two things end the marks:
 // Claude's report of a prompt that is exactly the text known to be in the box (`promptReported`), and the
-// host, who sees the box (`confirmInputBoxEmpty`). In a tab that was ever in a window of its own only the
-// host does (`wasPoppedOut`).
+// host, who sees the box (`confirmInputBoxEmpty`). In a tab that was ever in a window of its own, or in which
+// Ctrl+S was ever pressed, only the host does (`onlyButtonEnds`).
 // docs/AGENT_INPUT_GATE.md
 // Fed by the input gate with what people type (writeHumanInput) and with what it writes itself. This is
 // not hasPendingInput of lastCommand.ts: that one guesses a command and forgets it on agent status.
@@ -169,11 +169,13 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
   const box = boxOf(terminalId);
   let mayHold = box.mayHoldText;
   let emptied = false;
+  if (needsReport) noteStashKey(terminalId, data);
   for (let i = 0; i < data.length;) {
     if (data.startsWith(BRACKETED_PASTE_START, i)) { box.inPaste = true; i += BRACKETED_PASTE_START.length; continue; }
     if (data.startsWith(BRACKETED_PASTE_END, i)) { box.inPaste = false; i += BRACKETED_PASTE_END.length; continue; }
     if (!box.inPaste && submitKey !== null && data.startsWith(submitKey, i) && !box.afterBackslash) {
-      if (!blocked && (needsReport || wasPoppedOut(terminalId))) { noteEnter(terminalId); mayHold ||= box.mayHoldText; }
+      if (noteEnterAfterStash(terminalId, blocked)) mayHold = true;
+      else if (!blocked && (needsReport || wasPoppedOut(terminalId))) { noteEnter(terminalId); mayHold ||= box.mayHoldText; }
       else if (!blocked) { mayHold = false; emptied = true; Object.assign(box, emptyText()); }
       i += submitKey.length;
       // CRLF is one Enter.
@@ -185,17 +187,6 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
       box.afterBackslash = false;
       if (mayHold || leftovers.has(terminalId)) addText(box, null);
       i += 1;
-      continue;
-    }
-    if (!box.inPaste && !blocked && needsReport && data[i] === '\x13') {
-      box.afterBackslash = false;
-      i += 1;
-      const isEmpty = !mayHold && !leftovers.has(terminalId) && box.typed?.length === 0;
-      // Nothing to put away, and nothing to bring back.
-      if (isEmpty && !stashOf(terminalId)) continue;
-      if (!isEmpty) setStash(terminalId, 'away');
-      addText(box, null);
-      mayHold = true;
       continue;
     }
     if (!blocked || !DIALOG_KEY_RE.test(data)) mayHold = true;
@@ -225,12 +216,6 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
 export function noteEnter(terminalId: string, isApps = false): void {
   const box = boxOf(terminalId);
   box.left = null;
-  // The draft that was put away may come back now.
-  if (stashOf(terminalId)) {
-    box.sent = null;
-    noteEnterElsewhere(terminalId);
-    return;
-  }
   // It is pressed again, or behind nothing.
   if (box.typed?.length === 0) { saveKnownText(terminalId); return; }
   const digest = box.sent ? undefined : digestOf(box.typed);
@@ -241,10 +226,19 @@ export function noteEnter(terminalId: string, isApps = false): void {
   saveKnownText(terminalId);
 }
 
-/** The app pressed it, and does not know what else is in the box: the terminal is in another window. */
-export function noteEnterElsewhere(terminalId: string): void {
-  if (stashOf(terminalId)) setStash(terminalId, 'entered');
+/**
+ * An Enter, of a person or of the app, in a tab in which Ctrl+S was ever pressed (`isStashUsed`; false: it was
+ * not). A draft may be back in the box now, so each one sets the mark. `isDialogs`: a dialog got it, as far as
+ * the app knows, so what is known to be in the box is still there.
+ */
+export function noteEnterAfterStash(terminalId: string, isDialogs = false): boolean {
+  if (!isStashUsed(terminalId)) return false;
+  if (isDialogs) { setMayHold(terminalId, true); return true; }
   markInputBox(terminalId);
+  // What is typed from now on is known to be there, and holds the app's own input as in any other tab. The
+  // size of what came back is not known: Clear has to press as often as it can.
+  if (isHere(terminalId)) Object.assign(boxOf(terminalId), { ...emptyText(), breaks: MAX_CLEAR_PRESSES });
+  return true;
 }
 
 export interface ReportedPrompt {
@@ -258,19 +252,12 @@ export interface ReportedPrompt {
 /**
  * Claude Code has got a prompt in this terminal. When it is exactly the text that was in the box at the
  * last Enter, that text is gone, and the box is empty if nothing came after it. Any other prompt says
- * nothing: Claude Code also starts by itself, and an Enter can take an entry of a menu. In a tab that was
- * once in a window of its own no prompt does (`wasPoppedOut`).
+ * nothing: Claude Code also starts by itself, and an Enter can take an entry of a menu. In some tabs no
+ * prompt does (`onlyButtonEnds`).
  */
 export function promptReported(terminalId: string, { text, truncated = false, isApps = false }: ReportedPrompt): void {
   const box = boxes.get(terminalId);
-  if (stashOf(terminalId) === 'entered') {
-    // A prompt was sent, so the draft that was put away is in the box again.
-    setStash(terminalId, undefined);
-    if (box) box.sent = null;
-    markInputBox(terminalId);
-    return;
-  }
-  if (wasPoppedOut(terminalId)) { if (box) box.sent = null; return; }
+  if (onlyButtonEnds(terminalId)) { if (box) box.sent = null; return; }
   if (!box?.sent) return;
   if (truncated || (isApps && !box.sent.isApps) || !isDigestOf(comparableInput(text), box.sent.digest)) return;
   if (box.sent.touched || box.sent.outside !== writtenOutside(terminalId)) box.sent = null; else setEmpty(terminalId);
@@ -474,13 +461,47 @@ const OUTSIDE_KEY = 'octo-input-box-outside:';
 const writtenOutside = (terminalId: string) => saved(OUTSIDE_KEY + terminalId);
 
 /**
- * Tabs that were in a window of their own, now or once. While a tab moves, neither window sees all that is
- * typed, so nothing that a window can see proves that the box is empty: there only the host's button ends
- * the marks. It ends when the tab is closed or gets a new shell. In memory, too, for when nothing can be saved.
+ * Something that once happened in a tab, for all windows and after a restart, until the tab is closed or gets
+ * a new shell. In memory, too, for when nothing can be saved.
  */
-const POPPED_OUT_KEY = 'octo-input-box-popped-out:';
-const poppedOut = new Set<string>();
-export const wasPoppedOut = (terminalId: string): boolean => poppedOut.has(terminalId) || saved(POPPED_OUT_KEY + terminalId) !== null;
+function tabFlag(start: string) {
+  const inMemory = new Set<string>();
+  return {
+    start,
+    has: (terminalId: string): boolean => inMemory.has(terminalId) || saved(start + terminalId) !== null,
+    set: (terminalId: string) => { inMemory.add(terminalId); if (saved(start + terminalId) === null) save(start + terminalId, '1'); },
+    clear: (terminalId: string) => { inMemory.delete(terminalId); save(start + terminalId, null); },
+    /** From now on only what is saved counts. */
+    forget: (terminalId: string) => { inMemory.delete(terminalId); },
+    reset: () => { inMemory.clear(); },
+  };
+}
+
+/**
+ * Tabs that were in a window of their own, now or once. While a tab moves, neither window sees all that is
+ * typed, so nothing that a window can see proves that the box is empty.
+ */
+const poppedOut = tabFlag('octo-input-box-popped-out:');
+export const wasPoppedOut = poppedOut.has;
+
+/**
+ * Agent tabs in which Ctrl+S was ever pressed. Claude Code (2.1.358) puts the draft away with it, and back
+ * into the box after a later prompt or with another Ctrl+S. The app does not follow where the draft is: every
+ * Enter sets the mark there (`noteEnterAfterStash`). It sees the default key only, not another one that
+ * somebody has set for this in Claude Code.
+ */
+const stashUsed = tabFlag('octo-input-box-stash-used:');
+export const isStashUsed = stashUsed.has;
+
+/** Input that goes into an agent tab, of a person or of the app, whatever is in the box or known of it. */
+export function noteStashKey(terminalId: string, data: string): void {
+  if (!data.includes('\x13') || isStashUsed(terminalId)) return;
+  stashUsed.set(terminalId);
+  notify();
+}
+
+/** Tabs in which only the host's button ends the marks, and no report. */
+export const onlyButtonEnds = (terminalId: string): boolean => wasPoppedOut(terminalId) || isStashUsed(terminalId);
 
 /** Terminals that this window has given away, until it has attached them again. */
 const away = new Set<string>();
@@ -489,31 +510,11 @@ export const isTerminalElsewhere = (terminalId: string): boolean => !isHere(term
 
 /** Before this window gives the terminal to one of its own, and when that one has attached it. */
 export function notePoppedOut(terminalId: string): void {
-  poppedOut.add(terminalId);
+  poppedOut.set(terminalId);
   away.add(terminalId);
-  if (saved(POPPED_OUT_KEY + terminalId) === null) save(POPPED_OUT_KEY + terminalId, '1');
   const box = boxes.get(terminalId);
   if (box) box.sent = null;
   notify();
-}
-
-/**
- * Terminals with a draft that Ctrl+S has put away. The box is empty then, but Claude Code (2.1.358) puts the
- * draft back right after the next prompt was sent, or with another Ctrl+S. The host's button does not end
- * this, and an Enter neither: it may only have picked an entry of a menu. A report of a prompt does, but only
- * after an Enter (`entered`): before that it is of a prompt from before the Ctrl+S.
- */
-const STASH_KEY = 'octo-input-box-stash:';
-type Stash = 'away' | 'entered';
-const stashes = new Map<string, Stash>();
-const savedStash = (terminalId: string): Stash | undefined => {
-  const value = saved(STASH_KEY + terminalId);
-  return value === null ? undefined : value === 'entered' ? value : 'away';
-};
-const stashOf = (terminalId: string): Stash | undefined => stashes.get(terminalId) ?? savedStash(terminalId);
-function setStash(terminalId: string, stash: Stash | undefined): void {
-  if (stash) stashes.set(terminalId, stash); else stashes.delete(terminalId);
-  if (savedStash(terminalId) !== stash) save(STASH_KEY + terminalId, stash ?? null);
 }
 
 /**
@@ -563,8 +564,8 @@ export function followOtherWindows(): () => void {
       if (!isTextSaved(terminalId) || !knownTextOf(terminalId)) takeOverSaved(terminalId, true);
       return;
     }
-    // Put away, sent or brought back in the other window: what is saved counts.
-    if (key?.startsWith(STASH_KEY)) stashes.delete(key.slice(STASH_KEY.length));
+    // Ctrl+S was pressed in the other window, or the tab has a new shell there: what is saved counts.
+    if (key?.startsWith(stashUsed.start)) { stashUsed.forget(key.slice(stashUsed.start.length)); notify(); }
     if (!key?.startsWith(LEFTOVER_KEY)) return;
     const terminalId = key.slice(LEFTOVER_KEY.length);
     // The news may be older than what this window has written since: what is saved now decides.
@@ -586,10 +587,10 @@ export function dropInputBox(terminalId: string, isNewShell = false): void {
   setEmpty(terminalId);
   boxes.delete(terminalId);
   save(OUTSIDE_KEY + terminalId, null);
-  setStash(terminalId, undefined);
+  stashUsed.clear(terminalId);
   away.delete(terminalId);
   // A new shell in the window of its own: the tab has still to come back from there.
-  if (!isNewShell || isMainWindow()) { poppedOut.delete(terminalId); save(POPPED_OUT_KEY + terminalId, null); }
+  if (!isNewShell || isMainWindow()) poppedOut.clear(terminalId);
   if (!isNewShell) saveEmpty(terminalId, false);
 }
 
@@ -600,8 +601,8 @@ export const inputBoxForTests = (terminalId: string): Readonly<Box> => boxOf(ter
 export function resetInputBoxes(): void {
   boxes.clear();
   leftovers.clear();
-  poppedOut.clear();
-  stashes.clear();
+  poppedOut.reset();
+  stashUsed.reset();
   away.clear();
 }
 

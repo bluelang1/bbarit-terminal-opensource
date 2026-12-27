@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTranslation, LOCALE_LABELS, type Locale } from '../../i18n';
-import { dropInputBox, inputBoxMayHoldText, leftoverOf, markInputBox, markLeftover, notePoppedOut } from '../../terminal/inputBox';
+import { dropInputBox, inputBoxMayHoldText, leftoverOf, markInputBox, markLeftover, notePoppedOut, noteStashKey } from '../../terminal/inputBox';
 import { queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../../terminal/inputGate';
 import { CollabBar } from './CollabBar';
 import { setCollabHold } from './collabHold';
@@ -94,16 +94,19 @@ describe('the bar of a tab whose line stands still', () => {
   });
 });
 
-it('says in a tab that was in a window of its own that only the button ends it', async () => {
-  const hint = (locale: Locale) => getTranslation(locale, 'terminal.inputHold.poppedOut');
+it.each([
+  ['was in a window of its own', 'poppedOut', () => notePoppedOut('t1')],
+  ['has seen a Ctrl+S', 'stashUsed', () => noteStashKey('t1', '\x13')],
+] as const)('says in a tab that %s that only the button ends it', async (_what, name, happens) => {
+  const hint = (locale: Locale) => getTranslation(locale, `terminal.inputHold.${name}`);
   await setup();
   act(() => { markInputBox('t1'); setCollabHold('t1', { kind: 'box' }); });
   expect([screen.getByRole('alert').title, button(s.holdBoxEmpty).title]).toEqual([s.holdBox, '']);
-  act(() => notePoppedOut('t1'));
+  act(happens);
   expect([screen.getByRole('alert').title, button(s.holdBoxEmpty).title]).toEqual([`${s.holdBox}\n${hint('ko')}`, hint('ko')]);
   act(() => dropInputBox('t1'));
   const hints = (Object.keys(LOCALE_LABELS) as Locale[]).map(hint);
-  expect([new Set(hints).size, hints.includes('terminal.inputHold.poppedOut')]).toEqual([8, false]);
+  expect([new Set(hints).size, hints.includes(`terminal.inputHold.${name}`)]).toEqual([8, false]);
 });
 
 it('sends to Bring Back, and shows no button, while input waits for a tab that is in another window', async () => {
