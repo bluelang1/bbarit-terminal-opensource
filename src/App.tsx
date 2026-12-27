@@ -45,7 +45,7 @@ import { CustomFontPicker } from './components/CustomFontPicker';
 import { looksLikePlainShellPrompt, looksLikeCompiling } from './terminal/agentReadiness';
 import { lastCommandOf, subscribeLastCommands, lastCommandsVersion } from './terminal/lastCommand';
 import { equalizeLayoutRatios } from './terminal/terminalLayoutEqualize';
-import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, queueAutoInput, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, setInputGateTailReader, waitingInputChanged, type AutoInputResult } from './terminal/inputGate';
+import { autoInputRefusalMessage, autoInputResultMessage, dropQueuedAutoInput, followUnsent, isSubmitKeyElsewhere, queueAutoInput, unsentOutcomeMessage, setInputGateFallbackWriter, setInputGateSubmitKeyResolver, setInputGateTailReader, waitingInputChanged, type AutoInputResult } from './terminal/inputGate';
 import { claudeSubmitKey, claudeSubmitSpec, refreshClaudeSubmitKey, submitKeyForTerminal, type ClaudeKeybindings } from './terminal/claudeSubmitKey';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { resolveTerminalClickPath } from './terminal/openTerminalPath';
@@ -5287,23 +5287,33 @@ Office project scaffold created by BBARIT Terminal.
   schedulerJobsRef.current = schedulerJobs;
   /** One-time jobs that the input gate has now. The timer does not queue them again. */
   const queuedOnceRef = useRef(new Map<string, JobWaiting>());
+  const detachedTerminalIdsRef = useRef(detachedTerminalIds);
+  detachedTerminalIdsRef.current = detachedTerminalIds;
+  const isJobTabReachable = (terminalId: string) => !!terminalWritersRef.current[terminalId] || detachedTerminalIdsRef.current.has(terminalId);
+  const finishJob = (job: ScheduledJob, ranAt: number | null) => {
+    setSchedulerJobs((prev) => prev.map((j) => (j.id === job.id ? finishOnceJob(j, ranAt) : j)));
+  };
   /** `onSent`: the command was typed, maybe long after this returned (a draft was in the input box). */
-  const runSchedulerJob = useCallback((job: ScheduledJob, onSent?: () => void, isDue = false): { ok: boolean; error?: string; waiting?: JobWaiting } => {
+  const runSchedulerJob = useCallback((job: ScheduledJob, onSent?: () => void, isDue = false): { ok: boolean; error?: string; reason?: Extract<AutoInputResult, { ok: false }>['reason']; waiting?: JobWaiting } => {
     const project = projectsRef.current.find(p => p.id === activeProjectIdLatestRef.current);
-    const terminalId = isDue && job.waiting ? job.waiting.terminalId
-      : job.terminalId && terminalWritersRef.current[job.terminalId]
+    const terminalId = job.waiting ? job.waiting.terminalId
+      : job.terminalId && isJobTabReachable(job.terminalId)
         ? job.terminalId
         : project?.activeTerminalId || '';
-    const write = terminalWritersRef.current[terminalId];
-    if (!write) return { ok: false, error: 'no live terminal to run the command in' };
+    if (!isJobTabReachable(terminalId)) return { ok: false, error: 'no live terminal to run the command in' };
+    // What is due waits in the gate until the tab is back. Whoever clicked is told at once.
+    if (!isDue && isSubmitKeyElsewhere(terminalId)) {
+      return { ok: false, reason: 'elsewhere', error: 'the tab is open in another window: bring it back to the main window, then try again' };
+    }
     // 게이트에 맡긴다(사람 입력 대기·blocked 거부). 결과는 비동기라 거부는 콘솔에만 남긴다.
     const cliType = projectsRef.current.flatMap((p) => p.terminals).find((t) => t.id === terminalId)?.cliType;
     // As with the agent notes: meant for an agent, it must not land in the shell that is left.
     const hasQuit = watchAgentQuit(terminalId);
     // A one-time job is over only when it was typed or refused. Until then it is saved as waiting, and a
     // restart starts it again. Deleted or switched off meanwhile, it is not typed.
-    const isOnce = isDue && job.schedule.kind === 'once';
-    const isWanted = () => !isOnce || schedulerJobsRef.current.some((j) => j.id === job.id && j.enabled);
+    const isOnce = job.schedule.kind === 'once' && (isDue || !!job.waiting);
+    // One that was off already when the person clicked is wanted all the same.
+    const isWanted = () => !isOnce || schedulerJobsRef.current.some((j) => j.id === job.id && (j.enabled || !job.enabled));
     const waiting: JobWaiting = {
       terminalId, forAgent: !!job.waiting?.forAgent || isInteractiveAgentTerminal(cliType) || agentPresence(terminalId) === 'running',
     };
@@ -5312,11 +5322,14 @@ Office project scaffold created by BBARIT Terminal.
     void queueAutoInput(terminalId, job.command, {
       source: 'scheduler', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(cliType), stillWanted: () => !hasQuit() && isWanted(),
       onWriting: () => { isTyped = true; if (isOnce) noteJobTyped(job.id, true); },
+      // For a tab in a window of its own.
+      fallbackWrite: (data) => { void invoke('write_to_pty', { terminalId, data }).catch(() => {}); },
     }).then(async (res) => {
       const isCalledOff = !isTyped && !isWanted();
       if (isOnce) {
         queuedOnceRef.current.delete(job.id);
-        setSchedulerJobs((prev) => prev.map((j) => (j.id === job.id ? finishOnceJob(j, isTyped ? Date.now() : null) : j)));
+        // A click that was refused leaves the job waiting, as it was.
+        if (isDue || isTyped || isCalledOff) finishJob(job, isTyped ? Date.now() : null);
       }
       if (isCalledOff) return;
       if (res.ok) { onSent?.(); return; }
@@ -5344,7 +5357,7 @@ Office project scaffold created by BBARIT Terminal.
       // The projects are still being loaded.
       if (tabs.length === 0) return null;
       const may = mayRunAgain(job.waiting, {
-        isOpen: tabs.some((tab) => tab.id === terminalId), hasWriter: !!terminalWritersRef.current[terminalId],
+        isOpen: tabs.some((tab) => tab.id === terminalId), hasWriter: isJobTabReachable(terminalId),
         isAgentRunning: agentPresence(terminalId) === 'running',
       });
       if (may === 'later') return null;
@@ -5359,15 +5372,22 @@ Office project scaffold created by BBARIT Terminal.
   };
   const startDueJobRef = useRef(startDueJob);
   startDueJobRef.current = startDueJob;
-  /** The person asked for it now. A job that waited for a restart is over with this. */
-  const runJobNow = (job: ScheduledJob): { ok: boolean; error?: string } => {
+  /** The person asked for it now. */
+  const runJobNow = (job: ScheduledJob): ReturnType<typeof runSchedulerJob> => {
     if (queuedOnceRef.current.has(job.id)) return { ok: false, error: 'the job is waiting already until it can be typed into its tab' };
+    const { waiting } = job;
+    const tabs = projectsRef.current.flatMap((p) => p.terminals);
+    if (waiting && tabs.length > 0 && !tabs.some((tab) => tab.id === waiting.terminalId)) {
+      finishJob(job, null);
+      return { ok: false, reason: 'disposed', error: 'the tab that the job waited for was closed' };
+    }
+    if (waiting && !isJobTabReachable(waiting.terminalId)) {
+      return { ok: false, reason: 'no-writer', error: 'the tab that the job waits for has not started yet: open it, then try again' };
+    }
     const res = runSchedulerJob(job);
-    if (res.ok) {
-      setSchedulerJobs((prev) => prev.map((j) => {
-        if (j.id !== job.id) return j;
-        return j.waiting ? finishOnceJob(j, Date.now()) : { ...j, lastRun: new Date().toISOString() };
-      }));
+    // One that waited is over when it was typed.
+    if (res.ok && !waiting) {
+      setSchedulerJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, lastRun: new Date().toISOString() } : j)));
     }
     return res;
   };
@@ -18602,7 +18622,7 @@ Office project scaffold created by BBARIT Terminal.
           onRunNow={(id) => {
             const job = schedulerJobs.find(j => j.id === id);
             const res = job && runJobNow(job);
-            if (res && !res.ok) void notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${res.error}`);
+            if (res && !res.ok) void notifySchedule('⏰ 스케줄 실행 실패', `${job.command} — ${res.reason ? autoInputRefusalMessage(res.reason) : res.error}`);
           }}
           onClose={() => setShowSchedulerPanel(false)}
         />
