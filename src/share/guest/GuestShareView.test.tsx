@@ -519,15 +519,24 @@ describe('createGuestTerminal', () => {
     terminal.dispose();
   });
 
-  it('fills the view with its background when the terminal of the host is small', async () => {
+  it('goes to the right edge of the view when the terminal of the host is small, and is as high as its rows', async () => {
     const terminal = await openMeasured(45, 'x', { frame: { minFont: 10, roomAbove: 44 } });
     terminal.show({ t: 'size', cols: 40, rows: 9 });
     await written(terminal);
-    const { left, top, width, height, transform } = terminal.mount.style;
-    const scale = Number(/scale\((.+)\)/.exec(transform)![1]);
-    expect([left, top, scale * 14]).toEqual(['8px', '52px', 20]);
-    expect(parseFloat(width) * scale).toBeCloseTo(844 - 16);
-    expect(parseFloat(height) * scale).toBeCloseTo(390 - 52 - 8);
+    const now = () => {
+      const { left, top, width, height, transform } = terminal.mount.style;
+      const scale = Number(/scale\((.+)\)/.exec(transform)![1]);
+      return { left, top, font: scale * 14, right: parseFloat(left) + parseFloat(width) * scale, height };
+    };
+    expect(now()).toMatchObject({ left: '8px', top: '52px', font: 20, height: '144px' });
+    expect(now().right).toBeCloseTo(844 - 8);
+    // Another height than that of the rows, and xterm takes the change for the guest scrolling away.
+    for (const zoom of [8, 28, 'whole', 'auto'] as const) {
+      terminal.setZoom(zoom);
+      expect(now().height).toBe('144px');
+    }
+    terminal.setFrame({ minFont: 10, roomAbove: 0 });
+    expect(now()).toMatchObject({ top: '8px', height: '144px' });
     terminal.dispose();
   });
 

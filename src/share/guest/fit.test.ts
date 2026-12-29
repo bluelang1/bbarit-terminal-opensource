@@ -32,22 +32,18 @@ describe('placeTerminal', () => {
     expect(place([...view], cols, rows)).toMatchObject({ font, overflowX, overflowY });
   });
 
-  it.each(['auto', 'whole', 14] as const)('puts a small terminal at the top left, on a surface that fills the view: %s', zoom => {
-    const { left, top, scale, box, surface } = place([1640, 1032], 80, 24, zoom);
+  it.each(['auto', 'whole', 14] as const)('puts a small terminal at the top left, and goes on to the right edge: %s', zoom => {
+    const { left, top, scale, box, fullWidth } = place([1640, 1032], 80, 24, zoom);
     expect([left, top]).toEqual([8, 8]);
     expect(box).toEqual({ width: 1640, height: 1032 });
-    expect(surface.width * scale).toBeCloseTo(1640 - 16);
-    expect(surface.height * scale).toBeCloseTo(1032 - 16);
+    expect(fullWidth * scale).toBeCloseTo(1640 - 16);
   });
 
-  it('has a surface no smaller than the terminal where that is larger than the view', () => {
-    const { surface, overflowX, overflowY } = place([844, 390], 160, 45);
-    expect([overflowX, overflowY]).toEqual([true, true]);
-    expect(surface.width).toBeGreaterThanOrEqual(terminal(160, 45).width);
-    expect(surface.height).toBeGreaterThanOrEqual(terminal(160, 45).height);
-    // Too wide only: it still goes down to the end of the view.
-    const wide = place([390, 750], 160, 45);
-    expect(wide.surface.height * wide.scale).toBeCloseTo(750 - 16);
+  it('is never less wide than the terminal, where that is larger than the view', () => {
+    const { fullWidth, scale, overflowX } = place([844, 390], 160, 45);
+    expect(overflowX).toBe(true);
+    expect(fullWidth).toBeGreaterThanOrEqual(terminal(160, 45).width);
+    expect((fullWidth - terminal(160, 45).width) * scale).toBeLessThan(1);
   });
 
   it('starts at the top when it is too wide, without an empty band above it', () => {
@@ -72,10 +68,9 @@ describe('placeTerminal', () => {
     });
 
     it.each([[80, 10], [50, 12], [40, 11], [40, 9]])('starts below it and does not scroll when it is small: %i x %i', (cols, rows) => {
-      const { font, top, scale, box, overflowY, surface } = under(cols, rows);
+      const { font, top, box, overflowY } = under(cols, rows);
       expect(font).toBeLessThanOrEqual(20);
       expect([top, box.height, overflowY]).toEqual([52, 390, false]);
-      expect(top + surface.height * scale).toBeCloseTo(390 - 8);
     });
   });
 

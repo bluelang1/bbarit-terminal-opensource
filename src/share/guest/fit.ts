@@ -45,8 +45,8 @@ export interface Placement {
   top: number;
   /** The box to scroll in: as large as the view, or larger when the picture does not fit. */
   box: Size;
-  /** The empty terminal around the picture, down to the end of the box; not scaled, like `natural`. */
-  surface: Size;
+  /** Width of the terminal with the empty part beside the picture; not scaled, like `natural`. */
+  fullWidth: number;
   overflowX: boolean;
   overflowY: boolean;
 }
@@ -70,11 +70,8 @@ export function placeTerminal(
     width: overflowX ? Math.ceil(picture.width + 2 * pad) : view.width,
     height: overflowY ? Math.ceil(picture.height + first + pad) : view.height,
   };
-  const surface = {
-    width: Math.max(natural.width, (box.width - 2 * pad) / scale),
-    height: Math.max(natural.height, (box.height - first - pad) / scale),
-  };
-  return { font, scale, left: pad, top: first, box, surface, overflowX, overflowY };
+  const fullWidth = Math.max(natural.width, (box.width - 2 * pad) / scale);
+  return { font, scale, left: pad, top: first, box, fullWidth, overflowX, overflowY };
 }
 
 /** Rows kept in view above and below the cursor: under it are the input box and its hints. */
