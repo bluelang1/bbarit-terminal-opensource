@@ -160,9 +160,9 @@ it was typed leaves the history, too. One that you cancel stays there as refused
   agent does not react": press **Send** on the next one.
 - Guests see them in the line and in the history.
 - When your text was typed and its Enter was not pressed, the row says that it was refused, and the text stays
-  in the box. The next request then waits behind it ("The terminal has text you were typing"): send or clear
-  the text, and if the line does not go on, press **The input box is empty**, or **Send** on the next request,
-  which says the same. What you send that way is a new row in the history.
+  in the box. The next request then waits behind it ("Text of yours from the line is still in the input box"),
+  and **Send** on it is off, because both would go out as one prompt. Send or clear the text, and if the line
+  does not go on, press **The input box is empty** in the bar. What you send that way is a new row in the history.
 
 #### Why the first request waits
 
@@ -172,6 +172,7 @@ it was typed leaves the history, too. One that you cancel stays there as refused
 | "Answer the approval dialog first" | The agent waits for an approval or an answer. | off |
 | "Goes in when you stop typing" | You typed in the terminal within the last 3 seconds. | off |
 | "The terminal has text you were typing" | Text of yours may be in the input box. | says that the box is empty, for this one time. Your own automatic input that waits goes in after the request |
+| "Text of yours from the line is still in the input box. …" | The app typed a text for you, a request of your own for example, and did not press Enter. | off: send or clear it, then press **The input box is empty** in the bar |
 | "There is text left in the input box" | A guest's text was written there and not sent. | off: use **Clear** and **The input box is empty** in the bar |
 | "The agent does not react" | It reported no work within 10 seconds after the last request. | on |
 | "Check the key that sends a message" | You pressed **Send**, and the app knows no key that sends in this Claude Code. | on |
@@ -565,6 +566,8 @@ of them are paused start them again. This was not tried with this app either.
 - Pressing ✕ and **Send** on the guest page has a limit of its own: 5 at once, then one a second. A guest who
   has cancelled 5 own requests within 60 seconds can send a new one only when the first of these is 60 seconds ago.
 - The request history keeps the last 200 of a tab, fewer if they are very long. What still waits is not counted.
+  A request that has waited while 200 newer rows came keeps its row only until it is sent or refused. A guest's
+  request that the tab refuses at once (no agent is there, or it cannot be typed into) gets no row; the guest is told.
 - The internet address is a temporary Cloudflare one. It changes with every new tunnel.
 - The tokens you see in the dialog are gone after a restart of the app; the ones your guests
   have still work.
