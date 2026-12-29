@@ -160,6 +160,10 @@ describe('agent readiness detection', () => {
   it.each(['42', 'gpt-5'])('takes a prompt with %s behind it for a shell all the same when the text was typed there', (draft) => {
     expect(looksLikeShellScreen(`Bye\nuser@host % ${draft} ${TYPED}`, TYPED)).toBe(true);
   });
+  it.each(['~/Project 2 %', '~/app 12 $', '(venv) ~/x 3 %'])('sees a prompt with a number in its folder when the text is behind it: %s', (prompt) => {
+    expect(looksLikeShellScreen(`Bye\n${prompt} ${TYPED}`, TYPED)).toBe(true);
+    expect(looksLikeShellScreen(`Bye\n${prompt} ls\n total`, 'ls\ntotal')).toBe(true);
+  });
   it('sees a prompt that has the text in its folder', () => {
     expect(looksLikeShellScreen('Bye\nuser@host ~/tools %', 'tools')).toBe(true);
   });

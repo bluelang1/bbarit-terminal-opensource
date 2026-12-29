@@ -128,7 +128,8 @@ function isShellRow(raw: string, isFramed: boolean, isInput = false): boolean {
   const row = raw.trim();
   if (/^[>›▌│┃]/.test(row) || (isFramed && row.startsWith('❯'))) return false;
   if (/^(?:➜\s+\S|[A-Z]:\\[^>]*>|PS\s+\S[^>]*>\s)/i.test(row)) return true;
-  return [...row.matchAll(/[$%#>❯✗)](?=\s)/g)].some(({ index }) => {
+  // In front of the text that was typed the sign is the last thing: `~/dir 2 %`.
+  return [...row.matchAll(isInput ? /[$%#>❯✗)](?=\s|$)/g : /[$%#>❯✗)](?=\s)/g)].some(({ index }) => {
     const head = row.slice(0, index + 1);
     return !/\d%$/.test(head) && (isInput || !FOOTER_VALUE_RE.test(row.slice(index + 1))) && PROMPT_HEADS.some((prompt) => prompt.test(head));
   });
