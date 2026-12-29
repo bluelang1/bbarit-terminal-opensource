@@ -1,6 +1,7 @@
 // Connects the line of guests' requests (collabQueue.ts) to the app: the share server, the input
 // gate, the request history and the state of the terminals. The main window alone runs it: it has
 // the request history and gets the `share-request` events.
+import { useSyncExternalStore } from 'react';
 import { isMainWindow } from '../../mainWindow';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
 import { agentPresenceHere } from '../../terminal/agentPresence';
@@ -12,7 +13,7 @@ import {
 import type { AgentTabState } from '../../terminal/programStatus';
 import { addRequest, noteGuestLine, updateRequest } from '../../terminal/requestHistory';
 import { setCollabHold } from './collabHold';
-import { createCollabQueue } from './collabQueue';
+import { createCollabQueue, type CollabQueue, type QueueRow } from './collabQueue';
 import type { ShareStore } from './shareStore';
 
 /** What only App.tsx and XTerminal know about a terminal. */
@@ -23,6 +24,25 @@ export interface CollabTyping {
   /** Before something is typed, for example to learn which key sends it. */
   prepare(terminalId: string): Promise<void>;
 }
+
+/** The one that runs, for the window that shows its line. */
+let running: CollabQueue | null = null;
+const NO_ROWS: readonly QueueRow[] = [];
+/** Of their own, because the window may be there before the line runs. */
+const rowListeners = new Set<() => void>();
+const rowsChanged = () => { rowListeners.forEach((fn) => fn()); };
+
+export function subscribeRequestRows(fn: () => void): () => void {
+  rowListeners.add(fn);
+  return () => { rowListeners.delete(fn); };
+}
+/** The same array for as long as the line is the same. */
+export const requestRowsOf = (terminalId: string): readonly QueueRow[] => running?.rows(terminalId) ?? NO_ROWS;
+/** The requests that wait in this terminal, in their order. */
+export const useRequestRows = (terminalId: string): readonly QueueRow[] => useSyncExternalStore(subscribeRequestRows, () => requestRowsOf(terminalId));
+/** What the answers mean: CollabQueue. */
+export const cancelRequest = (terminalId: string, requestId: string): ReturnType<CollabQueue['cancel']> => (
+  running?.cancel(terminalId, requestId) ?? 'gone');
 
 /** Returns the function that stops it; what still waits is refused then. */
 export function startCollabQueue(store: ShareStore, typing: () => CollabTyping & { guestWord: string }, inMain = isMainWindow): () => void {
@@ -40,7 +60,7 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     hasLeftover: (id) => leftoverOf(id) !== undefined,
     atShellPrompt: async (id) => looksLikePlainShellPrompt(await typing().readTail(id)),
     hasUnsent: (id) => pendingUnsentText(id) !== null,
-    cancelUnsent: (id) => { cancelPendingUnsent(id, 'collab'); },
+    cancelUnsent: (id) => cancelPendingUnsent(id, 'collab'),
     takesPastes: isBracketedPasteOn,
     guestWord: () => typing().guestWord,
     prepare: (id) => typing().prepare(id).catch(() => {}),
@@ -56,6 +76,9 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     now: () => Date.now(),
     sleep: (ms) => new Promise((done) => { setTimeout(done, ms); }),
   });
+
+  running = queue;
+  const unsubscribeRows = queue.subscribeRows(rowsChanged);
 
   const onStatus = (e: Event) => {
     const d = (e as CustomEvent<AgentStatusEventDetail | undefined>).detail;
@@ -74,5 +97,7 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     unsubscribe();
     listening.forEach((l) => { l.then((unlisten) => unlisten()).catch(() => {}); });
     queue.stop();
+    unsubscribeRows();
+    if (running === queue) running = null;
   };
 }

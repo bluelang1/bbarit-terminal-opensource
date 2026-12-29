@@ -21,7 +21,7 @@ import { collabHoldOf, setCollabHold } from './collabHold';
 import {
   AGE_LIMIT_MS, AWAY_LIMIT_MS, LATE_LOOK_MS, MAX_WAITING_PER_TAB, REACT_LIMIT_MS, RETRY_MS, TYPING_LIMIT_MS,
 } from './collabQueue';
-import { startCollabQueue } from './collabQueueHost';
+import { cancelRequest, requestRowsOf, startCollabQueue, subscribeRequestRows } from './collabQueueHost';
 import { checkCollabText, REQUEST_TEXT_MAX, typedLine } from './collabText';
 import { createFakeShareApi, fakeParticipant, fakeShare, type FakeOptions } from './fakeShareApi';
 import type { SharedTab } from './shareApi';
@@ -746,6 +746,179 @@ describe('one request in the agent at a time', () => {
     report('done');
     await settle(10_000);
     expect(written).toBe('');
+  });
+});
+
+describe('the line as the host sees it', () => {
+  const rows = () => requestRowsOf('t1');
+  /** Text, state and why. */
+  const shown = () => rows().map((r) => [r.text, r.state, ...(r.why ? [r.why] : [])]);
+  const dialogAfterPaste = () => { onWrite = () => { agent = 'blocked'; onWrite = () => {}; }; };
+
+  it('has the requests in the order they came, and says for the first one why it waits', async () => {
+    agent = 'working';
+    const { ask } = await setup();
+    expect(rows()).toEqual([]);
+    const ids = [ask(MINSU, 'a'), ask(JIYOUNG, 'b\nc')];
+    await settle(0);
+    expect(rows()).toEqual([
+      { id: ids[0], author: { id: MINSU, name: '민수', kind: 'guest' }, text: 'a', cameAt: expect.any(Number), state: 'waiting', why: 'working' },
+      { id: ids[1], author: { id: JIYOUNG, name: '지영', kind: 'guest' }, text: 'b\nc', cameAt: expect.any(Number), state: 'waiting' },
+    ]);
+    expect(requestRowsOf('t2')).toEqual([]);
+    report('done');
+    await settle(10_000);
+    expect(prompts()).toHaveLength(2);
+    expect(rows()).toEqual([]);
+  });
+
+  it.each([
+    ['box', () => type('mine')],
+    ['leftover', () => markLeftover('t1', '철수', Date.now())],
+    ['typing', () => noteHumanInput('t1')],
+  ] as [string, () => void][])('says what is in the way at the input box: %s', async (why, act) => {
+    const { ask } = await setup();
+    act();
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(1_000);
+    expect(shown()).toEqual([['a', 'waiting', why], ['b', 'waiting']]);
+  });
+
+  it('says that the agent works, and then that it did not react', async () => {
+    reacts = false;
+    const { ask } = await setup();
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(3_000);
+    expect(shown()).toEqual([['b', 'waiting', 'working']]);
+    await settle(REACT_LIMIT_MS);
+    expect(shown()).toEqual([['b', 'waiting', 'noReaction']]);
+  });
+
+  it('shows a request that is being typed, and one whose Enter a dialog holds back', async () => {
+    const { ask } = await setup();
+    let during: unknown;
+    onWrite = () => { during = shown(); agent = 'blocked'; onWrite = () => {}; };
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(5_000);
+    expect(during).toEqual([['a', 'writing'], ['b', 'waiting']]);
+    expect(shown()).toEqual([['a', 'owed', 'dialog'], ['b', 'waiting']]);
+  });
+
+  it('shows a request only once the server knows that it was taken', async () => {
+    const { api, ask } = await setup();
+    let answer: (ok: boolean) => void = () => {};
+    vi.spyOn(api, 'requestAck').mockImplementationOnce(() => new Promise((done) => { answer = done; }));
+    ask(MINSU, 'a');
+    await settle(1_000);
+    expect(rows()).toEqual([]);
+    answer(false);
+    await settle(1_000);
+    expect(rows()).toEqual([]);
+  });
+
+  it('tells about a new, a changed and an ended row, and about nothing else', async () => {
+    agent = 'working';
+    const { ask } = await setup();
+    const told = vi.fn();
+    const unsubscribe = subscribeRequestRows(told);
+    const first = ask(MINSU, 'a');
+    await settle(0);
+    const before = rows();
+    expect(shown()).toEqual([['a', 'waiting', 'working']]);
+    told.mockClear();
+    await settle(60_000);
+    expect(told).not.toHaveBeenCalled();
+    expect(rows()).toBe(before);
+    ask(JIYOUNG, 'b');
+    await settle(0);
+    expect(told).toHaveBeenCalledTimes(1);
+    noteHumanInput('t1');
+    agent = 'idle';
+    await settle(RETRY_MS);
+    expect(shown()[0]).toEqual(['a', 'waiting', 'typing']);
+    expect(told).toHaveBeenCalledTimes(2);
+    cancelRequest('t1', first);
+    expect(told).toHaveBeenCalledTimes(3);
+    unsubscribe();
+    stop();
+    expect(told).toHaveBeenCalledTimes(3);
+    expect(rows()).toEqual([]);
+  });
+});
+
+describe('a request that the host cancels', () => {
+  const shown = () => requestRowsOf('t1').map((r) => r.text);
+
+  it.each(['the first', 'another'])('is not typed when the line moves on: %s', async (which) => {
+    agent = 'working';
+    const { api, ask } = await setup();
+    const ids = [ask(MINSU, 'a'), ask(JIYOUNG, 'b'), ask(CHULSU, 'c')];
+    await settle(0);
+    const at = which === 'the first' ? 0 : 1;
+    expect(cancelRequest('t1', ids[at])).toBe('cancelled');
+    const left = ['a', 'b', 'c'].filter((_, i) => i !== at);
+    expect(shown()).toEqual(left);
+    expect(history().find(([text]) => text === 'abc'[at])).toEqual(['abc'[at], 'refused', 'cancelled']);
+    expect(api.answers.at(-1)).toEqual({ requestId: ids[at], status: 'refused', reason: 'cancelled' });
+    expect(cancelRequest('t1', ids[at])).toBe('gone');
+    report('done');
+    await settle(20_000);
+    expect(prompts()).toEqual(left);
+    expect(api.answers.filter((x) => x.requestId === ids[at] && x.status)).toHaveLength(1);
+  });
+
+  it('is not typed when that happens after the last look, or in the line of the input gate', async () => {
+    const { ask, prepare } = await setup();
+    let id = '';
+    prepare.mockImplementationOnce(async () => { expect(cancelRequest('t1', id)).toBe('cancelled'); });
+    id = ask(MINSU, 'a');
+    await settle(5_000);
+    void queueAutoInput('t1', 'other', { source: 'scheduler', submitDelayMs: 1_000 });
+    id = ask(MINSU, 'b');
+    await settle(500);
+    expect(cancelRequest('t1', id)).toBe('cancelled');
+    await settle(20_000);
+    expect([prompts(), unsent()]).toEqual([['other'], '']);
+    expect(history()).toEqual([['b', 'refused', 'cancelled'], ['a', 'refused', 'cancelled']]);
+  });
+
+  it('gets no Enter after the dialog, and its text is what a guest left', async () => {
+    const { api, ask } = await setup();
+    onWrite = () => { agent = 'blocked'; onWrite = () => {}; };
+    const id = ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(5_000);
+    expect(cancelRequest('t1', id)).toBe('cancelled');
+    expect(pendingUnsentText('t1')).toBeNull();
+    expect(leftoverOf('t1')?.name).toBe('민수');
+    expect(shown()).toEqual(['b']);
+    report('done');
+    await settle(60_000);
+    expect([prompts(), unsent()]).toEqual([[], 'a']);
+    expect(history()).toEqual([['b', 'queued'], ['a', 'refused', 'cancelled']]);
+    expect(api.answers.filter((x) => x.requestId === id && x.status)).toEqual([{ requestId: id, status: 'refused', reason: 'cancelled' }]);
+  });
+
+  it('is too late from the first character on', async () => {
+    const { ask } = await setup();
+    let during: unknown;
+    let id = '';
+    onWrite = () => { during ??= cancelRequest('t1', id); };
+    id = ask(MINSU, 'a');
+    await settle();
+    expect(during).toBe('tooLate');
+    expect(cancelRequest('t1', id)).toBe('tooLate');
+    expect([prompts(), history()]).toEqual([['a'], [['a', 'sent']]]);
+  });
+
+  it('is not known when it never was, or when nothing runs', async () => {
+    await setup();
+    expect(cancelRequest('t1', 'rq-other')).toBe('gone');
+    stop();
+    expect(cancelRequest('t1', 'rq-other')).toBe('gone');
   });
 });
 

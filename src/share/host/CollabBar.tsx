@@ -8,6 +8,7 @@ import { wayOf, type SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
 import { CollabHoldNotice, LeftoverBar } from './CollabHoldNotice';
 import { GuestRow } from './GuestRow';
+import { RequestWindow } from './RequestWindow';
 import { ShareConfirm } from './ShareConfirm';
 import { shareCountText } from './ShareMark';
 import { useBriefly, useShareAction } from './useShareAction';
@@ -46,6 +47,7 @@ export function CollabBar({ store = shareStore, guestRow = true, onChat, ...prop
     <>
       <Bar key={share.shareId} {...props} share={share} store={store} />
       {guestRow && <GuestRow key={`guests ${share.shareId}`} share={share} store={store} language={props.language} onChat={onChat} />}
+      {guestRow && <RequestWindow terminalId={props.terminalId} store={store} />}
     </>
   );
 }
