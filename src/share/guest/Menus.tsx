@@ -3,7 +3,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { canStayAwake } from './browser';
 import { FONT_PRESETS, type Zoom } from './fit';
-import { THEME_CHOICES, type GuestLayout, type ThemeChoice } from './layout';
+import { STYLE_CHOICES, THEME_CHOICES, type GuestLayout, type StyleChoice, type ThemeChoice } from './layout';
 import type { GuestStrings } from './strings';
 
 /** Stays inside the bar in the page, so that Tab goes from the button into it. */
@@ -57,19 +57,28 @@ export interface SettingsMenuProps {
   layout: GuestLayout;
   theme: ThemeChoice;
   onTheme(next: ThemeChoice): void;
+  style: StyleChoice;
+  onStyle(next: StyleChoice): void;
   awake: boolean;
   onAwake(next: boolean): void;
   fullscreen: { available: boolean; on: boolean; toggle: () => void };
 }
 
-export function SettingsMenu({ strings, layout, theme, onTheme, awake, onAwake, fullscreen }: SettingsMenuProps) {
+export function SettingsMenu({ strings, layout, theme, onTheme, style, onStyle, awake, onAwake, fullscreen }: SettingsMenuProps) {
   const themeNames: Record<ThemeChoice, string> = { system: strings.themeSystem, light: strings.themeLight, dark: strings.themeDark };
+  const styleNames: Record<StyleChoice, string> = { calm: strings.styleCalm, comic: strings.styleComic };
   return (
     <>
       <p className="share-menu-title">{strings.theme}</p>
       <div className="share-choices" role="group" aria-label={strings.theme}>
         {THEME_CHOICES.map(name => (
           <button type="button" key={name} aria-pressed={theme === name} onClick={() => onTheme(name)}>{themeNames[name]}</button>
+        ))}
+      </div>
+      <p className="share-menu-title">{strings.style}</p>
+      <div className="share-choices" role="group" aria-label={strings.style}>
+        {STYLE_CHOICES.map(name => (
+          <button type="button" key={name} aria-pressed={style === name} onClick={() => onStyle(name)}>{styleNames[name]}</button>
         ))}
       </div>
       {/* On a large screen it has its own button in the bar. */}

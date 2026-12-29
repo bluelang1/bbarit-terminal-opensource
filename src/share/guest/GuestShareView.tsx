@@ -9,6 +9,7 @@ import {
 import 'xterm/css/xterm.css';
 import './guest.css';
 import './collab.css';
+import './calm.css'; // after the two it changes
 import { MAX_CHAT_CHARS, MAX_REQUEST_CHARS, type ChatRoom, type HistoryItem, type ServerMsg, type Status } from '../protocol';
 import { copyText, useColorTheme, useFullscreen, useStayAwake } from './browser';
 import { unreadIn } from './chat';
@@ -20,8 +21,8 @@ import { historyTime } from './historyList';
 import { HistoryPanel, type PanelTab } from './HistoryPanel';
 import { guestKey } from './keys';
 import {
-  DEFAULT_HISTORY, HEADER_SHRINKS_AFTER, historyOpenAtFirst, historyWidth, layoutFor, loadPrefs, maxHistory, MIN_HISTORY,
-  roomAboveFor, savePrefs, type GuestPrefs,
+  DEFAULT_HISTORY, DEFAULT_STYLE, HEADER_SHRINKS_AFTER, historyOpenAtFirst, historyWidth, layoutFor, loadPrefs, maxHistory, MIN_HISTORY,
+  roomAboveFor, savePrefs, type GuestPrefs, type StyleChoice,
 } from './layout';
 import { FontMenu, Menu, SettingsMenu } from './Menus';
 import { NameForm } from './NameForm';
@@ -41,7 +42,7 @@ export interface GuestShareViewProps {
    *  choose their colours for the background they have there. */
   theme: GuestTerminalLook;
   /** The colours of everything around it, as chosen here or by the system. */
-  onColorTheme?(theme: 'light' | 'dark'): void;
+  onColorTheme?(theme: 'light' | 'dark', style: StyleChoice): void;
 }
 
 type Hello = Extract<ServerMsg, { t: 'hello' }>;
@@ -166,7 +167,8 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const colorTheme = useColorTheme(prefs.theme ?? 'system');
   useStayAwake(prefs.awake === true);
 
-  useLayoutEffect(() => { onColorTheme?.(colorTheme); }, [colorTheme, onColorTheme]);
+  const style = prefs.style ?? DEFAULT_STYLE;
+  useLayoutEffect(() => { onColorTheme?.(colorTheme, style); }, [colorTheme, style, onColorTheme]);
 
   // The view's own size, not the window's: in the app it is only a part of the window.
   useLayoutEffect(() => {
@@ -444,6 +446,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
       className="share-guest"
       ref={rootRef}
       data-theme={colorTheme}
+      data-style={style}
       data-phase={state.phase}
       data-layout={layout}
       data-open={historyOpen || undefined}
@@ -562,6 +565,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
                 <SettingsMenu
                   strings={strings} layout={layout} fullscreen={fullscreen}
                   theme={prefs.theme ?? 'system'} onTheme={next => choose({ theme: next })}
+                  style={style} onStyle={next => choose({ style: next })}
                   awake={prefs.awake === true} onAwake={awake => choose({ awake })}
                 />
               </Menu>

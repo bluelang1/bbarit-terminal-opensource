@@ -1,0 +1,318 @@
+/* The calm style of the guest page, which every guest has first: the colours of the terminal, thin
+   lines, nothing drawn. Loaded after guest.css and collab.css, which are the comic style and hold all
+   sizes and places. Every rule here starts with the attribute, so that none can reach that style.
+   Text is only in ink, muted and on-accent (at least 4.5:1, checked in guestStyle.test.tsx); accent,
+   ok and warning are for lines and fills, but dark enough for small text, too. */
+
+/* ---------- colours and shapes ---------- */
+.share-guest[data-style="calm"] {
+  /* Light, but no glare around the dark terminal; nothing is white. */
+  --share-paper: #dcdbd7; /* PAGE_COLORS in theme.ts */
+  --share-card: #e4e3df;
+  --share-ink: #24273a;
+  --share-edge: var(--share-ink); /* not the one of the comic style in the dark */
+  --share-muted: #454960;
+  --share-line: #6c6e76;
+  --share-fill: #c9c8c3; /* a button that is pressed or pointed at */
+  --share-accent: #1b4db8;
+  --share-on-accent: #f4f3ef;
+  --share-ok: #22611a;
+  --share-warning: #7a4700;
+  --share-shadow: transparent;
+  --share-dots: transparent;
+  --share-focus: var(--share-accent);
+  --share-cyan: var(--share-accent);
+  --share-frame: #1e66f5; /* of the terminal with the focus: the accent is too dark on it */
+  --share-round: 2px;
+  --share-round-2: 2px;
+  --share-round-big: 2px;
+  --share-main-lines: 1px;
+  --share-side-lines: 1px;
+  --share-ask-lines: 1px;
+}
+.share-guest[data-style="calm"][data-theme="dark"] {
+  --share-paper: #1e1e2e;
+  --share-card: #181825;
+  --share-ink: #cdd6f4;
+  --share-muted: #a6adc8;
+  --share-line: #313244;
+  --share-fill: var(--share-line);
+  --share-frame: var(--share-accent);
+  --share-accent: #89b4fa;
+  --share-on-accent: #1e1e2e;
+  --share-ok: #a6e3a1;
+  --share-warning: #f9e2af;
+}
+/* The same sides as in guest.css and collab.css. */
+.share-guest[data-style="calm"][data-layout="tall"] {
+  --share-main-lines: 1px 0;
+  --share-side-lines: 1px 0;
+  --share-ask-lines: 0 0 1px;
+}
+.share-guest[data-style="calm"][data-layout="short"] {
+  --share-main-lines: 0;
+  --share-side-lines: 1px 0 0 1px;
+  --share-ask-lines: 1px 0 0 1px;
+}
+/* The comic style has its own ring on these. */
+.share-guest[data-style="calm"] :is(.share-history-head, .share-request, .share-chat) { --share-focus: var(--share-accent); }
+
+/* Nothing pops up or bounces. */
+.share-guest[data-style="calm"] :is(.share-history, .share-bubble, .share-menu, .share-notice, .share-stamp, .share-request),
+.share-guest[data-style="calm"] .share-bubble::before,
+.share-guest[data-style="calm"] .share-token form { animation: none; }
+
+/* ---------- controls ---------- */
+.share-guest[data-style="calm"] :is(h1, h2) { font-weight: 600; }
+.share-guest[data-style="calm"] button {
+  border-width: 1px;
+  border-color: var(--share-line);
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-weight: 400;
+  animation: none;
+}
+.share-guest[data-style="calm"] :is(.share-request, .share-own, .share-chats, .share-field) button {
+  border-color: transparent;
+  text-decoration-thickness: 1px;
+}
+/* Over the terminal. */
+.share-guest[data-style="calm"] .share-floating button { background: var(--share-card); }
+.share-guest[data-style="calm"] .share-tabs button { color: var(--share-muted); }
+.share-guest[data-style="calm"] button:hover,
+.share-guest[data-style="calm"] button[aria-pressed="true"] {
+  border-color: var(--share-line);
+  background: var(--share-fill);
+  color: var(--share-ink);
+}
+.share-guest[data-style="calm"] :is(.share-tools, .share-header) button[aria-expanded="true"] {
+  background: var(--share-fill);
+  color: var(--share-ink);
+}
+.share-guest[data-style="calm"] button[aria-pressed="true"] { border-color: var(--share-accent); }
+.share-guest[data-style="calm"] button:is(.share-primary, .share-new-below) {
+  border-color: var(--share-accent);
+  background: var(--share-accent);
+  color: var(--share-on-accent);
+}
+.share-guest[data-style="calm"] button:is(.share-primary, .share-new-below):hover:enabled { filter: brightness(1.08); }
+/* Not see-through, or the words cannot be read. */
+.share-guest[data-style="calm"] button:disabled {
+  background: transparent;
+  color: var(--share-muted);
+  opacity: 1;
+  text-decoration: none;
+  /* Muted words alone are too close to the ink to tell a button that is off. */
+  border-style: dashed;
+}
+.share-guest[data-style="calm"] .share-primary:disabled { border-color: var(--share-line); }
+.share-guest[data-style="calm"] button:active:not(:disabled) { transform: none; }
+.share-guest[data-style="calm"] :is(button, input, textarea, [role="separator"], .share-chats):focus-visible { outline-width: 2px; }
+.share-guest[data-style="calm"] input,
+.share-guest[data-style="calm"] .share-composer textarea {
+  border-width: 1px;
+  /* Stronger than the other lines, which are close to the card in the dark: a field with no placeholder must still show where to type. */
+  border-color: var(--share-muted);
+}
+.share-guest[data-style="calm"] :is(input, .share-composer textarea)::placeholder { color: var(--share-muted); opacity: 1; }
+.share-guest[data-style="calm"] .share-composer textarea:read-only { color: var(--share-muted); opacity: 1; }
+
+/* ---------- places ---------- */
+.share-guest[data-style="calm"] .share-main {
+  border-width: var(--share-main-lines);
+  border-color: var(--share-line);
+}
+.share-guest[data-style="calm"] .share-history {
+  border-width: var(--share-side-lines);
+  border-color: var(--share-line);
+}
+.share-guest[data-style="calm"][data-layout="tall"] .share-history { border-radius: 0; }
+.share-guest[data-style="calm"] .share-ask,
+.share-guest[data-style="calm"] .share-ask[data-locked] {
+  border-width: var(--share-ask-lines);
+  border-style: solid;
+  border-color: var(--share-line);
+}
+.share-guest[data-style="calm"][data-layout="short"] .share-tools { border-left: 1px solid var(--share-line); }
+.share-guest[data-style="calm"][data-layout="short"] .share-header {
+  border: 1px solid var(--share-line);
+  border-radius: 2px;
+}
+.share-guest[data-style="calm"][data-layout="short"] .share-header button {
+  border-color: transparent;
+  border-radius: 2px;
+}
+.share-guest[data-style="calm"] .share-edge { background: var(--share-card); }
+.share-guest[data-style="calm"] .share-edge[aria-expanded="true"] {
+  margin-right: -1px;
+  border-right-width: 1px;
+  border-radius: 2px 0 0 2px;
+}
+.share-guest[data-style="calm"] .share-edge[aria-expanded="true"]:not(:hover) { border-right-color: var(--share-card); }
+.share-guest[data-style="calm"] .share-resize::before { background: linear-gradient(var(--share-muted), var(--share-muted)) center / 2px 100% no-repeat; }
+.share-guest[data-style="calm"] .share-resize:is(:hover, :active)::before { background-image: linear-gradient(var(--share-accent), var(--share-accent)); }
+
+/* ---------- header ---------- */
+.share-guest[data-style="calm"] .share-tab { text-decoration: none; }
+.share-guest[data-style="calm"] .share-host { color: var(--share-muted); font-weight: 400; }
+.share-guest[data-style="calm"] .share-bubble {
+  border-width: 1px;
+  border-color: var(--share-line);
+  border-radius: 2px;
+  background: transparent;
+  color: var(--share-ink);
+  font-weight: 400;
+}
+.share-guest[data-style="calm"] .share-bubble::after { display: none; }
+.share-guest[data-style="calm"] .share-bubble::before {
+  border-width: 1px;
+  border-color: var(--share-muted);
+  background: transparent;
+  color: var(--share-ink);
+  font-weight: 600;
+  line-height: 18px;
+}
+.share-guest[data-style="calm"] [data-status="working"] .share-bubble,
+.share-guest[data-style="calm"] [data-status="working"] .share-bubble::before { border-color: var(--share-accent); }
+.share-guest[data-style="calm"] [data-status="working"] .share-bubble::before { background: var(--share-accent); }
+.share-guest[data-style="calm"] [data-status="blocked"] .share-bubble,
+.share-guest[data-style="calm"] [data-status="blocked"] .share-bubble::before { border-color: var(--share-warning); }
+.share-guest[data-style="calm"] [data-status="done"] .share-bubble,
+.share-guest[data-style="calm"] [data-status="done"] .share-bubble::before { border-color: var(--share-ok); }
+.share-guest[data-style="calm"] .share-header[data-compact] .share-bubble { border-color: transparent; }
+.share-guest[data-style="calm"] .share-view-only {
+  border-width: 1px;
+  border-color: var(--share-line);
+  background: transparent;
+  color: var(--share-muted);
+  font-weight: 400;
+  transform: none;
+}
+.share-guest[data-style="calm"] .share-view-only[data-can] { border-color: var(--share-ok); color: var(--share-ink); }
+
+/* ---------- bar and menus ---------- */
+.share-guest[data-style="calm"] .share-count {
+  border-width: 1px;
+  border-color: var(--share-accent);
+  border-radius: 2px;
+  background: var(--share-accent);
+  color: var(--share-on-accent);
+}
+.share-guest[data-style="calm"] :is(.share-font-mode, .share-detail) { color: var(--share-muted); font-weight: 400; }
+.share-guest[data-style="calm"] button:is(:hover, [aria-pressed="true"], [aria-expanded="true"]) :is(.share-font-mode, .share-detail) { color: inherit; }
+.share-guest[data-style="calm"] .share-menu {
+  border-width: 1px;
+  border-color: var(--share-line);
+}
+.share-guest[data-style="calm"] .share-menu hr { border-top: 1px solid var(--share-line); }
+.share-guest[data-style="calm"] .share-menu-title { font-weight: 600; }
+.share-guest[data-style="calm"] .share-keys kbd {
+  border-width: 1px;
+  border-color: var(--share-line);
+  border-radius: 2px;
+  font-weight: 400;
+}
+
+/* ---------- over the terminal ---------- */
+.share-guest[data-style="calm"] .share-notice[data-shown] {
+  border-width: 1px;
+  border-color: var(--share-line);
+  background: var(--share-card);
+  box-shadow: none;
+  font-weight: 400;
+}
+.share-guest[data-style="calm"] .share-last-update {
+  border: 1px solid var(--share-line);
+  color: var(--share-muted);
+}
+/* Only the word is left. */
+.share-guest[data-style="calm"] .share-stamp {
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  color: inherit;
+  font-size: 18px;
+  font-weight: 600;
+}
+.share-guest[data-style="calm"] .share-stamp svg,
+.share-guest[data-style="calm"] .share-empty-bubble { display: none; }
+.share-guest[data-style="calm"] .share-stamp span { rotate: none; }
+
+/* ---------- requests ---------- */
+.share-guest[data-style="calm"] .share-history-head {
+  border-bottom: 1px solid var(--share-line);
+  background: var(--share-card);
+  color: var(--share-ink);
+}
+.share-guest[data-style="calm"] .share-history-head .share-tabs button[aria-selected="true"] {
+  border-color: var(--share-line);
+  border-bottom-color: var(--share-accent);
+  background: var(--share-paper);
+  box-shadow: none;
+  color: var(--share-ink);
+}
+.share-guest[data-style="calm"] :is(.share-found, .share-typing, .share-left, .share-line-place, .share-chat-locked, .share-people li, .share-common) { font-weight: 400; }
+.share-guest[data-style="calm"] :is(.share-ask-note, .share-ask-hint, .share-chat-note, .share-found, .share-left, .share-line-place) { color: var(--share-muted); }
+.share-guest[data-style="calm"] time { color: var(--share-muted); font-weight: 400; }
+.share-guest[data-style="calm"] .share-history-empty p:first-of-type { font-weight: 600; }
+.share-guest[data-style="calm"] .share-request {
+  border-width: 1px;
+  border-color: var(--share-line);
+}
+.share-guest[data-style="calm"] .share-request[data-new] {
+  border-color: var(--share-accent);
+  background: var(--share-paper);
+  color: var(--share-ink);
+}
+.share-guest[data-style="calm"] :is(.share-request-sender, .share-request .share-person, .share-request-note, .share-own-reason, .share-chat-head) { font-weight: 600; }
+.share-guest[data-style="calm"] .share-request-cut,
+.share-guest[data-style="calm"] .share-state {
+  border-width: 1px;
+  border-color: var(--share-line);
+  background: transparent;
+  color: var(--share-ink);
+  font-weight: 400;
+  transform: none;
+}
+.share-guest[data-style="calm"] .share-state[data-state="sent"],
+.share-guest[data-style="calm"] [data-state="sent"] > .share-state { border-color: var(--share-ok); }
+.share-guest[data-style="calm"] .share-request-cut,
+.share-guest[data-style="calm"] .share-state[data-state="refused"],
+.share-guest[data-style="calm"] :is([data-state="refused"], [data-state="lost"]) > .share-state { border-color: var(--share-warning); }
+.share-guest[data-style="calm"] .share-request-text mark { background: var(--share-accent); color: var(--share-on-accent); }
+.share-guest[data-style="calm"] .share-request .share-copy[data-copy="copied"] {
+  border-color: var(--share-ok);
+  background: transparent;
+  color: var(--share-ink);
+  animation: none;
+}
+
+/* ---------- people and chat ---------- */
+.share-guest[data-style="calm"] .share-common { border: 1px solid var(--share-line); border-radius: 2px; }
+.share-guest[data-style="calm"] .share-people li { border-bottom: 1px solid var(--share-line); }
+.share-guest[data-style="calm"] .share-people li:last-child { border-bottom: 0; }
+.share-guest[data-style="calm"] .share-chat {
+  border-width: 1px;
+  border-color: var(--share-line);
+  border-radius: 2px;
+  background: var(--share-paper);
+  color: var(--share-ink);
+}
+.share-guest[data-style="calm"] .share-chat[data-host] { border-color: var(--share-accent); }
+.share-guest[data-style="calm"] .share-chat[data-failed] { border-color: var(--share-warning); }
+.share-guest[data-style="calm"] .share-chat-foot { border-top: 1px solid var(--share-line); }
+
+/* ---------- token and name ---------- */
+.share-guest[data-style="calm"] .share-token form {
+  border-width: 1px;
+  border-color: var(--share-line);
+}
+.share-guest[data-style="calm"] .share-token-product { color: var(--share-muted); font-weight: 400; }
+.share-guest[data-style="calm"] .share-token-problem {
+  border-width: 1px;
+  border-color: var(--share-warning);
+  background: transparent;
+  color: var(--share-ink);
+  font-weight: 600;
+}

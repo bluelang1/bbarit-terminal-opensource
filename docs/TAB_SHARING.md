@@ -53,6 +53,8 @@ can:
   from the bottom that can take half or all of the height.
 - **Full screen** (`f`, where the browser allows it), **light / dark / system theme**, **keep the
   screen on**, and **copy the selected text** of the terminal.
+- **Style**, under the theme in the settings menu: **Calm** (the first one, in the colours of the
+  terminal) or **Comic** (heavy lines and drawn parts), each with every theme.
 - `?` lists the keys (on wide screens).
 
 These choices are saved in the guest's browser only. The invite token is kept there only until the
@@ -111,6 +113,7 @@ The switch goes off by itself, and you have to turn it on again, when
 
 ### What happens to a request
 
+- The guest writes it in the box under the terminal; ✕ at the right end of the field clears what is typed there.
 - It has at most 4,000 characters. Line breaks are typed as " / ", so it is always one line. `@file` does
   not work: a space is put after the `@`. Characters that nobody can see are taken out.
 - It is typed with a label around it, `[guest Minsu] fix the login test [/guest]`, so the agent and you

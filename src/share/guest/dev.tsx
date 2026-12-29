@@ -2,6 +2,7 @@
 // ?state=token|refused|revoked|connecting|waiting|reconnecting|ended|replaced|closing|slow|busy  ?lang=ko|en
 // ?output=claude (a full-screen agent, still) | log (200 lines of scrollback, one more per second)
 // ?cols=160&rows=45  size of the host's terminal     ?status=working|blocked|done|idle
+// ?resize=1          without ?output: after 12 s the host's terminal gets 80 x 24, which wraps the box in it
 // ?history=40        number of requests              ?host=…&tab=…  names in the header
 // ?w=390&h=844       size of the page itself, to see a phone's layout in a desktop browser
 // ?state=name | name-refused   the form for the name
@@ -15,9 +16,11 @@
 // ?name=민수 (2)      this guest's name, self-chosen
 // ?chats=40          number of messages (0 = none)   ?unread=3  more that come after them
 // ?panel=chat|history|closed   ?room=host   what is open at first
+// ?theme=system|light|dark   ?style=calm|comic   stored like a choice of the guest   ?menu=settings
 
 import { createRoot } from 'react-dom/client';
 import './page.css';
+import { loadPrefs, savePrefs, type GuestPrefs } from './layout';
 import fixture from '../protocolFixture.json';
 import { parseServerMsg } from '../protocol';
 import { GuestShareView } from './GuestShareView';
@@ -218,7 +221,7 @@ function fakeTransport(): ShareTransport {
     timer = setInterval(() => {
       send({ t: 'out', data: `line ${++n}\r\n` });
       if (n % 5 === 0 && !params.has('status')) send({ ...status, status: { state: states[(n / 5) % states.length] } });
-      if (n === 12 && !params.has('cols') && !params.has('rows')) send({ t: 'size', cols: 80, rows: 24 });
+      if (n === 12 && params.has('resize')) send({ t: 'size', cols: 80, rows: 24 });
     }, 1_000);
   };
   return {
@@ -271,6 +274,10 @@ const root = document.getElementById('root')!;
 const [width, height] = [numberParam('w'), numberParam('h')];
 if (width) root.style.width = `${width}px`;
 if (height) root.style.height = `${height}px`;
+// loadPrefs() leaves out what it does not know.
+const chosen = Object.fromEntries(['theme', 'style'].filter(name => params.has(name)).map(name => [name, params.get(name)]));
+savePrefs({ ...loadPrefs(), ...(chosen as Partial<GuestPrefs>) });
+if (params.get('menu') === 'settings') setTimeout(() => document.querySelector<HTMLElement>('.share-settings')?.click(), 500);
 
 createRoot(root).render(
   <GuestShareView

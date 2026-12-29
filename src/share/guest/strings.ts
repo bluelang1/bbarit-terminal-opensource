@@ -47,6 +47,9 @@ export interface GuestStrings {
   themeSystem: string;
   themeLight: string;
   themeDark: string;
+  style: string;
+  styleCalm: string;
+  styleComic: string;
   fullscreen: string;
   fullscreenOff: string;
   awake: string;
@@ -121,6 +124,8 @@ export interface GuestStrings {
   /** Also for the chat: there is no connection now. */
   notConnected: string;
   send: string;
+  /** The button in the field, for the requests and the chat. */
+  clearText: string;
   sendAs(name: string): string;
   sendKeys: string;
   charsLeft(count: number): string;
@@ -256,6 +261,9 @@ const ko: GuestStrings = {
   themeSystem: '시스템',
   themeLight: '밝게',
   themeDark: '어둡게',
+  style: '화면 스타일',
+  styleCalm: '차분',
+  styleComic: '만화',
   fullscreen: '전체 화면',
   fullscreenOff: '전체 화면 끝내기',
   awake: '화면 꺼지지 않게',
@@ -325,6 +333,7 @@ const ko: GuestStrings = {
   requestLocked: '보기 전용입니다. 주인이 아직 요청을 허용하지 않았습니다.',
   notConnected: '연결되면 보낼 수 있습니다.',
   send: '보내기',
+  clearText: '입력한 글 지우기',
   sendAs: name => `${name} 이름으로 보냅니다`,
   sendKeys: 'Enter 보내기 · Shift+Enter 줄 바꿈',
   charsLeft: count => `${count}자 남음`,
@@ -428,6 +437,9 @@ const en: GuestStrings = {
   themeSystem: 'System',
   themeLight: 'Light',
   themeDark: 'Dark',
+  style: 'Style',
+  styleCalm: 'Calm',
+  styleComic: 'Comic',
   fullscreen: 'Full screen',
   fullscreenOff: 'Leave full screen',
   awake: 'Keep the screen on',
@@ -497,6 +509,7 @@ const en: GuestStrings = {
   requestLocked: 'View only: the host has not allowed requests.',
   notConnected: 'You can send again once this page is connected.',
   send: 'Send',
+  clearText: 'Clear what you typed',
   sendAs: name => `Sent as ${name}`,
   sendKeys: 'Enter sends · Shift+Enter new line',
   charsLeft: count => (count === 1 ? '1 character left' : `${count} characters left`),
