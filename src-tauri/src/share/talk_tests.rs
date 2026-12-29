@@ -197,6 +197,7 @@ fn nobody_answers_in_time_and_a_slot_is_not_held_for_ever() {
     assert_eq!((desk.waiting(&mina), desk.registry.shut(&desk.share_id, &taken.request_id)), (1, None));
     assert_eq!(desk.registry.tidy(after(7_205_000)), None);
     assert_eq!(desk.waiting(&mina), 0);
+    assert_eq!(answers(&mut mina), [yes("c2"), no("c2", RefusedReason::Cancelled)]);
     assert_eq!(desk.registry.shut(&desk.share_id, &taken.request_id), Some(GateReason::Withdrawn));
 }
 
@@ -285,7 +286,8 @@ fn whoever_a_reopened_door_lets_in_may_not_ask_until_the_host_says_so_again() {
     assert!(desk.registry.set_common_open(&desk.share_id, true));
     assert_eq!((desk.view().allow_requests, desk.view().requests_from), (true, RequestsFrom::Personal));
     assert_eq!((mina.perm.borrow().request, juno.perm.borrow().request), (true, false));
-    assert_eq!(answers(&mut juno), [yes("c1"), no("c2", RefusedReason::NotAllowed)]);
+    let over = [yes("c1"), no("c1", RefusedReason::Cancelled), no("c2", RefusedReason::NotAllowed)];
+    assert_eq!(answers(&mut juno), over);
     let told = |event| if let ShareEvent::Withdrawn(news) = event { Some(news) } else { None };
     let told: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).filter_map(told).collect();
     let taken_back = Withdrawn { share_id: desk.share_id.clone(), request_ids: vec![asked[1].clone()], why: TakenBack::Off };
@@ -359,7 +361,7 @@ fn three_may_wait_and_one_a_second_may_be_asked() {
     ask(&mina, "c6", "x", 2_000);
     assert_eq!(answers(&mut mina), [yes("c1"), no("c6", RefusedReason::QueueFull)]);
     desk.registry.request_done(&first.request_id, None);
-    letters(&mut mina);
+    assert_eq!(letters(&mut mina), [done("c1".into(), first.request_id.clone())], "a second yes: it was sent");
     ask(&mina, "c7", "x", 3_000);
     assert!(answers(&mut mina).is_empty() && requests(&mut events).len() == 1, "there is room again");
 
@@ -410,8 +412,10 @@ fn a_window_that_starts_again_frees_what_was_taken_in_every_share_and_nothing_el
     for (id, ms) in [("c4", 5_000), ("c5", 5_000), ("c6", 5_000)] {
         ask(&mina, id, ms);
     }
-    assert_eq!(answers(&mut mina), [yes("c1"), yes("c2"), yes("c3"), no("c6", RefusedReason::QueueFull)]);
-    assert_eq!(answers(&mut juno), [yes("j1")]);
+    let freed = |id| no(id, RefusedReason::Cancelled);
+    let told = [yes("c1"), yes("c2"), freed("c1"), freed("c2"), yes("c3"), no("c6", RefusedReason::QueueFull)];
+    assert_eq!(answers(&mut mina), told);
+    assert_eq!(answers(&mut juno), [yes("j1"), freed("j1")]);
 }
 
 #[test]
@@ -426,7 +430,8 @@ fn the_switch_a_pause_and_a_kick_take_back_what_waits() {
     let asked = requests(&mut events);
     assert!(desk.registry.answer_request(&asked[0].request_id, None));
     desk.registry.allow_requests(&desk.share_id, false).unwrap();
-    assert_eq!(answers(&mut mina), [yes("c1"), no("c2", RefusedReason::NotAllowed)]);
+    let over = [yes("c1"), no("c1", RefusedReason::Cancelled), no("c2", RefusedReason::NotAllowed)];
+    assert_eq!(answers(&mut mina), over);
     assert!(!desk.registry.answer_request(&asked[1].request_id, None));
     assert_eq!((desk.waiting(&mina), mina.perm.borrow().request), (0, false));
 
@@ -601,7 +606,7 @@ fn chat_can_be_switched_off_and_a_guest_muted() {
     let asked: Vec<_> = requests(&mut events).into_iter().map(|r| r.request_id).collect();
     assert!(desk.registry.answer_request(&asked[0], None) && desk.registry.answer_request(&asked[2], None));
     desk.registry.mute(&desk.share_id, &juno.who.participant_id, true).unwrap();
-    assert_eq!(answers(&mut juno), [yes("r2"), no("r3", RefusedReason::NotAllowed)]);
+    assert_eq!(answers(&mut juno), [yes("r2"), no("r2", RefusedReason::Cancelled), no("r3", RefusedReason::NotAllowed)]);
     let shut = |id: &String| desk.registry.shut(&desk.share_id, id);
     assert_eq!((shut(&asked[0]), shut(&asked[2])), (Some(GateReason::Withdrawn), None));
     assert!(!desk.registry.answer_request(&asked[1], None));

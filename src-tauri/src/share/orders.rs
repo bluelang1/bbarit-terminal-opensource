@@ -287,7 +287,8 @@ mod tests {
         desk.order(&mina, Cancel, &ids[0], 10);
         desk.order(&mina, Send, &ids[0], 11);
         let no = (ids[0].clone(), Some(RefusedReason::NotAllowed));
-        assert_eq!(results(&mut mina), [no.clone(), no]);
+        let over = ("c1".to_string(), Some(RefusedReason::Cancelled));
+        assert_eq!(results(&mut mina), [over, no.clone(), no]);
         assert!(desk.registry.revoke(&desk.share_id, &juno.who.participant_id));
         desk.order(&juno, Cancel, &ids[1], 10);
         // The connection is being cut, which says enough.

@@ -1,6 +1,6 @@
-// What became of the requests of this guest. The server answers each one (`result`), and once more when
-// one that was taken is refused later. What waits is in the history, too, where the request has the id
-// the answer called `ref`; one that is refused at once has no row there. And the
+// What became of the requests of this guest. The server answers each one (`result`), and one that was
+// taken once more when it was sent or refused. The history tells the same, where the request has the id
+// the answer called `ref`, but it may have no row of it, or have lost it. And the
 // line of everybody's requests that wait (`queue`), with what this guest wants with the own ones.
 
 import {
@@ -14,7 +14,7 @@ export interface SentRequest {
   text: string;
   /** Requests of this guest that were in the history before: this one is not among them. */
   seen: readonly string[];
-  answer?: { ok: true; ref?: string } | { ok: false; ref?: string; reason?: RefusedReason };
+  answer?: { ok: true; ref?: string; isSent?: true } | { ok: false; ref?: string; reason?: RefusedReason };
   /** The connection it was sent over is gone. */
   before?: true;
 }
@@ -53,10 +53,13 @@ export const withAnswer = (sent: SentRequest[], msg: Result): SentRequest[] =>
   sent.map(request => {
     if (request.id !== msg.id) return request;
     const reason = refusedReason(msg.reason);
-    // The host's app can refuse one later that it has taken. The history may still have it as waiting.
+    // The first yes: the host's app has taken it. The second answer says how it ended.
     const ref = msg.ref ?? request.answer?.ref;
     const known = ref === undefined ? {} : { ref };
-    return { ...request, answer: msg.ok ? { ok: true, ...known } : { ok: false, ...known, ...(reason === undefined ? {} : { reason }) } };
+    const answer = msg.ok
+      ? { ok: true as const, ...known, ...(request.answer?.ok ? { isSent: true as const } : {}) }
+      : { ok: false as const, ...known, ...(reason === undefined ? {} : { reason }) };
+    return { ...request, answer };
   });
 
 export function withOrderAnswer(orders: Orders, { id, ok, reason }: Result): Orders {
@@ -92,10 +95,16 @@ export function ownRequests(sent: readonly SentRequest[], history: readonly Hist
   };
   const rows = sent.flatMap((request): OwnRequest[] => {
     const { id: key, text, answer, before } = request;
-    if (answer?.ok === false) {
-      return [{ key, ...(answer.ref === undefined ? {} : { ref: answer.ref }), text, state: 'refused', ...(answer.reason ? { reason: answer.reason } : {}) }];
-    }
+    const known = answer?.ref === undefined ? {} : { ref: answer.ref };
+    const refusal = (): OwnRequest[] => [{ key, ...known, text, state: 'refused', ...(answer?.ok === false && answer.reason ? { reason: answer.reason } : {}) }];
+    // Refused by the server itself: it is not in the history.
+    if (answer?.ok === false && answer.ref === undefined) return refusal();
     const item = answer?.ref !== undefined ? mine.find(({ id }) => id === answer.ref) : byText(request);
+    // The history can be behind the second answer, but how one ended it knows best.
+    if (!item?.status || item.status === 'queued') {
+      if (answer?.ok === false) return refusal();
+      if (answer?.isSent) return [{ key, ...known, text, state: 'sent' }];
+    }
     if (item) return [{ key, ref: item.id, text, state: item.status ?? 'queued', ...(item.reason ? { reason: item.reason } : {}) }];
     if (!answer) return [{ key, text, state: before ? 'lost' : 'sending' }];
     // Taken, but the history of the new connection does not know it: nothing more will come.

@@ -151,6 +151,25 @@ it('shows a refused one once, also while the history still says that it waits', 
   expect(states()).toEqual([ko.requestState.refused]);
 });
 
+it.each<[string, HistoryItem[]]>([
+  ['has lost its row', []],
+  ['still says that it waits', [waiting('rq0', 'mine 0', 'p1')]],
+])('hears with a second yes that one was sent, when the history %s', (_, items) => {
+  const { ids, states, isFull, result, message, spoken } = askFor(3);
+  message({ t: 'history', items });
+  result(ids[0], { ok: true, ref: 'rq0' });
+  const { queued, sent } = ko.requestState;
+  expect([states(), isFull()]).toEqual([[sent, queued, queued], false]);
+  expect(spoken()).toContain(sent);
+});
+
+it('believes the history when that knows better how one ended', () => {
+  const { ids, states, result, message } = askFor(1);
+  result(ids[0], { ok: false, reason: 'cancelled' });
+  message({ t: 'history', items: [waiting('rq0', 'mine 0', 'p1', { status: 'sent' })] });
+  expect(states()).toEqual([ko.requestState.sent]);
+});
+
 it('says nothing of the end of one that this guest has cancelled, which comes before the answer to that', () => {
   const { ids, rows, own, spoken, queue, buttons, result } = askFor(1);
   queue(['rq0']);

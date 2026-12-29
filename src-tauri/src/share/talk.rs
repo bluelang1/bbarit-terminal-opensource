@@ -584,8 +584,9 @@ impl Registry {
         }
     }
 
-    /// Takes requests back for good. The app is told of those it had taken. Of the others it gets no
-    /// yes any more, and those guests are told `reason`; `None` for guests who are being cut.
+    /// Takes requests back for good. The app is told of those it had taken, and their guests that they
+    /// are cancelled. Of the others it gets no yes any more, and those guests are told `reason`.
+    /// `None` for guests who are being cut: they are told nothing.
     pub(super) fn take_back(
         &self,
         entry: &mut Entry,
@@ -604,10 +605,13 @@ impl Registry {
         *waiting = stay;
         let mut request_ids = Vec::new();
         for request in back {
+            if let Some(reason) = reason {
+                // What the app writes into the history of those it had.
+                let reason = if request.taken { RefusedReason::Cancelled } else { reason };
+                post(live, request.connection, refusal(request.asked_as, reason));
+            }
             if request.taken {
                 request_ids.push(request.id);
-            } else if let Some(reason) = reason {
-                post(live, request.connection, refusal(request.asked_as, reason));
             }
         }
         if !request_ids.is_empty() {
@@ -917,8 +921,8 @@ impl Registry {
         false
     }
 
-    /// It was typed or refused: the guest may ask for something else, and hears why it was refused.
-    /// Nothing happens when that is known already.
+    /// It was typed or refused: the guest may ask for something else, and hears it with a second
+    /// answer, because the history may have no row of it. Nothing happens when it is known already.
     pub fn request_done(&self, request_id: &str, refused: Option<RefusedReason>) {
         let mut inner = self.lock();
         let Inner { shares, live, .. } = &mut *inner;
@@ -927,10 +931,11 @@ impl Registry {
             let Some(at) = waiting.iter().position(|w| w.id == request_id && w.taken) else {
                 continue;
             };
-            let request = waiting.remove(at);
-            if let Some(reason) = refused {
-                post(live, request.connection, refusal(request.asked_as, reason));
-            }
+            let Waiting { id, asked_as, connection, .. } = waiting.remove(at);
+            post(live, connection, match refused {
+                Some(reason) => refusal(asked_as, reason),
+                None => done(asked_as, id),
+            });
             self.emit(ShareEvent::Changed);
             return;
         }
@@ -940,11 +945,16 @@ impl Registry {
     /// What it has not answered yet stays.
     pub fn free_taken_requests(&self) {
         let mut inner = self.lock();
+        let Inner { shares, live, .. } = &mut *inner;
         let mut freed = false;
-        for entry in inner.shares.values_mut() {
-            let before = entry.room.waiting.len();
-            entry.room.waiting.retain(|w| !w.taken);
-            freed |= entry.room.waiting.len() < before;
+        for entry in shares.values_mut() {
+            entry.room.waiting.retain(|w| {
+                if w.taken {
+                    post(live, w.connection, refusal(w.asked_as.clone(), RefusedReason::Cancelled));
+                }
+                freed |= w.taken;
+                !w.taken
+            });
         }
         if freed {
             self.emit(ShareEvent::Changed);
@@ -989,11 +999,9 @@ impl Registry {
                 std::mem::take(&mut room.waiting).into_iter().partition(|w| w.until <= now);
             room.waiting = waiting;
             for request in over {
-                if request.taken {
-                    freed = true;
-                } else {
-                    post(live, request.connection, refusal(request.asked_as, RefusedReason::NoWriter));
-                }
+                freed |= request.taken;
+                let reason = if request.taken { RefusedReason::Cancelled } else { RefusedReason::NoWriter };
+                post(live, request.connection, refusal(request.asked_as, reason));
             }
             for person in &mut room.people {
                 if person.typing_until.is_some_and(|until| until <= now) {
