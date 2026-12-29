@@ -13,9 +13,9 @@ import {
 } from '../../terminal/inputGate';
 import { isManualTab } from '../../terminal/manualTab';
 import type { AgentTabState } from '../../terminal/programStatus';
-import { addRequest, noteGuestLine, updateRequest } from '../../terminal/requestHistory';
+import { addRequest, noteGuestLine, noteOwnLine, updateRequest } from '../../terminal/requestHistory';
 import { setCollabHold } from './collabHold';
-import { createCollabQueue, type CollabQueue, type QueueRow } from './collabQueue';
+import { createCollabQueue, type CollabQueue, type OwnAnswer, type QueueRow } from './collabQueue';
 import { startQueuePublisher } from './queuePublisher';
 import type { GuestOrder } from './shareApi';
 import type { ShareStore } from './shareStore';
@@ -49,6 +49,7 @@ export const cancelRequest = (terminalId: string, requestId: string): ReturnType
   running?.cancel(terminalId, requestId) ?? 'gone');
 export const sendRequestNow = (terminalId: string, requestId: string): ReturnType<CollabQueue['sendNow']> => (
   running?.sendNow(terminalId, requestId, 'host') ?? 'gone');
+export const addOwnRequest = (terminalId: string, text: string): OwnAnswer => running?.addOwn(terminalId, text) ?? 'off';
 
 /** Returns the function that stops it; what still waits is refused then. */
 export function startCollabQueue(store: ShareStore, typing: () => CollabTyping & { guestWord: string }, inMain = isMainWindow): () => void {
@@ -67,6 +68,7 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
       requestAck: (answer) => (freeing ? freeing.then(() => api.requestAck(answer)) : api.requestAck(answer)),
       requestDone: (end) => api.requestDone(end),
       requestGate: (asked) => api.requestGate(asked),
+      ownGate: (asked) => api.ownGate(asked),
     },
     presence: agentPresenceHere,
     isClaudeTab,
@@ -88,11 +90,12 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     prepare: (id) => typing().prepare(id).catch(() => {}),
     canSubmit: (id) => !submitKeyFor(id).uncertain,
     // Without a wait in the gate: a request that waits for the host is looked at anew each time.
-    type: (id, text, { name, invite }, questions, isHostSent) => queueAutoInput(id, text, {
-      source: 'collab', origin: 'foreign', submit: true, maxWaitMs: 0, guestName: name, guestCommon: invite !== 'personal', ...questions,
+    type: (id, text, author, questions, isHostSent) => queueAutoInput(id, text, {
+      source: 'collab', submit: true, maxWaitMs: 0, ...questions,
+      ...(author ? { origin: 'foreign', guestName: author.name, guestCommon: author.invite !== 'personal' } : { origin: 'own' }),
       ...(isHostSent && { hostSent: true }),
     }),
-    noteLine: noteGuestLine,
+    noteLine: (id, line, ownRow) => { if (ownRow === undefined) noteGuestLine(id, line); else noteOwnLine(id, line, ownRow); },
     record: addRequest,
     update: updateRequest,
     setHold: (id, kind) => setCollabHold(id, kind === 'noReaction' ? { kind, goOn: () => queue.goOn(id) } : kind && { kind }),

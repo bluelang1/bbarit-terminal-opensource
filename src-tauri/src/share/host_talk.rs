@@ -190,7 +190,15 @@ impl ShareHost {
 
     /// Asked right before a guest's text is typed.
     pub async fn request_gate(&self, share_id: &str, request_id: &str) -> Gate {
-        let shut = || self.registry.shut(share_id, request_id);
+        self.gate(share_id, || self.registry.shut(share_id, request_id)).await
+    }
+
+    /// The same before a text that the host has put into the line.
+    pub async fn own_gate(&self, share_id: &str) -> Gate {
+        self.gate(share_id, || self.registry.shut_for_host(share_id)).await
+    }
+
+    async fn gate(&self, share_id: &str, shut: impl Fn() -> Option<GateReason>) -> Gate {
         let reason = match (shut(), self.share(share_id)) {
             (None, Ok(share)) => {
                 let (front, fault) = self.seen(&share.terminal_id).await;

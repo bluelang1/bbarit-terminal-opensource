@@ -1254,7 +1254,7 @@ describe('a request that its author sends now', () => {
     const confirmBoxEmpty = vi.fn(() => { state.box = false; });
     const queue = createCollabQueue({
       shareForTerminal: () => share, subscribe: () => () => {},
-      api: { requestAck: async () => true, requestDone: async () => {}, requestGate: async () => ({ ok: true }) },
+      api: { requestAck: async () => true, requestDone: async () => {}, requestGate: async () => ({ ok: true }), ownGate: async () => ({ ok: true }) },
       presence: () => 'running', isClaudeTab: () => true, agentState: () => (state.working ? 'working' : 'idle'), isHumanTyping: () => false,
       boxMayHoldText: () => state.box, confirmBoxEmpty, boxTurnOver: (_id, isUnused) => { state.box ||= isUnused; }, manualOnly: () => false,
       hasLeftover: () => false, takesPastes: () => true, atShellPrompt: async () => false, hasUnsent: () => false, cancelUnsent: () => false,

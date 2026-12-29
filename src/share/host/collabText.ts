@@ -38,7 +38,13 @@ export function typedLine(guestWord: string, name: string, text: string): string
   return NOT_TYPED_RE.test(line) ? null : line;
 }
 
-export const textLength = (text: string): number => Array.from(text).length;
+/** What is typed for a text of the host's own: that text. Only a `\` at the end would keep Enter from sending it. */
+export function ownLine(text: string): string {
+  const line = text.trimEnd();
+  return line.endsWith('\\') ? `${line} ` : line;
+}
+
+export const textLength =(text: string): number => Array.from(text).length;
 
 export function checkCollabText(raw: string, max: number): { text: string } | { problem: 'invalid' | 'too-long' } {
   const text = removeInvisible(raw).replace(/\r\n?/g, '\n');

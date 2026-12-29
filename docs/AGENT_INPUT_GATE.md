@@ -244,6 +244,7 @@ agentReadiness.ts). 쓰기 전에 셸 프롬프트로 보이면 아무것도 쓰
 | 호출 | `source` | `origin` | 아는 글이 있을 때 |
 |---|---|---|---|
 | 손님의 요청 (`collabQueueHost.ts`) | `collab` | `foreign` | 자기 규칙대로(위 표) |
+| 요청 창에 쓴 주인의 글 (`collabQueueHost.ts`) | `collab` | `own` | 줄이 표시만 있어도 기다림. 게이트가 `own` 에 묻지 않는 것(탭 종류, 셸, 앞의 프로그램)도 줄이 확인 |
 | 자식 에이전트의 알림 (`src/terminal/agentNotes.ts`) | `agent` | `own` | 끝날 때까지 기다림(`waitForBox`) |
 | 예약 실행 (`src/scheduler/jobRunner.ts`) | `scheduler` | `own` | 끝날 때까지. 같은 명령이 이미 기다리면 다음 것은 거부 |
 | 예산 알림, `agent run` 의 첫 글 | `agent` | `own` | 20초 뒤 `typing` |

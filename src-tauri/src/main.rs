@@ -11432,6 +11432,7 @@ fn main() {
             share::commands::share_queue_publish,
             share::commands::share_requests_reset,
             share::commands::share_request_gate,
+            share::commands::share_own_gate,
             share::commands::share_chat_send,
             share::commands::share_chat_list,
             share::commands::share_tunnel_check,

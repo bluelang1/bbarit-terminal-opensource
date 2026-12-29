@@ -362,6 +362,12 @@ pub async fn share_request_gate(host: Host<'_>, share_id: String, request_id: St
     Ok(host.request_gate(&id(share_id, "shareId")?, &id(request_id, "requestId")?).await)
 }
 
+/// The same for a text that the host has put into the line. It has no request here.
+#[tauri::command]
+pub async fn share_own_gate(host: Host<'_>, share_id: String) -> Result<Gate, ShareError> {
+    Ok(host.own_gate(&id(share_id, "shareId")?).await)
+}
+
 #[tauri::command(async)]
 pub fn share_chat_send(
     host: Host<'_>,

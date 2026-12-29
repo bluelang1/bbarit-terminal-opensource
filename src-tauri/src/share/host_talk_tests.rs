@@ -543,6 +543,33 @@ async fn a_tab_of_an_agent_that_reports_nothing_is_shared_and_takes_requests() {
     assert_eq!(rig.host.request_gate(share, &id).await, SHUT(GateReason::Withdrawn));
 }
 
+/// The host's own text has no request here. All else is asked for it as for a guest's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_for_the_hosts_own_text_looks_at_the_share_and_at_what_runs_there() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let share = &rig.invite("t1", false).await.unwrap().share_id;
+    assert_eq!(rig.host.own_gate("nothing").await, SHUT(GateReason::Paused));
+    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::NotAllowed));
+    rig.allow(share, true).unwrap();
+    assert_eq!(rig.host.own_gate(share).await, Gate { ok: true, reason: None });
+    rig.front.lost.store(true, SeqCst);
+    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::Unknown));
+    rig.front.lost.store(false, SeqCst);
+    assert_eq!(rig.host.own_gate(share).await.reason, None);
+    rig.front.programs.store(1, SeqCst);
+    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::Changed));
+    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::NotAllowed));
+    rig.allow(share, true).unwrap();
+    assert_eq!(rig.host.own_gate(share).await.reason, None);
+    // The shell is in front. Which of the looks says so first does not matter here: the answer is no.
+    rig.front.say(&[Some(true)]);
+    let shell = rig.host.own_gate(share).await;
+    assert!(!shell.ok && shell.reason.is_some(), "{shell:?}");
+    let _ = rig.host.pause(share).await;
+    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::Paused));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn requests_are_for_the_guests_and_the_program_the_host_allowed_them_for() {
     let rig = rig();

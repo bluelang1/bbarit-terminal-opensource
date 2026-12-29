@@ -786,6 +786,15 @@ impl Registry {
 
     /// Why the app must not type this request now, `None` when nothing here speaks against it.
     pub fn shut(&self, share_id: &str, request_id: &str) -> Option<GateReason> {
+        self.closed(share_id, Some(request_id))
+    }
+
+    /// The same for a text of the host's own, which has no request here.
+    pub fn shut_for_host(&self, share_id: &str) -> Option<GateReason> {
+        self.closed(share_id, None)
+    }
+
+    fn closed(&self, share_id: &str, request_id: Option<&str>) -> Option<GateReason> {
         let inner = self.lock();
         let Some(Entry { room, .. }) = inner.shares.get(share_id).filter(|e| !e.paused) else {
             return Some(GateReason::Paused);
@@ -793,7 +802,7 @@ impl Registry {
         if room.requests.is_none() {
             return Some(GateReason::NotAllowed);
         }
-        let taken = room.waiting.iter().any(|w| w.taken && w.id == request_id);
+        let taken = request_id.is_none_or(|id| room.waiting.iter().any(|w| w.taken && w.id == id));
         (!taken).then_some(GateReason::Withdrawn)
     }
 

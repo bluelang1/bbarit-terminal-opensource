@@ -1,0 +1,342 @@
+// What the host puts into the line of a shared tab himself. The real gate, the real marks of the input box, the
+// real state of the tab and the real history. The gate lets more of the host's own text through than of a
+// guest's, so each check has a test here that only the line can pass.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../hooks/useKV', () => ({
+  kvGet: async () => null, kvSet: async () => {}, kvDelete: async () => {}, kvKeyDegraded: () => false,
+}));
+
+import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
+import { agentPresenceOf, setAgentPresenceHost } from '../../terminal/agentPresence';
+import { recordReportedPrompt } from '../../terminal/claudePromptReport';
+import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from '../../terminal/claudeSubmitKey';
+import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markLeftover } from '../../terminal/inputBox';
+import { resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../../terminal/inputGate';
+import { dropLastCommand } from '../../terminal/lastCommand';
+import { agentProgramRunning, rollupAgentState } from '../../terminal/programStatus';
+import { agentInputState, dropStaleProgramStatus, handleProgramStatusOsc, type ProgramStatusHost } from '../../terminal/programStatusHandler';
+import { dropRequestHistory, requestHistoryOf } from '../../terminal/requestHistory';
+import { MAX_OWN_WAITING, MAX_WAITING_PER_TAB } from './collabQueue';
+import { addOwnRequest, cancelRequest, requestRowsOf, sendRequestNow, startCollabQueue } from './collabQueueHost';
+import { REQUEST_TEXT_MAX } from './collabText';
+import { createFakeShareApi, fakeParticipant, fakeShare } from './fakeShareApi';
+import { createShareStore } from './shareStore';
+
+const S = 'share-t1';
+const guests = Array.from({ length: MAX_WAITING_PER_TAB }, (_, i) => fakeParticipant(i === 0 ? '민수' : `g${i}`));
+const MINSU = guests[0].id;
+const LONG_MS = 15 * 60_000;
+
+let cliType = 'claude';
+let tab: ProgramStatusHost;
+let away = false;
+let tail = '';
+/** What is in the input box, and what was sent, one entry for each Enter. */
+let box = '';
+let sent: string[] = [];
+let written = '';
+let reacts = true;
+let onWrite: (data: string) => void = () => {};
+
+const badge = () => (tab.programStatus?.reported ? rollupAgentState(tab.programStatus) : undefined);
+const tell = () => {
+  window.dispatchEvent(new CustomEvent(AGENT_STATUS_EVENT, { detail: { terminalId: 't1', state: rollupAgentState(tab.programStatus!) } }));
+};
+const report = (data: string) => handleProgramStatusOsc(tab, data, { onChange: tell });
+const plain = (text: string) => text.replace(/\x1b\[20[01]~/g, '').replace(/\r/g, '\n');
+const write = (data: string) => {
+  written += data;
+  if (data !== '\r') box += data;
+  else {
+    const prompt = plain(box);
+    sent.push(prompt);
+    box = '';
+    if (reacts && cliType === 'claude') {
+      setTimeout(() => { report('state=working'); recordReportedPrompt({ terminalId: 't1', prompt }, () => true); }, 50);
+      setTimeout(() => report('state=done'), 400);
+    }
+  }
+  onWrite(data);
+};
+const type = (data: string) => writeHumanInput('t1', data, write);
+const settle = (ms = 3_000) => vi.advanceTimersByTimeAsync(ms);
+const add = (text: string) => addOwnRequest('t1', text);
+const lineOf = () => requestRowsOf('t1').map((r) => [r.text, r.state, ...(r.why ? [r.why] : [])]);
+const history = () => requestHistoryOf('t1').map((r) => [r.text, r.status, ...(r.refusedReason ? [r.refusedReason] : [])]);
+
+let stop: () => void = () => {};
+async function setup() {
+  const invites = guests.map(({ inviteId, name }) => ({ id: inviteId!, name, createdAt: 1, revokedAt: null, connected: true }));
+  const api = createFakeShareApi({ shares: [fakeShare({ cliType, allowRequests: true, invites, participants: guests })] });
+  stop = startCollabQueue(createShareStore(api), () => ({
+    readTail: async () => tail, agentState: badge, prepare: async () => {}, guestWord: '손님',
+  }), () => true);
+  await settle(0);
+  return { api, ask: (text: string, who = MINSU) => api.request(S, who, text) };
+}
+/** Another agent, which says nothing of itself. */
+const codex = () => { cliType = 'codex'; tab = { writeToPty: write }; };
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  cliType = 'claude'; away = false; tail = ''; box = ''; sent = []; written = ''; reacts = true; onWrite = () => {};
+  tab = { writeToPty: write };
+  setAgentPresenceHost(() => (away ? undefined : agentPresenceOf(tab)));
+  setInputGateHost({
+    getWriter: () => write, getAgentState: () => agentInputState(tab), isBracketedPaste: () => true,
+    isAgentRunning: () => agentProgramRunning(tab.programStatus),
+  });
+  setInputGateSubmitKeyResolver((_, text) => ({
+    ...submitKeyForTerminal({ cliType, state: badge(), agentRunning: agentProgramRunning(tab.programStatus), text }),
+    ...(agentProgramRunning(tab.programStatus) && badge() !== 'blocked' ? { uncertain: undefined } : {}),
+  }));
+  await refreshClaudeSubmitKey(async () => ({ chat: {} }), { force: true });
+  report('state=idle');
+});
+afterEach(() => {
+  stop();
+  resetInputGate();
+  resetClaudeSubmitKey();
+  dropRequestHistory('t1');
+  dropLastCommand('t1');
+  setAgentPresenceHost(() => undefined);
+  localStorage.clear();
+  vi.useRealTimers();
+});
+
+describe('a text of the host in the line', () => {
+  it('goes in in its turn between those of guests, as it was written and without a label', async () => {
+    const { api, ask } = await setup();
+    report('state=working');
+    ask('a');
+    // A guest's has its row once the server has taken it.
+    await settle(0);
+    expect(add('mine\n  @file two')).toBe('added');
+    ask('b');
+    await settle(0);
+    expect(requestRowsOf('t1').map((r) => [r.text, r.author.kind])).toEqual([['a', 'guest'], ['mine\n  @file two', 'host'], ['b', 'guest']]);
+    const { id } = requestRowsOf('t1')[1];
+    expect(requestHistoryOf('t1').find((r) => r.id === id)).toMatchObject({ status: 'queued', author: { id: 'host', kind: 'host' }, via: 'app' });
+    report('state=done');
+    await settle(20_000);
+    expect(sent).toEqual(['[손님 민수] a [/손님]', 'mine\n  @file two', '[손님 민수] b [/손님]']);
+    expect(written).toContain('\x1b[200~mine\r  @file two\x1b[201~\r');
+    // Claude has reported it, and there is one row all the same.
+    expect(history()).toEqual([['b', 'sent'], ['mine\n  @file two', 'sent'], ['a', 'sent']]);
+    expect(requestHistoryOf('t1').find((r) => r.id === id)!.automatic).toBeUndefined();
+    // The server knows nothing of it.
+    expect(api.answers.filter((x) => x.requestId === id)).toEqual([]);
+  });
+
+  it('that ends with a backslash is sent all the same', async () => {
+    await setup();
+    add('one\\');
+    await settle();
+    expect(sent).toEqual(['one\\ ']);
+    expect(history()).toEqual([['one\\', 'sent']]);
+  });
+
+  it.each<[string, string, string]>([
+    ['is empty', ' \n ', 'invalid'], ['has a control character', 'a\x1b[201~\rrm', 'invalid'], ['is too long', 'x'.repeat(REQUEST_TEXT_MAX + 1), 'too-long'],
+  ])('is not taken when it %s', async (_, text, answer) => {
+    await setup();
+    expect(add(text)).toBe(answer);
+    await settle();
+    expect([written, lineOf(), history()]).toEqual(['', [], []]);
+    expect(add('x'.repeat(REQUEST_TEXT_MAX))).toBe('added');
+  });
+
+  it('takes no place of a guest, and has twenty of its own', async () => {
+    const { api, ask } = await setup();
+    report('state=working');
+    for (let i = 0; i < MAX_OWN_WAITING; i++) expect(add(`own ${i}`)).toBe('added');
+    expect([MAX_OWN_WAITING, add('one more')]).toEqual([20, 'full']);
+    guests.forEach((g) => ask('of a guest', g.id));
+    await settle(0);
+    expect(api.answers.filter((x) => x.accepted === false)).toEqual([]);
+    expect(lineOf()).toHaveLength(MAX_OWN_WAITING + MAX_WAITING_PER_TAB);
+    cancelRequest('t1', requestRowsOf('t1')[0].id);
+    expect(add('one more')).toBe('added');
+  });
+
+  it('is not taken while guests may send nothing, and is taken out when that ends', async () => {
+    const { api } = await setup();
+    report('state=working');
+    add('a');
+    await api.allowRequests({ shareId: S, on: false });
+    await settle(0);
+    expect([add('b'), history()]).toEqual(['off', [['a', 'refused', 'not-allowed']]]);
+    await api.allowRequests({ shareId: S, on: true });
+    await api.pause({ shareId: S });
+    report('state=done');
+    await settle(LONG_MS);
+    expect([add('c'), written]).toEqual(['off', '']);
+  });
+
+  it('can be cancelled and sent by the host, and sent by no author', async () => {
+    const { api } = await setup();
+    reacts = false;
+    add('a');
+    await settle(20_000);
+    add('b');
+    add('c');
+    await settle();
+    const [b, c] = requestRowsOf('t1');
+    expect([lineOf()[0], b.canSend]).toEqual([['b', 'waiting', 'noReaction'], true]);
+    api.order('send', b.id);
+    await settle();
+    expect(sent).toEqual(['a']);
+    expect([cancelRequest('t1', c.id), sendRequestNow('t1', b.id)]).toEqual(['cancelled', 'sending']);
+    await settle();
+    expect([sent, history()]).toEqual([['a', 'b'], [['c', 'refused', 'cancelled'], ['b', 'sent'], ['a', 'sent']]]);
+    expect([cancelRequest('t1', b.id), cancelRequest('t1', c.id)]).toEqual(['tooLate', 'gone']);
+  });
+});
+
+describe('a text of the host is not typed while', () => {
+  it.each<[string, string, () => void, () => void]>([
+    ['a dialog is known to be open', 'dialog', () => report('state=blocked'), () => { report('state=idle'); }],
+    ['a dialog may still be open', 'dialog', () => { report('state=blocked'); dropStaleProgramStatus(tab); tell(); }, () => { report('state=idle'); }],
+    ['the agent works', 'working', () => report('state=working'), () => { report('state=done'); }],
+    ['his own draft may be in the box', 'box', () => type('draft'), () => { confirmInputBoxEmpty('t1'); }],
+    // The gate would let it through: it does not know the text.
+    ['something may be in the box that nobody knows', 'box', () => type('\x1b[A'), () => { confirmInputBoxEmpty('t1'); }],
+    ['text of a guest is left in the box', 'leftover', () => markLeftover('t1', '민수', Date.now()), () => { confirmInputBoxEmpty('t1'); }],
+  ])('%s', async (_, why, begin, end) => {
+    await setup();
+    begin();
+    box = ''; written = '';
+    expect(add('mine')).toBe('added');
+    await settle(why === 'box' || why === 'leftover' || why === 'dialog' ? LONG_MS : 60_000);
+    expect([written, lineOf()]).toEqual(['', [['mine', 'waiting', why]]]);
+    end();
+    await settle(10_000);
+    expect(sent).toEqual(['mine']);
+  });
+
+  it('the saved output is written again', async () => {
+    await setup();
+    away = true;
+    add('mine');
+    await settle(5_000);
+    expect(written).toBe('');
+    away = false;
+    await settle();
+    expect(sent).toEqual(['mine']);
+  });
+
+  it('something of that begins during the last look', async () => {
+    const { api } = await setup();
+    const gate = vi.spyOn(api, 'ownGate');
+    gate.mockImplementationOnce(async () => { report('state=blocked'); return { ok: true }; });
+    add('mine');
+    await settle(10_000);
+    expect([written, lineOf()]).toEqual(['', [['mine', 'waiting', 'dialog']]]);
+    gate.mockImplementationOnce(async () => { type('\x1b[A'); written = ''; return { ok: true }; });
+    report('state=idle');
+    await settle(10_000);
+    expect([written, lineOf()]).toEqual(['', [['mine', 'waiting', 'box']]]);
+  });
+});
+
+describe('a text of the host never gets into a shell', () => {
+  it.each<[string, () => void]>([
+    ['the agent has quit', () => report('state=clear')], ['it is a shell tab', () => { cliType = 'shell'; }],
+    ['another agent reports in the tab', () => { cliType = 'codex'; }],
+  ])('and is not even taken when %s', async (_, act) => {
+    await setup();
+    act();
+    expect(add('ls')).toBe('no-agent');
+    await settle(LONG_MS);
+    expect([written, lineOf(), history()]).toEqual(['', [], []]);
+  });
+
+  it.each<[string, (api: Awaited<ReturnType<typeof setup>>['api']) => void, string]>([
+    ['the agent quits', () => report('state=clear'), 'no-agent'],
+    ['the tab becomes another', () => { cliType = 'shell'; }, 'no-agent'],
+    ['a shell prompt is on the screen', () => { tail = 'Bye\n$ '; }, 'no-agent'],
+    ['the system says that a shell is in front', (api) => { vi.spyOn(api, 'ownGate').mockResolvedValue({ ok: false, reason: 'shell' }); }, 'no-agent'],
+    ['another program is in front', (api) => { vi.spyOn(api, 'ownGate').mockResolvedValue({ ok: false, reason: 'changed' }); }, 'cancelled'],
+  ])('when, while it waits, %s', async (_, act, reason) => {
+    const { api } = await setup();
+    report('state=working');
+    add('ls');
+    await settle();
+    report('state=idle');
+    act(api);
+    await settle(10_000);
+    expect([written, history()]).toEqual(['', [['ls', 'refused', reason]]]);
+  });
+
+  it.each<[string, (api: Awaited<ReturnType<typeof setup>>['api']) => void]>([
+    ['the agent quits', () => report('state=clear')],
+    ['the system says that a shell is in front', (api) => { vi.spyOn(api, 'ownGate').mockResolvedValue({ ok: false, reason: 'shell' }); }],
+  ])('and gets no Enter when, after it was written, %s', async (_, act) => {
+    const { api } = await setup();
+    onWrite = () => { onWrite = () => {}; act(api); };
+    add('ls');
+    await settle(10_000);
+    expect([plain(box), sent, history()]).toEqual(['ls', [], [['ls', 'refused', 'no-agent']]]);
+  });
+
+  it('and what is left of it in the box holds the next one', async () => {
+    const { api, ask } = await setup();
+    vi.spyOn(api, 'ownGate').mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, reason: 'unknown' });
+    add('one');
+    add('two');
+    ask('three');
+    await settle(LONG_MS);
+    expect([sent, leftoverOf('t1'), lineOf()]).toEqual([[], undefined, [['two', 'waiting', 'box'], ['three', 'waiting']]]);
+    // The host sends it himself.
+    type('\r');
+    await settle(20_000);
+    expect(sent).toEqual(['one', 'two', '[손님 민수] three [/손님]']);
+    expect(history()).toEqual([['three', 'sent'], ['two', 'sent'], ['one', 'sent']]);
+  });
+});
+
+describe('in a tab whose agent does not report its state, a text of the host', () => {
+  it('waits for Send like all others, and leaves nothing behind that would hold the next one', async () => {
+    codex();
+    const { ask } = await setup();
+    add('one\ntwo');
+    ask('b');
+    add('/status');
+    await settle(LONG_MS);
+    expect([written, lineOf()[0]]).toEqual(['', ['one\ntwo', 'waiting', 'manual']]);
+    for (const count of [1, 2, 3]) {
+      expect(sendRequestNow('t1', requestRowsOf('t1')[0].id)).toBe('sending');
+      await settle();
+      expect([sent.length, inputBoxMayHoldText('t1')]).toEqual([count, false]);
+    }
+    expect(sent).toEqual(['one\ntwo', '[손님 민수] b [/손님]', '/status']);
+  });
+
+  it('is not typed on the first Send when the screen looks like a shell, nor behind an agent that has quit', async () => {
+    codex();
+    const { api } = await setup();
+    tail = 'user@host ~ %';
+    add('ls');
+    await settle();
+    const { id } = requestRowsOf('t1')[0];
+    sendRequestNow('t1', id);
+    await settle();
+    expect([written, lineOf()]).toEqual(['', [['ls', 'waiting', 'shellPrompt']]]);
+    vi.spyOn(api, 'ownGate').mockResolvedValue({ ok: false, reason: 'shell' });
+    sendRequestNow('t1', id);
+    await settle();
+    expect([written, history()]).toEqual(['', [['ls', 'refused', 'no-agent']]]);
+  });
+
+  it('gets no Enter when an agent starts to report between the text and Enter', async () => {
+    codex();
+    await setup();
+    add('a');
+    await settle();
+    onWrite = () => { onWrite = () => {}; report('state=idle'); };
+    sendRequestNow('t1', requestRowsOf('t1')[0].id);
+    await settle(10_000);
+    expect([plain(box), sent, history()]).toEqual(['a', [], [['a', 'refused', 'no-agent']]]);
+  });
+});

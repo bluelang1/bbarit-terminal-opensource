@@ -444,6 +444,11 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       if (share.allowRequests && !authors.has(requestId)) return { ok: false, reason: 'withdrawn' };
       return share.allowRequests ? options.gate ?? { ok: true } : { ok: false, reason: 'notAllowed' };
     },
+    ownGate: async ({ shareId }) => {
+      const share = view.shares.find((s) => s.shareId === shareId);
+      if (!share || !isLive(share)) return { ok: false, reason: 'paused' };
+      return share.allowRequests ? options.gate ?? { ok: true } : { ok: false, reason: 'notAllowed' };
+    },
     onWithdrawn: withdrawals.on,
     onOrder: orders.on,
     order(what, requestId) {
