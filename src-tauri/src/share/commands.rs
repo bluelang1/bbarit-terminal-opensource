@@ -22,7 +22,7 @@ use super::talk::{HostChatItem, RequestsFrom};
 use super::tls::{Certificates, CustomTls, PrivateTls};
 use super::tunnel::{Launcher, Look, TunnelCheck};
 use super::words::is_message_id;
-use super::{HistoryItem, RefusedReason, RequestState, Status};
+use super::{HistoryItem, Queue, QueueHead, RefusedReason, RequestState, Status};
 use crate::pty_backend::PtySelection;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
@@ -80,6 +80,7 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
                     // To one window, so that nothing is typed twice. A second answer is refused too.
                     News::Request(request) => windows.emit_to(MAIN_WINDOW, "share-request", request),
                     News::Withdrawn(gone) => windows.emit_to(MAIN_WINDOW, "share-request-withdrawn", gone),
+                    News::Order(order) => windows.emit_to(MAIN_WINDOW, "share-request-order", order),
                     News::Typing(typing) => windows.emit("share-typing", typing),
                     News::Chat(chat) => windows.emit("share-chat", chat),
                 };
@@ -309,6 +310,43 @@ pub fn share_request_done(
     refusal(sent, reason)?;
     host.request_done(&id(request_id, "requestId")?);
     Ok(())
+}
+
+/// The answer to a `share-request-order`: done, or why not. False: too late, the guest was told
+/// already that nobody answered.
+#[tauri::command(async)]
+pub fn share_order_answer(
+    host: Host<'_>,
+    order_id: String,
+    ok: bool,
+    reason: Option<String>,
+) -> Result<bool, ShareError> {
+    let refused = refusal(ok, reason)?;
+    Ok(host.answer_order(&id(order_id, "orderId")?, refused))
+}
+
+/// The requests that wait in this tab, in their order, and whether the author of the first one
+/// could send it now. False when the tab is not shared.
+#[tauri::command(async)]
+pub fn share_queue_publish(
+    host: Host<'_>,
+    terminal_id: String,
+    ids: Vec<String>,
+    author_can_send: bool,
+) -> Result<bool, ShareError> {
+    let queue = queue(ids, author_can_send)?;
+    Ok(host.publish_queue(&id(terminal_id, "terminalId")?, queue))
+}
+
+fn queue(ids: Vec<String>, author_can_send: bool) -> Result<Queue, ShareError> {
+    /// More than all places of a line.
+    const MAX_IDS: usize = 64;
+    if ids.len() > MAX_IDS {
+        return Err(invalid("there are too many ids"));
+    }
+    let ids: Vec<String> = ids.into_iter().map(|request| id(request, "ids")).collect::<Result<_, _>>()?;
+    let head = ids.first().map(|first| QueueHead { reference: first.clone(), author_can_send });
+    Ok(Queue { ids, head })
 }
 
 /// Once when the main window starts its line, before it takes a request: after a reload it knows

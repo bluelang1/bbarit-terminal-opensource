@@ -11,7 +11,7 @@ use super::lobby::{Lobby, Seat};
 use super::network::is_private;
 use super::registry::{Caller, Guest, Refused, Registry, Way};
 use super::tls::Identity;
-use super::talk::Perm;
+use super::talk::{OrderKind, Perm};
 use super::words::is_message_id;
 use super::{ClientMsg, EndReason, ServerMsg, PROTOCOL_VERSION};
 use axum::body::Bytes;
@@ -764,6 +764,12 @@ impl Inbound {
             Ok(ClientMsg::Request { id, text }) if is_message_id(&id) => registry.request(*guest, &id, &text),
             Ok(ClientMsg::Chat { id, room, text }) if is_message_id(&id) => registry.chat(*guest, &id, room, &text),
             Ok(ClientMsg::Typing { on }) => registry.typing(*guest, on),
+            Ok(ClientMsg::Cancel { reference }) if is_message_id(&reference) => {
+                registry.order(*guest, OrderKind::Cancel, &reference);
+            }
+            Ok(ClientMsg::Send { reference }) if is_message_id(&reference) => {
+                registry.order(*guest, OrderKind::Send, &reference);
+            }
             _ => return false,
         }
         true
@@ -1191,6 +1197,7 @@ async fn show_terminal(
         cli: guest.cli_type.clone(),
         you: guest.who.participant_id.clone(),
         common: guest.who.common.then_some(true),
+        queue: Some(true),
     })
     .await?;
 
@@ -1230,6 +1237,13 @@ async fn show_terminal(
             changed = guest.history.changed() => {
                 changed.map_err(|_| Stop::End(EndReason::Ended))?;
                 wire.say_history(guest).await?;
+                continue;
+            }
+            // After the history, which has the texts. A new guest gets the line here too.
+            changed = guest.queue.changed() => {
+                changed.map_err(|_| Stop::End(EndReason::Ended))?;
+                let queue = guest.queue.borrow_and_update().as_ref().clone();
+                wire.say(ServerMsg::Queue(queue)).await?;
                 continue;
             }
             changed = guest.perm.changed() => {
@@ -1595,7 +1609,7 @@ mod tests {
             message(&mut client).await,
             json!({
                 "t": "hello", "v": 2, "guest": "Mina", "host": "Host", "tab": "api", "cli": "claude",
-                "you": invite.invite_id,
+                "you": invite.invite_id, "queue": true,
             })
         );
         assert_eq!(

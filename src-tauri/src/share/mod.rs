@@ -85,6 +85,37 @@ pub enum RefusedReason {
     Invalid,
     TooLong,
     Rate,
+    /// These four answer a `cancel` or a `send`, and nothing else. It went in, or is going in now.
+    #[serde(rename = "tooLate")]
+    TooLate,
+    /// Another request is before it.
+    #[serde(rename = "notHead")]
+    NotHead,
+    /// Something is in the way that a click does not end.
+    #[serde(rename = "notNow")]
+    NotNow,
+    /// It is not in the line.
+    #[serde(rename = "gone")]
+    Gone,
+}
+
+/// The requests that wait in the shared tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Queue {
+    /// Our ids, in the order of the line.
+    pub ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<QueueHead>,
+}
+
+/// The first of the line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueHead {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// The host's app would take a `send` of its author now.
+    pub author_can_send: bool,
 }
 
 /// One earlier request in the shared tab.
@@ -205,17 +236,22 @@ pub enum ServerMsg {
         you: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         common: Option<bool>,
+        /// This server takes `cancel` and `send`. A page must not send them to one without this:
+        /// an unknown message ends the connection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue: Option<bool>,
     },
     Snapshot { cols: u16, rows: u16, decset: Vec<u16>, data: String },
     Out { data: String },
     Size { cols: u16, rows: u16 },
     Status { status: Option<Status> },
     History { items: Vec<HistoryItem> },
-    Perm { request: bool, chat: bool },
+    Queue(Queue),
+    Perm{ request: bool, chat: bool },
     People { list: Vec<Person> },
     Typing { ids: Vec<String> },
     Result {
-        /// The guest's own id of what this answers.
+        /// The guest's own id of what this answers; for `cancel` and `send` their `ref`.
         id: String,
         ok: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,6 +282,16 @@ pub enum ClientMsg {
     Request { id: String, text: String },
     Chat { id: String, room: ChatRoom, text: String },
     Typing { on: bool },
+    /// Takes the guest's own request out of the line. `ref`: our id of it.
+    Cancel {
+        #[serde(rename = "ref")]
+        reference: String,
+    },
+    /// Wants the guest's own request typed now. Only the first of the line can be.
+    Send {
+        #[serde(rename = "ref")]
+        reference: String,
+    },
 }
 
 #[cfg(test)]
@@ -273,11 +319,11 @@ mod tests {
         check::<ServerMsg>(
             &fixture["server"],
             &[
-                "chat", "chats", "end", "hello", "history", "out", "people", "perm", "result", "size", "snapshot",
-                "status", "typing",
+                "chat", "chats", "end", "hello", "history", "out", "people", "perm", "queue", "result", "size",
+                "snapshot", "status", "typing",
             ],
         );
-        check::<ClientMsg>(&fixture["client"], &["auth", "chat", "request", "typing"]);
+        check::<ClientMsg>(&fixture["client"], &["auth", "cancel", "chat", "request", "send", "typing"]);
     }
 
     #[test]
@@ -308,6 +354,7 @@ mod tests {
                 R::TooLong, R::Rate,
             ],
         );
+        check(&fixture["lineReasons"], &[R::TooLate, R::NotHead, R::NotNow, R::Gone]);
         assert_eq!(
             serde_json::to_string(&ServerMsg::Status { status: None }).unwrap(),
             r#"{"t":"status","status":null}"#
@@ -322,6 +369,8 @@ mod tests {
             r#"{"t":"chat","id":"c1","room":"direct","text":"x"}"#,
             r#"{"t":"typing","on":1}"#,
             r#"{"t":"input","text":"ls"}"#,
+            r#"{"t":"cancel","ref":"rq1","by":"host"}"#,
+            r#"{"t":"send","id":"rq1"}"#,
         ] {
             assert!(serde_json::from_str::<ClientMsg>(bad).is_err(), "{bad}");
         }

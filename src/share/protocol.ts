@@ -67,7 +67,13 @@ export type EndReason = 'ended' | 'revoked' | 'replaced' | 'closing' | 'slow' | 
 
 export type ServerMsg =
   /** `guest`: the name everybody sees, as the server made it. `you`: this guest's participant id. */
-  | { t: 'hello'; v: 2; guest: string; host: string; tab: string; cli: string; you: string; common?: true }
+  // `queue`: this server takes `cancel` and `send`. One without it would end the connection for them.
+  | { t: 'hello'; v: 2; guest: string; host: string; tab: string; cli: string; you: string; common?: true; queue?: true }
+  /**
+   * The requests that wait, in the order of the line, by their id in `history`. `head`: the first of
+   * them, and whether the host's app would take a `send` of its author now.
+   */
+  | { t: 'queue'; ids: string[]; head?: { ref: string; authorCanSend: boolean } }
   | { t: 'snapshot'; cols: number; rows: number; decset: number[]; data: string }
   | { t: 'out'; data: string }
   | { t: 'size'; cols: number; rows: number }
@@ -199,11 +205,20 @@ function parseChatItem(v: unknown): ChatItem | null {
 function parseFields(m: Fields): ServerMsg | null {
   switch (m.t) {
     case 'hello': {
-      const { guest, host, tab, cli, you, common } = m;
+      const { guest, host, tab, cli, you, common, queue } = m;
       if (m.v !== PROTOCOL_VERSION) return null;
       if (!isString(guest) || !isString(host) || !isString(tab) || !isString(cli)) return null;
-      if (!isGuestId(you) || !isOptionalBoolean(common)) return null;
-      return { t: 'hello', v: PROTOCOL_VERSION, guest, host, tab, cli, you, ...(common ? { common } : {}) };
+      if (!isGuestId(you) || !isOptionalBoolean(common) || !isOptionalBoolean(queue)) return null;
+      return {
+        t: 'hello', v: PROTOCOL_VERSION, guest, host, tab, cli, you, ...(common ? { common } : {}), ...(queue ? { queue } : {}),
+      };
+    }
+    case 'queue': {
+      const { ids, head } = m;
+      if (!Array.isArray(ids) || !ids.every(isString)) return null;
+      if (head === undefined) return { t: 'queue', ids: [...ids] };
+      if (!isObject(head) || !isString(head.ref) || typeof head.authorCanSend !== 'boolean') return null;
+      return { t: 'queue', ids: [...ids], head: { ref: head.ref, authorCanSend: head.authorCanSend } };
     }
     case 'snapshot': {
       const { cols, rows, decset, data } = m;

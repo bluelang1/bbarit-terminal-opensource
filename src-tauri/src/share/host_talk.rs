@@ -173,6 +173,16 @@ impl ShareHost {
         self.registry.request_done(request_id);
     }
 
+    /// The window's answer to a guest who wanted to cancel or send. False: too late.
+    pub fn answer_order(&self, order_id: &str, refused: Option<RefusedReason>) -> bool {
+        self.registry.answer_order(order_id, refused)
+    }
+
+    /// The requests that wait, for the guests. False when the tab is not shared.
+    pub fn publish_queue(&self, terminal_id: &str, queue: super::super::Queue) -> bool {
+        self.registry.publish_queue(terminal_id, queue)
+    }
+
     /// The window starts anew: what it had taken before is over.
     pub fn free_taken_requests(&self) {
         self.registry.free_taken_requests();

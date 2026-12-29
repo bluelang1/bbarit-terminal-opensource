@@ -13,7 +13,7 @@ import type { ShareState, ShareTransport } from './transport';
 
 type Hello = Extract<ServerMsg, { t: 'hello' }>;
 type Perm = { request: boolean; chat: boolean };
-type CollabMsg = Extract<ServerMsg, { t: 'hello' | 'perm' | 'people' | 'typing' | 'result' | 'chats' | 'chat' }>;
+type CollabMsg = Extract<ServerMsg, { t: 'hello' | 'queue' | 'perm' | 'people' | 'typing' | 'result' | 'chats' | 'chat' }>;
 
 const NOTHING_ALLOWED: Perm = { request: false, chat: false };
 /** How long the line of a request stays that went through (ms). The history keeps it. */

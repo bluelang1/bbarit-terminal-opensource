@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 
 #[path = "chats.rs"]
 mod chats;
+#[path = "orders.rs"]
+mod orders;
+pub use orders::{GuestOrder, OrderKind};
 
 /// Requests of one guest that wait for an answer or for their turn.
 pub const MAX_WAITING: usize = 3;
@@ -162,11 +165,13 @@ pub(super) struct Room {
     /// Messages of all guests together.
     talked: Bucket,
     chats: Chats,
+    pub orders: orders::Orders,
 }
 
 impl Default for Room {
     fn default() -> Self {
         Self {
+            orders: orders::Orders::default(),
             requests: None,
             stops: 0,
             allow_chat: true,
@@ -965,7 +970,8 @@ impl Registry {
                     to_refresh.push(share_id.clone());
                 }
             }
-            let waits = room.waiting.iter().map(|w| w.until);
+            room.orders.refuse_late(live, now);
+            let waits = room.waiting.iter().map(|w| w.until).chain(room.orders.ends());
             next = waits.chain(room.people.iter().filter_map(|p| p.typing_until)).chain(next).min();
         }
         for share_id in to_refresh {

@@ -359,6 +359,8 @@ pub enum ShareEvent {
     Request(GuestRequest),
     /// For the main window too.
     Withdrawn(super::talk::Withdrawn),
+    /// What the author of a waiting request wants. For the main window, which has to answer.
+    Order(super::talk::GuestOrder),
     /// The participants who are writing a request now.
     Typing { share_id: String, ids: Vec<String> },
     Chat { share_id: String, item: HostChatItem },
@@ -1011,6 +1013,7 @@ impl Registry {
             killed,
             status: entry.status.subscribe(),
             history: entry.history.subscribe(),
+            queue: entry.room.orders.watch_queue(),
             started: entry.started.subscribe(),
             perm: may,
             people: others,
@@ -1118,6 +1121,8 @@ pub struct Guest {
     pub killed: watch::Receiver<Option<EndReason>>,
     pub status: watch::Receiver<Option<Status>>,
     pub history: watch::Receiver<Arc<Vec<HistoryItem>>>,
+    /// The requests that wait.
+    pub queue: watch::Receiver<Arc<super::Queue>>,
     pub started: watch::Receiver<()>,
     pub perm: watch::Receiver<Perm>,
     /// Everybody who is connected, in the order they came.
