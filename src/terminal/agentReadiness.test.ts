@@ -109,6 +109,21 @@ describe('agent readiness detection', () => {
     // tmux has a row of its own below.
     expect(looksLikeShellScreen(`${screen}\n\n\n[0] 0:zsh*            "host" 12:00 29-Dec-26`)).toBe(true);
   });
+  it.each([
+    'user@host % ls', 'user@host dir % ls -la', 'user@host:~/dir2$ rm x', '(venv) user@host:~$ ls', '[user@host dir]$ ls', 'root@host:/# ls',
+    '➜  dir ls', '➜  dir git:(main) ✗ ls', 'PS C:\\Users\\me> ls', 'C:\\Users\\me>dir', 'bash-5.2$ ls', 'sh-3.2# ls', 'host% ls', '$ ls', '# ls',
+    '~/dir $ ls', '~/dir main ❯ ls', '❯ ls', '╰─❯ ls', '╰─$ ls',
+  ])('sees a shell also with some other text behind the prompt: %s', (row) => {
+    expect(looksLikeShellScreen(`Bye!\n${row}`)).toBe(true);
+    // Ours is glued to it.
+    expect(looksLikeShellScreen(`Bye!\n${row}${TYPED}`, TYPED)).toBe(true);
+  });
+  it.each([
+    '› what is $ in bash', '> say # twice', '│ > user@host % ls │', '  gpt-5.5 high · 57% left · ~/dir', '~/dir · 57% left', '  context 42 % used',
+    'It costs 5 $ or more', '- see issue # 12', 'Total: $ 0.12', `${RULE}\n❯ ls\n${RULE}`, 'a > b', 'press ❯ to go on',
+  ])('sees none in a row of an agent that has such a character in it: %s', (row) => {
+    expect(looksLikeShellScreen(`Hello\n${row}`)).toBe(false);
+  });
   /** `{}` is where the text goes. */
   const AGENTS: [string, string][] = [
     ['Codex', '› {}\n\n  gpt-5.5 high · 57% left · ~/dir'],

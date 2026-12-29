@@ -851,7 +851,7 @@ async function runAutoInput(
     if (isTextLeft && opts.guestName !== undefined) markLeftover(terminalId, opts.guestName, clock.now(), opts.guestCommon);
     // Not while its Enter is owed: the record of that tells when it is over.
     else if (opts.guestName !== undefined && !g.pending) guestTextGone(terminalId);
-    else if (isTextLeft && !intoDialog) textStays(terminalId);
+    else if (isTextLeft && !intoDialog) textStays(terminalId, opts.source);
     if (!g.pending) automaticWriteOver(terminalId);
     // 6. 보류한 사람 키를 순서대로(쓰기 함수가 던져도)
     g.writing = false;
@@ -861,9 +861,12 @@ async function runAutoInput(
   return { ok: true, waitedMs };
 }
 
-/** Text of the app is in the box without its Enter. At a shell nothing waits for that. */
-function textStays(terminalId: string): void {
-  if (isReportNeeded(terminalId)) automaticTextStays(terminalId); else automaticTextGone(terminalId);
+/**
+ * Text of the app is in the box without its Enter. At a shell nothing waits for that. But the line of a shared
+ * tab does, whatever the tab is: the next request would go out behind it, as one prompt.
+ */
+function textStays(terminalId: string, source: AutoInputSource): void {
+  if (source === 'collab' || isReportNeeded(terminalId)) automaticTextStays(terminalId); else automaticTextGone(terminalId);
 }
 
 /**
@@ -914,7 +917,7 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
       const stays = o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed';
       if (guestName !== undefined) {
         if (stays) markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon); else guestTextGone(terminalId);
-      } else if (stays) textStays(terminalId);
+      } else if (stays) textStays(terminalId, fields.source);
       if (!stays) automaticTextGone(terminalId);
       // While something is written, the end of that says it.
       if (!g.writing) automaticWriteOver(terminalId);

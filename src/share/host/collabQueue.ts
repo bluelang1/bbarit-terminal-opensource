@@ -98,7 +98,7 @@ export interface CollabQueueDeps {
   takesPastes(terminalId: string): boolean;
   /** The last rows look like a shell prompt: the same check that keeps relay notes out of shells. */
   atShellPrompt(terminalId: string): Promise<boolean>;
-  /** The same for a tab that is `manualOnly`, with more kinds of prompts. `typed`: that may stand behind the prompt by now. */
+  /** The same for a tab that is `manualOnly`, with more kinds of prompts. `typed`: that was written there, and may stand behind the prompt. */
   looksLikeShell(terminalId: string, typed?: string): Promise<boolean>;
   /** The input gate holds a pasted text whose Enter it still owes. */
   hasUnsent(terminalId: string): boolean;
@@ -227,6 +227,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
   const shown = new Map<string, readonly QueueRow[]>();
   /** Where the author of the first one could send it, as it was told last. */
   const authorsTold = new Set<string>();
+  /** What was typed last in a terminal, unless it was sent. A shell may show it behind its prompt, over several rows. */
+  const unsentText = new Map<string, string>();
   const rowListeners = new Set<() => void>();
   let stopped = false;
   const remember = (requestId: string, isSent: boolean) => {
@@ -370,6 +372,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
   };
 
   const entered = (line: Line, terminalId: string) => {
+    unsentText.delete(terminalId);
     // Nobody will tell there that its turn is over.
     line.inAgent = deps.manualOnly(terminalId) ? null : { at: deps.now(), worked: deps.agentState(terminalId) === 'working' };
   };
@@ -430,7 +433,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     // Nobody says there that the agent has quit, for example inside tmux or ssh. The screen is all there is,
     // and the host sees it better: a second click counts more.
     const asksScreen = isManual && !press?.isNoShell;
-    if (asksScreen && await deps.looksLikeShell(terminalId)) {
+    if (asksScreen && await deps.looksLikeShell(terminalId, unsentText.get(terminalId))) {
       item.shellSeenAt = deps.now();
       return wait('shellPrompt');
     }
@@ -473,6 +476,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       onWriting() {
         item.state = 'writing';
         item.why = undefined;
+        unsentText.set(terminalId, typed);
         // From here on the gate says what is in the box.
         if (item.press) item.press.hasWritten = true;
         showRows(terminalId);
@@ -488,7 +492,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
           askGate().catch((): RequestGate => ({ ok: false, reason: 'unknown' })),
           asksScreen && deps.looksLikeShell(terminalId, typed),
         ]);
-        // The text is in there, so it cannot wait for a second click. The bar says that it is left.
+        // The text is in there, so it cannot wait for a second click. The gate marks the box,
+        // and the next one waits behind that: `leftover` for text of a guest, `box` for the host's.
         stoppedBy = !last.ok ? refused(GATE_REASON[last.reason ?? 'unknown']) : isShell ? refused('no-agent') : notHere(item);
         return !stoppedBy;
       },

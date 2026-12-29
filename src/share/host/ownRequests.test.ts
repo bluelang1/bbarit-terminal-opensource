@@ -329,6 +329,46 @@ describe('in a tab whose agent does not report its state, a text of the host', (
     expect([written, history()]).toEqual(['', [['ls', 'refused', 'no-agent']]]);
   });
 
+  /** Sends a text of the host in front of one of a guest. `act` runs when the text is in the box, before its Enter. */
+  async function leftBehind(text: string, act: (api: Awaited<ReturnType<typeof setup>>['api']) => void) {
+    codex();
+    const { api, ask } = await setup();
+    add(text);
+    ask('b');
+    await settle();
+    onWrite = () => { onWrite = () => {}; act(api); };
+    expect(sendRequestNow('t1', requestRowsOf('t1')[0].id)).toBe('sending');
+    await settle(10_000);
+    expect([sent, history().at(-1)!.slice(0, 2)]).toEqual([[], [text, 'refused']]);
+  }
+
+  it.each<[string, (api: Awaited<ReturnType<typeof setup>>['api']) => void]>([
+    ['the screen looks like a shell', () => { tail = 'Bye\nuser@host ~ % ls'; }],
+    ['the system does not know what is in front', (api) => { vi.spyOn(api, 'ownGate').mockResolvedValueOnce({ ok: false, reason: 'unknown' }); }],
+    ['the look takes too long', (api) => { vi.spyOn(api, 'ownGate').mockReturnValueOnce(new Promise(() => {})); }],
+    ['the host has pressed Ctrl+C', () => type('\x03')],
+  ])('holds the one of a guest behind it when it got no Enter because %s', async (_, act) => {
+    await leftBehind('ls', act);
+    expect([inputBoxMayHoldText('t1'), lineOf()]).toEqual([true, [['b', 'waiting', 'box']]]);
+    await settle(LONG_MS);
+    expect([sent, written]).toEqual([[], expect.not.stringContaining('손님')]);
+    tail = '';
+    confirmInputBoxEmpty('t1');
+    await settle();
+    expect(lineOf()).toEqual([['b', 'waiting', 'manual']]);
+  });
+
+  it.each<[string, string, string]>([
+    ['in one row', 'ls', 'Bye\nuser@host ~ % ls'],
+    ['in several', 'echo one two three', 'Bye\nuser@host ~ % echo one\n two three'],
+  ])('that is left behind a shell prompt stops the Send of the next one, too: %s', async (_, text, screen) => {
+    await leftBehind(text, () => { tail = screen; });
+    const before = written;
+    expect(sendRequestNow('t1', requestRowsOf('t1')[0].id)).toBe('sending');
+    await settle();
+    expect([written, lineOf(), inputBoxMayHoldText('t1')]).toEqual([before, [['b', 'waiting', 'shellPrompt']], true]);
+  });
+
   it('gets no Enter when an agent starts to report between the text and Enter', async () => {
     codex();
     await setup();

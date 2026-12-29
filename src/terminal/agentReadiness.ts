@@ -112,9 +112,30 @@ function isShellPromptRow(raw: string, isFramed: boolean): boolean {
     || /(?:^|\s)git:\([^)]+\)(?:\s*✗)?$/.test(row);
 }
 
+/** Prompts that are known by their beginning, so that a text may stand behind them. */
+const PROMPT_HEADS = [
+  /^(?:\([^)]*\)\s*)*\[?[\w.-]+@[\w.-]+\S*(?:\s+\S+){0,2}\s*[$%#>❯]$/,
+  /^(?:\([^)]*\)\s*)*[~/]\S*(?:\s+\S+){0,2}\s+[$%#❯]$/,
+  /^(?:[╭╰┌└]─+\s*)?[$%#❯]$/,
+  /^(?:[\w.-]+[$%]|\w*sh(?:-[\d.]+)?#)$/,
+  /(?:^|\s)git:\([^)]+\)(?:\s*✗)?$/,
+];
+/** This row is a shell prompt, with or without a text behind it. */
+function isShellRow(raw: string, isFramed: boolean): boolean {
+  if (isShellPromptRow(raw, isFramed)) return true;
+  const row = raw.trim();
+  if (/^[>›▌│┃]/.test(row) || (isFramed && row.startsWith('❯'))) return false;
+  if (/^(?:➜\s+\S|[A-Z]:\\[^>]*>|PS\s+\S[^>]*>\s)/i.test(row)) return true;
+  return [...row.matchAll(/[$%#>❯✗)](?=\s)/g)].some(({ index }) => {
+    const head = row.slice(0, index + 1);
+    return !/\d%$/.test(head) && PROMPT_HEADS.some((prompt) => prompt.test(head));
+  });
+}
+
 /**
- * The end of the screen looks like a shell, of any common kind, that waits for a command. `typed`: this was
- * written to the terminal just now, so it may stand behind the prompt. Wider than `looksLikePlainShellPrompt`,
+ * The end of the screen looks like a shell, of any common kind: it waits for a command, or has one behind its
+ * prompt that nobody has sent. `typed`: this was written to the terminal, so it may go on over several rows
+ * behind the prompt. Wider than `looksLikePlainShellPrompt`,
  * and so more often wrong: only for a question that a person can overrule.
  */
 export function looksLikeShellScreen(text: string, typed?: string): boolean {
@@ -125,7 +146,7 @@ export function looksLikeShellScreen(text: string, typed?: string): boolean {
   if (rows.length === 0) return false;
   const isFramed = (at: number) => rows.some((row, i) => (i === at - 1 || i > at) && FRAME_ROW_RE.test(row));
   const last = rows.length - 1;
-  if (looksLikePlainShellPrompt(rows.join('\n')) || isShellPromptRow(rows[last], isFramed(last))) return true;
+  if (looksLikePlainShellPrompt(rows.join('\n')) || isShellRow(rows[last], isFramed(last))) return true;
 
   // Without the blanks: where a row ends the terminal has none of those that were typed.
   const wanted = (typed ?? '').normalize('NFC').replace(/\s+/g, '');
@@ -138,7 +159,7 @@ export function looksLikeShellScreen(text: string, typed?: string): boolean {
   while (starts[at] > from) at -= 1;
   let col = 0;
   for (let left = from - starts[at]; left > 0; col += 1) if (/\S/.test(rows[at][col])) left -= 1;
-  return isShellPromptRow(rows[at].slice(0, col), isFramed(at));
+  return isShellRow(rows[at].slice(0, col), isFramed(at));
 }
 
 export function looksLikePlainShellPrompt(text: string): boolean {
