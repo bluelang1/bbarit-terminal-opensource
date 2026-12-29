@@ -1,6 +1,7 @@
 // 에이전트 간 위임(agent run / send / wait)의 순수 로직 — 자식에게 넣는 첫 메시지, 자식 →
 // 부모 노트 형식, 노트를 보낼 전이 판정, 부모별 대기열, 자식이 "끝났는지" 판정.
 // App.tsx 가 상태(agentLinks)와 입력 게이트 연결을 맡는다. 설계: docs/AGENT_RELAY.md
+import type { AgentPresence } from './agentPresence';
 import type { AgentTabState } from './programStatus';
 
 export interface AgentLink {
@@ -342,6 +343,20 @@ export function canDeliverToParent(parentState: AgentTabState | undefined): bool
   return parentState !== undefined && parentState !== 'blocked';
 }
 
+/**
+ * Notes for this parent are dropped, not kept: it is shown in another window, or its agent is known to have
+ * quit, so that a shell would get them. Asked before a flush, and again right before each note is typed. With
+ * `unknown` they wait (agentNotes.ts).
+ */
+export const areNotesUseless = (p: { presence: AgentPresence; isPoppedOut: boolean }): boolean => (
+  p.isPoppedOut || p.presence === 'shell' || p.presence === 'left'
+);
+
+/** Does this report of a parent let its waiting notes go? Not one from saved output: that is history. */
+export const letsNotesGo = (s: Pick<AgentStatusSnapshot, 'state' | 'cleared' | 'replaying'>): boolean => (
+  !s.replaying && !s.cleared && s.state !== 'blocked'
+);
+
 /** 부모의 7501 보고가 이보다 오래됐으면 에이전트가 떠났을 수 있다(셸만 남음) — 노트를 넣지 않는다. */
 export const PARENT_REPORT_MAX_AGE_MS = 30 * 60 * 1000;
 
@@ -349,8 +364,8 @@ export const PARENT_REPORT_MAX_AGE_MS = 30 * 60 * 1000;
  * 노트를 쌓을지: 부모가 셸 탭이 아니고, 7501 루트 상태가 working/blocked/done 이며 마지막
  * 보고가 30 분 안이다. idle(입력 대기 프롬프트일 수도, 에이전트가 끝나 셸일 수도)과 보고 없음은 거절.
  */
-export function parentAcceptsNotes(p: { cliType?: string; state?: AgentTabState; lastReportAt?: number; now: number }): boolean {
-  if (!p.cliType || p.cliType === 'shell') return false;
+export function parentAcceptsNotes(p: { cliType?: string; state?: AgentTabState; lastReportAt?: number; now: number; isRunning?: boolean }): boolean {
+  if (!p.cliType || p.cliType === 'shell' || p.isRunning === false) return false;
   if (p.state !== 'working' && p.state !== 'blocked' && p.state !== 'done') return false;
   return typeof p.lastReportAt === 'number' && p.now - p.lastReportAt <= PARENT_REPORT_MAX_AGE_MS;
 }
@@ -362,21 +377,17 @@ export function parentAcceptsNotes(p: { cliType?: string; state?: AgentTabState;
 export async function flushNotes(
   queue: PendingNotes,
   parentId: string,
-  send: (note: string) => Promise<{ ok: true } | { ok: false; reason: string }>,
+  /** `left`: how many of those taken are not sent yet, with this one. */
+  send: (note: string, left: number) => Promise<{ ok: true } | { ok: false; reason: string; written?: true }>,
 ): Promise<{ sent: number; stoppedBy?: string }> {
   const notes = takeNotes(queue, parentId);
   for (let i = 0; i < notes.length; i++) {
-    const res = await send(notes[i]);
+    const res = await send(notes[i], notes.length - i);
     if (res.ok) continue;
     if (res.reason === 'disposed') return { sent: i, stoppedBy: res.reason };
-    // The gate pasted this note, then the parent went blocked before Enter: it sits unsent in
-    // the input box and the gate presses its Enter once the dialog is answered (later gate
-    // requests wait for that). Pasting it again would double it, so only the rest waits.
-    if (res.reason === 'blocked-unsent') {
-      requeueFront(queue, parentId, notes.slice(i + 1));
-      return { sent: i, stoppedBy: 'blocked' };
-    }
-    requeueFront(queue, parentId, notes.slice(i));
+    // `written`: this note is in the input box without its Enter, whatever the reason. Typing it again
+    // would double it, so only the rest waits.
+    requeueFront(queue, parentId, notes.slice(res.written ? i + 1 : i));
     return { sent: i, stoppedBy: res.reason };
   }
   return { sent: notes.length };

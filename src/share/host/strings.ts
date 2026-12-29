@@ -61,8 +61,12 @@ export const pauseNewsText = (reason: PauseNews, s: ShareStrings): string =>
 /** The others are no news about a guest: they show as the state of the share. */
 export type GuestNotice = Extract<ShareNotice, { guest: unknown }>;
 
+/** For texts that have no room for a mark beside the name: a self-chosen name says so itself. */
+export const shownName = (name: string, common: boolean | undefined, s: ShareStrings): string =>
+  (common ? `${name || s.guestFallback} (${s.chosenName})` : name || s.guestFallback);
+
 export function noticeText({ kind, guest }: GuestNotice, s: ShareStrings): string {
-  const name = guest.name || s.guestFallback;
+  const name = shownName(guest.name, guest.common, s);
   switch (kind) {
     case 'connected': return fill(s.noticeConnected, { name });
     case 'disconnected': return fill(s.noticeDisconnected, { name });

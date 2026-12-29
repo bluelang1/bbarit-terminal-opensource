@@ -2,7 +2,8 @@
 // the truth; this is the last thing it said. It listens while somebody is subscribed, so there is
 // nothing to start or stop. No token is ever in here.
 import { useSyncExternalStore } from 'react';
-import { agentPresence, subscribeAgentPresence } from '../../terminal/agentPresence';
+import { agentPresence, subscribeAgentQuit } from '../../terminal/agentPresence';
+import { isManualTab } from '../../terminal/manualTab';
 import {
   EMPTY_VIEW, tauriShareApi, type ShareApi, type SharedTab, type ShareHostView, type ShareInviteView, type ShareNotice,
 } from './shareApi';
@@ -23,17 +24,22 @@ export interface ShareStore {
   anyLive(): boolean;
 }
 
-/** Why a tab cannot be shown to guests now. null: an agent runs in it. */
+/**
+ * Why a tab cannot be shown to guests now. null: an agent runs in it, or may in a tab for one that never says
+ * so (manualTab.ts).
+ */
 function agentProblem(terminalId: string): 'agentGone' | 'agentUnknown' | null {
   const presence = agentPresence(terminalId);
-  return presence === 'running' ? null : presence === 'shell' ? 'agentGone' : 'agentUnknown';
+  if (presence === 'shell') return 'agentGone';
+  return presence === 'running' || isManualTab(terminalId) ? null : 'agentUnknown';
 }
 
 export const useAgentProblem = (terminalId: string) =>
-  useSyncExternalStore(subscribeAgentPresence, () => agentProblem(terminalId));
+  useSyncExternalStore(subscribeAgentQuit, () => agentProblem(terminalId));
 
 /**
- * Guests must never see a plain shell, so nothing starts without an agent that says it is there.
+ * Guests must never see a plain shell, so nothing starts without an agent that says it is there. In a tab
+ * for an agent that never does, only a known shell prompt is in the way, here and on the Rust side.
  * Every start in the app goes through here: the first invite, and starting again. Another invite to
  * a live share starts nothing. An agent that waits for an answer can be silent for so long that its
  * report counts as too old, so that one is left to the Rust side, which looks at the terminal. It
@@ -44,13 +50,15 @@ function forAgentsOnly(api: ShareApi, shares: () => readonly SharedTab[]): Share
     const code = agentProblem(terminalId);
     if (code) throw { code, message: '' };
   };
+  const intoLiveOrRefuse = <T extends { terminalId: string; shareId?: string }>(args: T): T => {
+    const live = shares().find((s) => s.terminalId === args.terminalId && s.state === 'live');
+    if (live && agentProblem(args.terminalId)) return { ...args, shareId: live.shareId };
+    refuse(args.terminalId);
+    return args;
+  };
   return Object.assign(Object.create(api) as ShareApi, {
-    inviteCreate: async (args) => {
-      const live = shares().find((s) => s.terminalId === args.terminalId && s.state === 'live');
-      if (live && agentProblem(args.terminalId)) return api.inviteCreate({ ...args, shareId: live.shareId });
-      refuse(args.terminalId);
-      return api.inviteCreate(args);
-    },
+    inviteCreate: async (args) => api.inviteCreate(intoLiveOrRefuse(args)),
+    commonCreate: async (args) => api.commonCreate(intoLiveOrRefuse(args)),
     resume: async (args) => {
       const share = shares().find((s) => s.shareId === args.shareId);
       // Gone by now: the Rust side says so.

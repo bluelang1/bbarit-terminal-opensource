@@ -8,12 +8,15 @@
   --share-paper: #fff6dc; /* PAGE_COLORS in theme.ts */
   --share-card: #fffdf6;
   --share-ink: #111;
+  --share-edge: var(--share-ink); /* every outline */
+  --share-ring: #fff6dc; /* around the buttons over the terminal */
   --share-shadow: #111;
   --share-dots: rgba(17, 17, 17, 0.13);
   --share-focus: #0b57d0;
   --share-yellow: #ffd23f;
   --share-pink: #ff6b9d;
   --share-cyan: #3ec6ff;
+  --share-frame: var(--share-cyan); /* of the terminal with the focus */
   --share-mint: #5be39b;
   --share-red: #ff5a4f;
   /* Uneven, as if drawn by hand. */
@@ -32,10 +35,20 @@
 .share-guest[data-theme="dark"] {
   --share-paper: #15131a;
   --share-card: #231f2c;
-  --share-ink: #fff6dc;
+  /* Softer than in the light: thick lines and large fills this bright glow on a dark page. */
+  --share-ink: #ddd3ba;
+  --share-edge: #a08f6f;
+  --share-ring: var(--share-edge);
+  --share-white: var(--share-ink);
   --share-shadow: #7a6a9c;
   --share-dots: rgba(255, 246, 220, 0.09);
   --share-focus: #3ec6ff;
+  --share-yellow: #cfa53a;
+  --share-pink: #d4678d;
+  --share-cyan: #4a9fc4;
+  --share-frame: var(--share-focus);
+  --share-mint: #58b083;
+  --share-red: #d9655a;
   color-scheme: dark;
 }
 
@@ -80,7 +93,7 @@
   min-width: 44px;
   min-height: 44px;
   padding: 0 12px;
-  border: 2.5px solid var(--share-ink);
+  border: 2.5px solid var(--share-edge);
   border-radius: var(--share-round);
   background: var(--share-card);
   box-shadow: 3px 3px 0 var(--share-shadow);
@@ -123,7 +136,7 @@
   min-width: 0;
   min-height: 44px;
   padding: 8px 10px;
-  border: 2.5px solid var(--share-ink);
+  border: 2.5px solid var(--share-edge);
   border-radius: var(--share-round-2);
   background: var(--share-paper);
   color: inherit;
@@ -144,6 +157,7 @@
   grid-template:
     "head tools tools tools" auto
     "main main rail side" minmax(0, 1fr)
+    "ask ask rail side" auto
     / minmax(0, 1fr) auto 50px var(--share-side);
 }
 .share-layout[data-hidden] {
@@ -175,7 +189,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border: 3px solid var(--share-ink);
+  border: 3px solid var(--share-edge);
   border-radius: var(--share-round-big);
   background: var(--share-screen-bg, #1e1e2e);
   box-shadow: 6px 6px 0 var(--share-shadow);
@@ -195,7 +209,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border: 3px solid var(--share-ink);
+  border: 3px solid var(--share-edge);
   border-radius: var(--share-round-big);
   background: var(--share-card);
   box-shadow: 6px 6px 0 var(--share-shadow);
@@ -241,7 +255,7 @@
   width: 14px;
   height: 56px;
   margin-bottom: 78px; /* in the middle of the panel, not of what the tab leaves */
-  background: radial-gradient(circle, var(--share-ink) 2px, transparent 2.4px) 0 0 / 7px 7px;
+  background: radial-gradient(circle, var(--share-edge) 2px, transparent 2.4px) 0 0 / 7px 7px;
 }
 .share-resize:hover::before,
 .share-resize:active::before { background-color: var(--share-yellow); }
@@ -252,6 +266,7 @@
   grid-template:
     "head" auto
     "main" minmax(0, 1fr)
+    "ask" auto
     "tools" auto
     / minmax(0, 1fr);
 }
@@ -309,6 +324,7 @@
   grid-template:
     ". tools" auto
     ". side" minmax(0, 1fr)
+    ". ask" auto
     / minmax(0, 1fr) var(--share-panel);
 }
 [data-layout="short"] .share-main {
@@ -321,7 +337,7 @@
 [data-layout="short"] .share-tools {
   gap: 10px;
   padding: 7px 10px;
-  border-left: 3px solid var(--share-ink);
+  border-left: 3px solid var(--share-edge);
   background: var(--share-paper);
 }
 [data-layout="short"] .share-history {
@@ -339,7 +355,7 @@
   max-width: 45%;
   min-height: 44px;
   padding: 0 0 0 8px;
-  border: 2px solid var(--share-ink);
+  border: 2px solid var(--share-edge);
   border-radius: 24px 20px 24px 18px / 20px 24px 18px 24px;
   background: var(--share-card);
 }
@@ -410,7 +426,7 @@
   align-items: center;
   height: 32px;
   padding: 0 10px 0 6px;
-  border: 2.5px solid var(--share-ink);
+  border: 2.5px solid var(--share-edge);
   border-radius: 16px 13px 17px 12px / 13px 17px 12px 16px;
   background: var(--share-card);
   font-weight: 700;
@@ -424,7 +440,7 @@
   right: -5px;
   width: 8px;
   height: 8px;
-  border: solid var(--share-ink);
+  border: solid var(--share-edge);
   border-width: 2.5px 2.5px 0 0;
   background: inherit;
   transform: rotate(45deg) skew(-12deg, -12deg);
@@ -439,7 +455,7 @@
   margin-right: 6px;
   border: 2px solid #111;
   border-radius: 50%;
-  background: #fff;
+  background: var(--share-white, #fff);
   color: #111;
   font: 800 12px/16px system-ui, -apple-system, "Segoe UI", sans-serif;
   text-align: center;
@@ -457,7 +473,7 @@
 [data-status="blocked"] .share-bubble::before { content: "!"; }
 [data-status="done"] .share-bubble { background: var(--share-mint); color: #111; }
 [data-status="done"] .share-bubble::before { content: "✓"; }
-[data-compact] .share-bubble::before { background: #fff; }
+[data-compact] .share-bubble::before { background: var(--share-white, #fff); }
 [data-compact] [data-status="working"] .share-bubble::before { background: var(--share-cyan); }
 [data-compact] [data-status="blocked"] .share-bubble::before { background: var(--share-red); }
 [data-compact] [data-status="done"] .share-bubble::before { background: var(--share-mint); }
@@ -465,7 +481,7 @@
   flex-shrink: 0;
   margin-left: auto;
   padding: 1px 9px;
-  border: 2px solid var(--share-ink);
+  border: 2px solid var(--share-edge);
   border-radius: var(--share-round-2);
   background: var(--share-pink);
   color: #111;
@@ -520,7 +536,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: 14px;
-  border: 3px solid var(--share-ink);
+  border: 3px solid var(--share-edge);
   border-radius: var(--share-round-big);
   background: var(--share-card);
   box-shadow: 5px 5px 0 var(--share-shadow);
@@ -551,7 +567,7 @@
   width: 100%;
   margin: 2px 0;
   border: 0;
-  border-top: 2.5px dashed var(--share-ink);
+  border-top: 2.5px dashed var(--share-edge);
 }
 .share-menu-title { margin: 0; font-weight: 800; }
 .share-detail { font-size: 13px; font-weight: 500; }
@@ -570,7 +586,7 @@
   display: inline-block;
   min-width: 14px;
   padding: 0 6px;
-  border: 2px solid var(--share-ink);
+  border: 2px solid var(--share-edge);
   border-bottom-width: 4px;
   border-radius: 6px;
   font: 700 12px/18px system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -593,7 +609,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  border: 3px solid var(--share-cyan);
+  border: 3px solid var(--share-frame);
   border-radius: inherit;
   pointer-events: none;
 }
@@ -606,8 +622,6 @@
   top: 0;
   left: 0;
   transform-origin: 0 0;
-  /* Where the host's screen ends. */
-  outline: 1px solid rgba(128, 128, 128, 0.35);
 }
 .share-screen-scaled .xterm {
   height: 100%;
@@ -630,7 +644,7 @@
 /* Over the dark terminal in both themes. */
 .share-guest .share-floating button {
   border-color: #111;
-  box-shadow: 0 0 0 2px #fff6dc, 5px 5px 0 #111;
+  box-shadow: 0 0 0 2px var(--share-ring), 5px 5px 0 #111;
   animation: share-pop 200ms ease-out;
 }
 .share-guest:not([data-phase="live"]) .share-live { display: none; }
@@ -652,7 +666,7 @@
   margin: auto;
   overflow: auto;
   padding: 16px 20px 20px;
-  border: 3px solid var(--share-ink);
+  border: 3px solid var(--share-edge);
   border-radius: var(--share-round-big);
   /* Dots behind the burst, none behind the text. */
   background:
@@ -668,7 +682,7 @@
 }
 .share-last-update {
   padding: 1px 10px;
-  border: 2px dashed var(--share-ink);
+  border: 2px dashed var(--share-edge);
   border-radius: var(--share-round-2);
   background: var(--share-card);
   font-size: 13px;
@@ -703,7 +717,7 @@
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
 }
-.share-guest[data-theme="dark"] .share-stamp polygon { stroke: var(--share-ink); }
+.share-guest[data-theme="dark"] .share-stamp polygon { stroke: var(--share-edge); }
 .share-stamp[data-tone="cyan"] polygon { fill: var(--share-cyan); }
 .share-stamp[data-tone="pink"] polygon { fill: var(--share-pink); }
 .share-stamp[data-tone="red"] polygon { fill: var(--share-red); }
@@ -718,14 +732,14 @@
   gap: 8px;
   min-height: 56px;
   padding: 0 10px 0 14px;
-  border-bottom: 3px solid var(--share-ink);
+  border-bottom: 3px solid var(--share-edge);
   background: radial-gradient(circle, rgba(17, 17, 17, 0.16) 2px, transparent 2.4px) 0 0 / 9px 9px var(--share-yellow);
   color: #111;
 }
 .share-history-head h2 { flex: 1; min-width: 0; }
 .share-guest .share-history-head button {
   border-color: #111;
-  background: #fffdf6;
+  background: var(--share-white, #fffdf6);
   box-shadow: 2px 2px 0 #111;
   color: #111;
 }
@@ -756,7 +770,7 @@
 .share-history-empty p:first-of-type { font-size: 16px; font-weight: 800; }
 .share-empty-bubble {
   fill: var(--share-paper);
-  stroke: var(--share-ink);
+  stroke: var(--share-edge);
   stroke-width: 3px;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -765,7 +779,7 @@
 .share-request {
   margin-bottom: 12px;
   padding: 4px 6px 10px 12px;
-  border: 2.5px solid var(--share-ink);
+  border: 2.5px solid var(--share-edge);
   border-radius: var(--share-round);
   background: var(--share-paper);
   box-shadow: 3px 3px 0 var(--share-shadow);
@@ -851,7 +865,7 @@
   max-width: 420px;
   margin: auto;
   padding: 18px 22px 24px;
-  border: 3px solid var(--share-ink);
+  border: 3px solid var(--share-edge);
   border-radius: var(--share-round-big);
   background: var(--share-card);
   box-shadow: 7px 7px 0 var(--share-shadow);

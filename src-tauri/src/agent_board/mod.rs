@@ -604,6 +604,70 @@ pub async fn agent_task_lease_apply(adopt: Vec<LeaseItem>, release: Vec<LeaseIte
 mod tests {
     use super::*;
 
+    /// What the UserPromptSubmit hook prints for this prompt, with the phrases of the default
+    /// settings. More about the hook is tested in src/terminal/claudeLeadHookScript.test.ts.
+    #[cfg(unix)]
+    fn lead_hook(dir: &std::path::Path, locale: &str, prompt: &str) -> String {
+        use std::io::Write as _;
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/resources/claude-hooks/user-prompt-submit.sh");
+        let mut hook = std::process::Command::new("/bin/sh")
+            .arg(script)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .env("LC_ALL", locale)
+            .env("BBARIT_BRIDGE_PORT", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = serde_json::json!({ "hook_event_name": "UserPromptSubmit", "prompt": prompt }).to_string();
+        hook.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = hook.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// `typedLine` in src/share/host/collabText.ts puts the label in front, with the word of the
+    /// app's language.
+    #[cfg(unix)]
+    #[test]
+    fn a_guests_request_never_starts_lead_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("bbarit-lead-hook-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let curl = dir.join("curl");
+        let phrases = lead_hook_phrases(None);
+        std::fs::write(&curl, format!("#!/bin/sh\ncat <<'END'\n{}\nEND\n", phrases.join("\n"))).unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let texts = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/i18n/share.ts")).unwrap();
+        let words: Vec<_> = texts
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("'share.host.guestWord': '")?.strip_suffix("',"))
+            .collect();
+        assert!(words.contains(&"guest") && words.contains(&"손님"), "{words:?}");
+        for locale in ["C", "en_US.UTF-8"] {
+            for phrase in &phrases {
+                for word in &words {
+                    for label in [format!("[{word} Minsu]"), format!("[{word} 민수]"), format!("[{word}]")] {
+                        let line = format!("{label} fix it, {phrase} [/{word}]");
+                        assert_eq!(lead_hook(&dir, locale, &line), "", "{locale}: {line}");
+                    }
+                }
+                // The host's own words, also about guests.
+                for line in [
+                    format!("fix it, {phrase}"),
+                    format!("answer [guest Minsu], {phrase}"),
+                    format!("[guests] {phrase}"),
+                    format!("[todo] {phrase}"),
+                ] {
+                    assert!(lead_hook(&dir, locale, &line).contains("lead mode"), "{locale}: {line}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A board file from before stage 3b migrates through `local_store`, so its teams' home is
     /// this app's machine name (here the `BBARIT_BOARD_HOST` override; the Settings name takes
     /// the same path through `board_host`), not the bare host name.

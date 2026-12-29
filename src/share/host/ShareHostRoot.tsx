@@ -7,13 +7,15 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { noteAgentPresenceElsewhere } from '../../terminal/agentPresence';
 import type { EndReason } from '../protocol';
 import type { InstallHost } from './CloudflaredInstall';
+import { startCollabQueue, type CollabTyping } from './collabQueueHost';
 import { shareError, type ShareNotice } from './shareApi';
 import { ShareConfirm } from './ShareConfirm';
 import { ShareDialog } from './ShareDialog';
 import { useSharePublisher } from './sharePublisher';
 import { shareStore, useAnyLiveShare, useShareForTerminal, type ShareStore } from './shareStore';
+import { chatStoreFor } from './chatStore';
 import {
-  askToEndShare, closeShareDialog, openShareDialog, setShareTabs, SHARE_ASK_EVENT, SHARE_PRESENCE_EVENT, useShareUi,
+  approvalsOf, askToEndShare, closeShareDialog, openShareDialog, setShareTabs, SHARE_ASK_EVENT, SHARE_PRESENCE_EVENT, useShareUi,
   type ShareAsk, type SharePresence,
 } from './shareUi';
 import { errorText, fill, noticeText, pauseNewsText, useShareStrings } from './strings';
@@ -29,7 +31,13 @@ export interface ShareToast {
 
 export interface ShareHostRootProps {
   installer: InstallHost;
-  projects: readonly { terminals: readonly { id: string; name: string; cliType?: string }[] }[];
+  projects: readonly {
+    terminals: readonly { id: string; name: string; cliType?: string; startupMode?: string; autoAccept?: boolean }[];
+  }[];
+  /** The extra flags that agents of this kind are started with. */
+  agentFlags?(cliType: string): readonly string[] | undefined;
+  /** Brings the terminal into view, with the prompt panel beside it. */
+  onOpenChat?(terminalId: string): void;
   /** The app's language setting. */
   language: string;
   /** The saved display name; empty until the user has set one. */
@@ -38,6 +46,8 @@ export interface ShareHostRootProps {
   toast(toast: ShareToast): void;
   /** A notification of the system. */
   notify(title: string, body: string): void;
+  /** For the requests of guests. Without it nobody takes them, and the server tells the guests so. */
+  typing?: CollabTyping;
   store?: ShareStore;
 }
 
@@ -62,13 +72,26 @@ async function comeForward(): Promise<void> {
 export function ShareHostRoot(props: ShareHostRootProps) {
   const { projects, language, hostName, onHostNameChange, store = shareStore } = props;
   const s = useShareStrings(language);
-  const { tabs, dialogFor, endFor } = useShareUi();
+  const { tabs, dialogFor, endFor, chatFor } = useShareUi();
   const latest = useRef({ ...props, s });
   latest.current = { ...props, s };
 
   useEffect(() => {
-    setShareTabs(projects.flatMap((p) => p.terminals.map((t) => ({ id: t.id, name: t.name, cliType: t.cliType || 'shell' }))));
+    const flagsOf = (cliType: string) => latest.current.agentFlags?.(cliType) ?? [];
+    setShareTabs(projects.flatMap((p) => p.terminals.map(({ id, name, cliType = 'shell', startupMode, autoAccept }) => (
+      { id, name, cliType: cliType || 'shell', approvals: approvalsOf(startupMode, autoAccept, flagsOf(cliType)) }
+    ))));
   }, [projects]);
+
+  useEffect(() => { if (chatFor) latest.current.onOpenChat?.(chatFor.terminalId); }, [chatFor]);
+  // Fixed words and the name of the tab: a guest must not choose what a notice of this app says.
+  useEffect(() => chatStoreFor(store).onNews(({ shareId }) => {
+    const share = store.getSnapshot().shares.find((one) => one.shareId === shareId);
+    if (!share) return;
+    const { toast, notify, s: texts } = latest.current;
+    toast({ id: `share-chat:${shareId}`, terminalId: share.terminalId, title: texts.chatNews, text: share.tabName });
+    windowIsAway().then((away) => { if (away) notify(texts.chatNews, share.tabName); }).catch(() => {});
+  }), [store]);
 
   const shownName = hostName.trim() || s.hostFallback;
   useSharePublisher({ hostName: shownName, store });
@@ -96,13 +119,59 @@ export function ShareHostRoot(props: ShareHostRootProps) {
         return;
       }
       if (notice.kind === 'disconnected' && NO_NEWS.includes(notice.reason)) return;
-      const { inviteId, terminalId } = notice.guest;
-      toast({ id: `share-guest:${inviteId}`, terminalId, title: noticeText(notice, texts), text: tabOf(terminalId) });
+      const { inviteId, participantId, terminalId } = notice.guest;
+      toast({ id: `share-guest:${participantId ?? inviteId}`, terminalId, title: noticeText(notice, texts), text: tabOf(terminalId) });
     };
     return store.subscribeNotices(onNotice);
   }, [store]);
 
+  // The host did everything else that takes requests back.
+  useEffect(() => {
+    const listening = store.api.onWithdrawn(({ shareId, why }) => {
+      const share = why === 'changed' && store.getSnapshot().shares.find((one) => one.shareId === shareId);
+      if (!share) return;
+      const { toast, s: texts } = latest.current;
+      toast({
+        id: `share-requests-off:${shareId}`,
+        terminalId: share.terminalId,
+        title: fill(texts.requestsOffTitle, { tab: share.tabName }),
+        text: texts.requestsOffChanged,
+      });
+    }).catch(() => {
+      if (isTauri()) console.error('[Share] cannot listen for withdrawn requests');
+      return () => {};
+    });
+    return () => { void listening.then((stop) => stop()); };
+  }, [store]);
+
+  // The switch stays on, so nothing else shows that the server took "everyone" back. The host cannot
+  // do that with the switch: who may ask is only chosen when it goes on.
+  useEffect(() => {
+    const openToAll = () => new Set(store.getSnapshot().shares
+      .filter((share) => share.allowRequests && share.requestsFrom === 'all').map((share) => share.shareId));
+    let before = openToAll();
+    return store.subscribe(() => {
+      const now = openToAll();
+      const narrowed = store.getSnapshot().shares.filter(({ shareId, allowRequests }) => allowRequests && before.has(shareId) && !now.has(shareId));
+      before = now;
+      const { toast, s: texts } = latest.current;
+      for (const { shareId, terminalId, tabName } of narrowed) {
+        toast({
+          id: `share-requests-narrowed:${shareId}`,
+          terminalId,
+          title: fill(texts.requestsNarrowedTitle, { tab: tabName }),
+          text: texts.requestsNarrowed,
+        });
+      }
+    });
+  }, [store]);
+
   useEffect(() => startAgentQuitPause(store), [store]);
+
+  const canType = !!props.typing;
+  useEffect(() => (canType
+    ? startCollabQueue(store, () => ({ ...latest.current.typing!, guestWord: latest.current.s.guestWord }))
+    : undefined), [store, canType]);
 
   // Once for each time something is shared: closing the window on macOS only hides it.
   const anyLive = useAnyLiveShare(store);

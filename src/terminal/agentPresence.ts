@@ -13,11 +13,12 @@ import type { ProgramStatusHost } from './programStatusHandler';
  */
 export type AgentPresence = 'running' | 'shell' | 'left' | 'unknown';
 
-export function agentPresenceOf(state: Pick<ProgramStatusHost, 'programStatus' | 'agentLeft'>): AgentPresence {
+export function agentPresenceOf(state: Pick<ProgramStatusHost, 'programStatus' | 'agentLeft' | 'dialogMayBeOpen'>): AgentPresence {
   // Before the records: `done` and `idle` ones outlive an agent that was killed.
   if (state.agentLeft) return state.agentLeft === 'prompt' ? 'shell' : 'left';
   if (agentProgramRunning(state.programStatus)) return 'running';
-  return state.programStatus?.reported ? 'shell' : 'unknown';
+  // The record of the agent itself was dropped as too old: that only a child took its own back says nothing of it.
+  return state.programStatus?.reported && !state.dialogMayBeOpen ? 'shell' : 'unknown';
 }
 
 /**
@@ -25,7 +26,7 @@ export function agentPresenceOf(state: Pick<ProgramStatusHost, 'programStatus' |
  * agent that never reports may run behind a prompt mark when the shell does not mark command starts.
  */
 export function agentQuitToShell(
-  state: Pick<ProgramStatusHost, 'programStatus' | 'agentLeft' | 'lastCommandStartAt' | 'replayingOutput'> | undefined,
+  state: Pick<ProgramStatusHost, 'programStatus' | 'agentLeft' | 'dialogMayBeOpen' | 'lastCommandStartAt' | 'replayingOutput'> | undefined,
 ): boolean {
   return !!state && !state.replayingOutput && agentPresenceOf(state) === 'shell'
     && (!!state.programStatus?.reported || state.lastCommandStartAt !== undefined);
@@ -64,6 +65,16 @@ export function noteAgentPresenceElsewhere(terminalId: string, presence: AgentPr
 export const agentPresenceHere: Lookup = (terminalId) => host(terminalId);
 
 export const agentPresence = (terminalId: string): AgentPresence => host(terminalId) ?? elsewhere.get(terminalId) ?? 'unknown';
+
+/**
+ * For input that may wait for hours: has the agent that runs here now quit by the time of the answer? Then
+ * a shell would run the text. Not when nothing is known, as after an old report was dropped or while the
+ * tab moves to a window of its own.
+ */
+export function watchAgentQuit(terminalId: string): () => boolean {
+  const wasRunning = agentPresence(terminalId) === 'running';
+  return () => wasRunning && ['shell', 'left'].includes(agentPresence(terminalId));
+}
 
 const EVENTS = [AGENT_STATUS_EVENT, AGENT_GONE_EVENT, PTY_REPLAYED_EVENT];
 

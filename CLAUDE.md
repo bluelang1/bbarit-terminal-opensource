@@ -58,7 +58,7 @@ Build/test gotchas:
 - Product URLs come from src/config/endpoints.ts (VITE_BBARIT_*); do not add
   bbarit.com literals elsewhere. Local ports: bridge 19980/19981, design
   19985/19986, collab 19990, share 19995/19996, mcp-bridge 9223/9323.
-- Tab sharing, view only (user doc: docs/TAB_SHARING.md). Rust, src-tauri/src/share/: registry = who may watch, server =
+- Tab sharing (user doc: docs/TAB_SHARING.md). Rust, src-tauri/src/share/: registry = who may watch, server =
   guest page + WebSocket, host = starts/stops server and tunnel with the live shares, tunnel =
   our own cloudflared, store = kv key `octo-share-registry` (refused by the kv commands too),
   commands = `share_*` + events `share-state` / `share-notice`. Port 19995/19996 is bound only
@@ -99,6 +99,14 @@ Build/test gotchas:
   notice; the only reason that is saved, the others are `restart` after one). Nothing resumes a
   paused share but the host. Rust cannot tell which program is in front (vim, ssh, tmux, a second
   shell pass), answers nothing on Windows (reports only), and refuses a shell with job control off.
+- Tab sharing, guests' requests and chat: Rust checks and keeps people (talk.rs, words.rs, chats.rs,
+  host_talk.rs) and never types; `share-request` goes to the main window only, and collabQueue.ts types it
+  through `queueAutoInput` (source `collab`, never `force`; docs/AGENT_INPUT_GATE.md section 6). Any other
+  way for guest text into a PTY is a security bug. `allowRequests` is off after every pause, resume and
+  restart, refused on Windows (`noLook`), and bound to the front process group of when it was allowed.
+  `removeInvisible` (src/share/protocol.ts) must equal `is_hidden` (words.rs); a test compares them.
+  Kick, revoke and blocking a common guest set `common.open` false; `share_common_open` keeps the token.
+  Look at the host UI without the app: `npx vite --config vite.share.config.ts`, /share-host-dev.html.
 - tauri-plugin-mcp-bridge is vendored (src-tauri/vendor); upgrade by re-copying
   the crate and re-applying `upgrade_allowed` in websocket.rs.
 - Fork auto-update: `npm run tauri:build:fork` layers src-tauri/tauri.fork.conf.json
@@ -199,7 +207,19 @@ Build/test gotchas:
   docs/AGENT_INPUT_GATE.md.
 - Re-attaching a terminal replays saved PTY output through the parsers with
   `replayingOutput` set; output-driven handlers must not alert or reply during it.
-- `bbarit-ctl term write` waits up to 40 s (gate) and takes `--force`.
+- `bbarit-ctl term write` / `agent send` answer within ~4 s (src/terminal/ctlInput.ts): refused at once behind
+  known text in the input box (`--force` sends it along, except behind a guest's text) and, as `elsewhere`, for
+  a tab open in another window where Enter does not send (also with `--force`). Refused text is never typed later.
+  `no-writer`: the tab has no PTY yet (restored and never opened; src/terminal/tabNotStarted.ts asks `check_pty_alive`).
+- Gate reason `not-claude`: a guest's text is typed only into tabs of cliType `claude` whose agent has not quit. One exception,
+  `hostSent: true`: the host's Send in a tab of another agent that does not report (`isManualTab`, src/terminal/manualTab.ts);
+  set in collabQueueHost.ts only. `queueAutoInput` without `origin` and `force` counts as a guest's, so label the app's own input `origin: 'own'`.
+- Request window of a shared tab: the line in src/share/host/collabQueue.ts is the only path that types requests, the host's own too (`addOwn`);
+  a new feature adds to the line and never calls the gate for it. In manual tabs nothing goes by itself, and `hostSent` comes only from the
+  host's press. Text of the line that stays without its Enter must mark the box, a guest's (`markLeftover`) and the host's (`textStays`) alike, or
+  the next one goes out behind it. `looksLikeShellScreen` runs before the text and before Enter. Guests' `cancel` / `send` go through
+  src-tauri/src/share/orders.rs (author checked by connection, a bucket of their own). Design:
+  docs/superpowers/specs/2026-12-29-shared-request-window-design.md, for users docs/TAB_SHARING.md.
 - One ctl request is cut at 5 s by the mcp-bridge (vendored `execute_js.rs`), whatever
   timeout ctl passes: an app handler must reply at once, and anything slower is polled from
   ctl (`agent send` polls `agent.status` for the submit watch, src/terminal/submitWatch.ts).

@@ -367,8 +367,12 @@ describe('createAgentBudgetWatcher', () => {
   });
 
   it('text left unsent or a shell prompt: no retry, lead-only note', async () => {
-    for (const [reason, why, phrase] of [['blocked-unsent', 'unsent', 'sitting unsent'], ['shell-prompt', 'shell', 'shell prompt']] as const) {
-      const h = harness({ children: [child()], gate: async () => ({ ok: false, reason }) });
+    const isWritten = { written: true } as const;
+    for (const [reason, why, phrase, more] of [
+      ['blocked', 'unsent', 'sitting unsent', isWritten], ['typing', 'unsent', 'sitting unsent', isWritten], ['cancelled', 'unsent', 'sitting unsent', isWritten],
+      ['shell-prompt', 'shell', 'shell prompt', {}], ['elsewhere', 'elsewhere', 'open in another window', {}],
+    ] as const) {
+      const h = harness({ children: [child()], gate: async () => ({ ok: false, reason, ...more }) });
       h.watcher.arm('c1', true);
       h.watcher.sync();
       h.publish({ c1: ok(41) });

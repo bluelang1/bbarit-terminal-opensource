@@ -66,6 +66,11 @@ describe('starting', () => {
     presence = 'unknown';
     await says(AGENT_STATUS_EVENT, { state: 'idle', cleared: true, reset: true });
     expect(screen.getByText(s.errorAgentUnknown).textContent).toContain('2.1.295');
+    // One that does not report will not after a message either.
+    expect(SHARE_STRINGS.en.errorAgentUnknown).toMatch(/start it again/);
+    expect(SHARE_STRINGS.en.errorAgentUnknown).not.toMatch(/message/);
+    expect(SHARE_STRINGS.ko.errorAgentUnknown).toMatch(/다시 시작/);
+    expect(SHARE_STRINGS.ko.errorAgentUnknown).not.toMatch(/메시지/);
     expect(resume().disabled).toBe(true);
     presence = 'running';
     await says(AGENT_STATUS_EVENT, { state: 'idle' });

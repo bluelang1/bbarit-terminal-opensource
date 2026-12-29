@@ -1,8 +1,9 @@
-# Sharing a tab (view only)
+# Sharing a tab
 
 Let somebody watch an agent tab in their browser. They see the screen, the agent's status and the
-requests sent in the tab. They cannot type, approve or click anything in it. How it is protected
-is in [SECURITY.md](../SECURITY.md), section "Tab sharing".
+requests sent in the tab, and they can chat with you. They cannot type into the tab unless you
+[let them send requests](#letting-guests-send-requests), and they can never approve or click anything
+in it. How it is protected is in [SECURITY.md](../SECURITY.md), section "Tab sharing".
 
 ## How to use it
 
@@ -40,8 +41,10 @@ They see no other tab, and nothing of the app around the terminal.
 
 ### What guests can do on their page
 
-Guests cannot type into the tab or approve anything. On their own page they can:
+Guests cannot approve anything, and can send requests only while you allow it. On their own page they
+can:
 
+- **Chat** with everyone in the share, or with you alone ([below](#chat)).
 - **Text size**: `−` / `+` change it by 1 px, and the menu between them has small (11), normal
   (14), large (18), "fit automatically" and "show the whole terminal". Keys `+`, `-`, `0`.
   On a phone two fingers zoom, and one finger moves the terminal.
@@ -50,9 +53,258 @@ Guests cannot type into the tab or approve anything. On their own page they can:
   from the bottom that can take half or all of the height.
 - **Full screen** (`f`, where the browser allows it), **light / dark / system theme**, **keep the
   screen on**, and **copy the selected text** of the terminal.
+- **Style**, under the theme in the settings menu: **Calm** (the first one, in the colours of the
+  terminal) or **Comic** (heavy lines and drawn parts), each with every theme.
 - `?` lists the keys (on wide screens).
 
-These choices are saved in the guest's browser only. The invite token is never saved there.
+These choices are saved in the guest's browser only. The invite token is kept there only until the
+browser tab is closed.
+
+## One invite for several people
+
+A personal invite is for one person, and you give the name. Under **Common invite** in **Manage
+invites** you can also make one link and one token for several people. They can all be connected at the
+same time: 10 at first, and you can set 2 to 50.
+
+Guests of the common invite type their own name when they come in. **Nobody checks these names**, so
+they are marked "chose this name themselves" wherever they show. If a name is in use already, a number
+is added. A few names, such as "host", "admin" and your own display name, are refused. If it matters
+who sent a request, make an invite for each person instead.
+
+| Button | What happens |
+| --- | --- |
+| **New token** | Everybody who came with the old token is disconnected, and it stops working. |
+| **Turn off** | The same, without a new token. Personal invites stay. If there are none, the share ends. |
+| **Let new people in again** | Shown after somebody was removed or blocked, see [below](#blocking-and-removing-somebody). |
+
+If everyone may send requests, each of these three changes that to **Only people with a personal
+invite**, and so does making a common invite where there was none: other people can come in than when
+you allowed it. Requests of common guests that still wait are not typed. To allow everyone again, turn
+**Allow others to type** off and on.
+
+## Letting guests send requests
+
+A request is text that a guest writes on the page and that the app types into the agent of the shared
+tab, with Enter.
+
+**Whoever may send requests can make the agent do anything it may do on this computer**: change files,
+run commands, use your accounts and your quota. The app starts Claude Code with approvals off unless
+you chose otherwise, and then nothing asks you first. Guests can also ask the agent to show secrets,
+and everybody who watches sees the answer. This goes on while you are away.
+
+To switch it on:
+
+1. Turn on **Allow others to type** in the row below the terminal. It is off at first.
+2. Read the warning. If the tab was started with approvals off, or the app cannot tell, the first line
+   says so. The app knows only how the tab was started, not a mode you changed inside the agent since.
+3. Choose who may send requests: **Only people with a personal invite** (chosen at first), or everyone,
+   also people with the common invite.
+4. Press **Let these people use the agent on this computer**. The app asks this every time.
+
+Turn the switch off to stop. Requests that still wait are not typed then, and their guests read that
+they were cancelled, as in the history. **A request the agent already took goes on**: stop it in the agent.
+
+The switch goes off by itself, and you have to turn it on again, when
+
+- sharing pauses, for whatever reason, and so also after **Start again** and after a restart of the app,
+- another program is in the tab than when you turned it on. The app checks this each time a request is
+  about to be typed. That request and all others that wait are dropped, and a notice tells you, or
+- you make an invite that opens the share in a wider way, or for another agent, than before.
+
+### What happens to a request
+
+- The guest writes it in the box under the terminal; ✕ at the right end of the field clears what is typed there.
+- It has at most 4,000 characters. Line breaks are typed as " / ", so it is always one line. `@file` does
+  not work: a space is put after the `@`. Characters that nobody can see are taken out.
+- It is typed with a label around it, `[guest Minsu] fix the login test [/guest]`, so the agent and you
+  can see where it came from, and it cannot start with a command such as `!` or `/`. The word is
+  "손님" when the app is in Korean. The request history shows the text without the label.
+- The app does not react to the phrase that makes an agent the lead of a team
+  ([AGENT_RELAY.md](AGENT_RELAY.md), "Lead mode") when it is in a request. The agent still reads it, and
+  a guest can ask it to start other agents like anything else.
+- All requests of a tab, the guests' and yours, stand in **one line** and go in one at a time, in the order they
+  came. In a Claude tab each goes in by itself once the agent has finished its turn. In a tab of an agent that
+  does not report its status you [send each one by hand](#tabs-where-you-send-by-hand).
+- What is in the way makes a request wait, not fail ([the reasons](#why-the-first-request-waits)). In a Claude
+  tab a guest's text never answers a question of the agent: you do, and then the line goes on.
+- The guest sees whether a request waits, was sent or was refused, and why. Everybody in the share sees
+  it in the request history, and the whole line in its order above the request box.
+
+Requests do not work in a plain shell tab. They do not work **on Windows** either, because the app cannot
+check there what runs in the tab, and the switch is disabled. While the terminal is in a window of its own,
+requests are refused.
+
+### The Requests window
+
+It is below the terminal while **Allow others to type** is on, and shows the line. ✕ takes a request out.
+**Send** is on the first one and sends it now. Folded, the window shows only how many wait.
+
+| | You | The guest who wrote it | Other guests |
+|---|---|---|---|
+| Cancel a request (✕) | any | yes | no |
+| **Send** the first one now | yes | only when nothing is in the way; never in a tab where you send by hand | no |
+| Say that the input box is empty | yes | no | no |
+
+The app checks who wrote a request by the guest's connection, not by what the page shows. A guest whose input
+you blocked can do neither. As the app sends the first request by itself as soon as nothing is in the way,
+guests see **Send** only for a moment, if at all.
+
+**Cancelling.** A request that has started to go in cannot be cancelled any more. One whose text is in the box
+behind an open approval can, and its text stays in the box. A request that its guest cancels before anything of
+it was typed leaves the history, too. One that you cancel stays there as refused.
+
+**Requests of your own.** Write in the field at the bottom of the window, then press Enter or **Add**
+(Shift+Enter makes a new line).
+
+- They wait for the same things as those of the guests, and pass the same checks right before typing and before
+  Enter. They are not taken when no agent is in the tab.
+- They are typed as you wrote them, with their line breaks and without a label, so `/` commands and `@file`
+  work. After a command that Claude Code answers without a turn, such as `/clear`, the line can stop with "The
+  agent does not react": press **Send** on the next one.
+- Guests see them in the line and in the history.
+- When your text was typed and its Enter was not pressed, the row says that it was refused, and the text stays
+  in the box. The next request then waits behind it ("Text the app typed for you is still in the input box"),
+  and **Send** on it is off, because both would go out as one prompt. Send or clear the text, and if the line
+  does not go on, press **The input box is empty** in the bar. What you send that way is a new row in the history.
+
+#### Why the first request waits
+
+| The window says | Why | **Send** |
+| --- | --- | --- |
+| "Goes in when the agent has finished" | The agent works. | off |
+| "Answer the approval dialog first" | The agent waits for an approval or an answer. | off |
+| "Goes in when you stop typing" | You typed in the terminal within the last 3 seconds. | off |
+| "The terminal has text you were typing" | Text of yours may be in the input box. | says that the box is empty, for this one time. Your own automatic input that waits goes in after the request |
+| "Text the app typed for you is still in the input box. …" | The app typed a text for you, a request of your own for example, and did not press Enter. | off: send or clear it, then press **The input box is empty** in the bar |
+| "There is text left in the input box" | A guest's text was written there and not sent. | off: use **Clear** and **The input box is empty** in the bar |
+| "The agent does not react" | It reported no work within 10 seconds after the last request. | on |
+| "Check the key that sends a message" | You pressed **Send**, and the app knows no key that sends in this Claude Code. | on |
+| "The agent's state is not known. The line goes on when it reports again" | The agent was there, and has not reported for a long time. | off |
+| "Check the screen, then press Send" | A tab where you send by hand. | on |
+| "This looks like a shell prompt. Check that the agent is running" | The same kind of tab, and you pressed **Send**. | on: a second press within 10 seconds sends it |
+| "No agent is running" | The same kind of tab, and the program there takes no pastes, for example while it still starts. | off |
+
+#### Tabs where you send by hand
+
+By itself the app types requests only into a tab opened for Claude Code, whose status it knows. In a tab
+opened for **another agent that does not report its status** (Codex, Gemini and others) nothing goes in until
+you press **Send**, for your own requests as well. Guests can put requests into the line and cancel their own,
+but not send them.
+
+- **The app cannot see there whether the agent works or asks for an approval.** Look at the screen before you
+  press: with a question open, the text and its Enter could answer it.
+- **If the agent has quit to a shell, pressing Send can run the text in the line, a guest's or yours, as a
+  command.** The app notices a shell in front of the tab itself, but not one inside tmux, ssh or another shell.
+  There it can only look at the screen. When the end of it looks like a shell prompt, with or without a text
+  behind it, nothing is typed and the request says so. If you see that it is no shell, press **Send** again
+  within 10 seconds; that counts once, for that request.
+- The app looks again before it presses Enter. When a shell prompt is there by then, the text stays in the box
+  without its Enter and the request is refused.
+- When an agent starts to report its status in such a tab, for example Claude Code that you started by hand,
+  requests are refused.
+
+#### Known limits of the line
+
+- The app does not know every shell prompt, for example one with something at its right end. And an agent whose
+  last row looks like a prompt needs a second press of **Send** each time.
+- While the window of the app is hidden, the system slows its timers down, and requests can be typed later
+  than otherwise. A look that comes late checks the tab once more before it refuses a request.
+- The line is not saved. What waits when the app quits is not typed after the next start.
+- The order cannot be changed.
+
+### When requests stand still
+
+The bar below the terminal says when requests need you:
+
+| The bar says | Why, and what to do |
+| --- | --- |
+| "A request is waiting: your own text may be in the input box" | You pressed keys there and did not send or clear the text, or the app was restarted and cannot know. Send it, or empty the box and press **The input box is empty**. |
+| "Text from … is still in the input box" | A guest's text was written, but its Enter was held back, for example because you removed the guest at that moment. Press **Clear**: the app presses Ctrl+U until all rows are gone, which can take 5 seconds. If the message stays, look at the box and press **The input box is empty** when it is. Until then the app types nothing there by itself, also no scheduled job. |
+| "The agent did not react to the last request" | The agent did not report any work within 10 seconds. Look at the tab, then press **Go on** to have the next request typed. |
+| "A request was refused: the app has no key that sends in this Claude Code" | In Claude Code's `keybindings.json` the text is sent with a key that the app cannot press. Bind `chat:submit` to `enter`, `shift+enter` or `cmd+enter`. |
+
+These end such a message, and nothing else does:
+
+- **You send the text, and Claude Code reports a prompt that is exactly the text the app knows to be in the
+  box**, with nothing typed after it. Enter alone is no proof: it can also pick an entry of a menu. The app
+  does not know the text after you edited it (an arrow key, Ctrl+U, Ctrl+C, a click into it; Backspace at the end is fine),
+  after a menu completed it, when you sent a second prompt before the first was reported, or when there was
+  text before a restart. Some `/` commands are not reported, nor is anything by Claude Code that you started
+  by hand in another kind of tab. In all these cases press the button.
+- **You press The input box is empty.** The button is always beside **Clear**.
+- **The terminal is closed or gets a new shell.**
+- In a tab of another agent that does not report its status: you press Enter, and what you typed was shown on
+  the screen. Not for a prompt that you brought back with an arrow key. **Send** on a request ends it, too.
+
+**Clear** does not end it: the app cannot see whether the box is empty, so look at it and press **The input
+box is empty**. While Claude Code does not report its status, **Clear** presses nothing, because a question
+may be open.
+
+Only guests' requests wait whenever text **may** be in the box. Your own automatic input (agent notes,
+scheduled jobs, `term write`, your messages from Telegram, Discord or Slack) waits only behind text the app
+knows of: a draft you typed and left, or text of the app that was not sent. The same bar, with a count, says
+so, also in a tab that is not shared. When the app does not know what is in the box, for example after Esc
+or an arrow key, your own automatic input is typed, and it can end up behind a draft of yours. Text a guest
+left in the box holds everything.
+
+Ctrl+C and Ctrl+U in the tab do not end it. Ctrl+C may only stop the agent, and Ctrl+U removes one row and
+leaves shell mode (`!`) on. So after you gave up a draft with Ctrl+C, a waiting request needs one more
+click from you, unless you send a prompt of your own first.
+
+**After the app was restarted, or its window was loaded again**, it cannot know whether a guest's text is
+left in the input box of a tab in which requests were on. So the bar says "Text from Guest is still in the
+input box" there, even when the box is empty. Until one of the above has ended that, whatever the app would
+type there is refused: scheduled jobs, notes of other agents, and also buttons you click. Your first prompt
+after the restart may not be enough. Look at the box first: Enter sends what is in it.
+
+What Ctrl+U and Ctrl+C do to the text was measured in Claude Code 2.1.358, and in no other agent.
+
+### Blocking and removing somebody
+
+Press **N connected** in the row below the terminal for the list of participants.
+
+| | **Block input** | **Remove** |
+| --- | --- | --- |
+| The person | still watches, but cannot chat or send requests | is disconnected right away |
+| Their waiting requests | not typed | not typed |
+| Coming back | press the button again to allow input | personal invite: its token stops working. Common invite: that browser is refused until the share ends |
+| The common invite | closes to new people | closes to new people |
+| After a restart of the app | **forgotten**, but the common invite stays closed | still holds |
+
+**Disconnect** next to a personal invite does the same as **Remove**.
+
+Somebody with a personal invite who also came in with the common token, in the same browser, is in the list
+twice. **Block input** on one of the two blocks both, and allowing input again is for both as well. The app
+cannot tell that somebody in a different browser is the same person: block that one separately, and also one
+that comes into the list only after the block. **Remove** the one with the personal invite to cut off both.
+Removing the one from the common invite (it says "chose this name themselves") leaves the personal invite as
+it is.
+
+The common invite closes because anybody who has the token could come in again from another browser, as
+somebody new. That goes for people with a personal invite too: they may have the common token as well.
+Allowing input again does not open it. While it is closed, people who were here since the app was started can still come back,
+and new ones are told to try later. After a restart the app knows none of them any more, so nobody gets
+in with the common token until you open it again. To do that, in **Manage invites**:
+
+- **Let new people in again** keeps the same token. The person you removed or blocked still has it and
+  **can come back from another browser**. So if everyone could send requests, only people with a personal
+  invite can from then on, until you allow everyone again.
+- **New token** keeps that person out. Everybody else with the common invite is disconnected too and
+  needs the new token. Requests go back to personal invites here as well.
+
+## Chat
+
+Press **Chat** in the row below the terminal. It opens the Chat tab of the prompt panel. You can write to
+everyone or to one person. Guests can write to everyone or to you alone, not to each other in private.
+
+- Chat goes to people. It is never typed into the terminal.
+- It works at first, also while requests are off. **Allow chat** in the Chat tab turns it off for
+  everybody, you included. **That is not saved**: after a restart of the app chat is on again as soon as
+  you start the share again.
+- A message has at most 2,000 characters and is shown as plain text. Links in it cannot be clicked.
+- The last 200 messages are kept for everyone's chat and for each private one, fewer if they are very
+  long. They are in memory only: they stay when you pause, and are gone when the share ends or the app
+  quits. Somebody who comes in later sees the earlier messages to everyone.
 
 ## When a tab can be shared
 
@@ -60,10 +312,20 @@ Only while an agent runs in it. To start sharing, or to start again after a paus
 must be true:
 
 - The agent reports its status to the terminal (OSC 7501, see
-  [AGENT_STATUS_OSC7501.md](AGENT_STATUS_OSC7501.md)). Claude Code does so from version 2.1.295.
+  [AGENT_STATUS_OSC7501.md](AGENT_STATUS_OSC7501.md)). Claude Code does so from version 2.1.295. A tab that
+  was opened for another agent (Codex, Gemini and others) needs no report, unless the app knows that it shows
+  a shell prompt.
 - On macOS and Linux: a program is in the foreground of the tab's terminal, not the shell.
 
-So a plain shell and an agent without such reports cannot be shared. Neither can
+In a tab of another agent without reports, the share dialog and a row below the bar say: "The app cannot see
+this tab's state. Its screen is shown as it is, and requests must be sent by hand." The share pauses when the
+shell's prompt marks or the look at the foreground (below) show that the shell is back. When neither does, as
+on Windows without prompt marks, **guests go on seeing whatever the tab shows**.
+
+A plain shell tab cannot be shared, unless an agent reports in it. Neither can
+
+- a tab of another agent whose shell marks its prompts but not the start of a command (OSC 133 `A` without
+  `C`): to the app the prompt is still there,
 
 - a tab whose shell runs with job control off (`set +m`), because the app cannot tell its programs
   from the shell, or
@@ -75,7 +337,7 @@ off, when
 
 - the agent quits, crashes, is killed or is suspended with Ctrl-Z, and the tab shows the shell,
 - the app cannot tell whether an agent is still running: no report is there 3 seconds after the
-  start, five looks at the terminal in a row fail or get no answer (macOS and Linux), or the app
+  start (not in a tab of another agent), five looks at the terminal in a row fail or get no answer (macOS and Linux), or the app
   lost the background process that keeps the terminal,
 - the app restarts,
 - the tunnel breaks (this pauses only the shares that use it), or
@@ -295,8 +557,21 @@ of them are paused start them again. This was not tried with this app either.
 ## Limits
 
 - 64 guests at once over all tabs, 20 invites per tab.
-- One connection per invite. When the same invite connects from another place, the earlier
-  connection is closed.
+- 2 to 50 people at once with the common invite of a tab. The last 8 of the 64 places are kept for
+  personal invites. At most 10 new people can come with the common invite at once, then 10 a minute.
+- One connection per personal invite, and one per browser with the common invite. When the same one
+  connects from another place, the earlier connection is closed.
+- One guest can send 3 requests at once, then one a second, and 5 chat messages at once, then one a
+  second. All guests of a tab together can send 20 chat messages at once, then 600 a minute.
+- One guest can have 3 requests waiting, all guests of a tab together 20 (the last 6 of these places are for
+  personal invites). You can have 20 of your own waiting in a tab, and they take no places of the guests.
+  A request has at most 4,000 characters, and is cancelled when it was not typed within 2 hours.
+- Pressing ✕ and **Send** on the guest page has a limit of its own: 5 at once, then one a second. A guest who
+  has cancelled 5 own requests within 60 seconds can send a new one only when the first of these is 60 seconds ago.
+- The request history keeps the last 200 of a tab, fewer if they are very long. What still waits is not counted.
+  A request that has waited while 200 newer rows came keeps its row only until it is sent or refused. A guest's
+  request that the tab refuses at once (no agent is there, or it cannot be typed into) gets no row; the guest page
+  shows it as refused, with the reason.
 - The internet address is a temporary Cloudflare one. It changes with every new tunnel.
 - The tokens you see in the dialog are gone after a restart of the app; the ones your guests
   have still work.
@@ -319,10 +594,52 @@ of them are paused start them again. This was not tried with this app either.
 | A guest's browser does not find the host name | With **My own certificate**, the name has to lead to the address you share at, also for the guest. |
 | "Another program uses the port for sharing" | Port 19995 (19996 in development builds) is taken, for example by a second copy of the app. Quit that program. |
 | "The web page for guests is not built" | Development builds only: run `npm run build:share` once. Release builds contain the page. |
+| "No agent is running in this tab now, so guests cannot type into it" | The shell is in front of the tab. Start the agent, then turn on **Allow others to type** again. |
+| "Requests turned off" | The agent in the tab ended or changed. Look at the tab, then turn the switch on again if you still want it. |
+| A guest with the common invite cannot send requests | Only people with a personal invite may. That is also so after **Let new people in again**, **New token** and a new common invite, even if everyone could before. Turn the switch off and on again and choose everyone. |
+| New people cannot come in with the common invite | Somebody was removed or blocked, or the invite is full. See [Blocking and removing somebody](#blocking-and-removing-somebody). |
 
 ## Where it lives in the code
 
-`src-tauri/src/share/` has the server, the tunnel, the rules about who may watch and the look at
-the terminal's foreground (`foreground.rs`); `src/share/host/` the dialog, the bar and the check of
-the agent's reports; `src/share/guest/` the page guests
-open.
+`src-tauri/src/share/` has the server, the tunnel, the rules about who may watch, the look at the
+terminal's foreground (`foreground.rs`), and requests, chat and participants (`talk.rs`, `chats.rs`,
+`words.rs` for what a text or name may hold, `host_talk.rs`); `src/share/host/` the dialog, the bar, the
+check of the agent's reports and the line of requests (`collabQueue.ts`); `src/share/guest/` the page
+guests open. A request reaches the terminal only through the input gate, see
+[AGENT_INPUT_GATE.md](AGENT_INPUT_GATE.md), section 6.
+
+Commands of the app's windows for this part:
+
+| Command | What it does |
+| --- | --- |
+| `share_allow_requests` | switches requests on (`who`: `personal` or `all`) or off. Fails with `noLook` where the system cannot say what runs in the tab, with `noAgent` when the shell is in front, and with `cancelled` when a later choice counts |
+| `share_request_ack`, `share_request_gate`, `share_request_done` | the window takes a request, asks right before typing and before Enter whether it still may, and says how it ended |
+| `share_own_gate` | the same question as `share_request_gate` for a text of the host's own from the line, which has no request on the server |
+| `share_requests_reset` | the main window starts its line, also after a reload: frees the places of all requests it had taken before |
+| `share_participant_mute`, `share_participant_kick` | **Block input** and **Remove** |
+| `share_common_create`, `share_common_secret`, `share_common_set_max`, `share_common_open`, `share_common_off` | the common invite. `create` on one that exists makes a new token; `open` keeps the token. `create`, `off` and opening a closed one set `requestsFrom` from `all` to `personal` |
+| `share_allow_chat`, `share_chat_send`, `share_chat_list` | chat |
+
+Events: `share-request` and `share-request-withdrawn` (main window only), `share-typing`, and `share-chat`
+(with `reload: true` instead of a message when some were missed). `share-state` also has
+`allowRequests`, `requestsFrom`, `allowChat`, `participants` and `common`.
+
+Messages between the server and the guest page (version 2, `src/share/protocol.ts` and `mod.rs`): a guest
+sends `auth` first and once, then `request`, `chat` and `typing`. The server adds `perm` (what this guest
+may send now), `people`, `typing`, `result` (the answer to one request or message), `chats` and `chat`.
+
+The line of requests adds four things, still in version 2:
+
+| Message | From | What it says |
+| --- | --- | --- |
+| `hello` with `queue: true` | server | It takes `cancel` and `send`. A page must not send them to a server without it: that one would close the connection. |
+| `queue` | server | `ids`: what waits, in its order, without the one that goes in right now. `head`: the first one, and whether its author could send it now. At most once in 250 ms, and not after a `hello` while nothing waits. An older page ignores it. |
+| `cancel`, `send` | guest | `ref`: the id of the request in `history` and `queue`. |
+
+The server (`orders.rs`) checks by the connection who asks: `not-allowed` for somebody else's request, `rate`,
+or `gone`. The rest goes to the main window as the event `share-request-order`, and the window answers with
+`share_order_answer`. The guest gets a `result` whose `id` is that `ref`, with `tooLate`, `notHead`, `notNow` or
+`gone` when the window said no, and `no-writer` without an answer within 3 seconds. The window publishes the
+line with `share_queue_publish` (`queuePublisher.ts`).
+
+Anything else from a guest closes the connection.
