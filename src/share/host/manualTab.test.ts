@@ -17,7 +17,7 @@ import { isManualTab } from '../../terminal/manualTab';
 import type { AgentTabState } from '../../terminal/programStatus';
 import { dropRequestHistory, requestHistoryOf } from '../../terminal/requestHistory';
 import { collabHoldOf } from './collabHold';
-import { MAX_LINE_AGE_MS } from './collabQueue';
+import { MAX_LINE_AGE_MS, SHELL_OVERRIDE_MS } from './collabQueue';
 import { requestRowsOf, sendRequestNow, startCollabQueue } from './collabQueueHost';
 import { createFakeShareApi, fakeParticipant, fakeShare } from './fakeShareApi';
 import { createShareStore } from './shareStore';
@@ -33,7 +33,8 @@ let presence: AgentPresence | undefined = 'left';
 let pastes = true;
 let echoes = true;
 let onWrite: (data: string) => void = () => {};
-const write = (data: string) => {
+let tail: () => string = () => '';
+const write= (data: string) => {
   written += data;
   if (data === '\r') term.write('\r\n'); else if (echoes) term.write(data);
   onWrite(data);
@@ -56,7 +57,7 @@ async function setup() {
   const api = createFakeShareApi({ shares: [fakeShare({ cliType, allowRequests: true, invites, participants: [guest] })] });
   const store = createShareStore(api);
   stops.push(startAgentQuitPause(store));
-  stops.push(startCollabQueue(store, () => ({ readTail: async () => '', agentState: () => agent, prepare: async () => {}, guestWord: '손님' }), () => true));
+  stops.push(startCollabQueue(store, () => ({ readTail: async () => tail(), agentState: () => agent, prepare: async () => {}, guestWord: '손님' }), () => true));
   await settle(0);
   return { api, store, ask: (text: string) => api.request(S, guest.id, text) };
 }
@@ -64,7 +65,7 @@ async function setup() {
 beforeEach(async () => {
   vi.useFakeTimers();
   term = new Terminal({ cols: 80, rows: 12, allowProposedApi: true });
-  written = ''; cliType = 'codex'; agent = undefined; presence = 'left'; pastes = true; echoes = true; onWrite = () => {};
+  written = ''; cliType = 'codex'; agent = undefined; presence = 'left'; pastes = true; echoes = true; onWrite = () => {}; tail = () => '';
   setAgentPresenceHost(() => presence);
   setInputGateHost({
     getWriter: () => write, getAgentState: () => agent, isBracketedPaste: () => pastes, isAgentRunning: () => presence === 'running',
@@ -208,6 +209,90 @@ describe('the line of such a tab', () => {
     report('done');
     await settle(60_000);
     expect([prompts(), bare(written), leftoverOf('t1')?.name, history()[0][1]]).toEqual([[], 'a', '민수', 'refused']);
+  });
+});
+
+describe('a screen of such a tab that looks like a shell', () => {
+  const PROMPT = 'Bye!\nuser@host ~ %';
+  const behindPrompt = () => `${PROMPT} ${written.replace(/\x1b\[20[01]~/g, '')}`;
+
+  it('gets nothing on the first click, says why, and is typed into on a second one within ten seconds', async () => {
+    tail = behindPrompt;
+    const { ask } = await setup();
+    const id = ask('a');
+    await settle();
+    expect(lineOf()).toEqual([['a', 'waiting', 'manual']]);
+    expect(sendRequestNow('t1', id)).toBe('sending');
+    await settle(5_000);
+    // It stays there to be read, and is no reason for the bar.
+    expect([written, lineOf(), canSend(), collabHoldOf('t1')]).toEqual(['', [['a', 'waiting', 'shellPrompt']], [true], undefined]);
+    expect(sendRequestNow('t1', id)).toBe('sending');
+    await settle();
+    expect([prompts(), history()]).toEqual([['a'], [['a', 'sent']]]);
+  });
+
+  it('is asked about again after ten seconds, and for each request', async () => {
+    tail = behindPrompt;
+    const { ask } = await setup();
+    const ids = [ask('a'), ask('b')];
+    await settle();
+    sendRequestNow('t1', ids[0]);
+    await settle(SHELL_OVERRIDE_MS + 1_000);
+    expect(lineOf()[0]).toEqual(['a', 'waiting', 'manual']);
+    sendRequestNow('t1', ids[0]);
+    await settle(1_000);
+    expect([written, lineOf()[0]]).toEqual(['', ['a', 'waiting', 'shellPrompt']]);
+    sendRequestNow('t1', ids[0]);
+    await settle();
+    expect(prompts()).toEqual(['a']);
+    written = '';
+    sendRequestNow('t1', ids[1]);
+    await settle();
+    expect([written, lineOf()]).toEqual(['', [['b', 'waiting', 'shellPrompt']]]);
+  });
+
+  it('uses the second click up, also when nothing was typed for it', async () => {
+    tail = behindPrompt;
+    const { api, ask } = await setup();
+    const id = ask('a');
+    await settle();
+    sendRequestNow('t1', id);
+    await settle(1_000);
+    vi.spyOn(api, 'requestGate').mockImplementationOnce(async () => { type('x'); return { ok: true }; });
+    sendRequestNow('t1', id);
+    await settle(5_000);
+    confirmInputBoxEmpty('t1');
+    written = '';
+    expect(sendRequestNow('t1', id)).toBe('sending');
+    await settle(1_000);
+    expect([written, lineOf()]).toEqual(['', [['a', 'waiting', 'shellPrompt']]]);
+  });
+
+  it('says so also behind a draft, which is still there', async () => {
+    tail = () => PROMPT;
+    const { ask } = await setup();
+    const id = ask('a');
+    type('\x1b[A');
+    await settle(5_000);
+    written = '';
+    sendRequestNow('t1', id);
+    await settle(1_000);
+    expect([written, lineOf(), inputBoxMayHoldText('t1')]).toEqual(['', [['a', 'waiting', 'shellPrompt']], true]);
+  });
+
+  it.each<[string, (api: Awaited<ReturnType<typeof setup>>['api']) => void]>([
+    ['the agent quits and the text is behind the prompt of a shell', () => { tail = behindPrompt; }],
+    ['the agent quits after it has read the text', () => { tail = () => PROMPT; }],
+    ['the system says that a shell is in front', (api) => { vi.spyOn(api, 'requestGate').mockResolvedValue({ ok: false, reason: 'shell' }); }],
+  ])('gets no Enter when, after the text was written, %s', async (_, act) => {
+    tail = () => `› ${written}\n\n  57% left`;
+    const { api, ask } = await setup();
+    const id = ask('a');
+    await settle();
+    onWrite = () => { onWrite = () => {}; act(api); };
+    expect(sendRequestNow('t1', id)).toBe('sending');
+    await settle(60_000);
+    expect([bare(written), prompts(), leftoverOf('t1')?.name, history()]).toEqual(['a', [], '민수', [['a', 'refused', 'no-agent']]]);
   });
 });
 

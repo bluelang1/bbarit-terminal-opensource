@@ -123,8 +123,8 @@ The switch goes off by itself, and you have to turn it on again, when
   ([AGENT_RELAY.md](AGENT_RELAY.md), "Lead mode") when it is in a request. The agent still reads it, and
   a guest can ask it to start other agents like anything else.
 - It waits while you type, while text of yours may be in the input box, and while the agent waits for an
-  approval or an answer. A guest's text never answers such a question: you do, and then the line goes on. It
-  also waits when the agent has not reported for so long that the app does not know its state any more. A
+  approval or an answer. In a Claude tab a guest's text never answers such a question: you do, and then the
+  line goes on. In a tab where you send by hand it can (see below). It also waits when the agent has not reported for so long that the app does not know its state any more. A
   request that was not typed within 2 hours of arriving is cancelled.
 - The **Requests** window below the terminal shows the line, and why the first request has not gone in yet.
   **Send** on the first one sends it now. When text of yours may be in the input box, you say with it that the
@@ -158,6 +158,13 @@ hand:
   press: with a question open, the text and its Enter could answer it.
 - **Send** is off for 3 seconds after you typed, while a guest's text is left in the box, and while the program
   does not take pastes, for example while it is still starting ("No agent is running").
+- **If the agent has quit to a shell, pressing Send can run the guest's text as a command.** The app notices a
+  shell in front of the tab itself, but not one inside tmux, ssh or another shell. There it can only look at
+  the screen: when the end of it looks like a shell prompt, nothing is typed and the request says "This looks
+  like a shell prompt. Check that the agent is running". If you see that it is no shell, press **Send** again
+  within 10 seconds; that counts once, for that request. The app looks again before it presses Enter; when a
+  shell prompt is there by then, the text stays in the box without its Enter and the request is refused. It
+  does not know every prompt, so look yourself.
 - When an agent starts to report its status in such a tab, for example Claude Code that you started by hand,
   requests are refused.
 

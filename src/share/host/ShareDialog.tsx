@@ -335,7 +335,11 @@ function ShareSettings({
       {!view.ready && <p className="share-host-note" role="status">{s.loading}</p>}
       {agentProblem && <p className="share-host-note share-host-warn" role="status">{errorText(agentProblem, s)}</p>}
       {isManual && !cannotStart && (
-        <p className="share-host-note share-host-warn" role="status">{getTranslation(language as Locale, 'share.manualTab.notice')}</p>
+        <>
+          <p className="share-host-note share-host-warn" role="status">{getTranslation(language as Locale, 'share.manualTab.notice')}</p>
+          {/* Here alone: the row below the bar has room for one line. */}
+          <p className="share-host-note share-host-warn">{getTranslation(language as Locale, 'share.manualTab.risk')}</p>
+        </>
       )}
       {share && <StateLine share={share} view={view} s={s} busy={opening.busy} canResume={canStart} onResume={resume} />}
       {!canInvite && openProblem}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { looksLikeAgentUiReady, looksLikePlainShellPrompt, stripTerminalControls, removeLastLineArtifacts, looksLikeCompiling, stripInjectedEcho } from './agentReadiness';
+import { looksLikeAgentUiReady, looksLikePlainShellPrompt, looksLikeShellScreen, stripTerminalControls, removeLastLineArtifacts, looksLikeCompiling, stripInjectedEcho } from './agentReadiness';
 
 describe('agent readiness detection', () => {
   it('recognizes current Claude Code welcome screens', () => {
@@ -90,6 +90,49 @@ describe('agent readiness detection', () => {
     it('변조: output that is ALL echo collapses to empty', () => {
       expect(stripInjectedEcho('claude\nclaude', 'claude --foo')).toBe('');
     });
+  });
+
+  const RULE = '─'.repeat(40);
+  const TYPED = '[guest Minsu] list the files, 한글 too [/guest]';
+  const SHELLS = [
+    'user@host %', 'user@host dir %', 'user@host dir2 % ', 'user@host:~$', 'user@host:~/dir2$ ', '(venv) user@host:~$', '[user@host dir]$', 'root@host:/#',
+    'user@host ~/dir>', '➜  dir', '➜  dir git:(main)', '➜  dir git:(feat/x) ✗', 'dir git:(main) ✗', 'PS C:\\Users\\me>', 'PS /home/me> ', 'C:\\Users\\me>',
+    'bash-5.2$', 'sh-3.2#', 'host%', '$', '# ', '% ', '~/dir $ ', '~/dir main ❯ ', '❯', '╰─❯', '╰─$ ',
+  ];
+  it.each(SHELLS)('sees a shell on the screen, empty and with a text behind the prompt: %s', (prompt) => {
+    const screen = `Bye!\n\n${prompt}`;
+    expect(looksLikeShellScreen(screen)).toBe(true);
+    expect(looksLikeShellScreen(`${screen}\n\n`)).toBe(true);
+    expect(looksLikeShellScreen(`${screen.trimEnd()} ${TYPED}`, TYPED)).toBe(true);
+    // In a narrow terminal the text goes on in the next rows.
+    expect(looksLikeShellScreen(`${screen.trimEnd()} ${TYPED.slice(0, 20)}\n${TYPED.slice(20)}`, TYPED)).toBe(true);
+    // tmux has a row of its own below.
+    expect(looksLikeShellScreen(`${screen}\n\n\n[0] 0:zsh*            "host" 12:00 29-Dec-26`)).toBe(true);
+  });
+  /** `{}` is where the text goes. */
+  const AGENTS: [string, string][] = [
+    ['Codex', '› {}\n\n  gpt-5.5 high · 57% left · ~/dir'],
+    ['Codex, the input last', 'OpenAI Codex (v0.141.0)\n\n› {}'],
+    ['Codex, a share of the context last', '› {}\n\n  context used 42%'],
+    ['Codex, the same with a space', '› {}\n\n  context used 42 %'],
+    ['Codex in a box', '╭──────────────────╮\n│ › {} │\n╰──────────────────╯'],
+    ['Codex, older', '▌ {}\n\n  ⏎ send   ⌃J newline   ⌃C quit'],
+    ['Gemini', '╭──────────────────╮\n│ > {} │\n╰──────────────────╯\n~/dir (main*)  no sandbox  gemini-3-pro (99% context left)'],
+    ['Claude', `${RULE}\n> {}\n${RULE}\n  ? for shortcuts`],
+    ['Claude with its newer mark', `${RULE}\n❯ {}\n${RULE}\n  ? for shortcuts`],
+    ['Claude, cut off below the input', `${RULE}\n❯ {}`],
+    ['a lone >', '> {}'],
+    ['a cost', 'done\n> {}\n  0.12$'],
+    ['a draft that ends like a prompt', '› {} what is $'],
+    ['nothing', '{}'],
+  ];
+  it.each(AGENTS)('sees no shell in the input line of an agent, empty and with a text in it: %s', (_, screen) => {
+    expect(looksLikeShellScreen(screen.replace('{}', ''))).toBe(false);
+    expect(looksLikeShellScreen(screen.replace('{}', TYPED), TYPED)).toBe(false);
+  });
+  it('looks at the last time the text is there, not at an older one', () => {
+    expect(looksLikeShellScreen(`user@host % ${TYPED}\n› ${TYPED}`, TYPED)).toBe(false);
+    expect(looksLikeShellScreen(`› ${TYPED}\nBye\nuser@host % ${TYPED}`, TYPED)).toBe(true);
   });
 
   it('does not treat a lone `>` agent input prompt as a raw shell prompt', () => {

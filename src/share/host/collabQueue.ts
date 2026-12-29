@@ -32,13 +32,16 @@ export const AWAY_LIMIT_MS = 7_000;
 export const LOOK_LIMIT_MS = 1_500;
 /** After Enter: how long the agent gets to report that it works. */
 export const REACT_LIMIT_MS = 10_000;
+/** For so long another Send of the same request counts as "I have looked, it is no shell". */
+export const SHELL_OVERRIDE_MS = 10_000;
 
 /**
  * Why the first request of the line has not gone yet, for the host to read. notRunning: no agent is there.
  * unknown: nobody knows whether one is. manual: it goes when the host sends it, and never by itself.
+ * shellPrompt: the host has sent it, and the screen looks like a shell.
  */
 export type WaitReason = 'working' | 'dialog' | 'box' | 'leftover' | 'typing' | 'noReaction' | 'noSubmitKey' | 'notRunning' | 'unknown'
-  | 'manual';
+  | 'manual' | 'shellPrompt';
 /** A request of the line as the host sees it. */
 export interface QueueRow {
   /** The id of the server. */
@@ -88,6 +91,8 @@ export interface CollabQueueDeps {
   takesPastes(terminalId: string): boolean;
   /** The last rows look like a shell prompt: the same check that keeps relay notes out of shells. */
   atShellPrompt(terminalId: string): Promise<boolean>;
+  /** The same for a tab that is `manualOnly`, with more kinds of prompts. `typed`: that may stand behind the prompt by now. */
+  looksLikeShell(terminalId: string, typed?: string): Promise<boolean>;
   /** The input gate holds a pasted text whose Enter it still owes. */
   hasUnsent(terminalId: string): boolean;
   /** Not to press the Enter that is owed for a guest's text. False: none is owed any more. */
@@ -136,8 +141,13 @@ interface Item {
   awayAgain?: boolean;
   /** When the last look ended. */
   lookedAt?: number;
-  /** Somebody pressed Send, until the look for it is over. `isBoxGiven`: that ended the mark of the box. */
-  press?: { by: 'host' | 'author'; isBoxGiven: boolean; hasWritten: boolean };
+  /**
+   * Somebody pressed Send, until the look for it is over. `isBoxGiven`: that ended the mark of the box.
+   * `isNoShell`: the host has read that the screen looks like a shell, and sends it all the same.
+   */
+  press?: { by: 'host' | 'author'; isBoxGiven: boolean; hasWritten: boolean; isNoShell: boolean };
+  /** When a click found a screen that looks like a shell. Until the next click. */
+  shellSeenAt?: number;
   /** A click found no key that sends. */
   hasNoKey?: boolean;
 }
@@ -213,6 +223,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     return justCame || share.participants.some((p) => p.id === author.id) ? null : 'cancelled';
   };
   const tooOld = (item: Item) => deps.now() - item.cameAt >= MAX_LINE_AGE_MS;
+  const sawShell = ({ shellSeenAt }: Item) => shellSeenAt !== undefined && deps.now() - shellSeenAt < SHELL_OVERRIDE_MS;
   /** Whose dialog may still be open is there, also when its last report got too old. */
   const presenceOf = (terminalId: string): AgentPresence | undefined => {
     const presence = deps.presence(terminalId);
@@ -376,12 +387,22 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     if (deps.hasLeftover(terminalId)) return wait('leftover');
     if (deps.boxMayHoldText(terminalId)) {
       line.hold = 'box';
-      return wait(item.hasNoKey && !deps.canSubmit(terminalId) ? 'noSubmitKey' : 'box');
+      return wait(isManual && sawShell(item) ? 'shellPrompt' : item.hasNoKey && !deps.canSubmit(terminalId) ? 'noSubmitKey' : 'box');
     }
+    const { press } = item;
     // Before all that is for a text that goes in now.
-    if (isManual && item.press?.by !== 'host') return wait(deps.takesPastes(terminalId) ? 'manual' : 'notRunning');
+    if (isManual && press?.by !== 'host') {
+      return wait(!deps.takesPastes(terminalId) ? 'notRunning' : sawShell(item) ? 'shellPrompt' : 'manual');
+    }
     if (deps.isHumanTyping(terminalId)) return wait('typing');
-    if (await deps.atShellPrompt(terminalId)) return refused('no-agent');
+    // Nobody says there that the agent has quit, for example inside tmux or ssh. The screen is all there is,
+    // and the host sees it better: a second click counts more.
+    const asksScreen = isManual && !press?.isNoShell;
+    if (asksScreen && await deps.looksLikeShell(terminalId)) {
+      item.shellSeenAt = deps.now();
+      return wait('shellPrompt');
+    }
+    if (!isManual && await deps.atShellPrompt(terminalId)) return refused('no-agent');
     const typed = typedLine(deps.guestWord(), request.author.name, text);
     if (typed === null) return refused('no-agent');
     await deps.prepare(terminalId);
@@ -429,14 +450,17 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
         if (stoppedBy) return false;
         // What it is when the gate stops waiting for the answer.
         stoppedBy = refused('no-agent');
-        const last = await deps.api.requestGate({ shareId, requestId }).catch((): RequestGate => ({ ok: false, reason: 'unknown' }));
-        stoppedBy = last.ok ? notHere(item) : refused(GATE_REASON[last.reason ?? 'unknown']);
+        const [last, isShell] = await Promise.all([
+          deps.api.requestGate({ shareId, requestId }).catch((): RequestGate => ({ ok: false, reason: 'unknown' })),
+          asksScreen && deps.looksLikeShell(terminalId, typed),
+        ]);
+        // The text is in there, so it cannot wait for a second click. The bar says that it is left.
+        stoppedBy = !last.ok ? refused(GATE_REASON[last.reason ?? 'unknown']) : isShell ? refused('no-agent') : notHere(item);
         return !stoppedBy;
       },
     };
     deps.setHold(terminalId, null);
-    // In a tab that is sent to by hand only a click of the host gets here.
-    const result = await deps.type(terminalId, typed, request.author, questions, isManual);
+    const result = await deps.type(terminalId, typed, request.author, questions, isManual && item.press?.by === 'host');
     if (lookAgain) return wait();
     if (result.ok) { entered(line, terminalId); return SENT; }
     if (result.unsent) {
@@ -615,7 +639,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       if (!canSendNow(line, item, by)) return 'notNow';
       // Now, not at the look: what the host types from here on is in the box again.
       const isBoxGiven = by === 'host' && deps.boxMayHoldText(terminalId);
-      item.press = { by, isBoxGiven, hasWritten: false };
+      item.press = { by, isBoxGiven, hasWritten: false, isNoShell: by === 'host' && sawShell(item) };
+      item.shellSeenAt = undefined;
       if (isBoxGiven) deps.confirmBoxEmpty(terminalId);
       stopWaitingForAgent(terminalId, line);
       showRows(terminalId);

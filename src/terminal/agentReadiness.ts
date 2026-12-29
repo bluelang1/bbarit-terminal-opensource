@@ -91,6 +91,56 @@ export function looksLikeAgentUiReady(cliType: AgentCliKind | undefined, text: s
   return true;
 }
 
+/** The edge of the box, or one of the two lines, that an agent draws around its input. */
+const FRAME_ROW_RE = /^\s*(?:[─━═▀▄]{3}|[╭┌╰└][─━═]{3}|[│┃╭╮╰╯┌┐└┘─━═▀▄\s]+$)/;
+/** tmux: `[session] 0:zsh* …`. */
+const TMUX_STATUS_RE = /^\[[^\]]*\]\s*\d+:\S/;
+
+/** This row is a shell prompt with nothing behind it. `isFramed`: an agent has drawn a frame next to it. */
+function isShellPromptRow(raw: string, isFramed: boolean): boolean {
+  const row = raw.trim();
+  // The input line of an agent, with or without a text that ends like a prompt. Claude's own mark is `❯`.
+  if (/^[>›▌│┃]/.test(row) || (isFramed && row.startsWith('❯'))) return false;
+  // A share or a price: `42%`, `0.12$`.
+  if (/(?:^|[\s:(~])[\d.,]+[%$]$/.test(row)) return false;
+  if (/^(?:[╭╰┌└]─+\s*)?(?:\([^)]*\)\s*)*\[?[\w.-]+@[\w.-]+.*[$%#>❯]$/.test(row)) return true;
+  if (/(?:^|\s)[\d.,]+\s+[%$]$/.test(row)) return false;
+  return /[$#%❯]$/.test(row)
+    || /^[╰└]─+\s*[>➜➤λ]$/.test(row)
+    || /^(?:PS\s+\S|[A-Z]:\\).*>$/i.test(row)
+    || /^➜\s+\S+$/.test(row)
+    || /(?:^|\s)git:\([^)]+\)(?:\s*✗)?$/.test(row);
+}
+
+/**
+ * The end of the screen looks like a shell, of any common kind, that waits for a command. `typed`: this was
+ * written to the terminal just now, so it may stand behind the prompt. Wider than `looksLikePlainShellPrompt`,
+ * and so more often wrong: only for a question that a person can overrule.
+ */
+export function looksLikeShellScreen(text: string, typed?: string): boolean {
+  const rows = stripTerminalControls(text || '').normalize('NFC').split('\n').map((row) => row.trimEnd());
+  const dropBlank = () => { while (rows.length > 0 && !rows[rows.length - 1]) rows.pop(); };
+  dropBlank();
+  if (rows.length > 0 && TMUX_STATUS_RE.test(rows[rows.length - 1])) { rows.pop(); dropBlank(); }
+  if (rows.length === 0) return false;
+  const isFramed = (at: number) => rows.some((row, i) => (i === at - 1 || i > at) && FRAME_ROW_RE.test(row));
+  const last = rows.length - 1;
+  if (looksLikePlainShellPrompt(rows.join('\n')) || isShellPromptRow(rows[last], isFramed(last))) return true;
+
+  // Without the blanks: where a row ends the terminal has none of those that were typed.
+  const wanted = (typed ?? '').normalize('NFC').replace(/\s+/g, '');
+  if (!wanted) return false;
+  let seen = '';
+  const starts = rows.map((row) => { const at = seen.length; seen += row.replace(/\s+/g, ''); return at; });
+  const from = seen.lastIndexOf(wanted);
+  if (from < 0) return false;
+  let at = last;
+  while (starts[at] > from) at -= 1;
+  let col = 0;
+  for (let left = from - starts[at]; left > 0; col += 1) if (/\S/.test(rows[at][col])) left -= 1;
+  return isShellPromptRow(rows[at].slice(0, col), isFramed(at));
+}
+
 export function looksLikePlainShellPrompt(text: string): boolean {
   const visible = stripTerminalControls(text || '').trimEnd();
   if (!visible) return false;

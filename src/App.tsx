@@ -25658,7 +25658,7 @@ Office project scaffold created by BBARIT Terminal.
           }}
           notify={(title, body) => sendAgentOsNotification(title, body, agentSettings)}
           typing={{
-            readTail: (id) => readTerminalTail(id, 12),
+            readTail: (id, rows = 12) => readTerminalTail(id, rows),
             agentState: getTerminalAgentState,
             prepare: () => refreshClaudeSubmitKey(loadClaudeChatBindings),
           }}

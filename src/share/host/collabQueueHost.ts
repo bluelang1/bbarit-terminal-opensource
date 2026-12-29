@@ -5,7 +5,7 @@ import { useSyncExternalStore } from 'react';
 import { isMainWindow } from '../../mainWindow';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
 import { agentPresenceHere } from '../../terminal/agentPresence';
-import { looksLikePlainShellPrompt } from '../../terminal/agentReadiness';
+import { looksLikePlainShellPrompt, looksLikeShellScreen } from '../../terminal/agentReadiness';
 import { inputBoxMayHoldText, leftoverOf, setGuestsMayType } from '../../terminal/inputBox';
 import {
   cancelPendingUnsent, giveBoxToRequest, isBlocked, isBracketedPasteOn, isClaudeTab, isHumanTyping, pendingUnsentText, queueAutoInput,
@@ -22,8 +22,8 @@ import type { ShareStore } from './shareStore';
 
 /** What only App.tsx and XTerminal know about a terminal. */
 export interface CollabTyping {
-  /** The last rows as plain text. */
-  readTail(terminalId: string): Promise<string>;
+  /** The last rows as plain text: 12, or as many as asked for. */
+  readTail(terminalId: string, rows?: number): Promise<string>;
   agentState(terminalId: string): AgentTabState | undefined;
   /** Before something is typed, for example to learn which key sends it. */
   prepare(terminalId: string): Promise<void>;
@@ -79,6 +79,8 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     manualOnly: isManualTab,
     hasLeftover: (id) => leftoverOf(id) !== undefined,
     atShellPrompt: async (id) => looksLikePlainShellPrompt(await typing().readTail(id)),
+    // Enough rows for what tmux leaves empty above its own row, and for a long text in a narrow terminal.
+    looksLikeShell: async (id, typed = '') => looksLikeShellScreen(await typing().readTail(id, 100 + Math.ceil(typed.length / 15)), typed),
     hasUnsent: (id) => pendingUnsentText(id) !== null,
     cancelUnsent: (id) => cancelPendingUnsent(id, 'collab'),
     takesPastes: isBracketedPasteOn,
