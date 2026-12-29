@@ -72,10 +72,10 @@ export interface CollabQueueDeps {
   isHumanTyping(terminalId: string): boolean;
   /** Text of the host may be in the input box. Ours would go out behind it, as one prompt. */
   boxMayHoldText(terminalId: string): boolean;
-  /** The host says that the box is empty. It ends the mark of a guest's text, too. */
+  /** The host says that the box is empty, for one request. The app's own input waits on until `boxTurnOver`. */
   confirmBoxEmpty(terminalId: string): void;
-  /** Text may be in the box after all. */
-  markBox(terminalId: string): void;
+  /** `isUnused`: nothing was typed for that. Then text may be in the box after all. */
+  boxTurnOver(terminalId: string, isUnused: boolean): void;
   /** The app does not learn there what the agent does, so only the host can tell when to send. */
   manualOnly(terminalId: string): boolean;
   /** Text of a guest is in the input box and will not be sent. Kept by the input gate. */
@@ -130,8 +130,10 @@ interface Item {
   awayAgain?: boolean;
   /** When the last look ended. */
   lookedAt?: number;
-  /** Somebody pressed Send, until the look for it is over. `boxHeld`: that ended the mark of the box. */
-  press?: { boxHeld: boolean };
+  /** Somebody pressed Send, until the look for it is over. `isBoxGiven`: that ended the mark of the box. */
+  press?: { isBoxGiven: boolean; hasWritten: boolean };
+  /** A click found no key that sends. */
+  hasNoKey?: boolean;
 }
 
 interface Line {
@@ -232,15 +234,19 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     return item === line.items[0] && item.asked && item.state === 'waiting' && !item.press && !tooOld(item)
       && !notNow(item.request) && !deps.shareForTerminal(terminalId)?.participants.find((p) => p.id === author.id)?.chatMuted
       && deps.isClaudeTab(terminalId) && presenceOf(terminalId) === 'running' && state !== 'blocked' && state !== 'working'
-      && (!line.inAgent || didNotReact(line)) && !deps.hasUnsent(terminalId) && !deps.hasLeftover(terminalId)
-      && !deps.isHumanTyping(terminalId) && deps.canSubmit(terminalId)
-      && (by === 'host' || (!deps.boxMayHoldText(terminalId) && !deps.manualOnly(terminalId)));
+      // Only the host has seen that the agent did not react.
+      && (!line.inAgent || (by === 'host' && didNotReact(line))) && !deps.hasUnsent(terminalId) && !deps.hasLeftover(terminalId)
+      && !deps.isHumanTyping(terminalId)
+      && (deps.boxMayHoldText(terminalId)
+        // No look has asked for the key that sends yet. The one for the click does.
+        ? by === 'host'
+        : deps.canSubmit(terminalId) && (by === 'host' || !deps.manualOnly(terminalId)));
   };
   /** The look for a click is over. What the host said about the box counted for that alone. */
   const endPress = (item: Item) => {
     const { press } = item;
     item.press = undefined;
-    if (press?.boxHeld) deps.markBox(item.request.terminalId);
+    if (press?.isBoxGiven) deps.boxTurnOver(item.request.terminalId, !press.hasWritten);
   };
   /** Nobody waits for the agent's answer to the last one any more. */
   const stopWaitingForAgent = (terminalId: string, line: Line) => {
@@ -341,7 +347,10 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
 
     // The bar shows what is left of a guest by itself.
     if (deps.hasLeftover(terminalId)) return wait('leftover');
-    if (deps.boxMayHoldText(terminalId)) { line.hold = 'box'; return wait('box'); }
+    if (deps.boxMayHoldText(terminalId)) {
+      line.hold = 'box';
+      return wait(item.hasNoKey && !deps.canSubmit(terminalId) ? 'noSubmitKey' : 'box');
+    }
     if (deps.isHumanTyping(terminalId)) return wait('typing');
     if (await deps.atShellPrompt(terminalId)) return refused('no-agent');
     const typed = typedLine(deps.guestWord(), request.author.name, text);
@@ -352,6 +361,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       if (deps.agentState(terminalId) === 'blocked') return wait('dialog');
       if (lostSight(item)) return wait('notRunning');
       if (presenceOf(terminalId) !== 'running') return refused('no-agent');
+      // Without the click it would still wait for the box, and it does again.
+      if (item.press?.isBoxGiven) { item.hasNoKey = true; line.hold = 'box'; return wait('noSubmitKey'); }
       line.hold = 'noSubmitKey';
       return refused('no-writer');
     }
@@ -379,7 +390,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
         item.state = 'writing';
         item.why = undefined;
         // From here on the gate says what is in the box.
-        if (item.press) item.press.boxHeld = false;
+        if (item.press) item.press.hasWritten = true;
         showRows(terminalId);
       },
       // More than a second after the text: if the agent went away meanwhile, the shell that came
@@ -573,9 +584,9 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       if (item !== line.items[0]) return 'notHead';
       if (!canSendNow(line, item, by)) return 'notNow';
       // Now, not at the look: what the host types from here on is in the box again.
-      const boxHeld = by === 'host' && deps.boxMayHoldText(terminalId);
-      item.press = { boxHeld };
-      if (boxHeld) deps.confirmBoxEmpty(terminalId);
+      const isBoxGiven = by === 'host' && deps.boxMayHoldText(terminalId);
+      item.press = { isBoxGiven, hasWritten: false };
+      if (isBoxGiven) deps.confirmBoxEmpty(terminalId);
       stopWaitingForAgent(terminalId, line);
       showRows(terminalId);
       line.wake?.();

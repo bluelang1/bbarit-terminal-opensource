@@ -1145,7 +1145,6 @@ describe('a request that the host sends now', () => {
     ['the saved output is written again', () => { presence = undefined; }],
     ['the agent works', () => { agent = 'working'; }],
     ['the last report is too old', () => { agent = undefined; presence = 'unknown'; }],
-    ['no key is known that sends', () => { setInputGateSubmitKeyResolver(() => ({ key: '\r', uncertain: true, isClaudeTab: true })); }],
     ['text of a guest is left in the box', () => markLeftover('t1', '철수', Date.now())],
     ['the host types', () => noteHumanInput('t1')],
   ] as [string, () => void][])('is not typed, and stays in line, when %s', async (_, act) => {
@@ -1256,7 +1255,7 @@ describe('a request that its author sends now', () => {
       shareForTerminal: () => share, subscribe: () => () => {},
       api: { requestAck: async () => true, requestDone: async () => {}, requestGate: async () => ({ ok: true }) },
       presence: () => 'running', isClaudeTab: () => true, agentState: () => (state.working ? 'working' : 'idle'), isHumanTyping: () => false,
-      boxMayHoldText: () => state.box, confirmBoxEmpty, markBox: () => { state.box = true; }, manualOnly: () => false,
+      boxMayHoldText: () => state.box, confirmBoxEmpty, boxTurnOver: (_id, isUnused) => { state.box ||= isUnused; }, manualOnly: () => false,
       hasLeftover: () => false, takesPastes: () => true, atShellPrompt: async () => false, hasUnsent: () => false, cancelUnsent: () => false,
       guestWord: () => '손님', prepare: async () => {}, canSubmit: () => true,
       type: async (_id, text, _author, questions) => {
@@ -1289,10 +1288,12 @@ describe('a request that its author sends now', () => {
     expect(queue.sendNow('t1', 'a', 'author')).toBe('sending');
     await settle(1_000);
     expect(typed).toEqual(['a']);
-    // The agent does not react to it: then the next one can be sent like by the host.
-    expect(queue.sendNow('t1', 'b', 'author')).toBe('notNow');
+    // The agent does not react to it: only the host, who sees the tab, sends the next one then.
     await settle(REACT_LIMIT_MS);
-    expect(queue.sendNow('t1', 'b', 'author')).toBe('sending');
+    expect([queue.rows('t1')[0].why, queue.sendNow('t1', 'b', 'author')]).toEqual(['noReaction', 'notNow']);
+    await settle(1_000);
+    expect(typed).toEqual(['a']);
+    expect(queue.sendNow('t1', 'b', 'host')).toBe('sending');
     await settle(1_000);
     expect(typed).toEqual(['a', 'b']);
     expect(confirmBoxEmpty).not.toHaveBeenCalled();

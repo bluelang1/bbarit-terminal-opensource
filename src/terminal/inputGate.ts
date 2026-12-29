@@ -3,7 +3,7 @@
 // 때까지 대기, bracketed paste, Enter 는 따로, OSC 7501 blocked 면 거부.
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
-  automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, automaticWriteComes, automaticWriteOver, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, dropInputBox, feedInputBox,
+  automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, automaticWriteComes, automaticWriteOver, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, confirmInputBoxEmpty, dropInputBox, feedInputBox,
   guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, markInputBox, markLeftover, noteEnter, noteEnterAfterStash,
   noteMouseReport, noteStashKey, resetInputBoxes, setTerminalIsHere, wasPoppedOut,
 } from './inputBox';
@@ -611,8 +611,25 @@ const isElsewhere = (terminalId: string, opts: AutoInputOptions): boolean => (
   || (!opts.force && (opts.origin ?? 'foreign') === 'foreign' && wasPoppedOut(terminalId) && isTerminalElsewhere(terminalId))
 );
 const isHeldBack = (terminalId: string, text: string, opts: AutoInputOptions): boolean => (
-  isBoxHeld(terminalId, text, opts) || isElsewhere(terminalId, opts)
+  isBoxHeld(terminalId, text, opts) || isElsewhere(terminalId, opts) || (boxGiven.has(terminalId) && opts.source !== 'collab')
 );
+
+/** Boxes that the host has called empty for one request of a guest, and what was known of the text in there. */
+const boxGiven = new Map<string, ReturnType<typeof knownTextOf>>();
+/** That request goes in first: what else waits for the box waits on until `takeBoxBack`. A click does not wait. */
+export function giveBoxToRequest(terminalId: string): void {
+  boxGiven.set(terminalId, knownTextOf(terminalId));
+  confirmInputBoxEmpty(terminalId);
+}
+/**
+ * `isUnused`: nothing was typed for it, so the box is as it was. Not when it is marked again: the host has typed
+ * since, and that text is known.
+ */
+export function takeBoxBack(terminalId: string, isUnused: boolean): void {
+  const known = boxGiven.get(terminalId) ?? null;
+  boxGiven.delete(terminalId);
+  if (isUnused && !inputBoxMayHoldText(terminalId)) markInputBox(terminalId, known);
+}
 
 const waitingListeners = new Set<() => void>();
 /** Also for a sender whose `waitingCount` has changed. */

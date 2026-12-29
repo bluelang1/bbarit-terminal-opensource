@@ -6,9 +6,10 @@ import { isMainWindow } from '../../mainWindow';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
 import { agentPresenceHere } from '../../terminal/agentPresence';
 import { looksLikePlainShellPrompt } from '../../terminal/agentReadiness';
-import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markInputBox, setGuestsMayType } from '../../terminal/inputBox';
+import { inputBoxMayHoldText, leftoverOf, setGuestsMayType } from '../../terminal/inputBox';
 import {
-  cancelPendingUnsent, isBlocked, isBracketedPasteOn, isClaudeTab, isHumanTyping, pendingUnsentText, queueAutoInput, submitKeyFor,
+  cancelPendingUnsent, giveBoxToRequest, isBlocked, isBracketedPasteOn, isClaudeTab, isHumanTyping, pendingUnsentText, queueAutoInput,
+  submitKeyFor, takeBoxBack,
 } from '../../terminal/inputGate';
 import type { AgentTabState } from '../../terminal/programStatus';
 import { addRequest, noteGuestLine, updateRequest } from '../../terminal/requestHistory';
@@ -60,8 +61,8 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     agentState: (id) => (isBlocked(id) ? 'blocked' : typing().agentState(id)),
     isHumanTyping,
     boxMayHoldText: inputBoxMayHoldText,
-    confirmBoxEmpty: confirmInputBoxEmpty,
-    markBox: markInputBox,
+    confirmBoxEmpty: giveBoxToRequest,
+    boxTurnOver: takeBoxBack,
     // Only tabs whose agent reports its state are shared so far.
     manualOnly: () => false,
     hasLeftover: (id) => leftoverOf(id) !== undefined,

@@ -294,9 +294,14 @@ export function knownTextOf(terminalId: string): 'app' | 'mixed' | null {
   return box.left ?? (box.typed && box.typed.length > 0 ? 'mixed' : null);
 }
 
-/** Something else than typing may have put text there, or changed it. */
-export function markInputBox(terminalId: string): void {
-  addText(boxOf(terminalId), null);
+/**
+ * Something else than typing may have put text there, or changed it, an Enter for example. So it forgets what
+ * is known of the text, also in a box that is marked already. `known`: that some is there is known all the same.
+ */
+export function markInputBox(terminalId: string, known: Box['left'] = null): void {
+  const box = boxOf(terminalId);
+  addText(box, null);
+  if (known) box.left = known;
   setMayHold(terminalId, true);
 }
 
