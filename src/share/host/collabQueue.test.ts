@@ -1249,6 +1249,7 @@ describe('a request that its author sends now', () => {
   async function line(more: Partial<CollabQueueDeps> = {}) {
     const share = fakeShare({ allowRequests: true, participants: people });
     const typed: string[] = [];
+    const byHost: boolean[] = [];
     const state = { box: true, working: false };
     const confirmBoxEmpty = vi.fn(() => { state.box = false; });
     const queue = createCollabQueue({
@@ -1258,10 +1259,11 @@ describe('a request that its author sends now', () => {
       boxMayHoldText: () => state.box, confirmBoxEmpty, boxTurnOver: (_id, isUnused) => { state.box ||= isUnused; }, manualOnly: () => false,
       hasLeftover: () => false, takesPastes: () => true, atShellPrompt: async () => false, hasUnsent: () => false, cancelUnsent: () => false,
       guestWord: () => '손님', prepare: async () => {}, canSubmit: () => true,
-      type: async (_id, text, _author, questions) => {
+      type: async (_id, text, _author, questions, isHostSent) => {
         if (!questions.stillWanted()) return { ok: false, reason: 'cancelled' };
         questions.onWriting();
         typed.push(bare(text));
+        byHost.push(isHostSent);
         return { ok: true, waitedMs: 0 };
       },
       noteLine: () => {}, record: () => {}, update: () => {}, setHold: () => {},
@@ -1275,7 +1277,7 @@ describe('a request that its author sends now', () => {
     ask('a');
     ask('b');
     await settle(1_000);
-    return { queue, typed, state, confirmBoxEmpty };
+    return { queue, typed, byHost, state, confirmBoxEmpty };
   }
 
   it('needs an empty box, and never says that it is', async () => {
@@ -1300,14 +1302,25 @@ describe('a request that its author sends now', () => {
   });
 
   it('is for the host alone where requests are only sent by hand', async () => {
-    const { queue, typed, state } = await line({ manualOnly: (id) => id === 't1' });
+    const { queue, typed, byHost, state } = await line({ manualOnly: (id) => id === 't1', isClaudeTab: () => false, presence: () => 'left' });
     expect([queue.manualOnly('t1'), queue.manualOnly('t2')]).toEqual([true, false]);
     state.box = false;
     expect(queue.sendNow('t1', 'a', 'author')).toBe('notNow');
     state.box = true;
     expect(queue.sendNow('t1', 'a', 'host')).toBe('sending');
     await settle(100);
-    expect(typed).toEqual(['a']);
+    expect([typed, byHost]).toEqual([['a'], [true]]);
+  });
+
+  it('is not marked as sent by the host in a tab that sends by itself, whoever sends it', async () => {
+    const { queue, typed, byHost, state } = await line();
+    expect(queue.sendNow('t1', 'a', 'host')).toBe('sending');
+    await settle(1_000);
+    queue.onAgentState('t1', 'working');
+    state.box = false;
+    queue.onAgentState('t1', 'done');
+    await settle(1_000);
+    expect([typed, byHost]).toEqual([['a', 'b'], [false, false]]);
   });
 });
 

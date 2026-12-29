@@ -13,6 +13,7 @@
 // not hasPendingInput of lastCommand.ts: that one guesses a command and forgets it on agent status.
 import { isMainWindow } from '../mainWindow';
 import { PTY_REPLAYED_EVENT } from './agentPresence';
+import { hasEchoCheck, subscribeCommittedCommands } from './lastCommand';
 import { BRACKETED_PASTE_END, BRACKETED_PASTE_START } from './pasteChunks';
 import { addToDigest, digestOf, isDigestOf, startDigest, type DigestRun, type TextDigest } from './textDigest';
 
@@ -113,6 +114,7 @@ const PART_OF_LETTER_RE = /[\p{M}\p{Cf}\p{Cs}\u0e33\u0eb3\u1100-\u11ff\ud7b0-\ud
 /** Something came into the box, or may have. null: what is in there now is not known. `isKey`: one letter, typed. */
 const addText = (box: Box, text: string | null, isKey = false) => {
   if (box.sent) box.sent.touched = true;
+  isEntered.delete(box);
   const before = box.typed;
   if (text === null || /[\x00-\x09\x0b-\x1f\x7f]/.test(text)) { Object.assign(box, { typed: null, back: [], left: null }); } else if (before && text) {
     box.typed = addToDigest(before, text);
@@ -158,14 +160,31 @@ export interface TypedInput {
   blocked?: boolean;
   /** An agent tab: not the key that sends proves that the text went out, but the report of the prompt. */
   needsReport?: boolean;
+  /**
+   * A tab for an agent that does not report (manualTab.ts): the key that sends counts when the text was on
+   * the screen (`subscribeCommittedCommands`). `needsReport` goes first.
+   */
+  needsEcho?: boolean;
 }
+
+/**
+ * Boxes in which the key that sends was the last thing, in a tab that `needsEcho`. The echo check of the line
+ * (lineWatch.ts) may take a moment after it.
+ */
+const isEntered = new WeakSet<Box>();
+subscribeCommittedCommands((terminalId) => {
+  const box = boxes.get(terminalId);
+  if (box && isEntered.delete(box)) hostEmptied(terminalId);
+});
 
 /**
  * What a person types, in the order it is written. Any key may leave text in the box: an arrow brings
  * back an old prompt, and so may a Ctrl+C that interrupts the agent. None empties it for the app, but
  * the key that sends in a tab without reports.
  */
-export function feedInputBox(terminalId: string, data: string, { submitKey = '\r', blocked = false, needsReport = false }: TypedInput = {}): void {
+export function feedInputBox(
+  terminalId: string, data: string, { submitKey = '\r', blocked = false, needsReport = false, needsEcho = false }: TypedInput = {},
+): void {
   const box = boxOf(terminalId);
   let mayHold = box.mayHoldText;
   let emptied = false;
@@ -176,6 +195,7 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     if (!box.inPaste && submitKey !== null && data.startsWith(submitKey, i) && !box.afterBackslash) {
       if (noteEnterAfterStash(terminalId, blocked)) mayHold = true;
       else if (!blocked && (needsReport || wasPoppedOut(terminalId))) { noteEnter(terminalId); mayHold ||= box.mayHoldText; }
+      else if (!blocked && needsEcho && hasEchoCheck()) isEntered.add(box);
       else if (!blocked) { mayHold = false; emptied = true; Object.assign(box, emptyText()); }
       i += submitKey.length;
       // CRLF is one Enter.

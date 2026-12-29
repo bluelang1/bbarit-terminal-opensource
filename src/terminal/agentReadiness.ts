@@ -14,6 +14,9 @@ export type AgentCliKind =
   | 'bbarit-oss'
   | 'gajae';
 
+/** A tab for an agent that is not Claude Code. Not a shell, and not a tab of which the kind is not known. */
+export const isOtherAgentKind = (cliType: string | undefined): boolean => !!cliType && cliType !== 'shell' && cliType !== 'claude';
+
 const ANSI_RE = /\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))/g;
 
 export function stripTerminalControls(text: string): string {

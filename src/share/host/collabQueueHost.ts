@@ -11,6 +11,7 @@ import {
   cancelPendingUnsent, giveBoxToRequest, isBlocked, isBracketedPasteOn, isClaudeTab, isHumanTyping, pendingUnsentText, queueAutoInput,
   submitKeyFor, takeBoxBack,
 } from '../../terminal/inputGate';
+import { isManualTab } from '../../terminal/manualTab';
 import type { AgentTabState } from '../../terminal/programStatus';
 import { addRequest, noteGuestLine, updateRequest } from '../../terminal/requestHistory';
 import { setCollabHold } from './collabHold';
@@ -73,8 +74,7 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     boxMayHoldText: inputBoxMayHoldText,
     confirmBoxEmpty: giveBoxToRequest,
     boxTurnOver: takeBoxBack,
-    // Only tabs whose agent reports its state are shared so far.
-    manualOnly: () => false,
+    manualOnly: isManualTab,
     hasLeftover: (id) => leftoverOf(id) !== undefined,
     atShellPrompt: async (id) => looksLikePlainShellPrompt(await typing().readTail(id)),
     hasUnsent: (id) => pendingUnsentText(id) !== null,
@@ -84,8 +84,9 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     prepare: (id) => typing().prepare(id).catch(() => {}),
     canSubmit: (id) => !submitKeyFor(id).uncertain,
     // Without a wait in the gate: a request that waits for the host is looked at anew each time.
-    type: (id, text, { name, invite }, questions) => queueAutoInput(id, text, {
+    type: (id, text, { name, invite }, questions, isHostSent) => queueAutoInput(id, text, {
       source: 'collab', origin: 'foreign', submit: true, maxWaitMs: 0, guestName: name, guestCommon: invite !== 'personal', ...questions,
+      ...(isHostSent && { hostSent: true }),
     }),
     noteLine: noteGuestLine,
     record: addRequest,

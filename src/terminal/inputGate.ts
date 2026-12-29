@@ -40,6 +40,12 @@ export interface AutoInputOptions {
    */
   origin?: 'foreign' | 'own';
   /**
+   * The one exception from `not-claude`: the host has looked at the screen and pressed Send for this request of
+   * a guest, in a tab for another agent that does not report its state (manualTab.ts). Only the line of requests
+   * says so (collabQueueHost.ts), and only for that click. Nowhere else does it change anything.
+   */
+  hostSent?: boolean;
+  /**
    * The text is this guest's (source 'collab'). When it was written and its Enter does not come,
    * the terminal is marked (`leftoverOf`, inputBox.ts): no other automatic input is written there,
    * forced or not, until the person at this computer has sent or cleared the text.
@@ -214,8 +220,8 @@ let tailReader: TailReader | null = null;
  */
 export interface SubmitSpec {
   key: string; presses?: number; uncertain?: true; needsReport?: true; isNotSending?: true;
-  /** The kind of tab, whatever runs there now. Not set: no text of a guest is typed there. */
-  isClaudeTab?: true;
+  /** The kind of tab, whatever runs there now. Neither set: no text of a guest is typed there. */
+  isClaudeTab?: true; isOtherAgentTab?: true;
 }
 type SubmitKeyResolver = (terminalId: string, text: string) => string | SubmitSpec | null | undefined;
 let submitKeyResolver: SubmitKeyResolver | null = null;
@@ -269,6 +275,7 @@ function toSpec(value: string | SubmitSpec | null | undefined): SubmitSpec {
     ...(value.needsReport ? { needsReport: true } : {}),
     ...(value.isNotSending ? { isNotSending: true } : {}),
     ...(value.isClaudeTab ? { isClaudeTab: true } : {}),
+    ...(value.isOtherAgentTab ? { isOtherAgentTab: true } : {}),
   };
 }
 
@@ -513,10 +520,10 @@ function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap, type
     // 질의 응답·마우스·포커스 보고는 사람이 친 글이 아니다(마지막 명령에 섞이지 않게).
     if (isNonTypingInput(data)) { write(data); return; }
     if (typed) {
-      const { key, uncertain, needsReport } = submitKeyFor(terminalId);
+      const { key, uncertain, needsReport, isOtherAgentTab: needsEcho } = submitKeyFor(terminalId);
       const blocked = isBlocked(terminalId);
       // A dialog takes a plain Enter, whatever sends in the input box.
-      feedInputBox(terminalId, data, { submitKey: blocked ? '\r' : uncertain ? null : key, blocked, needsReport });
+      feedInputBox(terminalId, data, { submitKey: blocked ? '\r' : uncertain ? null : key, blocked, needsReport, needsEcho });
     }
     feedTerminalInput(terminalId, data, tap);
     write(data);
@@ -570,10 +577,16 @@ export const isClaudeTab = (terminalId: string): boolean => !!submitKeyFor(termi
 const isForeign = ({ origin, force, guestName }: AutoInputOptions): boolean => (
   guestName !== undefined || (origin ?? (force ? 'own' : 'foreign')) === 'foreign'
 );
+/** A tab for another agent. Whether that one reports its state: manualTab.ts. */
+export const isOtherAgentTab = (terminalId: string): boolean => !!submitKeyFor(terminalId).isOtherAgentTab;
 /** Text of a guest for a tab that is not a Claude tab, or in which Claude Code is known to have quit: a shell would run it. */
-const isForeignRefused = (terminalId: string, opts: AutoInputOptions): boolean => (
-  isForeign(opts) && (!isClaudeTab(terminalId) || ['shell', 'left'].includes(agentPresenceHere(terminalId) ?? 'unknown'))
-);
+function isForeignRefused(terminalId: string, opts: AutoInputOptions): boolean {
+  if (!isForeign(opts)) return false;
+  const presence = agentPresenceHere(terminalId) ?? 'unknown';
+  // running: an agent reports there, so it is a tab like any other again.
+  if (opts.hostSent && opts.source === 'collab' && isOtherAgentTab(terminalId)) return presence === 'shell' || presence === 'running';
+  return !isClaudeTab(terminalId) || presence === 'shell' || presence === 'left';
+}
 const NOT_CLAUDE = { ok: false, reason: 'not-claude' } as const satisfies AutoInputResult;
 
 /**

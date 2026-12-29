@@ -5,6 +5,7 @@
 // module picks the bytes the app can send for chat:submit and caches the pick.
 // Shift+Enter and Cmd+Enter use the same kitty CSI-u bytes the terminal sends for a person's
 // key press (ENTER_BYTES in src/XTerminal.tsx; neither is gated by the csiUKeys setting).
+import { isOtherAgentKind } from './agentReadiness';
 import type { AgentTabState } from './programStatus';
 
 export type ChatBindings = Record<string, string | null | undefined>;
@@ -26,6 +27,8 @@ export interface SubmitSpec {
   isNotSending?: true;
   /** A tab of the kind `claude`, whatever runs there now. Only there may the text of a guest be typed (inputGate.ts). */
   isClaudeTab?: true;
+  /** A tab for another agent (`isOtherAgentKind`), whatever runs there now: src/terminal/manualTab.ts. */
+  isOtherAgentTab?: true;
 }
 
 export const CLAUDE_SUBMIT_BYTES = { enter: '\r', 'shift+enter': '\x1b[13;2u', 'cmd+enter': '\x1b[13;9u' } as const;
@@ -160,9 +163,10 @@ export function submitKeyForTerminal(t: { cliType?: string; state?: AgentTabStat
     }
     return { ...claudeSubmitSpec(t.text || ''), ...(isLoaded ? {} : { uncertain: true }), ...claudeTab };
   }
-  if (!t.agentRunning) return enter;
+  const kind = isOtherAgentKind(t.cliType) ? { isOtherAgentTab: true } as const : {};
+  if (!t.agentRunning) return { ...enter, ...kind };
   // An agent that reports its state in another tab may be Claude Code as well, started by hand. That
   // one has no hook for its prompts, so only the host can say there that the box is empty.
   const isEnterSure = isLoaded && current.via === 'enter' && !current.reason;
-  return { ...enter, ...(isEnterSure ? {} : { uncertain: true }), needsReport: true };
+  return { ...enter, ...(isEnterSure ? {} : { uncertain: true }), needsReport: true, ...kind };
 }

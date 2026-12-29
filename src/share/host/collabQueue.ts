@@ -35,9 +35,10 @@ export const REACT_LIMIT_MS = 10_000;
 
 /**
  * Why the first request of the line has not gone yet, for the host to read. notRunning: no agent is there.
- * unknown: nobody knows whether one is.
+ * unknown: nobody knows whether one is. manual: it goes when the host sends it, and never by itself.
  */
-export type WaitReason = 'working' | 'dialog' | 'box' | 'leftover' | 'typing' | 'noReaction' | 'noSubmitKey' | 'notRunning' | 'unknown';
+export type WaitReason = 'working' | 'dialog' | 'box' | 'leftover' | 'typing' | 'noReaction' | 'noSubmitKey' | 'notRunning' | 'unknown'
+  | 'manual';
 /** A request of the line as the host sees it. */
 export interface QueueRow {
   /** The id of the server. */
@@ -68,7 +69,7 @@ export interface CollabQueueDeps {
   api: Pick<ShareApi, 'requestAck' | 'requestDone' | 'requestGate'>;
   /** undefined: the terminal is not in this window, or its saved output is being written again. */
   presence(terminalId: string): AgentPresence | undefined;
-  /** It is a Claude tab. In any other the input gate refuses the text of a guest. */
+  /** It is a Claude tab. In any other the input gate refuses the text of a guest, but for `manualOnly`. */
   isClaudeTab(terminalId: string): boolean;
   /** The last report of the agent. blocked: it waits for an approval or an answer. */
   agentState(terminalId: string): AgentTabState | undefined;
@@ -100,8 +101,10 @@ export interface CollabQueueDeps {
    * make a line break of it, and the next text would go out behind this one. Asked after `prepare`.
    */
   canSubmit(terminalId: string): boolean;
-  /** Through the input gate. */
-  type(terminalId: string, text: string, author: CollabRequest['author'], questions: TypeQuestions): Promise<AutoInputResult>;
+  /** Through the input gate. `isHostSent`: the host has pressed Send for this one, in a tab that is `manualOnly`. */
+  type(
+    terminalId: string, text: string, author: CollabRequest['author'], questions: TypeQuestions, isHostSent: boolean,
+  ): Promise<AutoInputResult>;
   /** This is written now, and the agent will report it as a prompt. */
   noteLine(terminalId: string, line: string): void;
   record(entry: SharedRequest): void;
@@ -134,7 +137,7 @@ interface Item {
   /** When the last look ended. */
   lookedAt?: number;
   /** Somebody pressed Send, until the look for it is over. `isBoxGiven`: that ended the mark of the box. */
-  press?: { isBoxGiven: boolean; hasWritten: boolean };
+  press?: { by: 'host' | 'author'; isBoxGiven: boolean; hasWritten: boolean };
   /** A click found no key that sends. */
   hasNoKey?: boolean;
 }
@@ -211,6 +214,11 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     const presence = deps.presence(terminalId);
     return presence === 'unknown' && deps.agentState(terminalId) === 'blocked' ? 'running' : presence;
   };
+  /** An agent is there. Where none ever says so, that is: nobody says that a shell is. */
+  const isThere = (terminalId: string): boolean => {
+    const presence = presenceOf(terminalId);
+    return presence === 'running' || (deps.manualOnly(terminalId) && presence !== undefined && presence !== 'shell');
+  };
   /**
    * Nobody knows whether the agent is there. After ten quiet minutes the app drops the last report of
    * one that works (isProgramStatusStale), and the agent reports again later.
@@ -221,7 +229,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     const why = notNow(item.request);
     if (why || item.over) return refused(why ?? 'cancelled');
     const { terminalId } = item.request;
-    return presenceOf(terminalId) === 'running' && deps.takesPastes(terminalId) ? null : refused('no-agent');
+    return isThere(terminalId) && deps.takesPastes(terminalId) ? null : refused('no-agent');
   };
   const forget = (terminalId: string, line: Line) => {
     const idle = !line.running && line.items.length === 0 && !line.inAgent;
@@ -234,16 +242,17 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
   const canSendNow = (line: Line, item: Item, by: 'host' | 'author'): boolean => {
     const { terminalId, author } = item.request;
     const state = deps.agentState(terminalId);
+    // Where the app cannot see a dialog, nor whether the agent works, that is for the host to judge.
+    const isManual = deps.manualOnly(terminalId);
     return item === line.items[0] && item.asked && item.state === 'waiting' && !item.press && !tooOld(item)
       && !notNow(item.request) && !deps.shareForTerminal(terminalId)?.participants.find((p) => p.id === author.id)?.chatMuted
-      && deps.isClaudeTab(terminalId) && presenceOf(terminalId) === 'running' && state !== 'blocked' && state !== 'working'
+      && (isManual ? by === 'host' && deps.takesPastes(terminalId) : deps.isClaudeTab(terminalId))
+      && isThere(terminalId) && state !== 'blocked' && state !== 'working'
       // Only the host has seen that the agent did not react.
       && (!line.inAgent || (by === 'host' && didNotReact(line))) && !deps.hasUnsent(terminalId) && !deps.hasLeftover(terminalId)
       && !deps.isHumanTyping(terminalId)
-      && (deps.boxMayHoldText(terminalId)
-        // No look has asked for the key that sends yet. The one for the click does.
-        ? by === 'host'
-        : deps.canSubmit(terminalId) && (by === 'host' || !deps.manualOnly(terminalId)));
+      // With text in the box, no look has asked for the key that sends yet. The one for the click does.
+      && (deps.boxMayHoldText(terminalId) ? by === 'host' : deps.canSubmit(terminalId));
   };
   /** The look for a click is over. What the host said about the box counted for that alone. */
   const endPress = (item: Item) => {
@@ -305,7 +314,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
   };
 
   const entered = (line: Line, terminalId: string) => {
-    line.inAgent = { at: deps.now(), worked: deps.agentState(terminalId) === 'working' };
+    // Nobody will tell there that its turn is over.
+    line.inAgent = deps.manualOnly(terminalId) ? null : { at: deps.now(), worked: deps.agentState(terminalId) === 'working' };
   };
 
   /** One look. null: not now, look again after a while. */
@@ -314,8 +324,9 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     const { terminalId, shareId, requestId } = request;
     const stop = notNow(request);
     if (stop) return refused(stop);
+    const isManual = deps.manualOnly(terminalId);
     // At once: nothing that the host does in such a tab lets it be typed later.
-    if (!deps.isClaudeTab(terminalId)) return refused('no-agent');
+    if (!isManual && !deps.isClaudeTab(terminalId)) return refused('no-agent');
     const isLate = deps.now() - (item.lookedAt ?? deps.now()) >= LATE_LOOK_MS;
     /** Not now. Without a reason: nobody knows, or the next look tells. */
     const wait = (why?: WaitReason): null => { item.why = why; return null; };
@@ -333,11 +344,11 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     }
     item.awaySince = undefined;
     item.awayAgain = false;
-    if (presence !== 'running') {
+    if (!isThere(terminalId)) {
       line.inAgent = null;
       return lostSight(item) ? wait('unknown') : refused('no-agent');
     }
-    for (const other of line.items) other.sawAgent = true;
+    if (presence === 'running') for (const other of line.items) other.sawAgent = true;
     const state = deps.agentState(terminalId);
     // First: also in the turn of the request before, it is the host who has to answer.
     if (state === 'blocked') return wait('dialog');
@@ -354,6 +365,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       line.hold = 'box';
       return wait(item.hasNoKey && !deps.canSubmit(terminalId) ? 'noSubmitKey' : 'box');
     }
+    // Before all that is for a text that goes in now.
+    if (isManual && item.press?.by !== 'host') return wait(deps.takesPastes(terminalId) ? 'manual' : 'notRunning');
     if (deps.isHumanTyping(terminalId)) return wait('typing');
     if (await deps.atShellPrompt(terminalId)) return refused('no-agent');
     const typed = typedLine(deps.guestWord(), request.author.name, text);
@@ -363,7 +376,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       // Nor is a key known while a dialog is open or without an agent, which may be so since the look above.
       if (deps.agentState(terminalId) === 'blocked') return wait('dialog');
       if (lostSight(item)) return wait('unknown');
-      if (presenceOf(terminalId) !== 'running') return refused('no-agent');
+      if (!isThere(terminalId)) return refused('no-agent');
       // Without the click it would still wait for the box, and it does again.
       if (item.press?.isBoxGiven) { item.hasNoKey = true; line.hold = 'box'; return wait('noSubmitKey'); }
       line.hold = 'noSubmitKey';
@@ -409,7 +422,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       },
     };
     deps.setHold(terminalId, null);
-    const result = await deps.type(terminalId, typed, request.author, questions);
+    // In a tab that is sent to by hand only a click of the host gets here.
+    const result = await deps.type(terminalId, typed, request.author, questions, isManual);
     if (lookAgain) return wait();
     if (result.ok) { entered(line, terminalId); return SENT; }
     if (result.unsent) {
@@ -436,7 +450,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       return result.reason === 'typing' ? wait('typing') : dialogOrWork();
     }
     if (result.reason === 'cancelled') return stoppedBy ?? refused('cancelled');
-    // Claude Code has quit since the look above.
+    // Claude Code has quit since the look above, or an agent reports now in a tab that was sent to by hand.
     if (result.reason === 'not-claude') return refused('no-agent');
     return refused('no-writer');
   };
@@ -533,7 +547,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
         const presence = presenceOf(terminalId);
         item.sawAgent ||= presence === 'running';
         // At once, not when its turn comes: those before it may wait for the agent to be seen again.
-        const isNoAgent = !item.sawAgent && presence !== undefined;
+        const isNoAgent = !item.sawAgent && presence !== undefined && !isThere(terminalId);
         const end = item.endedEarly ?? (changed ? refused(changed) : isNoAgent ? refused('no-agent') : null);
         if (end) finish(item, end); else showRows(terminalId);
         return true;
@@ -588,7 +602,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       if (!canSendNow(line, item, by)) return 'notNow';
       // Now, not at the look: what the host types from here on is in the box again.
       const isBoxGiven = by === 'host' && deps.boxMayHoldText(terminalId);
-      item.press = { isBoxGiven, hasWritten: false };
+      item.press = { by, isBoxGiven, hasWritten: false };
       if (isBoxGiven) deps.confirmBoxEmpty(terminalId);
       stopWaitingForAgent(terminalId, line);
       showRows(terminalId);
