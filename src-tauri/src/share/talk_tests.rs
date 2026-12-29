@@ -190,10 +190,10 @@ fn nobody_answers_in_time_and_a_slot_is_not_held_for_ever() {
     desk.registry.request_at(mina.connection, "c2", "two", after(5_000));
     let taken = requests(&mut events).remove(0);
     assert!(desk.registry.answer_request(&taken.request_id, None));
-    // For a window that went away: a request may wait for minutes.
-    assert_eq!(desk.registry.tidy(after(904_999)), Some(after(905_000)));
+    // Two hours, as long as it may wait in the line of the app.
+    assert_eq!(desk.registry.tidy(after(7_204_999)), Some(after(7_205_000)));
     assert_eq!((desk.waiting(&mina), desk.registry.shut(&desk.share_id, &taken.request_id)), (1, None));
-    assert_eq!(desk.registry.tidy(after(905_000)), None);
+    assert_eq!(desk.registry.tidy(after(7_205_000)), None);
     assert_eq!(desk.waiting(&mina), 0);
     assert_eq!(desk.registry.shut(&desk.share_id, &taken.request_id), Some(GateReason::Withdrawn));
 }

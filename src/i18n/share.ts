@@ -41,7 +41,7 @@ export const shareEn = {
   'share.host.statusRefused': 'Not sent: {reason}',
   'share.host.reasonNotAllowed': 'typing by others was turned off',
   'share.host.reasonBlocked': 'the agent was waiting for an approval',
-  'share.host.reasonTyping': 'the input box was in use for 2 minutes',
+  'share.host.reasonTyping': 'the input box was in use',
   'share.host.reasonNoWriter': 'the tab could not take it',
   // The line of requests below the bar (RequestWindow).
   'share.queue.title': 'Requests',
@@ -376,7 +376,7 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.statusRefused': '거부됨: {reason}',
   'share.host.reasonNotAllowed': '타인 타이핑 허용이 꺼짐',
   'share.host.reasonBlocked': '에이전트가 승인을 기다리는 중',
-  'share.host.reasonTyping': '입력란을 2분 동안 쓰는 중이었음',
+  'share.host.reasonTyping': '입력란이 쓰이는 중이었음',
   'share.host.reasonNoWriter': '탭에 입력할 수 없었음',
   'share.queue.title': '요청',
   'share.queue.waiting': '대기 {n}',

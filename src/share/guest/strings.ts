@@ -176,10 +176,11 @@ export interface GuestStrings {
 const koRefused: Record<RefusedReason, string> = {
   'not-allowed': '주인이 요청을 허용하지 않았습니다.',
   blocked: 'AI 가 승인을 기다리는 중이라 받지 못했습니다. 잠시 후 다시 보내세요.',
-  typing: '주인이 입력란을 2분 동안 쓰는 중이라 넣지 못했습니다.',
+  // Its text got into the box, and not its Enter.
+  typing: '주인의 입력란이 쓰이는 중이라 전송되지 않았습니다.',
   'no-writer': '주인의 앱이 요청을 받지 못했습니다. 잠시 후 다시 보내세요.',
-  // Also when the program in the tab changed, and after ten minutes.
-  cancelled: '기다리는 동안 취소되어 전달되지 않았습니다. 주인이 공유나 요청을 멈췄거나, 너무 오래 기다린 요청입니다.',
+  // Also when the program in the tab changed, and after two hours.
+  cancelled: '기다리는 동안 취소되어 전달되지 않았습니다. 주인이 이 요청을 취소했거나, 공유나 요청을 멈췄거나, 너무 오래 기다린 요청입니다.',
   'queue-full': '기다리는 요청이 너무 많습니다. 앞의 요청이 끝나면 다시 보내세요.',
   // The host reads the same (share.host.reasonNoAgent).
   'no-agent': '탭에 실행 중인 AI 가 없거나, 상태를 알리지 않는 AI 라 요청을 입력할 수 없습니다.',
@@ -190,9 +191,9 @@ const koRefused: Record<RefusedReason, string> = {
 const enRefused: Record<RefusedReason, string> = {
   'not-allowed': 'The host does not allow requests.',
   blocked: 'The agent is waiting for an approval and could not take it. Send it again in a moment.',
-  typing: 'The host was using the input box for 2 minutes, so it could not be entered.',
+  typing: "The host's input box was in use, so it was not sent.",
   'no-writer': "The host's app could not take the request. Send it again in a moment.",
-  cancelled: 'It was taken back while it waited, and not sent: the host stopped the sharing or the requests, or it waited too long.',
+  cancelled: 'It was cancelled while it waited, and not sent: the host cancelled it, or stopped the sharing or the requests, or it waited too long.',
   'queue-full': 'Too many requests are waiting. Send it again when some are through.',
   'no-agent': 'No agent was running in the tab, or it does not report its status, so requests cannot be typed.',
   invalid: 'It has characters that cannot be sent, or it is empty.',

@@ -41,15 +41,15 @@ pub(super) const MAX_MAIL: usize = 256;
 pub(super) struct Patience {
     /// For the app's answer to a request.
     pub answer: Duration,
-    /// Until a request that nobody reports done is over. The app gives up long before; this is for
-    /// a window that went away.
+    /// Until a request that nobody reports done is over. The app ends one of that age by itself
+    /// (`MAX_LINE_AGE_MS` in collabQueue.ts); this is also for a window that went away.
     pub slot: Duration,
     pub typing: Duration,
 }
 
 impl Default for Patience {
     fn default() -> Self {
-        Self { answer: Duration::from_secs(3), slot: Duration::from_secs(15 * 60), typing: Duration::from_secs(6) }
+        Self { answer: Duration::from_secs(3), slot: Duration::from_secs(2 * 60 * 60), typing: Duration::from_secs(6) }
     }
 }
 
