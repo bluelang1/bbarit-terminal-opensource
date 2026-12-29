@@ -86,8 +86,11 @@ export type ServerMsg =
   | { t: 'people'; list: Person[] }
   /** Who else writes a request now. */
   | { t: 'typing'; ids: string[] }
-  /** The answer to one `request` or `chat` of this guest. `ref`: its id in `history` or in the chat. */
-  | { t: 'result'; id: string; ok: boolean; reason?: RefusedReason; ref?: string }
+  /**
+   * The answer to one `request` or `chat` of this guest. `ref`: its id in `history` or in the chat. Or to a
+   * `cancel` or `send`: then `id` is the `ref` of that, and only then the reason can be a LineReason.
+   */
+  | { t: 'result'; id: string; ok: boolean; reason?: RefusedReason | LineReason; ref?: string }
   /** All messages this guest may see, oldest first. */
   | { t: 'chats'; items: ChatItem[] }
   | { t: 'chat'; item: ChatItem }
@@ -145,6 +148,10 @@ const REQUEST_STATES: readonly string[] = ['queued', 'sent', 'refused'];
 const REFUSED_REASONS: readonly string[] = [
   'not-allowed', 'blocked', 'typing', 'no-writer', 'cancelled', 'queue-full', 'no-agent', 'invalid', 'too-long', 'rate',
 ];
+const LINE_REASONS: readonly string[] = ['tooLate', 'notHead', 'notNow', 'gone'] satisfies LineReason[];
+/** Of a request or a chat message: what only a `cancel` or a `send` is answered with is left out. */
+export const refusedReason = (reason: RefusedReason | LineReason | undefined): RefusedReason | undefined => (
+  reason !== undefined && REFUSED_REASONS.includes(reason) ? reason as RefusedReason : undefined);
 /** A larger grid is not a real terminal, and allocating it would hang the page. */
 const MAX_GRID = 2000;
 /** Largest time a Date can hold. */
@@ -267,8 +274,8 @@ function parseFields(m: Fields): ServerMsg | null {
       const { id, ok, reason, ref } = m;
       if (!isString(id) || typeof ok !== 'boolean' || !isOptionalString(reason) || !isOptionalString(ref)) return null;
       // Without the reason when it is a new word: what was sent must not wait for an answer forever.
-      const why = !ok && reason !== undefined && REFUSED_REASONS.includes(reason);
-      return { t: 'result', id, ok, ...(why ? { reason: reason as RefusedReason } : {}), ...(ref === undefined ? {} : { ref }) };
+      const why = !ok && reason !== undefined && (REFUSED_REASONS.includes(reason) || LINE_REASONS.includes(reason));
+      return { t: 'result', id, ok, ...(why ? { reason: reason as RefusedReason | LineReason } : {}), ...(ref === undefined ? {} : { ref }) };
     }
     case 'chats': {
       const items = parseList(m.items, parseChatItem);

@@ -1,7 +1,7 @@
 // Texts of the guest view. The page runs outside the app, so it does not use the app's i18n.
 // The Korean word for the host is "주인", as in the app (share.host.hostFallback in src/i18n/share.ts).
 
-import type { AgentState, ChatRoom, EndReason, RefusedReason, RequestState } from '../protocol';
+import type { AgentState, ChatRoom, EndReason, LineReason, RefusedReason, RequestState } from '../protocol';
 
 /** What the page is about when the screen is not live. */
 export type GuestStamp = 'connecting' | 'waiting' | 'reconnecting' | 'token' | EndReason;
@@ -128,6 +128,16 @@ export interface GuestStrings {
   textCut(max: number): string;
   waitingNow(count: number, max: number): string;
   waitingFull(max: number): string;
+  /** Everybody's requests that wait. */
+  line: string;
+  /** On an own request in the line: it is the first, or so many are before it. */
+  lineNext: string;
+  lineBefore(count: number): string;
+  cancelOwn: string;
+  sendOwn: string;
+  /** Why an own request was not cancelled or not sent. */
+  orderRefused: Record<LineReason, string>;
+  orderFailed: string;
   myRequests: string;
   requestSending: string;
   requestState: Record<RequestState, string>;
@@ -321,6 +331,18 @@ const ko: GuestStrings = {
   textCut: max => `${max.toLocaleString('ko')}자까지만 들어갑니다. 넘은 글은 빠졌습니다.`,
   waitingNow: (count, max) => `대기 ${count}/${max}`,
   waitingFull: max => `내 요청 ${max}건이 대기 중입니다. 하나가 끝나면 보낼 수 있습니다.`,
+  line: '기다리는 요청',
+  lineNext: '다음 차례',
+  lineBefore: count => `내 차례까지 ${count}건`,
+  cancelOwn: '이 요청 취소',
+  sendOwn: '이 요청 지금 보내기',
+  orderRefused: {
+    tooLate: '이미 입력되기 시작해서 취소할 수 없습니다.',
+    notHead: '앞에 다른 요청이 있어 아직 보낼 수 없습니다.',
+    notNow: '지금은 보낼 수 없습니다. 요청은 줄에 그대로 있습니다.',
+    gone: '이 요청은 이미 줄에 없습니다.',
+  },
+  orderFailed: '처리하지 못했습니다. 잠시 후 다시 누르세요.',
   myRequests: '내가 보낸 요청',
   requestSending: '보내는 중',
   requestState: { queued: '대기 중', sent: '전달됨', refused: '거부됨' },
@@ -480,6 +502,18 @@ const en: GuestStrings = {
   textCut: max => `Only ${max.toLocaleString('en')} characters fit. The rest was left out.`,
   waitingNow: (count, max) => `Waiting ${count}/${max}`,
   waitingFull: max => `${max} of your requests are waiting. You can send again when one is through.`,
+  line: 'Waiting requests',
+  lineNext: 'Next',
+  lineBefore: count => `${count} before yours`,
+  cancelOwn: 'Cancel this request',
+  sendOwn: 'Send this request now',
+  orderRefused: {
+    tooLate: 'It has started to go in, so it cannot be cancelled.',
+    notHead: 'Another request is before it, so it cannot be sent yet.',
+    notNow: 'It cannot be sent right now. It stays in the line.',
+    gone: 'This request is not in the line any more.',
+  },
+  orderFailed: 'That did not work. Try again in a moment.',
   myRequests: 'Requests you sent',
   requestSending: 'Sending',
   requestState: { queued: 'Waiting', sent: 'Sent', refused: 'Refused' },

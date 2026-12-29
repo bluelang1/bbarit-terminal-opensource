@@ -154,6 +154,10 @@
   white-space: nowrap;
 }
 .share-own-reason { flex-basis: 100%; font-weight: 700; }
+.share-line-place { font-weight: 700; white-space: nowrap; }
+/* A long name leaves room for the text and the buttons. */
+.share-line .share-person { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-guest .share-line button:disabled { opacity: 0.5; cursor: default; }
 .share-guest :is(.share-own, .share-chats) button {
   padding: 0 8px;
   border-color: transparent;

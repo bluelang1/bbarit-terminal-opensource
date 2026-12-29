@@ -505,6 +505,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
         <RequestBox
           key={asksToken ? 'outside' : 'inside'} // who comes in next starts with a box that was never open
           strings={strings} hidden={askHidden} live={live} allowed={canRequest} me={collab.me} rows={collab.rows} writers={collab.writers}
+          line={collab.line} orders={collab.orders} onOrder={collab.order}
           draft={drafts.request} onDraft={next => setDraft('request', next)} onSend={sendRequest} fieldRef={requestRef}
           onLeave={() => areaRef.current?.focus()} onWriting={on => transport.setTyping(on)}
           onPutBack={row => { fill(row.text); collab.dismissRequest(row); }} onDismiss={row => collab.dismissRequest(row)}

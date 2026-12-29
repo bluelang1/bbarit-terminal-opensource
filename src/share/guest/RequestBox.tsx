@@ -5,8 +5,9 @@ import { useId, useState, type RefObject } from 'react';
 import { MAX_REQUEST_CHARS, MAX_WAITING, type Person } from '../protocol';
 import { Composer } from './Composer';
 import type { Draft } from './draft';
+import { LineList, orderText } from './LineList';
 import { PersonName, TypingNote } from './Names';
-import { isWaiting, type OwnRequest } from './requests';
+import { isWaiting, type LineRow, type Orders, type OwnRequest } from './requests';
 import type { GuestStrings } from './strings';
 
 export interface RequestBoxProps {
@@ -19,6 +20,11 @@ export interface RequestBoxProps {
   /** This guest, once the host has said the name. */
   me: { name: string; common?: boolean } | null;
   rows: readonly OwnRequest[];
+  /** Everybody's requests that wait, in their order. */
+  line: readonly LineRow[];
+  orders: Orders;
+  /** Left out: this guest can neither cancel nor send now. */
+  onOrder?(what: 'cancel' | 'send', ref: string): void;
   writers: readonly Person[];
   draft: Draft;
   onDraft(next: Draft): void;
@@ -42,7 +48,8 @@ export const stateName = (state: OwnRequest['state'], strings: GuestStrings): st
 };
 
 export function RequestBox({
-  strings, hidden, live, allowed, me, rows, writers, draft, onDraft, onSend, onLeave, onWriting, onPutBack, onDismiss, fieldRef,
+  strings, hidden, live, allowed, me, rows, line, orders, onOrder, writers, draft, onDraft, onSend, onLeave, onWriting, onPutBack, onDismiss,
+  fieldRef,
 }: RequestBoxProps) {
   const noteId = useId();
   const open = live && allowed;
@@ -53,24 +60,31 @@ export function RequestBox({
   const full = waiting >= MAX_WAITING;
   const locked = opened && !live ? strings.notConnected : me?.common ? strings.requestLockedCommon : strings.requestLocked;
   const asTyped = open && <p className="share-ask-hint" id={`${noteId}-typed`}>{strings.requestAsTyped}</p>;
+  // Those in the line are shown there.
+  const others = rows.filter(row => !isWaiting(row) || !line.some(({ id }) => id === row.ref));
 
   return (
     <section className="share-ask" data-locked={!open || undefined} aria-label={strings.requestLabel} hidden={hidden}>
-      {rows.length > 0 && (
+      <LineList rows={line} strings={strings} onOrder={onOrder} />
+      {others.length > 0 && (
         <ul className="share-own" aria-label={strings.myRequests}>
-          {rows.map(row => (
-            <li key={row.key} data-state={row.state}>
-              <span className="share-state">{stateName(row.state, strings)}</span>
-              <span className="share-own-text" title={row.text}>{row.text}</span>
-              {(row.state === 'refused' || row.state === 'lost') && (
-                <>
-                  <button type="button" onClick={() => onPutBack(row)}>{strings.putBack}</button>
-                  <button type="button" className="share-dismiss" aria-label={strings.dismiss} title={strings.dismiss} onClick={() => onDismiss(row)}>×</button>
-                  <span className="share-own-reason">{reasonOf(row, strings)}</span>
-                </>
-              )}
-            </li>
-          ))}
+          {others.map(row => {
+            const said = orderText(row.ref === undefined ? undefined : orders[row.ref], strings);
+            return (
+              <li key={row.key} data-state={row.state}>
+                <span className="share-state">{stateName(row.state, strings)}</span>
+                <span className="share-own-text" title={row.text}>{row.text}</span>
+                {(row.state === 'refused' || row.state === 'lost') && (
+                  <>
+                    <button type="button" onClick={() => onPutBack(row)}>{strings.putBack}</button>
+                    <button type="button" className="share-dismiss" aria-label={strings.dismiss} title={strings.dismiss} onClick={() => onDismiss(row)}>×</button>
+                    <span className="share-own-reason">{reasonOf(row, strings)}</span>
+                  </>
+                )}
+                {said && <span className="share-own-reason">{said}</span>}
+              </li>
+            );
+          })}
         </ul>
       )}
       <TypingNote writers={writers} strings={strings} />

@@ -1,7 +1,12 @@
 // What became of the requests of this guest. The server answers each one once (`result`); what
-// happens after that is in the history, where the request has the id the answer called `ref`.
+// happens after that is in the history, where the request has the id the answer called `ref`. And the
+// line of everybody's requests that wait (`queue`), with what this guest wants with the own ones.
 
-import { removeInvisible, type HistoryItem, type RefusedReason, type RequestState, type ServerMsg } from '../protocol';
+import {
+  refusedReason, removeInvisible, type HistoryItem, type LineReason, type RefusedReason, type RequestState, type ServerMsg,
+} from '../protocol';
+
+type Result = Extract<ServerMsg, { t: 'result' }>;
 
 export interface SentRequest {
   id: string;
@@ -15,22 +20,54 @@ export interface SentRequest {
 
 export interface OwnRequest {
   key: string;
+  /** The server's id of it, once it is known. */
+  ref?: string;
   text: string;
   /** `sending`: no answer yet. `lost`: the connection went away before the answer came. */
   state: 'sending' | 'lost' | RequestState;
   reason?: RefusedReason;
 }
 
+/** This guest has asked for one of the own requests to be cancelled or sent. `done`: the host's app said yes to a cancel. */
+export interface OrderNote { state: 'asked' | 'done' | 'refused'; what: 'cancel' | 'send'; reason?: RefusedReason | LineReason }
+/** By the server's id of the request. */
+export type Orders = Readonly<Record<string, OrderNote>>;
+
+/** A waiting request, of anybody. */
+export interface LineRow {
+  id: string;
+  name: string;
+  host: boolean;
+  common?: boolean;
+  own: boolean;
+  text: string;
+  /** Of this guest, first in the line, and the host's app would take it now. */
+  canSend: boolean;
+  note?: OrderNote;
+}
+
 export const isWaiting = ({ state }: OwnRequest): boolean => state === 'sending' || state === 'queued';
 
-export const withAnswer = (sent: SentRequest[], msg: Extract<ServerMsg, { t: 'result' }>): SentRequest[] =>
+export const withAnswer = (sent: SentRequest[], msg: Result): SentRequest[] =>
   sent.map(request => {
     if (request.id !== msg.id) return request;
+    const reason = refusedReason(msg.reason);
     const answer = msg.ok
       ? { ok: true as const, ...(msg.ref === undefined ? {} : { ref: msg.ref }) }
-      : { ok: false as const, ...(msg.reason === undefined ? {} : { reason: msg.reason }) };
+      : { ok: false as const, ...(reason === undefined ? {} : { reason }) };
     return { ...request, answer };
   });
+
+export function withOrderAnswer(orders: Orders, { id, ok, reason }: Result): Orders {
+  const note = Object.hasOwn(orders, id) ? orders[id] : undefined;
+  if (note?.state !== 'asked') return orders;
+  // A yes to `send` only says that it is tried.
+  if (ok && note.what === 'send') return withoutOrders(orders, [id]);
+  return { ...orders, [id]: ok ? { ...note, state: 'done' } : { ...note, state: 'refused', ...(reason ? { reason } : {}) } };
+}
+
+export const withoutOrders = (orders: Orders, ids: readonly string[]): Orders =>
+  Object.fromEntries(Object.entries(orders).filter(([id]) => !ids.includes(id)));
 
 export const afterDisconnect = (sent: SentRequest[]): SentRequest[] =>
   (sent.every(request => request.before) ? sent : sent.map(request => ({ ...request, before: true as const })));
@@ -56,14 +93,30 @@ export function ownRequests(sent: readonly SentRequest[], history: readonly Hist
     const { id: key, text, answer, before } = request;
     if (answer?.ok === false) return [{ key, text, state: 'refused', ...(answer.reason ? { reason: answer.reason } : {}) }];
     const item = answer?.ref !== undefined ? mine.find(({ id }) => id === answer.ref) : byText(request);
-    if (item) return [{ key, text, state: item.status ?? 'queued', ...(item.reason ? { reason: item.reason } : {}) }];
+    if (item) return [{ key, ref: item.id, text, state: item.status ?? 'queued', ...(item.reason ? { reason: item.reason } : {}) }];
     if (!answer) return [{ key, text, state: before ? 'lost' : 'sending' }];
     // Taken, but the history of the new connection does not know it: nothing more will come.
-    return before ? [] : [{ key, text, state: 'queued' }];
+    return before ? [] : [{ key, ref: answer.ref, text, state: 'queued' }];
   });
   const older = mine
     .filter(item => item.status === 'queued' && !taken.has(item.id))
-    .map((item): OwnRequest => ({ key: item.id, text: item.text, state: 'queued' }))
+    .map((item): OwnRequest => ({ key: item.id, ref: item.id, text: item.text, state: 'queued' }))
     .reverse(); // the history is newest first
   return [...older, ...rows];
+}
+
+/** The line in its order. A request that the history does not have yet has its place, too. */
+export function lineRows(
+  queue: Extract<ServerMsg, { t: 'queue' }> | null, history: readonly HistoryItem[], ownRows: readonly OwnRequest[], you: string | null, orders: Orders,
+): LineRow[] {
+  return (queue?.ids ?? []).map((id, i): LineRow => {
+    const item = history.find(entry => entry.id === id);
+    const mine = ownRows.find(({ ref }) => ref === id);
+    const own = !!mine || (you !== null && item?.from === you);
+    return {
+      id, name: item?.name ?? '', host: item?.host ?? false, common: item?.common, own, text: item?.text ?? mine?.text ?? '…',
+      canSend: own && i === 0 && queue?.head?.ref === id && queue.head.authorCanSend,
+      ...(Object.hasOwn(orders, id) ? { note: orders[id] } : {}),
+    };
+  });
 }

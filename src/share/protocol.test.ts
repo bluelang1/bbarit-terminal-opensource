@@ -44,6 +44,13 @@ describe('parseServerMsg', () => {
       expect(parse({ t: 'history', items })).toEqual({ t: 'history', items });
       expect(parse({ ...result, reason })).toEqual({ ...result, reason });
     }
+    for (const reason of fixture.lineReasons) {
+      expect(parse({ ...result, reason })).toEqual({ ...result, reason });
+      // It says nothing about a request in the history.
+      const items = [{ ...guestRequest, reason }];
+      expect(parse({ t: 'history', items })).toEqual({ t: 'history', items: [{ ...guestRequest, reason: undefined }] });
+    }
+    expect(Object.keys(GUEST_STRINGS.ko.orderRefused)).toEqual(fixture.lineReasons);
   });
 
   it.each(['ko', 'en'] as const)('has words in %s for every state and reason of the fixture, and no others', language => {
