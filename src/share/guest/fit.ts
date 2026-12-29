@@ -10,9 +10,8 @@ export type Zoom = 'auto' | 'whole' | number;
 /** Smallest font of `auto`, and the one for a view that is less than SHORT_VIEW high. */
 export const MIN_FONT = 11;
 export const MIN_FONT_SHORT = 10;
-/** Largest font of `auto` and `whole`. */
-export const MAX_FONT = 20;
-/** Limits of what the guest can choose, with the buttons and by pinching. */
+/** Limits of what the guest can choose, with the buttons and by pinching. The largest is also that of
+ *  `auto` and `whole`, so that a small terminal fills the view. */
 export const SMALLEST_FONT = 8;
 export const LARGEST_FONT = 28;
 /** The sizes in the menu. */
@@ -28,7 +27,7 @@ export const minFontFor = (viewHeight: number): number => (viewHeight < SHORT_VI
 export function fontFor(natural: Size, baseFont: number, area: Size, zoom: Zoom, minFont: number): number {
   if (typeof zoom === 'number') return clamp(zoom, SMALLEST_FONT, LARGEST_FONT);
   if (!(natural.width > 0 && natural.height > 0 && area.width > 0 && area.height > 0)) return baseFont;
-  const whole = Math.min(MAX_FONT, baseFont * Math.min(area.width / natural.width, area.height / natural.height));
+  const whole = Math.min(LARGEST_FONT,baseFont * Math.min(area.width / natural.width, area.height / natural.height));
   return zoom === 'whole' ? whole : Math.max(minFont, whole);
 }
 

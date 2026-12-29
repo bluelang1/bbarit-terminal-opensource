@@ -24,10 +24,10 @@ describe('placeTerminal', () => {
     ['tablet', [820, 1080], 80, 24, 16.4, false, false],
     ['laptop', [999, 672], 160, 45, 11, true, false],
     ['desktop', [1160, 852], 160, 45, 11.8, false, false],
-    ['desktop', [1160, 852], 80, 24, 20, false, false],
-    ['large', [1640, 1032], 80, 24, 20, false, false],
+    ['desktop', [1160, 852], 80, 24, 23.3, false, false],
+    ['large', [1640, 1032], 80, 24, 28, false, false],
     ['large', [1640, 1032], 160, 45, 16.7, false, false],
-    ['large, small terminal', [1640, 1032], 40, 10, 20, false, false],
+    ['large, small terminal', [1640, 1032], 40, 10, 28, false, false],
   ] as const)('%s %j, %i x %i: %f px', (_name, view, cols, rows, font, overflowX, overflowY) => {
     expect(place([...view], cols, rows)).toMatchObject({ font, overflowX, overflowY });
   });
@@ -79,7 +79,15 @@ describe('placeTerminal', () => {
   it('shows all of it when asked, however small', () => {
     const placed = place([390, 750], 160, 45, 'whole');
     expect(placed).toMatchObject({ font: 3.8, overflowX: false, overflowY: false });
-    expect(place([1640, 1032], 80, 24, 'whole').font).toBe(20);
+    expect(place([1640, 1032], 80, 24, 'whole').font).toBe(28);
+  });
+
+  it.each(['auto', 'whole'] as const)('fills the view with a small terminal until it touches one side: %s', zoom => {
+    for (const [view, touches] of [[[1160, 852], 'width'], [[1500, 600], 'height']] as const) {
+      const { scale, font } = place([...view], 80, 24, zoom);
+      expect(font).toBeGreaterThan(20);
+      expect(terminal(80, 24)[touches] * scale).toBeCloseTo(view[touches === 'width' ? 0 : 1] - 16);
+    }
   });
 
   it('uses the font the guest chose, within limits', () => {
