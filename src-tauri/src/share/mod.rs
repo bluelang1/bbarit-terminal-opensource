@@ -247,7 +247,7 @@ pub enum ServerMsg {
     Status { status: Option<Status> },
     History { items: Vec<HistoryItem> },
     Queue(Queue),
-    Perm{ request: bool, chat: bool },
+    Perm { request: bool, chat: bool },
     People { list: Vec<Person> },
     Typing { ids: Vec<String> },
     Result {
