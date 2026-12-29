@@ -11,7 +11,7 @@ use super::lobby::{Lobby, Seat};
 use super::network::is_private;
 use super::registry::{Caller, Guest, Refused, Registry, Way};
 use super::tls::Identity;
-use super::talk::Perm;
+use super::talk::{OrderKind, Perm};
 use super::words::is_message_id;
 use super::{ClientMsg, EndReason, ServerMsg, PROTOCOL_VERSION};
 use axum::body::Bytes;
@@ -764,6 +764,12 @@ impl Inbound {
             Ok(ClientMsg::Request { id, text }) if is_message_id(&id) => registry.request(*guest, &id, &text),
             Ok(ClientMsg::Chat { id, room, text }) if is_message_id(&id) => registry.chat(*guest, &id, room, &text),
             Ok(ClientMsg::Typing { on }) => registry.typing(*guest, on),
+            Ok(ClientMsg::Cancel { reference }) if is_message_id(&reference) => {
+                registry.order(*guest, OrderKind::Cancel, &reference);
+            }
+            Ok(ClientMsg::Send { reference }) if is_message_id(&reference) => {
+                registry.order(*guest, OrderKind::Send, &reference);
+            }
             _ => return false,
         }
         true
@@ -1191,6 +1197,7 @@ async fn show_terminal(
         cli: guest.cli_type.clone(),
         you: guest.who.participant_id.clone(),
         common: guest.who.common.then_some(true),
+        queue: Some(true),
     })
     .await?;
 
@@ -1230,6 +1237,13 @@ async fn show_terminal(
             changed = guest.history.changed() => {
                 changed.map_err(|_| Stop::End(EndReason::Ended))?;
                 wire.say_history(guest).await?;
+                continue;
+            }
+            // After the history, which has the texts. A new guest gets the line here too.
+            changed = guest.queue.changed() => {
+                changed.map_err(|_| Stop::End(EndReason::Ended))?;
+                let queue = guest.queue.borrow_and_update().as_ref().clone();
+                wire.say(ServerMsg::Queue(queue)).await?;
                 continue;
             }
             changed = guest.perm.changed() => {
@@ -1595,7 +1609,7 @@ mod tests {
             message(&mut client).await,
             json!({
                 "t": "hello", "v": 2, "guest": "Mina", "host": "Host", "tab": "api", "cli": "claude",
-                "you": invite.invite_id,
+                "you": invite.invite_id, "queue": true,
             })
         );
         assert_eq!(
@@ -2773,6 +2787,66 @@ mod tests {
         rig.source.start("t1", "here now", 256);
         rig.registry.terminal_started("t1");
         assert_eq!(message(&mut client).await["data"], "here now");
+    }
+
+    #[tokio::test]
+    async fn a_guest_cancels_and_sends_a_waiting_request_and_gets_the_line_after_the_history() {
+        async fn result(client: &mut Client) -> Value {
+            loop {
+                let message = message(client).await;
+                if message["t"] == "result" {
+                    return message;
+                }
+            }
+        }
+        let mut rig = rig().await;
+        rig.source.start("t1", "", 256);
+        let invite = rig.invite("t1");
+        rig.registry.allow_requests(&invite.share_id, true).unwrap();
+        let mut client = rig.watching(&invite).await;
+        client.send(Frame::text(r#"{"t":"request","id":"c1","text":"run it"}"#)).await.unwrap();
+        let id = loop {
+            if let ShareEvent::Request(request) = rig.event().await {
+                break request.request_id;
+            }
+        };
+        assert!(rig.registry.answer_request(&id, None));
+        assert_eq!(result(&mut client).await, json!({ "t": "result", "id": "c1", "ok": true, "ref": id }));
+
+        let refused = json!({ "t": "result", "id": id, "ok": false, "reason": "notNow" });
+        let done = json!({ "t": "result", "id": id, "ok": true, "ref": id });
+        for (word, kind, answer, told) in [
+            ("send", OrderKind::Send, Some(super::super::RefusedReason::NotNow), refused),
+            ("cancel", OrderKind::Cancel, None, done),
+        ] {
+            client.send(Frame::text(json!({ "t": word, "ref": id }).to_string())).await.unwrap();
+            let order = loop {
+                if let ShareEvent::Order(order) = rig.event().await {
+                    break order;
+                }
+            };
+            assert_eq!((order.what, &order.request_id, order.terminal_id.as_str()), (kind, &id, "t1"), "{word}");
+            assert!(rig.registry.answer_order(&order.order_id, answer));
+            assert_eq!(result(&mut client).await, told, "{word}");
+        }
+        drop(client);
+
+        // Like all else that no page of ours sends: it ends the connection, and the app hears nothing.
+        for bad in [json!({ "t": "cancel", "ref": "a b" }), json!({ "t": "send", "ref": "" }), json!({ "t": "cancel", "ref": 7 })] {
+            let mut client = rig.watching(&invite).await;
+            client.send(Frame::text(bad.to_string())).await.unwrap();
+            assert_eq!(rest(&mut client).await, (vec![], Some(CLOSE_POLICY)), "{bad}");
+        }
+        while let Ok(event) = rig.events.try_recv() {
+            assert!(!matches!(event, ShareEvent::Order(_)), "{event:?}");
+        }
+
+        let head = Some(super::super::QueueHead { reference: id.clone(), author_can_send: true });
+        assert!(rig.registry.publish_queue("t1", super::super::Queue { ids: vec![id.clone(), "rq2".into()], head }));
+        // `watching` reads the history, and all else that comes first.
+        let mut client = rig.watching(&invite).await;
+        let line = json!({ "t": "queue", "ids": [id, "rq2"], "head": { "ref": id, "authorCanSend": true } });
+        assert_eq!(message(&mut client).await, line);
     }
 
     #[tokio::test]

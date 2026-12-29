@@ -33,6 +33,12 @@ export interface ProgramStatusHost {
    * agentPresenceOf(agentPresence.ts)가 레코드보다 먼저 본다.
    */
   agentLeft?: 'prompt' | 'command';
+  /**
+   * The report that was dropped as too old said that a dialog is open, and it may still be: for whoever
+   * writes into the tab (`agentInputState`), not for what is shown of it. Until the agent itself, not a
+   * child of it, reports again, or it is gone.
+   */
+  dialogMayBeOpen?: boolean;
 }
 
 export interface ProgramStatusChange {
@@ -71,6 +77,7 @@ export function handleProgramStatusOsc(
   if (!parsed) return true; // 잘못된 보고는 조용히 삼킨다
   if ('query' in parsed) {
     host.agentLeft = undefined;
+    host.dialogMayBeOpen = false;
     if (host.programStatus?.reported) {
       host.programStatus = createProgramStatusStore();
       callbacks.onReset?.();
@@ -85,6 +92,7 @@ export function handleProgramStatusOsc(
   const prev = rollupAgentState(store);
   applyProgramStatusReport(store, parsed);
   store.lastReportAt = now;
+  if (!parsed.id) host.dialogMayBeOpen = false;
   if (parsed.state !== 'clear') host.agentLeft = undefined;
   callbacks.onChange({ prev, next: rollupAgentState(store), firstReport, store });
   return true;
@@ -109,6 +117,18 @@ export function isProgramStatusStale(
   return now - store.lastReportAt >= thresholdMs && ptyIdleMs >= thresholdMs;
 }
 
+/** Drops a report that is too old (`isProgramStatusStale`). Of a dialog it is remembered that it may still be open. */
+export function dropStaleProgramStatus(host: ProgramStatusHost): ProgramStatusStore {
+  if (host.programStatus && rollupAgentState(host.programStatus) === 'blocked') host.dialogMayBeOpen = true;
+  return (host.programStatus = createProgramStatusStore());
+}
+
+/** The state of the agent for whoever writes into its tab. undefined: it has not reported. */
+export function agentInputState({ programStatus, dialogMayBeOpen }: Pick<ProgramStatusHost, 'programStatus' | 'dialogMayBeOpen'>): AgentTabState | undefined {
+  if (dialogMayBeOpen) return 'blocked';
+  return programStatus?.reported ? rollupAgentState(programStatus) : undefined;
+}
+
 /**
  * OSC 133 셸 통합 처리. A(새 프롬프트)는 에이전트가 끝나고 셸로 돌아왔다는 뜻이라 7501 의
  * working/blocked 레코드를 버린다(done/error/idle 은 남긴다). 상태가 바뀌면 onChange 를
@@ -127,6 +147,7 @@ export function handleShellIntegrationOsc(
     case 'A': {
       host.lastPromptAt = now;
       host.agentLeft = 'prompt';
+      host.dialogMayBeOpen = false;
       const store = host.programStatus;
       if (!store?.reported) return true;
       const prev = rollupAgentState(store);

@@ -13,6 +13,7 @@
 // not hasPendingInput of lastCommand.ts: that one guesses a command and forgets it on agent status.
 import { isMainWindow } from '../mainWindow';
 import { PTY_REPLAYED_EVENT } from './agentPresence';
+import { hasEchoCheck, subscribeCommittedCommands } from './lastCommand';
 import { BRACKETED_PASTE_END, BRACKETED_PASTE_START } from './pasteChunks';
 import { addToDigest, digestOf, isDigestOf, startDigest, type DigestRun, type TextDigest } from './textDigest';
 
@@ -57,6 +58,8 @@ interface Box {
    * Ends with the key that sends, and when nothing is known any more.
    */
   left: 'app' | 'mixed' | null;
+  /** What `appTexts` says of this box ends with the key that sends. Not for a text from the line of a shared tab. */
+  endsWithEnter: boolean;
 }
 
 // ── Ctrl+U. Measured in Claude Code 2.1.358, and in no other agent: one press removes what is before
@@ -90,7 +93,7 @@ export function setTerminalIsHere(lookup: ((terminalId: string) => boolean) | nu
 export const isTerminalHere = (terminalId: string): boolean => isHere(terminalId);
 
 const emptyText = () => (
-  { typed: startDigest(), back: [], breaks: 0, sent: null, wasEmpty: false, outside: null, left: null }
+  { typed: startDigest(), back: [], breaks: 0, sent: null, wasEmpty: false, outside: null, left: null, endsWithEnter: false }
 ) satisfies Partial<Box>;
 const boxOf = (terminalId: string): Box => {
   let box = boxes.get(terminalId);
@@ -113,6 +116,7 @@ const PART_OF_LETTER_RE = /[\p{M}\p{Cf}\p{Cs}\u0e33\u0eb3\u1100-\u11ff\ud7b0-\ud
 /** Something came into the box, or may have. null: what is in there now is not known. `isKey`: one letter, typed. */
 const addText = (box: Box, text: string | null, isKey = false) => {
   if (box.sent) box.sent.touched = true;
+  isEntered.delete(box);
   const before = box.typed;
   if (text === null || /[\x00-\x09\x0b-\x1f\x7f]/.test(text)) { Object.assign(box, { typed: null, back: [], left: null }); } else if (before && text) {
     box.typed = addToDigest(before, text);
@@ -138,6 +142,7 @@ const setMayHold = (terminalId: string, mayHoldText: boolean) => {
   if (isNew) notify();
 };
 const setEmpty = (terminalId: string) => {
+  appTexts.clear(terminalId);
   Object.assign(boxOf(terminalId), emptyText());
   save(TEXT_KEY + terminalId, null);
   saveEmpty(terminalId, true);
@@ -158,14 +163,31 @@ export interface TypedInput {
   blocked?: boolean;
   /** An agent tab: not the key that sends proves that the text went out, but the report of the prompt. */
   needsReport?: boolean;
+  /**
+   * A tab for an agent that does not report (manualTab.ts): the key that sends counts when the text was on
+   * the screen (`subscribeCommittedCommands`). `needsReport` goes first.
+   */
+  needsEcho?: boolean;
 }
+
+/**
+ * Boxes in which the key that sends was the last thing, in a tab that `needsEcho`. The echo check of the line
+ * (lineWatch.ts) may take a moment after it.
+ */
+const isEntered = new WeakSet<Box>();
+subscribeCommittedCommands((terminalId) => {
+  const box = boxes.get(terminalId);
+  if (box && isEntered.delete(box)) hostEmptied(terminalId);
+});
 
 /**
  * What a person types, in the order it is written. Any key may leave text in the box: an arrow brings
  * back an old prompt, and so may a Ctrl+C that interrupts the agent. None empties it for the app, but
  * the key that sends in a tab without reports.
  */
-export function feedInputBox(terminalId: string, data: string, { submitKey = '\r', blocked = false, needsReport = false }: TypedInput = {}): void {
+export function feedInputBox(
+  terminalId: string, data: string, { submitKey = '\r', blocked = false, needsReport = false, needsEcho = false }: TypedInput = {},
+): void {
   const box = boxOf(terminalId);
   let mayHold = box.mayHoldText;
   let emptied = false;
@@ -176,6 +198,7 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     if (!box.inPaste && submitKey !== null && data.startsWith(submitKey, i) && !box.afterBackslash) {
       if (noteEnterAfterStash(terminalId, blocked)) mayHold = true;
       else if (!blocked && (needsReport || wasPoppedOut(terminalId))) { noteEnter(terminalId); mayHold ||= box.mayHoldText; }
+      else if (!blocked && needsEcho && hasEchoCheck()) isEntered.add(box);
       else if (!blocked) { mayHold = false; emptied = true; Object.assign(box, emptyText()); }
       i += submitKey.length;
       // CRLF is one Enter.
@@ -209,13 +232,19 @@ export function feedInputBox(terminalId: string, data: string, { submitKey = '\r
     if (!blocked && box.left) box.left = 'mixed';
   }
   if (emptied && !mayHold) setEmpty(terminalId);
-  else { if (emptied) { couldType.delete(terminalId); endLeftover(terminalId); } setMayHold(terminalId, mayHold); }
+  else { if (emptied) { couldType.delete(terminalId); appTexts.clear(terminalId); endLeftover(terminalId); } setMayHold(terminalId, mayHold); }
 }
+
+const endAppText = (terminalId: string, box: Box) => {
+  if (box.endsWithEnter) appTexts.clear(terminalId);
+  box.endsWithEnter = false;
+};
 
 /** The key that sends was pressed, by a person or by the app, in a tab that reports its prompts. */
 export function noteEnter(terminalId: string, isApps = false): void {
   const box = boxOf(terminalId);
   box.left = null;
+  endAppText(terminalId, box);
   // It is pressed again, or behind nothing.
   if (box.typed?.length === 0) { saveKnownText(terminalId); return; }
   const digest = box.sent ? undefined : digestOf(box.typed);
@@ -234,6 +263,7 @@ export function noteEnter(terminalId: string, isApps = false): void {
 export function noteEnterAfterStash(terminalId: string, isDialogs = false): boolean {
   if (!isStashUsed(terminalId)) return false;
   if (isDialogs) { setMayHold(terminalId, true); return true; }
+  endAppText(terminalId, boxOf(terminalId));
   markInputBox(terminalId);
   // What is typed from now on is known to be there, and holds the app's own input as in any other tab. The
   // size of what came back is not known: Clear has to press as often as it can.
@@ -294,9 +324,34 @@ export function knownTextOf(terminalId: string): 'app' | 'mixed' | null {
   return box.left ?? (box.typed && box.typed.length > 0 ? 'mixed' : null);
 }
 
-/** Something else than typing may have put text there, or changed it. */
+/**
+ * Something else than typing may have put text there, or changed it, an Enter for example. So it forgets what
+ * is known of the text, also in a box that is marked already.
+ */
 export function markInputBox(terminalId: string): void {
   addText(boxOf(terminalId), null);
+  setMayHold(terminalId, true);
+}
+
+/** All that is known of the text in a box. */
+export type BoxContent = Pick<Box, 'typed' | 'back' | 'breaks' | 'sent' | 'left'>;
+export function boxContentOf(terminalId: string): BoxContent {
+  const { typed, back, breaks, sent, left } = boxOf(terminalId);
+  return { typed, back, breaks, sent, left };
+}
+/**
+ * The host said that the box is empty, for something that did not come: `before` is in there after all. When the
+ * box is marked again, more has come behind it. That keeps its mark, but text of the app is not alone there then.
+ */
+export function putBackBoxContent(terminalId: string, before: BoxContent): void {
+  const box = boxOf(terminalId);
+  if (box.mayHoldText) {
+    const wasMixed = before.left === 'mixed' || (!before.left && !!before.typed?.length);
+    if (box.left === 'app' && wasMixed) box.left = 'mixed';
+    return;
+  }
+  isEntered.delete(box);
+  Object.assign(box, before);
   setMayHold(terminalId, true);
 }
 
@@ -364,8 +419,18 @@ export function automaticTextGone(terminalId: string, isSent = true): void {
 export function automaticTextStays(terminalId: string, isKnown = true): void {
   const box = boxOf(terminalId);
   if (isKnown) box.left ??= 'app';
+  if (isKnown && box.left === 'app' && !appTexts.has(terminalId)) { appTexts.set(terminalId); box.endsWithEnter = true; }
   setMayHold(terminalId, true);
 }
+
+/** The same for a text of the host from the line of a shared tab. */
+export function lineTextStays(terminalId: string): void {
+  automaticTextStays(terminalId);
+  appTexts.set(terminalId);
+  boxOf(terminalId).endsWithEnter = false;
+}
+/** Text that the app has written is in the box for sure, so nobody can say that it is empty by sending something else. */
+export const holdsAppText = (terminalId: string): boolean => inputBoxMayHoldText(terminalId) && appTexts.has(terminalId);
 
 /**
  * Bytes of the app that send nothing, in an agent tab. Its keys count like those of the host: an Esc or a
@@ -502,6 +567,12 @@ function tabFlag(start: string) {
 }
 
 /**
+ * Boxes with a text that the app has typed for the host, and that got no Enter: from the line of a shared tab, or
+ * alone in the box. Until the box is empty (or `endsWithEnter`), whatever was typed behind it: `left` says less then.
+ */
+const appTexts = tabFlag('octo-input-box-app-text:');
+
+/**
  * Tabs that were in a window of their own, now or once. While a tab moves, neither window sees all that is
  * typed, so nothing that a window can see proves that the box is empty.
  */
@@ -626,6 +697,7 @@ export const inputBoxForTests = (terminalId: string): Readonly<Box> => boxOf(ter
 export function resetInputBoxes(): void {
   boxes.clear();
   leftovers.clear();
+  appTexts.reset();
   inFlight.clear();
   poppedOut.reset();
   stashUsed.reset();

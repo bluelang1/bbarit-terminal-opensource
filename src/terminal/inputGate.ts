@@ -3,8 +3,9 @@
 // 때까지 대기, bracketed paste, Enter 는 따로, OSC 7501 blocked 면 거부.
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
-  automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, automaticWriteComes, automaticWriteOver, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, dropInputBox, feedInputBox,
-  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, markInputBox, markLeftover, noteEnter, noteEnterAfterStash,
+  type BoxContent, boxContentOf, putBackBoxContent,
+  automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, automaticWriteComes, automaticWriteOver, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, confirmInputBoxEmpty, dropInputBox, feedInputBox,
+  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, lineTextStays, markInputBox, markLeftover, noteEnter, noteEnterAfterStash,
   noteMouseReport, noteStashKey, resetInputBoxes, setTerminalIsHere, wasPoppedOut,
 } from './inputBox';
 import { agentPresenceHere } from './agentPresence';
@@ -39,6 +40,12 @@ export interface AutoInputOptions {
    * this computer would let a team of agents, or the host on the phone, go on after an Esc.
    */
   origin?: 'foreign' | 'own';
+  /**
+   * The one exception from `not-claude`: the host has looked at the screen and pressed Send for this request of
+   * a guest, in a tab for another agent that does not report its state (manualTab.ts). Only the line of requests
+   * says so (collabQueueHost.ts), and only for that click. Nowhere else does it change anything.
+   */
+  hostSent?: boolean;
   /**
    * The text is this guest's (source 'collab'). When it was written and its Enter does not come,
    * the terminal is marked (`leftoverOf`, inputBox.ts): no other automatic input is written there,
@@ -214,8 +221,8 @@ let tailReader: TailReader | null = null;
  */
 export interface SubmitSpec {
   key: string; presses?: number; uncertain?: true; needsReport?: true; isNotSending?: true;
-  /** The kind of tab, whatever runs there now. Not set: no text of a guest is typed there. */
-  isClaudeTab?: true;
+  /** The kind of tab, whatever runs there now. Neither set: no text of a guest is typed there. */
+  isClaudeTab?: true; isOtherAgentTab?: true;
 }
 type SubmitKeyResolver = (terminalId: string, text: string) => string | SubmitSpec | null | undefined;
 let submitKeyResolver: SubmitKeyResolver | null = null;
@@ -269,6 +276,7 @@ function toSpec(value: string | SubmitSpec | null | undefined): SubmitSpec {
     ...(value.needsReport ? { needsReport: true } : {}),
     ...(value.isNotSending ? { isNotSending: true } : {}),
     ...(value.isClaudeTab ? { isClaudeTab: true } : {}),
+    ...(value.isOtherAgentTab ? { isOtherAgentTab: true } : {}),
   };
 }
 
@@ -323,6 +331,7 @@ export function takeAutomaticInput(terminalId: string, text: string, prefix = fa
 /** 테스트용: 모든 상태와 등록을 지운다. */
 export function resetInputGate(): void {
   automaticInputs.clear();
+  boxGiven.clear();
   for (const g of gates.values()) dropPending(g, 'disposed');
   gates.clear();
   resetInputBoxes();
@@ -336,6 +345,7 @@ export function resetInputGate(): void {
 /** 터미널이 닫히면 기록과 보류 키를 버린다. 대기 중인 요청은 writer 가 없어 끝난다. */
 export function disposeInputGate(terminalId: string): void {
   automaticInputs.delete(terminalId);
+  boxGiven.delete(terminalId);
   dropInputBox(terminalId);
   const g = gates.get(terminalId);
   if (!g) return;
@@ -513,9 +523,10 @@ function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap, type
     // 질의 응답·마우스·포커스 보고는 사람이 친 글이 아니다(마지막 명령에 섞이지 않게).
     if (isNonTypingInput(data)) { write(data); return; }
     if (typed) {
-      const { key, uncertain, needsReport } = submitKeyFor(terminalId);
+      const { key, uncertain, needsReport, isOtherAgentTab: needsEcho } = submitKeyFor(terminalId);
       const blocked = isBlocked(terminalId);
-      feedInputBox(terminalId, data, { submitKey: uncertain && !blocked ? null : key, blocked, needsReport });
+      // A dialog takes a plain Enter, whatever sends in the input box.
+      feedInputBox(terminalId, data, { submitKey: blocked ? '\r' : uncertain ? null : key, blocked, needsReport, needsEcho });
     }
     feedTerminalInput(terminalId, data, tap);
     write(data);
@@ -535,7 +546,8 @@ function resolveWriter(terminalId: string, opts: AutoInputOptions): PtyWriter | 
 /** For whoever tells why nothing was sent: is there a way at all to write into the terminal now? */
 export const hasInputWriter = (terminalId: string, opts: AutoInputOptions): boolean => resolveWriter(terminalId, opts) !== null;
 
-function isBlocked(terminalId: string): boolean {
+/** A dialog is open, or may be: also when the report of it was dropped as too old (`agentInputState`). */
+export function isBlocked(terminalId: string): boolean {
   return host?.getAgentState?.(terminalId) === 'blocked';
 }
 
@@ -568,10 +580,16 @@ export const isClaudeTab = (terminalId: string): boolean => !!submitKeyFor(termi
 const isForeign = ({ origin, force, guestName }: AutoInputOptions): boolean => (
   guestName !== undefined || (origin ?? (force ? 'own' : 'foreign')) === 'foreign'
 );
+/** A tab for another agent. Whether that one reports its state: manualTab.ts. */
+export const isOtherAgentTab = (terminalId: string): boolean => !!submitKeyFor(terminalId).isOtherAgentTab;
 /** Text of a guest for a tab that is not a Claude tab, or in which Claude Code is known to have quit: a shell would run it. */
-const isForeignRefused = (terminalId: string, opts: AutoInputOptions): boolean => (
-  isForeign(opts) && (!isClaudeTab(terminalId) || ['shell', 'left'].includes(agentPresenceHere(terminalId) ?? 'unknown'))
-);
+function isForeignRefused(terminalId: string, opts: AutoInputOptions): boolean {
+  if (!isForeign(opts)) return false;
+  const presence = agentPresenceHere(terminalId) ?? 'unknown';
+  // running: an agent reports there, so it is a tab like any other again.
+  if (opts.hostSent && opts.source === 'collab' && isOtherAgentTab(terminalId)) return presence === 'shell' || presence === 'running';
+  return !isClaudeTab(terminalId) || presence === 'shell' || presence === 'left';
+}
 const NOT_CLAUDE = { ok: false, reason: 'not-claude' } as const satisfies AutoInputResult;
 
 /**
@@ -609,8 +627,22 @@ const isElsewhere = (terminalId: string, opts: AutoInputOptions): boolean => (
   || (!opts.force && (opts.origin ?? 'foreign') === 'foreign' && wasPoppedOut(terminalId) && isTerminalElsewhere(terminalId))
 );
 const isHeldBack = (terminalId: string, text: string, opts: AutoInputOptions): boolean => (
-  isBoxHeld(terminalId, text, opts) || isElsewhere(terminalId, opts)
+  isBoxHeld(terminalId, text, opts) || isElsewhere(terminalId, opts) || (boxGiven.has(terminalId) && opts.source !== 'collab')
 );
+
+/** Boxes that the host has called empty for one request of a guest, and what was known of the text in there. */
+const boxGiven = new Map<string, BoxContent>();
+/** That request goes in first: what else waits for the box waits on until `takeBoxBack`. A click does not wait. */
+export function giveBoxToRequest(terminalId: string): void {
+  boxGiven.set(terminalId, boxContentOf(terminalId));
+  confirmInputBoxEmpty(terminalId);
+}
+/** `isUnused`: nothing was typed for it, so the box is as it was. Nothing happens when the terminal was closed since. */
+export function takeBoxBack(terminalId: string, isUnused: boolean): void {
+  const before = boxGiven.get(terminalId);
+  boxGiven.delete(terminalId);
+  if (before && isUnused) putBackBoxContent(terminalId, before);
+}
 
 const waitingListeners = new Set<() => void>();
 /** Also for a sender whose `waitingCount` has changed. */
@@ -819,7 +851,7 @@ async function runAutoInput(
     if (isTextLeft && opts.guestName !== undefined) markLeftover(terminalId, opts.guestName, clock.now(), opts.guestCommon);
     // Not while its Enter is owed: the record of that tells when it is over.
     else if (opts.guestName !== undefined && !g.pending) guestTextGone(terminalId);
-    else if (isTextLeft && !intoDialog) textStays(terminalId);
+    else if (isTextLeft && !intoDialog) textStays(terminalId, opts.source);
     if (!g.pending) automaticWriteOver(terminalId);
     // 6. 보류한 사람 키를 순서대로(쓰기 함수가 던져도)
     g.writing = false;
@@ -829,9 +861,14 @@ async function runAutoInput(
   return { ok: true, waitedMs };
 }
 
-/** Text of the app is in the box without its Enter. At a shell nothing waits for that. */
-function textStays(terminalId: string): void {
-  if (isReportNeeded(terminalId)) automaticTextStays(terminalId); else automaticTextGone(terminalId);
+/**
+ * Text of the app is in the box without its Enter. At a shell nothing waits for that. But the line of a shared
+ * tab does, whatever the tab is: the next request would go out behind it, as one prompt.
+ */
+function textStays(terminalId: string, source: AutoInputSource): void {
+  if (source === 'collab') lineTextStays(terminalId);
+  else if (isReportNeeded(terminalId)) automaticTextStays(terminalId);
+  else automaticTextGone(terminalId);
 }
 
 /**
@@ -882,7 +919,7 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
       const stays = o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed';
       if (guestName !== undefined) {
         if (stays) markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon); else guestTextGone(terminalId);
-      } else if (stays) textStays(terminalId);
+      } else if (stays) textStays(terminalId, fields.source);
       if (!stays) automaticTextGone(terminalId);
       // While something is written, the end of that says it.
       if (!g.writing) automaticWriteOver(terminalId);

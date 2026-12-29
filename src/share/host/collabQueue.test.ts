@@ -5,11 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../hooks/useKV', () => ({
   kvGet: async () => null, kvSet: async () => {}, kvDelete: async () => {}, kvKeyDegraded: () => false,
 }));
+/** The real gate; only the calls of this one are counted. */
+vi.mock('../../terminal/inputGate', async (load) => {
+  const real = await load<typeof import('../../terminal/inputGate')>();
+  return { ...real, cancelPendingUnsent: vi.fn(real.cancelPendingUnsent) };
+});
 
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
 import { setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from '../../terminal/claudeSubmitKey';
-import { confirmInputBoxEmpty, leftoverOf, markLeftover } from '../../terminal/inputBox';
+import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markLeftover } from '../../terminal/inputBox';
 import {
   BEFORE_SUBMIT_LIMIT_MS, cancelPendingUnsent, noteHumanInput, pendingUnsentText, queueAutoInput, resetInputGate, setInputGateHost,
   setInputGateSubmitKeyResolver, writeHumanInput,
@@ -19,9 +24,9 @@ import type { AgentTabState } from '../../terminal/programStatus';
 import { dropRequestHistory, GUEST_LINE_MS, recordHostPrompt, requestHistoryOf } from '../../terminal/requestHistory';
 import { collabHoldOf, setCollabHold } from './collabHold';
 import {
-  AGE_LIMIT_MS, AWAY_LIMIT_MS, LATE_LOOK_MS, MAX_WAITING_PER_TAB, REACT_LIMIT_MS, RETRY_MS, TYPING_LIMIT_MS,
+  AWAY_LIMIT_MS, createCollabQueue, MAX_LINE_AGE_MS, MAX_WAITING_PER_TAB, REACT_LIMIT_MS, RETRY_MS, type CollabQueueDeps,
 } from './collabQueue';
-import { startCollabQueue } from './collabQueueHost';
+import { cancelRequest, requestRowsOf, sendRequestNow, startCollabQueue, subscribeRequestRows } from './collabQueueHost';
 import { checkCollabText, REQUEST_TEXT_MAX, typedLine } from './collabText';
 import { createFakeShareApi, fakeParticipant, fakeShare, type FakeOptions } from './fakeShareApi';
 import type { SharedTab } from './shareApi';
@@ -31,8 +36,11 @@ const S = 'share-t1';
 const people = ['민수', '지영', '철수'].map((name) => fakeParticipant(name, name === '지영' ? { invite: 'common' } : {}));
 const [MINSU, JIYOUNG, CHULSU] = people.map((p) => p.id);
 
+/** Far longer than a person is expected to wait, and still no reason to end a request. */
+const LONG_MS = 15 * 60_000;
+
 let written = '';
-let agent: AgentTabState = 'idle';
+let agent: AgentTabState | undefined = 'idle';
 /** The agent starts to work on what it is sent, and is done with it soon after. */
 let reacts = true;
 let presence: AgentPresence | undefined = 'running';
@@ -58,6 +66,10 @@ const prompts = () => written.split('\r').slice(0, -1).map(bare);
 /** Pasted, but without its Enter yet. */
 const unsent = () => bare(written.split('\r').at(-1) ?? '');
 const settle = (ms = 3_000) => vi.advanceTimersByTimeAsync(ms);
+/** The computer slept, or the window was hidden: the clock went on, and no timer came. */
+const sleepFor = (ms: number) => vi.setSystemTime(Date.now() + ms);
+/** The line as the host sees it: text, state and why. */
+const lineOf = () => requestRowsOf('t1').map((r) => [r.text, r.state, ...(r.why ? [r.why] : [])]);
 const history = (id = 't1') => requestHistoryOf(id).map((r) => [r.text, r.status, ...(r.refusedReason ? [r.refusedReason] : [])]);
 const type = (data: string) => writeHumanInput('t1', data, write);
 
@@ -112,11 +124,11 @@ describe('a tab that is not a Claude tab', () => {
     // Less than the time to the next look.
     await settle(RETRY_MS - 100);
     expect(done.mock.calls.map(([answer]) => answer)).toEqual(requestIds.map((requestId) => ({ requestId, status: 'refused', reason: 'no-agent' })));
-    expect(history().map(([, status]) => status)).toEqual(['refused', 'refused']);
+    expect(history()).toEqual([]);
     expect(collabHoldOf('t1')).toBeUndefined();
     // And nothing comes later, whatever the host does there.
     confirmInputBoxEmpty('t1');
-    await settle(TYPING_LIMIT_MS);
+    await settle(LONG_MS);
     expect(written).toBe('my draft');
   });
 });
@@ -158,13 +170,13 @@ describe('the text of a request', () => {
 });
 
 describe('the line', () => {
-  it('does not count the time the agent works as time the host types', async () => {
+  it('waits for the agent after it waited for the host', async () => {
     const { ask } = await setup();
     noteHumanInput('t1');
     ask(MINSU, 'a');
     await settle(1_000);
     report('working');
-    await settle(TYPING_LIMIT_MS + 60_000);
+    await settle(LONG_MS);
     expect([written, history()]).toEqual(['', [['a', 'queued']]]);
     report('done');
     await settle();
@@ -273,75 +285,182 @@ describe('while the host types', () => {
     expect(unsent()).toBe('once');
     expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'typing' });
     confirmInputBoxEmpty('t1');
-    await settle(TYPING_LIMIT_MS);
+    await settle(LONG_MS);
     expect(written.split('once')).toHaveLength(2);
     expect(prompts()).toEqual([]);
   });
-  it('gives up two minutes after the first try', async () => {
-    const { api, ask } = await setup();
+  it('waits as long as the host types', async () => {
+    const { ask } = await setup();
     noteHumanInput('t1');
-    const requestId = ask(MINSU, 'a');
-    for (let ms = 0; ms < TYPING_LIMIT_MS - 1_000; ms += 1_000) { await settle(1_000); noteHumanInput('t1'); }
-    expect(history()).toEqual([['a', 'queued']]);
-    for (let i = 0; i < 2; i++) { await settle(1_000); noteHumanInput('t1'); }
-    expect(history()).toEqual([['a', 'refused', 'typing']]);
-    expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'typing' });
+    ask(MINSU, 'a');
+    for (let ms = 0; ms < LONG_MS; ms += 1_000) { await settle(1_000); noteHumanInput('t1'); }
+    expect([written, history(), lineOf()]).toEqual(['', [['a', 'queued']], [['a', 'waiting', 'typing']]]);
     await settle(10_000);
+    expect([prompts(), history()]).toEqual([['a'], [['a', 'sent']]]);
+  });
+});
+
+describe('a dialog of the agent', () => {
+  it('is waited for: nothing is typed and no Enter is pressed until it is answered', async () => {
+    agent = 'blocked';
+    const { api, ask } = await setup();
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(0);
+    expect(lineOf()).toEqual([['a', 'waiting', 'dialog'], ['b', 'waiting']]);
+    await settle(LONG_MS);
+    expect([written, history()]).toEqual(['', [['b', 'queued'], ['a', 'queued']]]);
+    expect(api.answers.some((x) => x.status)).toBe(false);
+    expect(collabHoldOf('t1')).toBeUndefined();
+    report('working');
+    await settle(5_000);
+    expect([written, lineOf()[0]]).toEqual(['', ['a', 'waiting', 'working']]);
+    report('done');
+    await settle(10_000);
+    expect(prompts()).toEqual(['a', 'b']);
+  });
+  it('is the reason also when it opens in the turn of the request before', async () => {
+    reacts = false;
+    const { ask } = await setup();
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle();
+    report('working');
+    await settle(1_000);
+    report('blocked');
+    await settle(REACT_LIMIT_MS);
+    expect([prompts(), lineOf()]).toEqual([['a'], [['b', 'waiting', 'dialog']]]);
+    report('working');
+    await settle(1_000);
+    expect(lineOf()).toEqual([['b', 'waiting', 'working']]);
+    report('done');
+    await settle();
+    expect(prompts()).toEqual(['a', 'b']);
+  });
+  it('is waited for when it opens after the last look', async () => {
+    const { api, ask } = await setup();
+    vi.spyOn(api, 'requestGate').mockImplementationOnce(async () => { agent = 'blocked'; return { ok: true }; });
+    ask(MINSU, 'a');
+    await settle(10_000);
+    expect([written, history(), lineOf()]).toEqual(['', [['a', 'queued']], [['a', 'waiting', 'dialog']]]);
+    report('done');
+    await settle();
+    expect([prompts(), history()]).toEqual([['a'], [['a', 'sent']]]);
+  });
+});
+
+/** After ten quiet minutes the app drops a report of a dialog or of work (isProgramStatusStale). */
+describe('an agent whose last report got too old', () => {
+  const dropReport = () => { agent = undefined; presence = 'unknown'; };
+
+  it('is waited for by the requests that are in line, and by no new one', async () => {
+    agent = 'blocked';
+    const { api, ask } = await setup();
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(1_000);
+    dropReport();
+    await settle(LONG_MS);
+    expect([written, lineOf()]).toEqual(['', [['a', 'waiting', 'unknown'], ['b', 'waiting']]]);
+    const requestId = ask(CHULSU, 'c');
+    await settle(RETRY_MS);
+    expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'no-agent' });
+    expect(history()).toEqual([['b', 'queued'], ['a', 'queued']]);
+    // The dialog is answered.
+    presence = 'running';
+    report('working');
+    await settle(5_000);
     expect(written).toBe('');
+    report('done');
+    await settle(10_000);
+    expect(prompts()).toEqual(['a', 'b']);
+  });
+  it('is waited for when that happens after the last look', async () => {
+    const { ask, prepare } = await setup();
+    prepare.mockImplementationOnce(async () => dropReport());
+    ask(MINSU, 'a');
+    await settle(10_000);
+    expect([written, lineOf()]).toEqual(['', [['a', 'waiting', 'unknown']]]);
+    presence = 'running';
+    report('idle');
+    await settle();
+    expect(prompts()).toEqual(['a']);
+  });
+  it.each(['shell', 'left'] as const)('is not waited for once it is known to be gone: %s', async (now) => {
+    agent = 'blocked';
+    const { ask } = await setup();
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(1_000);
+    dropReport();
+    await settle(5_000);
+    presence = now;
+    await settle(5_000);
+    expect([written, history()]).toEqual(['', [['b', 'refused', 'no-agent'], ['a', 'refused', 'no-agent']]]);
+  });
+  it('gets no Enter for a text that is in the box already, and the next one waits', async () => {
+    const { ask } = await setup();
+    onWrite = () => { agent = 'blocked'; onWrite = () => {}; };
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(5_000);
+    dropReport();
+    await settle(5_000);
+    expect(history()).toEqual([['b', 'queued'], ['a', 'refused', 'cancelled']]);
+    expect(leftoverOf('t1')?.name).toBe('민수');
+    expect(lineOf()).toEqual([['b', 'waiting', 'unknown']]);
+    presence = 'running';
+    report('done');
+    await settle(10_000);
+    expect([prompts(), unsent(), lineOf()]).toEqual([[], 'a', [['b', 'waiting', 'leftover']]]);
   });
 });
 
 describe('what keeps a request out of the tab', () => {
-  it('an open approval: refused at once, and not tried again', async () => {
-    agent = 'blocked';
-    const { ask } = await setup();
-    ask(MINSU, 'a');
-    await settle(0);
-    expect(history()).toEqual([['a', 'refused', 'blocked']]);
-    agent = 'idle';
-    await settle(10_000);
-    expect(written).toBe('');
-  });
   it.each([
     ['paused', 'cancelled'], ['notAllowed', 'not-allowed'], ['shell', 'no-agent'], ['unknown', 'no-agent'],
     ['withdrawn', 'cancelled'], ['changed', 'cancelled'],
   ] as const)('the look of the Rust side: %s', async (reason, refusedReason) => {
-    const { ask } = await setup({}, { gate: { ok: false, reason } });
-    ask(MINSU, 'a');
+    const { api, ask } = await setup({}, { gate: { ok: false, reason } });
+    const requestId = ask(MINSU, 'a');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['a', 'refused', refusedReason]]]);
+    // A guest can get no-agent again and again, so it has no row (refusedAtOnce.test.ts).
+    expect([written, history()]).toEqual(['', refusedReason === 'no-agent' ? [] : [['a', 'refused', refusedReason]]]);
+    expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: refusedReason });
   });
   it('a look that failed', async () => {
     const { api, ask } = await setup();
     vi.spyOn(api, 'requestGate').mockRejectedValue('no');
-    ask(MINSU, 'a');
+    const requestId = ask(MINSU, 'a');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['a', 'refused', 'no-writer']]]);
+    expect([written, history(), api.answers.at(-1)]).toEqual(['', [], { requestId, status: 'refused', reason: 'no-writer' }]);
   });
   it.each(['shell', 'left', 'unknown'] as const)('no agent that says it is there: %s', async (now) => {
     presence = now;
-    const { ask } = await setup();
-    ask(MINSU, 'a');
+    const { api, ask } = await setup();
+    const requestId = ask(MINSU, 'a');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['a', 'refused', 'no-agent']]]);
+    expect([written, history(), api.answers.at(-1)]).toEqual(['', [], { requestId, status: 'refused', reason: 'no-agent' }]);
   });
   it('a shell prompt, whatever the agent said last', async () => {
     tail = 'Resume this session with:\n$ ';
-    const { ask } = await setup();
-    ask(MINSU, 'a');
+    const { api, ask } = await setup();
+    const requestId = ask(MINSU, 'a');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['a', 'refused', 'no-agent']]]);
+    expect([written, history(), api.answers.at(-1)]).toEqual(['', [], { requestId, status: 'refused', reason: 'no-agent' }]);
   });
   it('a terminal in another window, or without a writer', async () => {
     presence = undefined;
-    const { ask } = await setup();
+    const { api, ask } = await setup();
     ask(MINSU, 'a');
     await settle(AWAY_LIMIT_MS + 1_000);
     presence = 'running';
     hasWriter = false;
-    ask(MINSU, 'b');
+    const requestId = ask(MINSU, 'b');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['b', 'refused', 'no-writer'], ['a', 'refused', 'no-writer']]]);
+    // The first one has waited for the terminal to come back.
+    expect([written, history()]).toEqual(['', [['a', 'refused', 'no-writer']]]);
+    expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'no-writer' });
   });
   it('requests that are off, another share, or a tab that is not shared, whatever the event says', async () => {
     const { api } = await setup({ allowRequests: false });
@@ -481,7 +600,7 @@ describe('text that is in the box while a dialog is open', () => {
     ['requests are switched off', 'not-allowed', (api) => api.allowRequests({ shareId: S, on: false })],
     ['the share is paused', 'cancelled', (api) => api.pause({ shareId: S })],
     ['the guest is removed', 'cancelled', (api) => api.participantKick({ shareId: S, participantId: MINSU })],
-    ['it is too old', 'cancelled', () => settle(AGE_LIMIT_MS)],
+    ['it is too old', 'cancelled', () => { sleepFor(MAX_LINE_AGE_MS); return settle(RETRY_MS); }],
   ] as [string, string, (api: Api) => Promise<unknown>][])('gets no Enter any more when %s', async (_, reason, act) => {
     const { api, ask } = await setup();
     dialogAfterPaste();
@@ -576,22 +695,26 @@ describe('the input box of the host', () => {
     await settle();
     expect(history()).toEqual([['a', 'sent']]);
   });
-  it('is not waited for longer than two minutes', async () => {
+  it.each([
+    ['box', () => type('half a tho')],
+    ['leftover', () => markLeftover('t1', '철수', Date.now())],
+  ] as [string, () => void][])('is waited for as long as something may be in it: %s', async (why, act) => {
     const { ask } = await setup();
-    type('half a tho');
+    act();
+    const before = written;
     ask(MINSU, 'a');
-    await settle(TYPING_LIMIT_MS - 1_000);
-    expect(history()).toEqual([['a', 'queued']]);
-    await settle(2_000);
-    expect([unsent(), history()]).toEqual(['half a tho', [['a', 'refused', 'typing']]]);
-    expect(collabHoldOf('t1')).toBeUndefined();
+    await settle(LONG_MS);
+    expect([written, history(), lineOf()]).toEqual([before, [['a', 'queued']], [['a', 'waiting', why]]]);
+    confirmInputBoxEmpty('t1');
+    await settle();
+    expect(history()).toEqual([['a', 'sent']]);
   });
   it('gets nothing that would not arrive as a paste', async () => {
-    const { ask } = await setup();
+    const { api, ask } = await setup();
     pastes = false;
-    ask(MINSU, 'a\nb');
+    const requestId = ask(MINSU, 'a\nb');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['a\nb', 'refused', 'no-agent']]]);
+    expect([written, history(), api.answers.at(-1)]).toEqual(['', [], { requestId, status: 'refused', reason: 'no-agent' }]);
   });
 });
 
@@ -614,14 +737,17 @@ describe('the last looks', () => {
     // The second look, and the one before Enter.
     expect(gate.mock.calls).toEqual(Array(3).fill([{ shareId: S, requestId }]));
   });
-  it('does not look again and again for longer than two minutes', async () => {
+  it('goes after other automatic input, however long that takes', async () => {
     const { ask } = await setup();
     reacts = false;
     for (let i = 0; i < 80; i++) void other(2_000);
     ask(MINSU, 'a');
-    await settle(200_000);
+    await settle(150_000);
     expect(new Set(prompts())).toEqual(new Set(['other']));
-    expect(history()).toEqual([['a', 'refused', 'typing']]);
+    expect(history()).toEqual([['a', 'queued']]);
+    await settle(50_000);
+    expect(prompts()).toEqual([...Array(80).fill('other'), 'a']);
+    expect(history()).toEqual([['a', 'sent']]);
   });
   it('sees a draft of the host that came meanwhile', async () => {
     const { ask } = await setup();
@@ -634,11 +760,11 @@ describe('the last looks', () => {
   });
 
   it.each([
-    ['the agent quit', 'no-agent', () => { presence = 'shell'; }],
-    ['pastes are off', 'no-agent', () => { pastes = false; }],
-    ['the Rust side sees a shell', 'no-agent', (options) => { options.gate = { ok: false, reason: 'shell' }; }],
-    ['another agent runs', 'cancelled', (options) => { options.gate = { ok: false, reason: 'changed' }; }],
-  ] as [string, string, (options: FakeOptions) => void][])('does not press Enter when %s', async (_, reason, change) => {
+    ['the agent quit', 'no-agent', 'refused', () => { presence = 'shell'; }],
+    ['pastes are off', 'no-agent', 'queued', () => { pastes = false; }],
+    ['the Rust side sees a shell', 'no-agent', 'queued', (options) => { options.gate = { ok: false, reason: 'shell' }; }],
+    ['another agent runs', 'cancelled', 'queued', (options) => { options.gate = { ok: false, reason: 'changed' }; }],
+  ] as [string, string, string, (options: FakeOptions) => void][])('does not press Enter when %s', async (_, reason, next, change) => {
     const options: FakeOptions = {};
     const { ask } = await setup({}, options);
     onWrite = (data) => { if (data.includes('201~')) change(options); };
@@ -654,7 +780,8 @@ describe('the last looks', () => {
     options.gate = undefined;
     await settle(120_000);
     expect(unsent()).toBe('a');
-    expect(history()[0][1]).toBe('refused');
+    // The next one waits for the host to look at the box.
+    expect(history()[0][1]).toBe(next);
   });
   it.each([
     ['not-allowed', (api) => api.allowRequests({ shareId: S, on: false })],
@@ -734,18 +861,491 @@ describe('one request in the agent at a time', () => {
     await settle();
     expect(prompts()).toEqual(['a', 'b']);
   });
-  it('gives up ten minutes after a request came', async () => {
+  it('gives up two hours after a request came, and only that one', async () => {
+    expect(MAX_LINE_AGE_MS).toBe(2 * 60 * 60_000);
     agent = 'working';
     const { api, ask } = await setup();
     const requestId = ask(MINSU, 'a');
-    await settle(AGE_LIMIT_MS - 1_000);
-    expect(history()).toEqual([['a', 'queued']]);
+    await settle(0);
+    sleepFor(MAX_LINE_AGE_MS - 2_000);
+    ask(JIYOUNG, 'b');
+    await settle(1_000);
+    expect(history()).toEqual([['b', 'queued'], ['a', 'queued']]);
     await settle(2_000);
-    expect(history()).toEqual([['a', 'refused', 'cancelled']]);
+    expect(history()).toEqual([['b', 'queued'], ['a', 'refused', 'cancelled']]);
     expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'cancelled' });
     report('done');
     await settle(10_000);
+    expect(prompts()).toEqual(['b']);
+  });
+});
+
+describe('the line as the host sees it', () => {
+  const rows = () => requestRowsOf('t1');
+  const shown = lineOf;
+  const dialogAfterPaste = () => { onWrite = () => { agent = 'blocked'; onWrite = () => {}; }; };
+
+  it('has the requests in the order they came, and says for the first one why it waits', async () => {
+    agent = 'working';
+    const { ask } = await setup();
+    expect(rows()).toEqual([]);
+    const ids = [ask(MINSU, 'a'), ask(JIYOUNG, 'b\nc')];
+    await settle(0);
+    expect(rows()).toEqual([
+      { id: ids[0], author: { id: MINSU, name: '민수', kind: 'guest' }, text: 'a', cameAt: expect.any(Number), state: 'waiting', why: 'working', canSend: false },
+      { id: ids[1], author: { id: JIYOUNG, name: '지영', kind: 'guest' }, text: 'b\nc', cameAt: expect.any(Number), state: 'waiting', canSend: false },
+    ]);
+    expect(requestRowsOf('t2')).toEqual([]);
+    report('done');
+    await settle(10_000);
+    expect(prompts()).toHaveLength(2);
+    expect(rows()).toEqual([]);
+  });
+
+  it.each([
+    ['box', () => type('mine')],
+    ['leftover', () => markLeftover('t1', '철수', Date.now())],
+    ['typing', () => noteHumanInput('t1')],
+  ] as [string, () => void][])('says what is in the way at the input box: %s', async (why, act) => {
+    const { ask } = await setup();
+    act();
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(1_000);
+    expect(shown()).toEqual([['a', 'waiting', why], ['b', 'waiting']]);
+  });
+
+  it('says that the agent works, and then that it did not react', async () => {
+    reacts = false;
+    const { ask } = await setup();
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(3_000);
+    expect(shown()).toEqual([['b', 'waiting', 'working']]);
+    await settle(REACT_LIMIT_MS);
+    expect(shown()).toEqual([['b', 'waiting', 'noReaction']]);
+  });
+
+  it('shows a request that is being typed, and one whose Enter a dialog holds back', async () => {
+    const { ask } = await setup();
+    let during: unknown;
+    onWrite = () => { during = shown(); agent = 'blocked'; onWrite = () => {}; };
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(5_000);
+    expect(during).toEqual([['a', 'writing'], ['b', 'waiting']]);
+    expect(shown()).toEqual([['a', 'owed', 'dialog'], ['b', 'waiting']]);
+  });
+
+  it('shows a request only once the server knows that it was taken', async () => {
+    const { api, ask } = await setup();
+    let answer: (ok: boolean) => void = () => {};
+    vi.spyOn(api, 'requestAck').mockImplementationOnce(() => new Promise((done) => { answer = done; }));
+    ask(MINSU, 'a');
+    await settle(1_000);
+    expect(rows()).toEqual([]);
+    answer(false);
+    await settle(1_000);
+    expect(rows()).toEqual([]);
+  });
+
+  it('tells about a new, a changed and an ended row, and about nothing else', async () => {
+    agent = 'working';
+    const { ask } = await setup();
+    const told = vi.fn();
+    const unsubscribe = subscribeRequestRows(told);
+    const first = ask(MINSU, 'a');
+    await settle(0);
+    const before = rows();
+    expect(shown()).toEqual([['a', 'waiting', 'working']]);
+    told.mockClear();
+    await settle(60_000);
+    expect(told).not.toHaveBeenCalled();
+    expect(rows()).toBe(before);
+    ask(JIYOUNG, 'b');
+    await settle(0);
+    expect(told).toHaveBeenCalledTimes(1);
+    noteHumanInput('t1');
+    agent = 'idle';
+    await settle(RETRY_MS);
+    expect(shown()[0]).toEqual(['a', 'waiting', 'typing']);
+    expect(told).toHaveBeenCalledTimes(2);
+    cancelRequest('t1', first);
+    expect(told).toHaveBeenCalledTimes(3);
+    unsubscribe();
+    stop();
+    expect(told).toHaveBeenCalledTimes(3);
+    expect(rows()).toEqual([]);
+  });
+});
+
+describe('a request that the host cancels', () => {
+  const shown = () => requestRowsOf('t1').map((r) => r.text);
+
+  it.each(['the first', 'another'])('is not typed when the line moves on: %s', async (which) => {
+    agent = 'working';
+    const { api, ask } = await setup();
+    const ids = [ask(MINSU, 'a'), ask(JIYOUNG, 'b'), ask(CHULSU, 'c')];
+    await settle(0);
+    const at = which === 'the first' ? 0 : 1;
+    expect(cancelRequest('t1', ids[at])).toBe('cancelled');
+    const left = ['a', 'b', 'c'].filter((_, i) => i !== at);
+    expect(shown()).toEqual(left);
+    expect(history().find(([text]) => text === 'abc'[at])).toEqual(['abc'[at], 'refused', 'cancelled']);
+    expect(api.answers.at(-1)).toEqual({ requestId: ids[at], status: 'refused', reason: 'cancelled' });
+    expect(cancelRequest('t1', ids[at])).toBe('gone');
+    report('done');
+    await settle(20_000);
+    expect(prompts()).toEqual(left);
+    expect(api.answers.filter((x) => x.requestId === ids[at] && x.status)).toHaveLength(1);
+  });
+
+  it('is not typed when that happens after the last look, or in the line of the input gate', async () => {
+    const { ask, prepare } = await setup();
+    let id = '';
+    prepare.mockImplementationOnce(async () => { expect(cancelRequest('t1', id)).toBe('cancelled'); });
+    id = ask(MINSU, 'a');
+    await settle(5_000);
+    void queueAutoInput('t1', 'other', { source: 'scheduler', submitDelayMs: 1_000 });
+    id = ask(MINSU, 'b');
+    await settle(500);
+    expect(cancelRequest('t1', id)).toBe('cancelled');
+    await settle(20_000);
+    expect([prompts(), unsent()]).toEqual([['other'], '']);
+    expect(history()).toEqual([['b', 'refused', 'cancelled'], ['a', 'refused', 'cancelled']]);
+  });
+
+  it('gets no Enter after the dialog, and its text is what a guest left', async () => {
+    const { api, ask } = await setup();
+    onWrite = () => { agent = 'blocked'; onWrite = () => {}; };
+    const id = ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle(5_000);
+    vi.mocked(cancelPendingUnsent).mockClear();
+    expect(cancelRequest('t1', id)).toBe('cancelled');
+    expect(vi.mocked(cancelPendingUnsent).mock.calls).toEqual([['t1', 'collab']]);
+    expect(pendingUnsentText('t1')).toBeNull();
+    expect(leftoverOf('t1')?.name).toBe('민수');
+    expect(shown()).toEqual(['b']);
+    report('done');
+    await settle(60_000);
+    expect([prompts(), unsent()]).toEqual([[], 'a']);
+    expect(history()).toEqual([['b', 'queued'], ['a', 'refused', 'cancelled']]);
+    expect(api.answers.filter((x) => x.requestId === id && x.status)).toEqual([{ requestId: id, status: 'refused', reason: 'cancelled' }]);
+  });
+
+  it('is too late from the first character on', async () => {
+    const { ask } = await setup();
+    let during: unknown;
+    let id = '';
+    onWrite = () => { during ??= cancelRequest('t1', id); };
+    id = ask(MINSU, 'a');
+    await settle();
+    expect(during).toBe('tooLate');
+    expect(cancelRequest('t1', id)).toBe('tooLate');
+    expect([prompts(), history()]).toEqual([['a'], [['a', 'sent']]]);
+  });
+
+  it('is not taken out of the line of another terminal', async () => {
+    agent = 'working';
+    const { api, ask } = await setup();
+    const id = ask(MINSU, 'a');
+    await settle(0);
+    expect(cancelRequest('t2', id)).toBe('gone');
+    expect([shown(), history()]).toEqual([['a'], [['a', 'queued']]]);
+    expect(api.answers.some((x) => x.status)).toBe(false);
+    report('done');
+    await settle();
+    expect(prompts()).toEqual(['a']);
+  });
+
+  it('is not known when it never was, or when nothing runs', async () => {
+    await setup();
+    expect(cancelRequest('t1', 'rq-other')).toBe('gone');
+    stop();
+    expect(cancelRequest('t1', 'rq-other')).toBe('gone');
+  });
+});
+
+describe('a request that the host sends now', () => {
+  /** A key that says nothing about what is in the box since: the mark stays until somebody ends it. */
+  const markBox = () => type('\x1b[A');
+  const canSend = () => requestRowsOf('t1').map((r) => r.canSend);
+  /** The first request waits for the box, and the host does not type any more. */
+  async function behindBox(...texts: string[]) {
+    const all = await setup();
+    markBox();
+    const ids = texts.map((text, i) => all.ask(people[i].id, text));
+    await settle(5_000);
+    expect(lineOf()[0]).toEqual([texts[0], 'waiting', 'box']);
+    written = '';
+    return { ...all, ids };
+  }
+
+  it('goes in although the box may hold text: the host says with it that the box is empty', async () => {
+    const { ids } = await behindBox('a', 'b');
+    expect(canSend()).toEqual([true, false]);
+    expect(sendRequestNow('t1', ids[0])).toBe('sending');
+    expect(canSend()).toEqual([false, false]);
+    // Its Enter comes more than a second after the text.
+    await settle(1_500);
+    expect(prompts()).toEqual(['a']);
+    expect(history().at(-1)).toEqual(['a', 'sent']);
+  });
+
+  it('is typed once when the button is pressed again, before and while it is typed', async () => {
+    const { ids } = await behindBox('a');
+    const answers: string[] = [sendRequestNow('t1', ids[0]), sendRequestNow('t1', ids[0])];
+    onWrite = () => { answers.push(sendRequestNow('t1', ids[0])); onWrite = () => {}; };
+    await settle(20_000);
+    answers.push(sendRequestNow('t1', ids[0]));
+    expect(answers).toEqual(['sending', 'notNow', 'notNow', 'gone']);
+    expect(prompts()).toEqual(['a']);
+  });
+
+  it('is typed once when it was about to go by itself', async () => {
+    const { ask, prepare } = await setup();
+    let id = '';
+    const answers: string[] = [];
+    prepare.mockImplementationOnce(async () => { answers.push(sendRequestNow('t1', id), sendRequestNow('t1', id)); });
+    id = ask(MINSU, 'a');
+    await settle(20_000);
+    expect([answers, prompts()]).toEqual([['sending', 'notNow'], ['a']]);
+  });
+
+  it('is only ever the first of its own line', async () => {
+    const { ids } = await behindBox('a', 'b');
+    expect(sendRequestNow('t1', ids[1])).toBe('notHead');
+    expect(sendRequestNow('t2', ids[0])).toBe('gone');
+    expect(sendRequestNow('t1', 'rq-other')).toBe('gone');
+    cancelRequest('t1', ids[0]);
+    expect(sendRequestNow('t1', ids[0])).toBe('gone');
+    await settle(60_000);
+    expect([written, inputBoxMayHoldText('t1')]).toEqual(['', true]);
+    expect(sendRequestNow('t1', ids[1])).toBe('sending');
+    await settle();
+    expect(prompts()).toEqual(['b']);
+    stop();
+    expect(sendRequestNow('t1', ids[1])).toBe('gone');
+  });
+
+  it('does not wait any more for an agent that did not react, but does until that is known', async () => {
+    reacts = false;
+    const { ask } = await setup();
+    ask(MINSU, 'a');
+    const id = ask(JIYOUNG, 'b');
+    await settle(3_000);
+    expect([sendRequestNow('t1', id), canSend()]).toEqual(['notNow', [false]]);
+    await settle(REACT_LIMIT_MS);
+    expect([lineOf(), canSend()]).toEqual([[['b', 'waiting', 'noReaction']], [true]]);
+    expect(sendRequestNow('t1', id)).toBe('sending');
+    await settle();
+    expect(prompts()).toEqual(['a', 'b']);
+    expect(collabHoldOf('t1')).toBeUndefined();
+  });
+
+  it.each([
+    ['a dialog is open', () => { agent = 'blocked'; }],
+    ['the saved output is written again', () => { presence = undefined; }],
+    ['the agent works', () => { agent = 'working'; }],
+    ['the last report is too old', () => { agent = undefined; presence = 'unknown'; }],
+    ['text of a guest is left in the box', () => markLeftover('t1', '철수', Date.now())],
+    ['the host types', () => noteHumanInput('t1')],
+  ] as [string, () => void][])('is not typed, and stays in line, when %s', async (_, act) => {
+    const { ids } = await behindBox('a');
+    act();
+    const left = leftoverOf('t1');
+    expect(sendRequestNow('t1', ids[0])).toBe('notNow');
+    await settle(RETRY_MS);
+    expect(canSend()).toEqual([false]);
+    expect([written, history()]).toEqual(['', [['a', 'queued']]]);
+    // Nor does it say anything about the box.
+    expect([inputBoxMayHoldText('t1'), leftoverOf('t1')]).toEqual([true, left]);
+  });
+
+  it('is not sent a second time while its Enter is owed', async () => {
+    const { ids } = await behindBox('a');
+    onWrite = () => { agent = 'blocked'; onWrite = () => {}; };
+    expect(sendRequestNow('t1', ids[0])).toBe('sending');
+    await settle(5_000);
+    expect([lineOf(), canSend()]).toEqual([[['a', 'owed', 'dialog']], [false]]);
+    expect(sendRequestNow('t1', ids[0])).toBe('notNow');
+    report('working');
+    await settle(10_000);
+    expect(prompts()).toEqual(['a']);
+  });
+
+  const allow = (api: Api) => api.allowRequests({ shareId: S, on: true });
+  const pauses: [string, (api: Api) => Promise<unknown>, (api: Api) => Promise<unknown>][] = [
+    ['the share is paused', (api) => api.pause({ shareId: S }), async (api) => {
+      await api.resume({ shareId: S, tabName: 'Claude', cliType: 'claude', reach: 'local' });
+      await allow(api);
+    }],
+    ['requests are switched off', (api) => api.allowRequests({ shareId: S, on: false }), allow],
+    ['the guest is removed', (api) => api.participantKick({ shareId: S, participantId: MINSU }), allow],
+  ];
+  it.each(pauses)('is not there any more, and is not typed later, when %s', async (_, act, undo) => {
+    const { api, ids } = await behindBox('a');
+    await act(api);
+    expect(sendRequestNow('t1', ids[0])).toBe('gone');
+    await undo(api);
+    confirmInputBoxEmpty('t1');
+    await settle(60_000);
+    expect([written, history().map(([, status]) => status)]).toEqual(['', ['refused']]);
+  });
+  it.each(pauses)('is not typed, then or later, when right after the click %s', async (_, act, undo) => {
+    const { api, ids, prepare } = await behindBox('a');
+    prepare.mockImplementationOnce(async () => { await act(api); });
+    expect(sendRequestNow('t1', ids[0])).toBe('sending');
+    await settle(1_000);
+    expect(inputBoxMayHoldText('t1')).toBe(true);
+    await undo(api);
+    confirmInputBoxEmpty('t1');
+    await settle(60_000);
+    expect([written, history().map(([, status]) => status)]).toEqual(['', ['refused']]);
+  });
+
+  it('is not typed for a guest whose input is blocked', async () => {
+    const { api, ids, withdraw } = await behindBox('a');
+    await api.participantMute({ shareId: S, participantId: MINSU, muted: true });
+    expect(sendRequestNow('t1', ids[0])).toBe('notNow');
+    withdraw(ids[0]);
+    expect(sendRequestNow('t1', ids[0])).toBe('gone');
+    await api.participantMute({ shareId: S, participantId: MINSU, muted: false });
+    await settle(60_000);
     expect(written).toBe('');
+  });
+
+  it.each(['a dialog opens', 'the host cancels it', 'the gate of the server says no', 'the host types'])('leaves the box as it was when nothing was typed after all: %s', async (what) => {
+    const { api, ids, prepare } = await behindBox('a', 'b');
+    if (what === 'the gate of the server says no') vi.spyOn(api, 'requestGate').mockResolvedValueOnce({ ok: false, reason: 'changed' });
+    else {
+      prepare.mockImplementationOnce(async () => {
+        if (what === 'a dialog opens') agent = 'blocked';
+        else if (what === 'the host types') type('m');
+        else cancelRequest('t1', ids[0]);
+      });
+    }
+    expect(sendRequestNow('t1', ids[0])).toBe('sending');
+    await settle(1_000);
+    report('done');
+    await settle(60_000);
+    // What the host said was for that one time.
+    expect(written).toBe(what === 'the host types' ? 'm' : '');
+    expect(inputBoxMayHoldText('t1')).toBe(true);
+    expect(lineOf()[0].slice(1)).toEqual(['waiting', 'box']);
+  });
+
+  it('says nothing about the box for the next one', async () => {
+    const { ids } = await behindBox('a', 'b');
+    sendRequestNow('t1', ids[0]);
+    await settle(300);
+    markBox();
+    await settle(60_000);
+    expect(prompts()).toEqual(['a']);
+    expect(lineOf()).toEqual([['b', 'waiting', 'box']]);
+    expect(canSend()).toEqual([true]);
+  });
+});
+
+describe('a request that its author sends now', () => {
+  /** The line alone: the app has no way to it yet. */
+  async function line(more: Partial<CollabQueueDeps> = {}) {
+    const share = fakeShare({ allowRequests: true, participants: people });
+    const typed: string[] = [];
+    const byHost: boolean[] = [];
+    const state = { box: true, working: false };
+    const confirmBoxEmpty = vi.fn(() => { state.box = false; });
+    const queue = createCollabQueue({
+      shareForTerminal: () => share, subscribe: () => () => {},
+      api: { requestAck: async () => true, requestDone: async () => {}, requestGate: async () => ({ ok: true }), ownGate: async () => ({ ok: true }) },
+      presence: () => 'running', isClaudeTab: () => true, agentState: () => (state.working ? 'working' : 'idle'), isHumanTyping: () => false,
+      boxMayHoldText: () => state.box, confirmBoxEmpty, boxTurnOver: (_id, isUnused) => { state.box ||= isUnused; }, manualOnly: () => false,
+      hasLeftover: () => false, hasOwnLeftover: () => false, takesPastes: () => true, atShellPrompt: async () => false, hasUnsent: () => false, cancelUnsent: () => false,
+      looksLikeShell: async () => false, guestWord: () => '손님', prepare: async () => {}, canSubmit: () => true,
+      type: async (_id, text, _author, questions, isHostSent) => {
+        if (!questions.stillWanted()) return { ok: false, reason: 'cancelled' };
+        questions.onWriting();
+        typed.push(bare(text));
+        byHost.push(isHostSent);
+        return { ok: true, waitedMs: 0 };
+      },
+      noteLine: () => {}, record: () => {}, update: () => {}, remove: () => {}, setHold: () => {},
+      now: () => Date.now(), sleep: (ms) => new Promise((done) => { setTimeout(done, ms); }),
+      ...more,
+    });
+    stop = queue.stop;
+    const ask = (requestId: string) => queue.onRequest({
+      requestId, shareId: S, terminalId: 't1', author: { id: MINSU, name: '민수', invite: 'personal' }, text: requestId, at: 1, via: 'web',
+    });
+    ask('a');
+    ask('b');
+    await settle(1_000);
+    return { queue, typed, byHost, state, confirmBoxEmpty };
+  }
+
+  it('is said to be possible exactly while it is', async () => {
+    const { queue, state } = await line();
+    const told = vi.fn();
+    queue.subscribeRows(told);
+    const now = () => [queue.authorCanSend('t1'), queue.rows('t1')[0].canSend];
+    expect(now()).toEqual([false, true]); // the box
+    state.box = false;
+    expect(now()).toEqual([true, true]);
+    state.working = true;
+    expect(queue.authorCanSend('t1')).toBe(false);
+    expect(queue.authorCanSend('t2')).toBe(false);
+    expect(told).not.toHaveBeenCalled();
+
+    const manual = await line({ manualOnly: () => true, isClaudeTab: () => false, presence: () => 'left' });
+    manual.state.box = false;
+    expect([manual.queue.authorCanSend('t1'), manual.queue.sendNow('t1', 'a', 'author')]).toEqual([false, 'notNow']);
+    manual.queue.stop();
+    queue.stop();
+    expect(queue.authorCanSend('t1')).toBe(false);
+  });
+
+  it('needs an empty box, and never says that it is', async () => {
+    const { queue, typed, state, confirmBoxEmpty } = await line();
+    expect(queue.sendNow('t1', 'a', 'author')).toBe('notNow');
+    await settle(10_000);
+    expect(typed).toEqual([]);
+    state.box = false;
+    expect(queue.sendNow('t1', 'b', 'author')).toBe('notHead');
+    expect(queue.sendNow('t1', 'a', 'author')).toBe('sending');
+    await settle(1_000);
+    expect(typed).toEqual(['a']);
+    // The agent does not react to it: only the host, who sees the tab, sends the next one then.
+    await settle(REACT_LIMIT_MS);
+    expect([queue.rows('t1')[0].why, queue.sendNow('t1', 'b', 'author')]).toEqual(['noReaction', 'notNow']);
+    await settle(1_000);
+    expect(typed).toEqual(['a']);
+    expect(queue.sendNow('t1', 'b', 'host')).toBe('sending');
+    await settle(1_000);
+    expect(typed).toEqual(['a', 'b']);
+    expect(confirmBoxEmpty).not.toHaveBeenCalled();
+  });
+
+  it('is for the host alone where requests are only sent by hand', async () => {
+    const { queue, typed, byHost, state } = await line({ manualOnly: (id) => id === 't1', isClaudeTab: () => false, presence: () => 'left' });
+    expect([queue.manualOnly('t1'), queue.manualOnly('t2')]).toEqual([true, false]);
+    state.box = false;
+    expect(queue.sendNow('t1', 'a', 'author')).toBe('notNow');
+    state.box = true;
+    expect(queue.sendNow('t1', 'a', 'host')).toBe('sending');
+    await settle(100);
+    expect([typed, byHost]).toEqual([['a'], [true]]);
+  });
+
+  it('is not marked as sent by the host in a tab that sends by itself, whoever sends it', async () => {
+    const { queue, typed, byHost, state } = await line();
+    expect(queue.sendNow('t1', 'a', 'host')).toBe('sending');
+    await settle(1_000);
+    queue.onAgentState('t1', 'working');
+    state.box = false;
+    queue.onAgentState('t1', 'done');
+    await settle(1_000);
+    expect([typed, byHost]).toEqual([['a', 'b'], [false, false]]);
   });
 });
 
@@ -806,7 +1406,7 @@ describe('Claude Code with a key for sending that the app cannot press', () => {
     const requestId = ask(MINSU, 'a');
     await settle();
     expect(written).toBe('');
-    expect(history()).toEqual([['a', 'refused', 'no-writer']]);
+    expect(history()).toEqual([]);
     expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'no-writer' });
     expect(collabHoldOf('t1')?.kind).toBe('noSubmitKey');
     ask(JIYOUNG, 'b');
@@ -820,20 +1420,20 @@ describe('Claude Code with a key for sending that the app cannot press', () => {
     expect(collabHoldOf('t1')).toBeUndefined();
   });
 
-  it('still refuses for the reason that is true when a dialog opens meanwhile', async () => {
+  it.each([
+    ['dialog', () => { agent = 'blocked'; }],
+    ['unknown', () => { agent = undefined; presence = 'unknown'; }],
+  ] as [string, () => void][])('does not blame the key when no key is known for another reason: %s', async (why, act) => {
     const { ask, prepare } = await setup();
-    prepare.mockImplementation(async () => { agent = 'blocked'; });
+    prepare.mockImplementation(async () => act());
     ask(MINSU, 'a');
     await settle();
-    expect([written, history()]).toEqual(['', [['a', 'refused', 'blocked']]]);
+    expect([written, history(), lineOf()]).toEqual(['', [['a', 'queued']], [['a', 'waiting', why]]]);
     expect(collabHoldOf('t1')).toBeUndefined();
   });
 });
 
 describe('a window whose timers come late', () => {
-  /** The computer slept, or the window was hidden: the clock went on, and no timer came. */
-  const sleepFor = (ms: number) => vi.setSystemTime(Date.now() + ms);
-
   it('types as soon as the agent reports the end of its turn, not at the next look', async () => {
     agent = 'working';
     const { ask } = await setup();
@@ -863,33 +1463,30 @@ describe('a window whose timers come late', () => {
     expect([written, collabHoldOf('t1')?.kind]).toEqual(['x', 'box']);
   });
 
-  it('looks at the box once more before it says that it was in use all the time', async () => {
+  it('goes on waiting for the box after a long sleep', async () => {
     const { ask } = await setup();
     type('x');
     ask(MINSU, 'a');
     ask(JIYOUNG, 'b');
     await settle(1_000);
-    sleepFor(TYPING_LIMIT_MS + 10_000);
-    await settle(600);
-    expect(history().at(-1)).toEqual(['a', 'refused', 'typing']);
+    for (let i = 0; i < 2; i++) { sleepFor(LONG_MS); await settle(600); }
+    expect([written, history()]).toEqual(['x', [['b', 'queued'], ['a', 'queued']]]);
     written = '';
-    sleepFor(TYPING_LIMIT_MS + 10_000);
     confirmInputBoxEmpty('t1');
-    await settle();
-    expect(prompts()).toEqual(['b']);
+    await settle(10_000);
+    expect(prompts()).toEqual(['a', 'b']);
   });
 
-  it('looks only once more after two minutes, also when every look comes late and the gate says no each time', async () => {
+  it('goes on waiting when every look comes late and the gate says no each time', async () => {
     const { ask, prepare } = await setup();
     prepare.mockImplementation(async () => { noteHumanInput('t1'); });
     ask(MINSU, 'a');
     await settle(RETRY_MS / 2);
-    sleepFor(TYPING_LIMIT_MS + 10_000);
-    await settle(RETRY_MS);
-    expect(history()).toEqual([['a', 'queued']]);
-    sleepFor(LATE_LOOK_MS + 1_000);
-    await settle(RETRY_MS);
-    expect(history()).toEqual([['a', 'refused', 'typing']]);
+    for (let i = 0; i < 3; i++) { sleepFor(LONG_MS); await settle(RETRY_MS); }
+    expect([written, history()]).toEqual(['', [['a', 'queued']]]);
+    prepare.mockImplementation(async () => {});
+    await settle(10_000);
+    expect(prompts()).toEqual(['a']);
   });
 
   it('looks once more for the terminal before it says that it is not there', async () => {

@@ -1,4 +1,5 @@
 import type { GuestTerminalLook } from './guestTerminal';
+import type { StyleChoice } from './layout';
 
 /** Look of the web page: the app's default terminal colours, and fonts the guest may have. */
 export const WEB_GUEST_THEME: GuestTerminalLook = {
@@ -14,13 +15,18 @@ export const WEB_GUEST_THEME: GuestTerminalLook = {
   },
 };
 
-/** Background of the page around the view: `--share-paper` in guest.css. */
-const PAGE_COLORS = { light: '#fff6dc', dark: '#15131a' };
+/** Background of the page around the view: `--share-paper` in calm.css and guest.css, and page.css. */
+const PAGE_COLORS: Record<StyleChoice, Record<'light' | 'dark', string>> = {
+  calm: { light: '#dcdbd7', dark: '#1e1e2e' },
+  comic: { light: '#fff6dc', dark: '#15131a' },
+};
 
 /** Only for the web page: what the browser draws itself (bars, scroll bars, the edge of the page). */
-export function applyPageTheme(theme: 'light' | 'dark'): void {
+export function applyPageTheme(theme: 'light' | 'dark', style: StyleChoice): void {
+  const color = PAGE_COLORS[style][theme];
+  document.documentElement.dataset.style = style; // for page.css
   document.documentElement.style.colorScheme = theme;
-  document.documentElement.style.background = PAGE_COLORS[theme];
+  document.documentElement.style.background = color;
   document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', PAGE_COLORS[theme]);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
 }

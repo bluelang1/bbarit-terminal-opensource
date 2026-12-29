@@ -7,6 +7,8 @@ import { focusActiveTerminalSoon, keepKeyboardInDialog, noteTerminalNavigation }
 import { CloudflaredInstall, type InstallHost } from './CloudflaredInstall';
 import { CommonInvite } from './CommonInvite';
 import { CustomCertificate } from './CustomCertificate';
+import { getTranslation, type Locale } from '../../i18n';
+import { useManualTab } from '../../terminal/manualTab';
 import { cleanName, guestNameProblem, NAME_MAX, nameLength } from './guestName';
 import { InviteSecret } from './InviteSecret';
 import { protectionToUse } from './ProtectionChoice';
@@ -211,6 +213,7 @@ function ShareSettings({
   // Said before anybody tries. The store refuses all the same, but only a start: a live share takes
   // more invites.
   const cannotStart = useAgentProblem(terminalId);
+  const isManual = useManualTab(terminalId);
   const agentProblem = share?.state === 'live' ? null : cannotStart;
   const [made, setMade] = useState<MadeInvite | null>(null);
   const [guestName, setGuestName] = useState('');
@@ -331,6 +334,13 @@ function ShareSettings({
     <div className="share-host-body">
       {!view.ready && <p className="share-host-note" role="status">{s.loading}</p>}
       {agentProblem && <p className="share-host-note share-host-warn" role="status">{errorText(agentProblem, s)}</p>}
+      {isManual && !cannotStart && (
+        <>
+          <p className="share-host-note share-host-warn" role="status">{getTranslation(language as Locale, 'share.manualTab.notice')}</p>
+          {/* Here alone: the row below the bar has room for one line. */}
+          <p className="share-host-note share-host-warn">{getTranslation(language as Locale, 'share.manualTab.risk')}</p>
+        </>
+      )}
       {share && <StateLine share={share} view={view} s={s} busy={opening.busy} canResume={canStart} onResume={resume} />}
       {!canInvite && openProblem}
       {view.unsaved && <p className="share-host-note share-host-warn" role="status">{s.unsaved}</p>}

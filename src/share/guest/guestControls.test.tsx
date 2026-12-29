@@ -504,7 +504,7 @@ describe('settings', () => {
     press('?');
     fireEvent.click(button(ko.themeLight));
     expect(root.dataset.theme).toBe('light');
-    expect(onColorTheme.mock.calls.flat()).toEqual(['light', 'dark', 'light']);
+    expect(onColorTheme.mock.calls.map(([theme]) => theme)).toEqual(['light', 'dark', 'light']);
     await waitFor(() => expect(loadPrefs().theme).toBe('light'));
     press('?', {}, document.activeElement!);
     expect(screen.queryByText(ko.keys)).toBeNull();
@@ -512,10 +512,10 @@ describe('settings', () => {
 
   it('tells the browser about them', () => {
     document.head.innerHTML = '<meta name="theme-color" content="x"><meta name="color-scheme" content="x">';
-    applyPageTheme('dark');
+    applyPageTheme('dark', 'comic');
     expect([...document.querySelectorAll('meta')].map(el => el.getAttribute('content'))).toEqual(['#15131a', 'dark']);
     expect(document.documentElement.style.colorScheme).toBe('dark');
-    applyPageTheme('light');
+    applyPageTheme('light', 'comic');
     expect(document.querySelector('meta')?.getAttribute('content')).toBe('#fff6dc');
     document.head.innerHTML = '';
   });

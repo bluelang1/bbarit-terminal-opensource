@@ -1,7 +1,7 @@
 // Texts of the guest view. The page runs outside the app, so it does not use the app's i18n.
 // The Korean word for the host is "주인", as in the app (share.host.hostFallback in src/i18n/share.ts).
 
-import type { AgentState, ChatRoom, EndReason, RefusedReason, RequestState } from '../protocol';
+import type { AgentState, ChatRoom, EndReason, LineReason, RefusedReason, RequestState } from '../protocol';
 
 /** What the page is about when the screen is not live. */
 export type GuestStamp = 'connecting' | 'waiting' | 'reconnecting' | 'token' | EndReason;
@@ -47,6 +47,9 @@ export interface GuestStrings {
   themeSystem: string;
   themeLight: string;
   themeDark: string;
+  style: string;
+  styleCalm: string;
+  styleComic: string;
   fullscreen: string;
   fullscreenOff: string;
   awake: string;
@@ -121,6 +124,8 @@ export interface GuestStrings {
   /** Also for the chat: there is no connection now. */
   notConnected: string;
   send: string;
+  /** The button in the field, for the requests and the chat. */
+  clearText: string;
   sendAs(name: string): string;
   sendKeys: string;
   charsLeft(count: number): string;
@@ -128,6 +133,16 @@ export interface GuestStrings {
   textCut(max: number): string;
   waitingNow(count: number, max: number): string;
   waitingFull(max: number): string;
+  /** Everybody's requests that wait. */
+  line: string;
+  /** On an own request in the line: it is the first, or so many are before it. */
+  lineNext: string;
+  lineBefore(count: number): string;
+  cancelOwn: string;
+  sendOwn: string;
+  /** Why an own request was not cancelled or not sent. */
+  orderRefused: Record<LineReason, string>;
+  orderFailed: string;
   myRequests: string;
   requestSending: string;
   requestState: Record<RequestState, string>;
@@ -176,10 +191,11 @@ export interface GuestStrings {
 const koRefused: Record<RefusedReason, string> = {
   'not-allowed': '주인이 요청을 허용하지 않았습니다.',
   blocked: 'AI 가 승인을 기다리는 중이라 받지 못했습니다. 잠시 후 다시 보내세요.',
-  typing: '주인이 입력란을 2분 동안 쓰는 중이라 넣지 못했습니다.',
+  // Its text got into the box, and not its Enter.
+  typing: '주인의 입력란이 쓰이는 중이라 전송되지 않았습니다.',
   'no-writer': '주인의 앱이 요청을 받지 못했습니다. 잠시 후 다시 보내세요.',
-  // Also when the program in the tab changed, and after ten minutes.
-  cancelled: '기다리는 동안 취소되어 전달되지 않았습니다. 주인이 공유나 요청을 멈췄거나, 너무 오래 기다린 요청입니다.',
+  // Also when the program in the tab changed, and after two hours.
+  cancelled: '기다리는 동안 취소되어 전달되지 않았습니다. 주인이 이 요청을 취소했거나, 공유나 요청을 멈췄거나, 너무 오래 기다린 요청입니다.',
   'queue-full': '기다리는 요청이 너무 많습니다. 앞의 요청이 끝나면 다시 보내세요.',
   // The host reads the same (share.host.reasonNoAgent).
   'no-agent': '탭에 실행 중인 AI 가 없거나, 상태를 알리지 않는 AI 라 요청을 입력할 수 없습니다.',
@@ -190,9 +206,9 @@ const koRefused: Record<RefusedReason, string> = {
 const enRefused: Record<RefusedReason, string> = {
   'not-allowed': 'The host does not allow requests.',
   blocked: 'The agent is waiting for an approval and could not take it. Send it again in a moment.',
-  typing: 'The host was using the input box for 2 minutes, so it could not be entered.',
+  typing: "The host's input box was in use, so it was not sent.",
   'no-writer': "The host's app could not take the request. Send it again in a moment.",
-  cancelled: 'It was taken back while it waited, and not sent: the host stopped the sharing or the requests, or it waited too long.',
+  cancelled: 'It was cancelled while it waited, and not sent: the host cancelled it, or stopped the sharing or the requests, or it waited too long.',
   'queue-full': 'Too many requests are waiting. Send it again when some are through.',
   'no-agent': 'No agent was running in the tab, or it does not report its status, so requests cannot be typed.',
   invalid: 'It has characters that cannot be sent, or it is empty.',
@@ -245,6 +261,9 @@ const ko: GuestStrings = {
   themeSystem: '시스템',
   themeLight: '밝게',
   themeDark: '어둡게',
+  style: '화면 스타일',
+  styleCalm: '차분',
+  styleComic: '만화',
   fullscreen: '전체 화면',
   fullscreenOff: '전체 화면 끝내기',
   awake: '화면 꺼지지 않게',
@@ -314,12 +333,26 @@ const ko: GuestStrings = {
   requestLocked: '보기 전용입니다. 주인이 아직 요청을 허용하지 않았습니다.',
   notConnected: '연결되면 보낼 수 있습니다.',
   send: '보내기',
+  clearText: '입력한 글 지우기',
   sendAs: name => `${name} 이름으로 보냅니다`,
   sendKeys: 'Enter 보내기 · Shift+Enter 줄 바꿈',
   charsLeft: count => `${count}자 남음`,
   textCut: max => `${max.toLocaleString('ko')}자까지만 들어갑니다. 넘은 글은 빠졌습니다.`,
   waitingNow: (count, max) => `대기 ${count}/${max}`,
   waitingFull: max => `내 요청 ${max}건이 대기 중입니다. 하나가 끝나면 보낼 수 있습니다.`,
+  line: '기다리는 요청',
+  lineNext: '다음 차례',
+  lineBefore: count => `내 차례까지 ${count}건`,
+  cancelOwn: '이 요청 취소',
+  sendOwn: '이 요청 지금 보내기',
+  orderRefused: {
+    // For a cancel and for a send.
+    tooLate: '이미 들어가고 있습니다.',
+    notHead: '앞에 다른 요청이 있어 아직 보낼 수 없습니다.',
+    notNow: '지금은 보낼 수 없습니다. 요청은 줄에 그대로 있습니다.',
+    gone: '이 요청은 이미 줄에 없습니다.',
+  },
+  orderFailed: '처리하지 못했습니다. 잠시 후 다시 누르세요.',
   myRequests: '내가 보낸 요청',
   requestSending: '보내는 중',
   requestState: { queued: '대기 중', sent: '전달됨', refused: '거부됨' },
@@ -404,6 +437,9 @@ const en: GuestStrings = {
   themeSystem: 'System',
   themeLight: 'Light',
   themeDark: 'Dark',
+  style: 'Style',
+  styleCalm: 'Calm',
+  styleComic: 'Comic',
   fullscreen: 'Full screen',
   fullscreenOff: 'Leave full screen',
   awake: 'Keep the screen on',
@@ -473,12 +509,25 @@ const en: GuestStrings = {
   requestLocked: 'View only: the host has not allowed requests.',
   notConnected: 'You can send again once this page is connected.',
   send: 'Send',
+  clearText: 'Clear what you typed',
   sendAs: name => `Sent as ${name}`,
   sendKeys: 'Enter sends · Shift+Enter new line',
   charsLeft: count => (count === 1 ? '1 character left' : `${count} characters left`),
   textCut: max => `Only ${max.toLocaleString('en')} characters fit. The rest was left out.`,
   waitingNow: (count, max) => `Waiting ${count}/${max}`,
   waitingFull: max => `${max} of your requests are waiting. You can send again when one is through.`,
+  line: 'Waiting requests',
+  lineNext: 'Next',
+  lineBefore: count => `${count} before yours`,
+  cancelOwn: 'Cancel this request',
+  sendOwn: 'Send this request now',
+  orderRefused: {
+    tooLate: 'It is already going in.',
+    notHead: 'Another request is before it, so it cannot be sent yet.',
+    notNow: 'It cannot be sent right now. It stays in the line.',
+    gone: 'This request is not in the line any more.',
+  },
+  orderFailed: 'That did not work. Try again in a moment.',
   myRequests: 'Requests you sent',
   requestSending: 'Sending',
   requestState: { queued: 'Waiting', sent: 'Sent', refused: 'Refused' },

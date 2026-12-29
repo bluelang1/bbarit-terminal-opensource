@@ -81,6 +81,11 @@ export interface FakeShareApi extends ShareApi {
   /** Returns the id of the request. Sent even when requests are off, unlike the real server. */
   request(shareId: string, participantId: string, text: string, more?: Partial<CollabRequest>): string;
   chat(shareId: string, participantId: string, text: string, room?: HostChatItem['room']): HostChatItem;
+  /** The author of a request wants this with it. Returns the id of the order. The real server checks who it is. */
+  order(what: 'cancel' | 'send', requestId: string): string;
+  readonly orderAnswers: Parameters<ShareApi['orderAnswer']>[0][];
+  /** What the guests were told about the line. */
+  readonly queues: Parameters<ShareApi['publishQueue']>[0][];
   /** What the app answered about requests, in order. */
   readonly answers: { requestId: string; accepted?: boolean; status?: 'sent' | 'refused'; reason?: RefusedReason }[];
 }
@@ -157,6 +162,9 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
   const chats = new Map<string, HostChatItem[]>(first[0] && options.chats ? [[first[0].shareId, options.chats]] : []);
   const answers: FakeShareApi['answers'] = [];
   const authors = new Map<string, { shareId: string; participantId: string }>();
+  const orderAnswers: FakeShareApi['orderAnswers'] = [];
+  const queues: FakeShareApi['queues'] = [];
+  const orders = listeners<Parameters<Parameters<ShareApi['onOrder']>[0]>[0]>();
   const states = listeners<ShareHostView>();
   const notices = listeners<ShareNotice>();
   const requests = listeners<CollabRequest>();
@@ -428,13 +436,34 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       return true;
     },
     async requestDone(answer) { answers.push(answer); waits(answer.requestId, -1); },
+    // Nothing is taken yet when a line starts here.
+    async requestsReset() {},
     requestGate: async ({ shareId, requestId }) => {
       const share = view.shares.find((s) => s.shareId === shareId);
       if (!share || !isLive(share)) return { ok: false, reason: 'paused' };
       if (share.allowRequests && !authors.has(requestId)) return { ok: false, reason: 'withdrawn' };
       return share.allowRequests ? options.gate ?? { ok: true } : { ok: false, reason: 'notAllowed' };
     },
+    ownGate: async ({ shareId }) => {
+      const share = view.shares.find((s) => s.shareId === shareId);
+      if (!share || !isLive(share)) return { ok: false, reason: 'paused' };
+      return share.allowRequests ? options.gate ?? { ok: true } : { ok: false, reason: 'notAllowed' };
+    },
     onWithdrawn: withdrawals.on,
+    onOrder: orders.on,
+    order(what, requestId) {
+      const orderId = `order-${++made}`;
+      const shareId = authors.get(requestId)?.shareId ?? 'share-t1';
+      orders.tell({ orderId, shareId, terminalId: view.shares.find((s) => s.shareId === shareId)?.terminalId ?? 't1', requestId, what });
+      return orderId;
+    },
+    orderAnswers,
+    async orderAnswer(answer) { orderAnswers.push(answer); return true; },
+    queues,
+    async publishQueue(line) {
+      queues.push(line);
+      return view.shares.some((s) => s.terminalId === line.terminalId);
+    },
     async chatSend(args: ChatSendArgs) {
       if (!isLive(find(args.shareId))) throw refusal('paused');
       return say(args.shareId, { id: 'host', name: '희성', host: true }, args.room, args.room === 'direct' ? args.participantId : undefined, args.text);

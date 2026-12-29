@@ -66,7 +66,9 @@ export const withoutOutgoing = (log: ChatLog, id: string): ChatLog =>
 export function withChatAnswer(log: ChatLog, { id, ok, reason }: Extract<ServerMsg, { t: 'result' }>): ChatLog {
   if (!log.outgoing.some(message => message.id === id)) return log;
   if (ok) return withoutOutgoing(log, id);
-  return { ...log, outgoing: log.outgoing.map(message => (message.id === id ? { ...message, failed: reason ? { reason } : {} } : message)) };
+  // The other reasons are not for messages.
+  const failed = reason ? { reason: reason as RefusedReason } : {};
+  return { ...log, outgoing: log.outgoing.map(message => (message.id === id ? { ...message, failed } : message)) };
 }
 
 export function chatDisconnected(log: ChatLog): ChatLog {

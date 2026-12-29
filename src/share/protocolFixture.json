@@ -1,6 +1,6 @@
 {
   "server": {
-    "hello": { "t": "hello", "v": 2, "guest": "민수", "host": "희성", "tab": "Claude", "cli": "claude", "you": "p1" },
+    "hello": { "t": "hello", "v": 2, "guest": "민수", "host": "희성", "tab": "Claude", "cli": "claude", "you": "p1", "queue": true },
     "snapshot": { "t": "snapshot", "cols": 120, "rows": 40, "decset": [1049, 2004], "data": "\u001b[1mhello\u001b[0m\r\n" },
     "out": { "t": "out", "data": "안녕\r\n" },
     "size": { "t": "size", "cols": 100, "rows": 30 },
@@ -13,6 +13,7 @@
         { "id": "rq1", "at": 1766556000000, "name": "지영", "host": false, "text": "에러 메시지는 한국어로", "from": "p2", "common": true, "status": "refused", "reason": "blocked" }
       ]
     },
+    "queue": { "t": "queue", "ids": ["rq2", "rq3"], "head": { "ref": "rq2", "authorCanSend": true } },
     "perm": { "t": "perm", "request": true, "chat": true },
     "people": { "t": "people", "list": [{ "id": "p1", "name": "민수" }, { "id": "p2", "name": "지영", "common": true }] },
     "typing": { "t": "typing", "ids": ["p2"] },
@@ -31,10 +32,13 @@
     "auth": { "t": "auth", "v": 2, "token": "tok-of-t1", "guest": "guest-key-of-g1-aaaaaaaaaa", "name": "민수" },
     "request": { "t": "request", "id": "c1", "text": "커버리지도 같이 봐줘" },
     "chat": { "t": "chat", "id": "c2", "room": "host", "text": "잠깐 통화 가능하세요?" },
-    "typing": { "t": "typing", "on": true }
+    "typing": { "t": "typing", "on": true },
+    "cancel": { "t": "cancel", "ref": "rq3" },
+    "send": { "t": "send", "ref": "rq2" }
   },
   "statusStates": ["working", "blocked", "done", "idle"],
   "endReasons": ["ended", "revoked", "replaced", "closing", "slow", "refused", "busy", "name"],
   "requestStates": ["queued", "sent", "refused"],
-  "refusedReasons": ["not-allowed", "blocked", "typing", "no-writer", "cancelled", "queue-full", "no-agent", "invalid", "too-long", "rate"]
+  "refusedReasons": ["not-allowed", "blocked", "typing", "no-writer", "cancelled", "queue-full", "no-agent", "invalid", "too-long", "rate"],
+  "lineReasons": ["tooLate", "notHead", "notNow", "gone"]
 }

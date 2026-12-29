@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import './page.css';
 import { storedGuestIdentity } from './guestIdentity';
 import { GuestShareView } from './GuestShareView';
+import { DEFAULT_STYLE, loadPrefs } from './layout';
 import { GUEST_STRINGS, guestLanguage } from './strings';
 import { applyPageTheme, WEB_GUEST_THEME } from './theme';
 import { sessionTokenStore, shareIdFromPath, takeTokenFromAddress } from './token';
@@ -16,6 +17,7 @@ const language = guestLanguage(navigator.language);
 const strings = GUEST_STRINGS[language];
 document.documentElement.lang = language;
 document.title = strings.loadingTitle;
+document.documentElement.dataset.style = loadPrefs().style ?? DEFAULT_STYLE; // also for a bad link, which has no view
 
 const root = createRoot(document.getElementById('root')!);
 const shareId = shareIdFromPath(window.location.pathname);

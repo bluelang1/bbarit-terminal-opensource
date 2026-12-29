@@ -1,6 +1,7 @@
 //! Requests, chat and the common token, from the socket of a guest to what the window is told.
 
 use super::super::super::talk::{GateReason, RequestsFrom};
+use super::super::super::RefusedReason;
 use super::super::host_talk::{program, CommonInvitation, Gate};
 use super::*;
 
@@ -116,7 +117,9 @@ async fn a_request_goes_to_the_window_and_its_answer_back() {
     assert_eq!(answer(&mut one, "c3").await, json!({ "t": "result", "id": "c3", "ok": true, "ref": id }));
     assert!(!rig.host.answer_request(&id, None), "only the first answer counts");
     assert_eq!(rig.share().participants[0].waiting, 1);
-    rig.host.request_done(&id);
+    // Refused by the tab: what the page gets, also when the history never has a row of it.
+    rig.host.request_done(&id, Some(RefusedReason::NoAgent));
+    assert_eq!(answer(&mut one, "c3").await, json!({ "t": "result", "id": "c3", "ok": false, "reason": "no-agent" }));
     assert_eq!(rig.share().participants[0].waiting, 0);
 
     // Nobody answers: the guest is told, and after that nobody may type it.
@@ -500,6 +503,76 @@ async fn the_gate_opens_only_for_an_agent_in_a_live_share_that_takes_requests() 
     rig.host.pause(&share).await.unwrap();
     let shut = serde_json::to_value(rig.host.request_gate(&share, &id).await).unwrap();
     assert_eq!(shut, json!({ "ok": false, "reason": "paused" }));
+}
+
+/// Whether an agent reports its state is known to the windows alone. From here the tab of one that does
+/// not is like any other: only the shell in front is in the way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tab_of_an_agent_that_reports_nothing_is_shared_and_takes_requests() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let invite = || rig.host.invite(NewGuest { cli_type: "codex".into(), ..guest("t1", false) });
+    rig.front.say(&[Some(true)]);
+    assert_eq!(invite().await.err().unwrap().code, ErrorCode::NoAgent);
+    rig.front.say(&[Some(false)]);
+    let mina = invite().await.unwrap();
+    let share = &mina.share_id;
+    let on = || rig.host.allow_requests(share, true, RequestsFrom::Personal);
+    on().await.unwrap();
+    rig.host.pause(share).await.unwrap();
+    let codex = Resume { cli_type: "codex".into(), ..again(share, false) };
+    let link = rig.host.resume(codex).await.unwrap().link;
+    let shown = rig.share();
+    assert_eq!((shown.state, shown.cli_type.as_str(), shown.allow_requests), (ShareState::Live, "codex", false));
+
+    let mut one = join(&link, &mina.token).await;
+    welcome(&mut one).await;
+    on().await.unwrap();
+    read_until(&mut one, |m| m["t"] == "perm" && m["request"] == true).await;
+    say(&mut one, json!({ "t": "request", "id": "c1", "text": "run it" })).await;
+    let id = rig.request(1).await;
+    assert!(rig.host.answer_request(&id, None));
+    assert_eq!(answer(&mut one, "c1").await, json!({ "t": "result", "id": "c1", "ok": true, "ref": id }));
+    assert_eq!(rig.share().participants[0].waiting, 1);
+    assert_eq!(rig.host.request_gate(share, &id).await, Gate { ok: true, reason: None });
+
+    // It quits: nothing may be typed for that request, now or after the share goes on.
+    rig.front.say(&[Some(true)]);
+    rig.until("the pause", |r| r.share().paused_by == Some(PausedBy::AgentQuit)).await;
+    assert_eq!(rig.host.request_gate(share, &id).await, SHUT(GateReason::Paused));
+    rig.front.say(&[Some(false)]);
+    rig.host.resume(Resume { cli_type: "codex".into(), ..again(share, false) }).await.unwrap();
+    on().await.unwrap();
+    assert_eq!(rig.host.request_gate(share, &id).await, SHUT(GateReason::Withdrawn));
+}
+
+/// The host's own text has no request here. All else is asked for it as for a guest's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_for_the_hosts_own_text_looks_at_the_share_and_at_what_runs_there() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let share = &rig.invite("t1", false).await.unwrap().share_id;
+    assert_eq!(rig.host.own_gate("nothing").await, SHUT(GateReason::Paused));
+    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::NotAllowed));
+    rig.allow(share, true).unwrap();
+    assert_eq!(rig.host.own_gate(share).await, Gate { ok: true, reason: None });
+    rig.front.lost.store(true, SeqCst);
+    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::Unknown));
+    rig.front.lost.store(false, SeqCst);
+    assert_eq!(rig.host.own_gate(share).await.reason, None);
+    rig.front.programs.store(1, SeqCst);
+    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::Changed));
+    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::NotAllowed));
+    rig.allow(share, true).unwrap();
+    assert_eq!(rig.host.own_gate(share).await.reason, None);
+    // The shell is in front. It is another process group than the agent that requests were allowed for,
+    // so this is `Changed`, which also turns them off, and comes before `Shell`. On a slow machine
+    // `watch_agents` can be first, and has paused the share.
+    rig.front.say(&[Some(true)]);
+    let gate = rig.host.own_gate(share).await;
+    assert!([SHUT(GateReason::Changed), SHUT(GateReason::Paused)].contains(&gate), "{gate:?}");
+    let _ = rig.host.pause(share).await;
+    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::Paused));
 }
 
 #[tokio::test(flavor = "multi_thread")]

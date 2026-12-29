@@ -36,6 +36,11 @@ export interface ShareTransport {
   sendRequest(text: string): string | null;
   /** Text for people. As above. */
   sendChat(room: ChatRoom, text: string): string | null;
+  /**
+   * What this guest wants with an own waiting request; `ref` is its id in the history. False when there is no
+   * connection. Only after a `hello` with `queue`. Without it the page has no buttons for that.
+   */
+  order?(what: 'cancel' | 'send', ref: string): boolean;
   /** Call it on every key while a request is written, and with false when the guest stops. */
   setTyping(on: boolean): void;
 }

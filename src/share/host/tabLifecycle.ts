@@ -5,6 +5,7 @@ import {
   AGENT_STATUS_EVENT, clearedStatusDisplay, RESET_PLACEHOLDER_MS, type AgentStatusEventDetail,
 } from '../../terminal/agentAlert';
 import { AGENT_GONE_EVENT, agentPresenceHere, PTY_REPLAYED_EVENT, type AgentPresence } from '../../terminal/agentPresence';
+import { isManualTab } from '../../terminal/manualTab';
 import { shareStore, type ShareStore } from './shareStore';
 
 const END_RETRY_MS = 5_000;
@@ -28,6 +29,16 @@ export const QUIT_GRACE_MS = 1_000;
 export const NO_REPORT_MS = 3_000;
 
 /**
+ * What speaks against showing the tab. null: nothing, or this window does not have it. In a tab for an agent
+ * that never reports (manualTab.ts) that is a shell prompt alone: that nobody knows is as it always is there.
+ */
+function noAgentHere(terminalId: string): Exclude<AgentPresence, 'running'> | null {
+  const presence = agentPresenceHere(terminalId);
+  if (!presence || presence === 'running') return null;
+  return presence !== 'shell' && isManualTab(terminalId) ? null : presence;
+}
+
+/**
  * Pauses the share of a tab when no agent is in it any more: the invites stay, the host starts it
  * again. Only for the terminals of this window; a popped-out one is judged by its own window.
  */
@@ -43,8 +54,8 @@ export function startAgentQuitPause(store: ShareStore): () => void {
     if ((waiting.get(terminalId)?.due ?? Infinity) <= due) return;
     cancel(terminalId);
     const timer = setTimeout(() => {
-      const presence = agentPresenceHere(terminalId);
-      if (presence && presence !== 'running') pause(terminalId, presence); else cancel(terminalId);
+      const seen = noAgentHere(terminalId);
+      if (seen) pause(terminalId, seen); else cancel(terminalId);
     }, ms);
     waiting.set(terminalId, { timer, due });
   };
@@ -57,7 +68,7 @@ export function startAgentQuitPause(store: ShareStore): () => void {
     const starting = store.getSnapshot().tunnel === 'starting';
     const failed = () => {
       console.error('[Share] pausing without an agent failed');
-      // Something newer is known by now.
+      // Something newer is known by now. Not that a command was started at the prompt: the agent did quit.
       if (tries <= 1 || waiting.has(terminalId) || agentPresenceHere(terminalId) === 'running') return;
       const timer = setTimeout(() => pause(terminalId, seen, tries - 1), END_RETRY_MS);
       waiting.set(terminalId, { timer, due: Date.now() + END_RETRY_MS });
@@ -89,9 +100,9 @@ export function startAgentQuitPause(store: ShareStore): () => void {
   // The agent quit while nobody read the terminal, for example while the page was loading again.
   const onReplayed = (e: Event) => {
     const id = terminalOf(e);
-    const presence = id && agentPresenceHere(id);
+    const seen = id && noAgentHere(id);
     // `left` too: an agent that was started after the prompt would have reported since.
-    if (id && (presence === 'shell' || presence === 'left')) pause(id, presence);
+    if (id && (seen === 'shell' || seen === 'left')) pause(id, seen);
   };
 
   /** Shares seen live. null until the first answer: those went live before this window looked. */
@@ -104,12 +115,12 @@ export function startAgentQuitPause(store: ShareStore): () => void {
     live = new Set(now.map((share) => share.shareId));
     for (const { shareId, terminalId } of now) {
       if (before?.has(shareId)) continue;
-      const presence = agentPresenceHere(terminalId);
-      if (presence === 'shell') pause(terminalId, presence);
+      const seen = noAgentHere(terminalId);
+      if (seen === 'shell') pause(terminalId, seen);
       // After a page load the report of a running agent may be older than the saved output, so not
       // knowing is no reason to stop a share that was checked when it started.
       // `left` does know: the shell was there, and what was started since has not reported.
-      else if (presence === 'left' || (presence === 'unknown' && before)) giveTime(terminalId, NO_REPORT_MS);
+      else if (seen === 'left' || (seen === 'unknown' && before)) giveTime(terminalId, NO_REPORT_MS);
     }
   };
 

@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 
 #[path = "chats.rs"]
 mod chats;
+#[path = "orders.rs"]
+mod orders;
+pub use orders::{GuestOrder, OrderKind};
 
 /// Requests of one guest that wait for an answer or for their turn.
 pub const MAX_WAITING: usize = 3;
@@ -28,6 +31,10 @@ pub const MAX_SHARE_WAITING: usize = 20;
 /// The last of those places are for guests with a personal invite: enough for two of them, however
 /// many names somebody with the common token goes by.
 const KEPT_WAITING: usize = 2 * MAX_WAITING;
+/// Who has cancelled so many own requests within this time can ask for nothing until the first of
+/// them is that old.
+const MAX_CANCELS: usize = 5;
+const CANCEL_WINDOW: Duration = Duration::from_secs(60);
 /// Messages kept of the group room, and of each 1:1.
 pub const MAX_CHATS: usize = 200;
 /// People remembered who came with the common token. Somebody new takes the place of who is gone
@@ -41,15 +48,15 @@ pub(super) const MAX_MAIL: usize = 256;
 pub(super) struct Patience {
     /// For the app's answer to a request.
     pub answer: Duration,
-    /// Until a request that nobody reports done is over. The app gives up long before; this is for
-    /// a window that went away.
+    /// Until a request that nobody reports done is over. The app ends one of that age by itself
+    /// (`MAX_LINE_AGE_MS` in collabQueue.ts); this is also for a window that went away.
     pub slot: Duration,
     pub typing: Duration,
 }
 
 impl Default for Patience {
     fn default() -> Self {
-        Self { answer: Duration::from_secs(3), slot: Duration::from_secs(15 * 60), typing: Duration::from_secs(6) }
+        Self { answer: Duration::from_secs(3), slot: Duration::from_secs(2 * 60 * 60), typing: Duration::from_secs(6) }
     }
 }
 
@@ -78,6 +85,10 @@ pub(super) struct Participant {
     /// When the last connection went.
     pub gone: Option<Instant>,
     requests: Bucket,
+    /// To cancel or send what waits. Of its own: who has just asked three times can take it back.
+    orders: Bucket,
+    /// Own requests taken back within the last [`CANCEL_WINDOW`].
+    cancelled: VecDeque<Instant>,
     chats: Bucket,
     typed: Bucket,
     typing_until: Option<Instant>,
@@ -97,6 +108,8 @@ impl Participant {
             replaced_told: None,
             gone: None,
             requests: Bucket::new(3, 60),
+            orders: Bucket::new(5, 60),
+            cancelled: VecDeque::new(),
             chats: Bucket::new(5, 60),
             typed: Bucket::new(2, 120),
             typing_until: None,
@@ -107,6 +120,13 @@ impl Participant {
     pub fn leave(&mut self) {
         self.gone = Some(Instant::now());
         self.typing_until = None;
+    }
+
+    /// A request that is cancelled gives its place back at once. The app writes the history for each
+    /// one twice, so who only asks and cancels has to wait for a while.
+    fn cancels_too_much(&mut self, now: Instant) -> bool {
+        self.cancelled.retain(|at| now.saturating_duration_since(*at) < CANCEL_WINDOW);
+        self.cancelled.len() >= MAX_CANCELS
     }
 
     fn author(&self) -> ChatAuthor {
@@ -162,11 +182,13 @@ pub(super) struct Room {
     /// Messages of all guests together.
     talked: Bucket,
     chats: Chats,
+    pub orders: orders::Orders,
 }
 
 impl Default for Room {
     fn default() -> Self {
         Self {
+            orders: orders::Orders::default(),
             requests: None,
             stops: 0,
             allow_chat: true,
@@ -562,8 +584,9 @@ impl Registry {
         }
     }
 
-    /// Takes requests back for good. The app is told of those it had taken. Of the others it gets no
-    /// yes any more, and those guests are told `reason`; `None` for guests who are being cut.
+    /// Takes requests back for good. The app is told of those it had taken, and their guests that they
+    /// are cancelled. Of the others it gets no yes any more, and those guests are told `reason`.
+    /// `None` for guests who are being cut: they are told nothing.
     pub(super) fn take_back(
         &self,
         entry: &mut Entry,
@@ -582,10 +605,13 @@ impl Registry {
         *waiting = stay;
         let mut request_ids = Vec::new();
         for request in back {
+            if let Some(reason) = reason {
+                // What the app writes into the history of those it had.
+                let reason = if request.taken { RefusedReason::Cancelled } else { reason };
+                post(live, request.connection, refusal(request.asked_as, reason));
+            }
             if request.taken {
                 request_ids.push(request.id);
-            } else if let Some(reason) = reason {
-                post(live, request.connection, refusal(request.asked_as, reason));
             }
         }
         if !request_ids.is_empty() {
@@ -778,6 +804,15 @@ impl Registry {
 
     /// Why the app must not type this request now, `None` when nothing here speaks against it.
     pub fn shut(&self, share_id: &str, request_id: &str) -> Option<GateReason> {
+        self.closed(share_id, Some(request_id))
+    }
+
+    /// The same for a text of the host's own, which has no request here.
+    pub fn shut_for_host(&self, share_id: &str) -> Option<GateReason> {
+        self.closed(share_id, None)
+    }
+
+    fn closed(&self, share_id: &str, request_id: Option<&str>) -> Option<GateReason> {
         let inner = self.lock();
         let Some(Entry { room, .. }) = inner.shares.get(share_id).filter(|e| !e.paused) else {
             return Some(GateReason::Paused);
@@ -785,7 +820,7 @@ impl Registry {
         if room.requests.is_none() {
             return Some(GateReason::NotAllowed);
         }
-        let taken = room.waiting.iter().any(|w| w.taken && w.id == request_id);
+        let taken = request_id.is_none_or(|id| room.waiting.iter().any(|w| w.taken && w.id == id));
         (!taken).then_some(GateReason::Withdrawn)
     }
 
@@ -825,7 +860,7 @@ impl Registry {
             let person = room.person_mut(&id).ok_or(RefusedReason::NotAllowed)?;
             let places = if person.common { MAX_SHARE_WAITING - KEPT_WAITING } else { MAX_SHARE_WAITING };
             let full = own >= MAX_WAITING || all >= places;
-            if !person.requests.take(now) {
+            if !person.requests.take(now) || person.cancels_too_much(now) {
                 return Err(RefusedReason::Rate);
             }
             let text = clean_text(text, MAX_REQUEST_CHARS)?;
@@ -886,17 +921,43 @@ impl Registry {
         false
     }
 
-    /// It was typed or refused: the guest may ask for something else. Nothing happens when that
-    /// is known already.
-    pub fn request_done(&self, request_id: &str) {
+    /// It was typed or refused: the guest may ask for something else, and hears it with a second
+    /// answer, because the history may have no row of it. Nothing happens when it is known already.
+    pub fn request_done(&self, request_id: &str, refused: Option<RefusedReason>) {
         let mut inner = self.lock();
-        for entry in inner.shares.values_mut() {
-            let before = entry.room.waiting.len();
-            entry.room.waiting.retain(|w| w.id != request_id || !w.taken);
-            if entry.room.waiting.len() < before {
-                self.emit(ShareEvent::Changed);
-                return;
-            }
+        let Inner { shares, live, .. } = &mut *inner;
+        for entry in shares.values_mut() {
+            let waiting = &mut entry.room.waiting;
+            let Some(at) = waiting.iter().position(|w| w.id == request_id && w.taken) else {
+                continue;
+            };
+            let Waiting { id, asked_as, connection, .. } = waiting.remove(at);
+            post(live, connection, match refused {
+                Some(reason) => refusal(asked_as, reason),
+                None => done(asked_as, id),
+            });
+            self.emit(ShareEvent::Changed);
+            return;
+        }
+    }
+
+    /// The window starts anew, and has forgotten what it had taken: nobody will say how that ended.
+    /// What it has not answered yet stays.
+    pub fn free_taken_requests(&self) {
+        let mut inner = self.lock();
+        let Inner { shares, live, .. } = &mut *inner;
+        let mut freed = false;
+        for entry in shares.values_mut() {
+            entry.room.waiting.retain(|w| {
+                if w.taken {
+                    post(live, w.connection, refusal(w.asked_as.clone(), RefusedReason::Cancelled));
+                }
+                freed |= w.taken;
+                !w.taken
+            });
+        }
+        if freed {
+            self.emit(ShareEvent::Changed);
         }
     }
 
@@ -938,11 +999,9 @@ impl Registry {
                 std::mem::take(&mut room.waiting).into_iter().partition(|w| w.until <= now);
             room.waiting = waiting;
             for request in over {
-                if request.taken {
-                    freed = true;
-                } else {
-                    post(live, request.connection, refusal(request.asked_as, RefusedReason::NoWriter));
-                }
+                freed |= request.taken;
+                let reason = if request.taken { RefusedReason::Cancelled } else { RefusedReason::NoWriter };
+                post(live, request.connection, refusal(request.asked_as, reason));
             }
             for person in &mut room.people {
                 if person.typing_until.is_some_and(|until| until <= now) {
@@ -950,7 +1009,8 @@ impl Registry {
                     to_refresh.push(share_id.clone());
                 }
             }
-            let waits = room.waiting.iter().map(|w| w.until);
+            room.orders.refuse_late(live, now);
+            let waits = room.waiting.iter().map(|w| w.until).chain(room.orders.ends());
             next = waits.chain(room.people.iter().filter_map(|p| p.typing_until)).chain(next).min();
         }
         for share_id in to_refresh {

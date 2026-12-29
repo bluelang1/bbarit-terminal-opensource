@@ -67,7 +67,13 @@ export type EndReason = 'ended' | 'revoked' | 'replaced' | 'closing' | 'slow' | 
 
 export type ServerMsg =
   /** `guest`: the name everybody sees, as the server made it. `you`: this guest's participant id. */
-  | { t: 'hello'; v: 2; guest: string; host: string; tab: string; cli: string; you: string; common?: true }
+  // `queue`: this server takes `cancel` and `send`. One without it would end the connection for them.
+  | { t: 'hello'; v: 2; guest: string; host: string; tab: string; cli: string; you: string; common?: true; queue?: true }
+  /**
+   * The requests that wait, in the order of the line, by their id in `history`. `head`: the first of
+   * them, and whether the host's app would take a `send` of its author now.
+   */
+  | { t: 'queue'; ids: string[]; head?: { ref: string; authorCanSend: boolean } }
   | { t: 'snapshot'; cols: number; rows: number; decset: number[]; data: string }
   | { t: 'out'; data: string }
   | { t: 'size'; cols: number; rows: number }
@@ -80,8 +86,13 @@ export type ServerMsg =
   | { t: 'people'; list: Person[] }
   /** Who else writes a request now. */
   | { t: 'typing'; ids: string[] }
-  /** The answer to one `request` or `chat` of this guest. `ref`: its id in `history` or in the chat. */
-  | { t: 'result'; id: string; ok: boolean; reason?: RefusedReason; ref?: string }
+  /**
+   * The answer to one `request` or `chat` of this guest. `ref`: its id in `history` or in the chat. A request
+   * that was taken gets a second one when it is over: yes, it was sent, or no. `history` may have no row of
+   * it. Or to a
+   * `cancel` or `send`: then `id` is the `ref` of that, and only then the reason can be a LineReason.
+   */
+  | { t: 'result'; id: string; ok: boolean; reason?: RefusedReason | LineReason; ref?: string }
   /** All messages this guest may see, oldest first. */
   | { t: 'chats'; items: ChatItem[] }
   | { t: 'chat'; item: ChatItem }
@@ -92,7 +103,18 @@ export type ClientMsg =
   | { t: 'auth'; v: 2; token: string; guest?: string; name?: string }
   | { t: 'request'; id: string; text: string }
   | { t: 'chat'; id: string; room: ChatRoom; text: string }
-  | { t: 'typing'; on: boolean };
+  | { t: 'typing'; on: boolean }
+  /**
+   * What the author wants with a waiting request: it goes out of the line, or is typed now. Only after a
+   * `hello` with `queue`. `ref`: its id in `history` and `queue`; the `result` has it as its `id`.
+   */
+  | { t: 'cancel' | 'send'; ref: string };
+
+/**
+ * Why a `cancel` or a `send` was refused by the host's app. `tooLate`: it went in, or is going in now.
+ * `notHead`: another one is before it. `notNow`: something is in the way. `gone`: it does not wait.
+ */
+export type LineReason = 'tooLate' | 'notHead' | 'notNow' | 'gone';
 
 export const PROTOCOL_VERSION = 2;
 
@@ -128,6 +150,10 @@ const REQUEST_STATES: readonly string[] = ['queued', 'sent', 'refused'];
 const REFUSED_REASONS: readonly string[] = [
   'not-allowed', 'blocked', 'typing', 'no-writer', 'cancelled', 'queue-full', 'no-agent', 'invalid', 'too-long', 'rate',
 ];
+const LINE_REASONS: readonly string[] = ['tooLate', 'notHead', 'notNow', 'gone'] satisfies LineReason[];
+/** Of a request or a chat message: what only a `cancel` or a `send` is answered with is left out. */
+export const refusedReason = (reason: RefusedReason | LineReason | undefined): RefusedReason | undefined => (
+  reason !== undefined && REFUSED_REASONS.includes(reason) ? reason as RefusedReason : undefined);
 /** A larger grid is not a real terminal, and allocating it would hang the page. */
 const MAX_GRID = 2000;
 /** Largest time a Date can hold. */
@@ -199,11 +225,20 @@ function parseChatItem(v: unknown): ChatItem | null {
 function parseFields(m: Fields): ServerMsg | null {
   switch (m.t) {
     case 'hello': {
-      const { guest, host, tab, cli, you, common } = m;
+      const { guest, host, tab, cli, you, common, queue } = m;
       if (m.v !== PROTOCOL_VERSION) return null;
       if (!isString(guest) || !isString(host) || !isString(tab) || !isString(cli)) return null;
-      if (!isGuestId(you) || !isOptionalBoolean(common)) return null;
-      return { t: 'hello', v: PROTOCOL_VERSION, guest, host, tab, cli, you, ...(common ? { common } : {}) };
+      if (!isGuestId(you) || !isOptionalBoolean(common) || !isOptionalBoolean(queue)) return null;
+      return {
+        t: 'hello', v: PROTOCOL_VERSION, guest, host, tab, cli, you, ...(common ? { common } : {}), ...(queue ? { queue } : {}),
+      };
+    }
+    case 'queue': {
+      const { ids, head } = m;
+      if (!Array.isArray(ids) || !ids.every(isString)) return null;
+      if (head === undefined) return { t: 'queue', ids: [...ids] };
+      if (!isObject(head) || !isString(head.ref) || typeof head.authorCanSend !== 'boolean') return null;
+      return { t: 'queue', ids: [...ids], head: { ref: head.ref, authorCanSend: head.authorCanSend } };
     }
     case 'snapshot': {
       const { cols, rows, decset, data } = m;
@@ -241,8 +276,8 @@ function parseFields(m: Fields): ServerMsg | null {
       const { id, ok, reason, ref } = m;
       if (!isString(id) || typeof ok !== 'boolean' || !isOptionalString(reason) || !isOptionalString(ref)) return null;
       // Without the reason when it is a new word: what was sent must not wait for an answer forever.
-      const why = !ok && reason !== undefined && REFUSED_REASONS.includes(reason);
-      return { t: 'result', id, ok, ...(why ? { reason: reason as RefusedReason } : {}), ...(ref === undefined ? {} : { ref }) };
+      const why = !ok && reason !== undefined && (REFUSED_REASONS.includes(reason) || LINE_REASONS.includes(reason));
+      return { t: 'result', id, ok, ...(why ? { reason: reason as RefusedReason | LineReason } : {}), ...(ref === undefined ? {} : { ref }) };
     }
     case 'chats': {
       const items = parseList(m.items, parseChatItem);

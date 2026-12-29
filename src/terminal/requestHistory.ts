@@ -80,15 +80,26 @@ function isSharedRequest(v: unknown, terminalId: string): v is SharedRequest {
     && optionalOneOf(a.invite, ['personal', 'common']);
 }
 
-/** Newest first: `newer` in front of `older`, each id once, within both limits (the newest always stays). */
+/**
+ * Newest first: `newer` in front of `older`, each id once, within both limits (the newest always stays).
+ * What still waits is not counted: it can be cancelled without a trace, and must not have pushed anything
+ * out by then. The line it waits in has limits of its own (collabQueue.ts).
+ */
 export function mergeRequests(newer: readonly SharedRequest[], older: readonly SharedRequest[]): SharedRequest[] {
   const seen = new Set<string>();
   const out: SharedRequest[] = [];
+  let count = 0;
   let total = 0;
+  let isFull = false;
   for (const r of [...newer, ...older]) {
     if (seen.has(r.id)) continue;
-    total += r.text.length;
-    if (out.length >= REQUEST_HISTORY_LIMIT || (out.length > 0 && total > REQUEST_HISTORY_TOTAL_TEXT)) break;
+    if (r.status !== 'queued') {
+      total += r.text.length;
+      isFull ||= count >= REQUEST_HISTORY_LIMIT || (count > 0 && total > REQUEST_HISTORY_TOTAL_TEXT);
+      // Not the end: one that still waits may be older than all that has a place.
+      if (isFull) continue;
+      count += 1;
+    }
     seen.add(r.id);
     out.push(r);
   }
@@ -115,6 +126,8 @@ interface TerminalHistory {
   dirty: boolean;
   /** What was typed for guests, oldest first. Claude reports it when it gets to it. */
   guestLines: { text: string; at: number }[];
+  /** What was typed for the host from the line of a shared tab, oldest first, with the row it has already. */
+  ownLines?: { text: string; at: number; id: string }[];
 }
 
 const histories = new Map<string, TerminalHistory>();
@@ -215,7 +228,18 @@ export function updateRequest(terminalId: string, id: string, change: Pick<Share
   const h = histories.get(terminalId);
   const old = h?.entries.find((r) => r.id === id);
   if (!h || !old) return;
-  h.entries = h.entries.map((r) => (r === old ? { ...old, ...change } : r));
+  // From now on it counts for the limits.
+  h.entries = mergeRequests([], h.entries.map((r) => (r === old ? { ...old, ...change } : r)));
+  h.dirty = true;
+  sync(terminalId);
+  notify();
+}
+
+/** Its author took it back before anything was typed: nothing of it is kept. */
+export function removeRequest(terminalId: string, id: string): void {
+  const h = histories.get(terminalId);
+  if (!h?.entries.some((r) => r.id === id)) return;
+  h.entries = h.entries.filter((r) => r.id !== id);
   h.dirty = true;
   sync(terminalId);
   notify();
@@ -250,11 +274,32 @@ export function pastedText(prompt: string, isCut = false): string | null {
   return at + end.length === rest.length ? rest.slice(0, at) : null;
 }
 
-const isGuestLine = (h: TerminalHistory, text: string): boolean => {
+/**
+ * `line` is typed now for the host, who has put it into the line of a shared tab: `id` is its row. Unlike a
+ * guest's it stands for one report only, because the host may write the same once more by hand.
+ */
+export function noteOwnLine(terminalId: string, line: string, id: string): void {
+  const h = historyOf(terminalId);
+  h.ownLines = [...h.ownLines ?? [], { text: comparable(line), at: Date.now(), id }].slice(-MAX_GUEST_LINES);
+}
+
+const isStillKnown = ({ at }: { at: number }) => Date.now() - at <= GUEST_LINE_MS;
+/** What Claude has reported, as it was typed. */
+const reportedText = (text: string): string => {
   const whole = comparable(text);
-  const reported = pastedText(whole) ?? whole;
-  return h.guestLines.some((l) => l.text === reported && Date.now() - l.at <= GUEST_LINE_MS);
+  return pastedText(whole) ?? whole;
 };
+const isGuestLine = (h: TerminalHistory, reported: string): boolean => h.guestLines.some((l) => l.text === reported && isStillKnown(l));
+/**
+ * The row that this text of the host has already. Asked once: the next report is another prompt. Never that of
+ * a refused one: whoever sends its text later, from the box or typed again, has sent something new.
+ */
+function takeOwnLine(h: TerminalHistory, reported: string): string | undefined {
+  const line = h.ownLines?.find((l) => (
+    l.text === reported && isStillKnown(l) && h.entries.some((r) => r.id === l.id && r.status !== 'refused')));
+  if (line) h.ownLines = h.ownLines?.filter((l) => l !== line);
+  return line?.id;
+}
 
 let idSeq = 0;
 
@@ -264,9 +309,13 @@ export function recordHostPrompt(
 ): void {
   const trimmed = text.trim();
   if (!terminalId || !trimmed) return;
+  const h = historyOf(terminalId);
+  const reported = reportedText(text);
   // A guest's request has its row already. Claude reports it when it gets to it, which can be long
   // after it was typed and more than once, and it must never turn up as the host's own.
-  if (isGuestLine(historyOf(terminalId), text)) return;
+  if (isGuestLine(h, reported)) return;
+  const ownRow = takeOwnLine(h, reported);
+  if (ownRow !== undefined) { updateRequest(terminalId, ownRow, { status: 'sent' }); return; }
   const at = opts.at ?? Date.now();
   const points = trimmed.length > MAX_PROMPT_TEXT ? Array.from(trimmed) : null;
   const tooLong = !!points && points.length > MAX_PROMPT_TEXT;

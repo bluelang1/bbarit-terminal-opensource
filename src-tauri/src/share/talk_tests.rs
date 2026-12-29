@@ -164,9 +164,11 @@ fn a_request_goes_to_the_app_and_the_guest_hears_what_it_said() {
     assert!(desk.registry.answer_request(&asked[1].request_id, Some(RefusedReason::NoAgent)));
     assert_eq!(answers(&mut juno), [no("c2", RefusedReason::NoAgent)]);
     assert_eq!((desk.waiting(&mina), desk.waiting(&juno)), (1, 0));
-    desk.registry.request_done(&asked[0].request_id);
-    desk.registry.request_done(&asked[0].request_id);
-    assert_eq!(desk.waiting(&mina), 0);
+    desk.registry.request_done(&asked[0].request_id, Some(RefusedReason::Typing));
+    desk.registry.request_done(&asked[0].request_id, Some(RefusedReason::Blocked));
+    // The history may have no row of it, so the guest hears it here, and once.
+    assert_eq!(answers(&mut mina), [no("c2", RefusedReason::Typing)]);
+    assert_eq!((desk.waiting(&mina), answers(&mut juno)), (0, vec![]));
     assert!(!desk.registry.answer_request("no-such-request", None));
 }
 
@@ -190,11 +192,12 @@ fn nobody_answers_in_time_and_a_slot_is_not_held_for_ever() {
     desk.registry.request_at(mina.connection, "c2", "two", after(5_000));
     let taken = requests(&mut events).remove(0);
     assert!(desk.registry.answer_request(&taken.request_id, None));
-    // For a window that went away: a request may wait for minutes.
-    assert_eq!(desk.registry.tidy(after(904_999)), Some(after(905_000)));
+    // Two hours, as long as it may wait in the line of the app.
+    assert_eq!(desk.registry.tidy(after(7_204_999)), Some(after(7_205_000)));
     assert_eq!((desk.waiting(&mina), desk.registry.shut(&desk.share_id, &taken.request_id)), (1, None));
-    assert_eq!(desk.registry.tidy(after(905_000)), None);
+    assert_eq!(desk.registry.tidy(after(7_205_000)), None);
     assert_eq!(desk.waiting(&mina), 0);
+    assert_eq!(answers(&mut mina), [yes("c2"), no("c2", RefusedReason::Cancelled)]);
     assert_eq!(desk.registry.shut(&desk.share_id, &taken.request_id), Some(GateReason::Withdrawn));
 }
 
@@ -283,7 +286,8 @@ fn whoever_a_reopened_door_lets_in_may_not_ask_until_the_host_says_so_again() {
     assert!(desk.registry.set_common_open(&desk.share_id, true));
     assert_eq!((desk.view().allow_requests, desk.view().requests_from), (true, RequestsFrom::Personal));
     assert_eq!((mina.perm.borrow().request, juno.perm.borrow().request), (true, false));
-    assert_eq!(answers(&mut juno), [yes("c1"), no("c2", RefusedReason::NotAllowed)]);
+    let over = [yes("c1"), no("c1", RefusedReason::Cancelled), no("c2", RefusedReason::NotAllowed)];
+    assert_eq!(answers(&mut juno), over);
     let told = |event| if let ShareEvent::Withdrawn(news) = event { Some(news) } else { None };
     let told: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).filter_map(told).collect();
     let taken_back = Withdrawn { share_id: desk.share_id.clone(), request_ids: vec![asked[1].clone()], why: TakenBack::Off };
@@ -356,13 +360,62 @@ fn three_may_wait_and_one_a_second_may_be_asked() {
     assert!(desk.registry.answer_request(&first.request_id, None));
     ask(&mina, "c6", "x", 2_000);
     assert_eq!(answers(&mut mina), [yes("c1"), no("c6", RefusedReason::QueueFull)]);
-    desk.registry.request_done(&first.request_id);
+    desk.registry.request_done(&first.request_id, None);
+    assert_eq!(letters(&mut mina), [done("c1".into(), first.request_id.clone())], "a second yes: it was sent");
     ask(&mina, "c7", "x", 3_000);
     assert!(answers(&mut mina).is_empty() && requests(&mut events).len() == 1, "there is room again");
 
     ask(&juno, "bad", "a\u{1b}[201~b", 5_000);
     ask(&juno, "long", &"x".repeat(MAX_REQUEST_CHARS + 1), 5_000);
     assert_eq!(answers(&mut juno), [no("bad", RefusedReason::Invalid), no("long", RefusedReason::TooLong)]);
+}
+
+#[test]
+fn a_window_that_starts_again_frees_what_was_taken_in_every_share_and_nothing_else() {
+    let desk = desk();
+    let (other, token) = desk.registry.create_common(new_share("t2", ""), None).unwrap();
+    let caller = Caller { token: token.expose(), guest: Some(&key(1)), name: Some("Juno") };
+    let mut juno = desk.registry.admit(&other, caller, Way::Local).unwrap();
+    let mut mina = desk.invited("Mina");
+    let mut events = desk.registry.subscribe();
+    for share_id in [&desk.share_id, &other] {
+        desk.registry.allow_requests(share_id, true).unwrap();
+    }
+    let start = Instant::now();
+    let ask = |guest: &Guest, id: &str, ms| {
+        desk.registry.request_at(guest.connection, id, "x", start + Duration::from_millis(ms));
+    };
+    for id in ["c1", "c2", "c3"] {
+        ask(&mina, id, 0);
+    }
+    ask(&juno, "j1", 0);
+    let asked = requests(&mut events);
+    for taken in [&asked[0], &asked[1], &asked[3]] {
+        assert!(desk.registry.answer_request(&taken.request_id, None));
+    }
+    let waiting = || {
+        let of = |s: super::super::registry::ShareView| s.participants.iter().map(|p| p.waiting).sum::<usize>();
+        desk.registry.states().into_iter().map(of).sum::<usize>()
+    };
+    assert_eq!(waiting(), 3);
+
+    while events.try_recv().is_ok() {}
+    desk.registry.free_taken_requests();
+    assert_eq!(waiting(), 0);
+    let told: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert!(matches!(told[..], [ShareEvent::Changed]), "{told:?}");
+    desk.registry.free_taken_requests();
+    assert!(events.try_recv().is_err(), "there was nothing left to free");
+
+    // The one that the window has still to answer keeps its place, and there is room beside it.
+    assert!(desk.registry.answer_request(&asked[2].request_id, None));
+    for (id, ms) in [("c4", 5_000), ("c5", 5_000), ("c6", 5_000)] {
+        ask(&mina, id, ms);
+    }
+    let freed = |id| no(id, RefusedReason::Cancelled);
+    let told = [yes("c1"), yes("c2"), freed("c1"), freed("c2"), yes("c3"), no("c6", RefusedReason::QueueFull)];
+    assert_eq!(answers(&mut mina), told);
+    assert_eq!(answers(&mut juno), [yes("j1"), freed("j1")]);
 }
 
 #[test]
@@ -377,7 +430,8 @@ fn the_switch_a_pause_and_a_kick_take_back_what_waits() {
     let asked = requests(&mut events);
     assert!(desk.registry.answer_request(&asked[0].request_id, None));
     desk.registry.allow_requests(&desk.share_id, false).unwrap();
-    assert_eq!(answers(&mut mina), [yes("c1"), no("c2", RefusedReason::NotAllowed)]);
+    let over = [yes("c1"), no("c1", RefusedReason::Cancelled), no("c2", RefusedReason::NotAllowed)];
+    assert_eq!(answers(&mut mina), over);
     assert!(!desk.registry.answer_request(&asked[1].request_id, None));
     assert_eq!((desk.waiting(&mina), mina.perm.borrow().request), (0, false));
 
@@ -552,7 +606,7 @@ fn chat_can_be_switched_off_and_a_guest_muted() {
     let asked: Vec<_> = requests(&mut events).into_iter().map(|r| r.request_id).collect();
     assert!(desk.registry.answer_request(&asked[0], None) && desk.registry.answer_request(&asked[2], None));
     desk.registry.mute(&desk.share_id, &juno.who.participant_id, true).unwrap();
-    assert_eq!(answers(&mut juno), [yes("r2"), no("r3", RefusedReason::NotAllowed)]);
+    assert_eq!(answers(&mut juno), [yes("r2"), no("r2", RefusedReason::Cancelled), no("r3", RefusedReason::NotAllowed)]);
     let shut = |id: &String| desk.registry.shut(&desk.share_id, id);
     assert_eq!((shut(&asked[0]), shut(&asked[2])), (Some(GateReason::Withdrawn), None));
     assert!(!desk.registry.answer_request(&asked[1], None));
@@ -587,7 +641,7 @@ fn chat_can_be_switched_off_and_a_guest_muted() {
     assert!(answers(&mut nari).is_empty());
     ask(&nari, "r6");
     assert_eq!(answers(&mut nari), [no("r6", RefusedReason::QueueFull)]);
-    desk.registry.request_done(&asked[2]);
+    desk.registry.request_done(&asked[2], None);
     ask(&full, "r2");
     ask(&nari, "r7");
     assert_eq!(answers(&mut full), [no("r2", RefusedReason::QueueFull)]);

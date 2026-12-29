@@ -6,18 +6,25 @@ import type { ChatRoom, HistoryItem, Person, ServerMsg } from '../protocol';
 import {
   chatDisconnected, EMPTY_CHAT, markRead, withChat, withChatAnswer, withChats, withOutgoing, withoutOutgoing, type ChatLog,
 } from './chat';
+import { orderText } from './LineList';
 import { reasonOf, stateName } from './RequestBox';
-import { afterDisconnect, isWaiting, ownRequests, withAnswer, type OwnRequest, type SentRequest } from './requests';
+import {
+  afterDisconnect, isWaiting, lineRows, ownRequests, withAnswer, withOrderAnswer, withoutOrders, type Orders, type OwnRequest, type SentRequest,
+} from './requests';
 import type { GuestStrings } from './strings';
 import type { ShareState, ShareTransport } from './transport';
 
 type Hello = Extract<ServerMsg, { t: 'hello' }>;
+type Queue = Extract<ServerMsg, { t: 'queue' }>;
 type Perm = { request: boolean; chat: boolean };
-type CollabMsg = Extract<ServerMsg, { t: 'hello' | 'perm' | 'people' | 'typing' | 'result' | 'chats' | 'chat' }>;
+type CollabMsg = Extract<ServerMsg, { t: 'hello' | 'queue' | 'perm' | 'people' | 'typing' | 'result' | 'chats' | 'chat' }>;
 
 const NOTHING_ALLOWED: Perm = { request: false, chat: false };
+const NO_ORDERS: Orders = {};
 /** How long the line of a request stays that went through (ms). The history keeps it. */
 const SENT_FOR = 6_000;
+/** And why a request was not cancelled or not sent. */
+const ORDER_NOTE_FOR = 6_000;
 /** Longer texts are not read out whole. */
 const SPOKEN_CHARS = 200;
 
@@ -27,6 +34,8 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
   const [people, setPeople] = useState<Person[] | null>(null);
   const [typing, setTyping] = useState<string[]>([]);
   const [sent, setSent] = useState<SentRequest[]>([]);
+  const [queue, setQueue] = useState<Queue | null>(null);
+  const [orders, setOrders] = useState<Orders>(NO_ORDERS);
   const [chat, setChat] = useState<ChatLog>(EMPTY_CHAT);
   /** For the live region: `n` makes the same words new again. */
   const [spoken, setSpoken] = useState({ n: 0, text: '' });
@@ -47,12 +56,17 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
         // Said again after every greeting.
         setPerm(old => old && NOTHING_ALLOWED);
         setTyping([]);
+        // Not said again while nothing waits.
+        setQueue(null);
+        setOrders(NO_ORDERS);
         break;
+      case 'queue': setQueue(msg); break;
       case 'perm': setPerm({ request: msg.request, chat: msg.chat }); break;
       case 'people': setPeople(msg.list); break;
       case 'typing': setTyping(msg.ids); break;
       case 'result':
         setSent(old => withAnswer(old, msg));
+        setOrders(old => withOrderAnswer(old, msg));
         setChat(old => withChatAnswer(old, msg));
         break;
       case 'chats': setChat(old => withChats(old, msg.items, youRef.current)); break;
@@ -69,6 +83,9 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
 
   const phaseChanged = useCallback((phase: ShareState['phase']) => {
     if (phase === 'live') return;
+    // What waits, and what became of the last click, only a new connection can tell.
+    setQueue(null);
+    setOrders(NO_ORDERS);
     if (phase === 'token' || phase === 'name') {
       // Nobody who is asked for a token again keeps what others wrote.
       youRef.current = null;
@@ -86,7 +103,22 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
   }, []);
 
   const you = hello?.you ?? null;
-  const rows = useMemo(() => ownRequests(sent, history, you), [sent, history, you]);
+  // What this guest has cancelled is gone at once: the line and the history come later. A row that the
+  // history keeps of it would only say that it was refused.
+  // The app says first that it is over, and then that the cancel is done.
+  const isEnding = (ref: string) => orders[ref].what === 'cancel' && orders[ref].state === 'asked'
+    && sent.some(({ answer }) => answer?.ok === false && answer.ref === ref && answer.reason === 'cancelled');
+  const cancelled = Object.keys(orders).filter(ref => orders[ref].state === 'done' || isEnding(ref)).join(' ');
+  const isCancelled = ({ answer }: SentRequest) => answer?.ref !== undefined && Object.hasOwn(orders, answer.ref) && orders[answer.ref].state === 'done';
+  if (sent.some(isCancelled)) setSent(sent.filter(request => !isCancelled(request)));
+  const rows = useMemo(
+    () => ownRequests(sent, history, you).filter(({ ref }) => ref === undefined || !cancelled.split(' ').includes(ref)),
+    [sent, history, you, cancelled],
+  );
+  const line = useMemo(
+    () => lineRows(queue, history, rows, you, orders).filter(({ id }) => !cancelled.split(' ').includes(id)),
+    [queue, history, rows, you, orders, cancelled],
+  );
 
   // What became of a request, and of a message that did not go.
   const spokenStates = useRef<ReadonlyMap<string, string>>(new Map());
@@ -108,17 +140,35 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
     return () => clearTimeout(timer);
   }, [done]);
 
+  const ordersRef = useRef(orders);
+  ordersRef.current = orders;
+  const refusedOrders = Object.keys(orders).filter(ref => orders[ref].state === 'refused').join(' ');
+  useEffect(() => {
+    if (!refusedOrders) return;
+    const refs = refusedOrders.split(' ');
+    speak([...new Set(refs.map(ref => orderText(ordersRef.current[ref], stringsRef.current)))].join('\n'));
+    const timer = setTimeout(() => setOrders(old => withoutOrders(old, refs)), ORDER_NOTE_FOR);
+    return () => clearTimeout(timer);
+  }, [refusedOrders, speak]);
+
   const self = people?.find(({ id }) => id === you);
   const hereNow = live ? people : null;
+  const canRequest = live && perm?.request === true;
+  // A server without `queue` in its greeting would end the connection for these messages.
+  const takesOrders = canRequest && hello?.queue === true && transport.order !== undefined;
   return {
-    receive, phaseChanged, perm, chat, spoken, rows, you,
+    receive, phaseChanged, perm, chat, spoken, rows, you, line, orders,
     /** Known only while connected. */
     people: hereNow,
     // The host can take a self-chosen name away while the guest is here: the list is newer.
     me: self ?? (hello && { name: hello.guest, common: hello.common }),
-    canRequest: live && perm?.request === true,
+    canRequest,
     canChat: live && perm?.chat === true,
     writers: (live ? typing : []).flatMap(id => (id === you ? [] : people?.find(person => person.id === id) ?? [])),
+    /** Takes an own waiting request back, or wants it typed now. undefined: neither can be asked for. */
+    order: takesOrders ? (what: 'cancel' | 'send', ref: string) => {
+      if (transport.order?.(what, ref)) setOrders(old => ({ ...old, [ref]: { what, state: 'asked' } }));
+    } : undefined,
     /** false: it did not go, the text must stay where it is. */
     sendRequest(text: string): boolean {
       const id = transport.sendRequest(text);

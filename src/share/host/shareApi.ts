@@ -7,7 +7,7 @@
 // the screen or the clipboard and nowhere else: not into a store, a log, a notice or an error text.
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { EndReason, HistoryItem, Status } from '../protocol';
+import type { EndReason, HistoryItem, LineReason, Status } from '../protocol';
 
 /** `paused`: loaded after a restart, or paused by the host. `lost`: the tunnel broke. */
 export type ShareLifeState = 'live' | 'paused' | 'lost';
@@ -234,6 +234,15 @@ export interface RequestGate {
   reason?: 'paused' | 'notAllowed' | 'shell' | 'unknown' | 'withdrawn' | 'changed';
 }
 
+/** The author of a waiting request wants to take it back, or to have it typed now. The server knows that it is the author. */
+export interface GuestOrder {
+  orderId: string;
+  shareId: string;
+  terminalId: string;
+  requestId: string;
+  what: 'cancel' | 'send';
+}
+
 /** Requests that the server took back. They must not be typed any more, whatever is allowed later. */
 export interface WithdrawnRequests {
   shareId: string;
@@ -301,10 +310,20 @@ export interface ShareApi {
   /** False: too late, the guest was told no already. The request must be dropped, never typed. */
   requestAck(args: { requestId: string; accepted: boolean; reason?: RefusedReason }): Promise<boolean>;
   requestDone(args: { requestId: string; status: 'sent' | 'refused'; reason?: RefusedReason }): Promise<void>;
+  /** All that this window has taken so far is over, in every share. For its start, when it knows of none. */
+  requestsReset(): Promise<void>;
   /** Right before a guest's text is typed: a fresh look at the share and at what runs in the tab. */
   requestGate(args: { shareId: string; requestId: string }): Promise<RequestGate>;
+  /** The same before a text of the host's own from the line, which the server has no request for. */
+  ownGate(args: { shareId: string }): Promise<RequestGate>;
   /** For the main window only. Resolves to the function that stops listening. */
   onWithdrawn(fn: (withdrawn: WithdrawnRequests) => void): Promise<() => void>;
+  /** For the main window only, which answers each one within 3 seconds. */
+  onOrder(fn: (order: GuestOrder) => void): Promise<() => void>;
+  /** False: too late, the guest was told already that nobody answered. */
+  orderAnswer(args: { orderId: string; ok: boolean; reason?: LineReason }): Promise<boolean>;
+  /** The requests that wait, in their order, for the guests. False: the tab is not shared. */
+  publishQueue(args: { terminalId: string; ids: string[]; authorCanSend: boolean }): Promise<boolean>;
   chatSend(args: ChatSendArgs): Promise<HostChatItem>;
   /** All that is in memory, oldest first. */
   chatList(args: { shareId: string }): Promise<HostChatItem[]>;
@@ -347,6 +366,10 @@ const PRIVATE_TLS: readonly unknown[] = ['off', 'self', 'custom'] satisfies Priv
 const GATE_REASONS: readonly unknown[] = [
   'paused', 'notAllowed', 'shell', 'unknown', 'withdrawn', 'changed',
 ] satisfies RequestGate['reason'][];
+function gateAnswer(answer: unknown): RequestGate {
+  if (isObject(answer) && answer.ok === true) return { ok: true };
+  return { ok: false, reason: isObject(answer) && GATE_REASONS.includes(answer.reason) ? answer.reason as RequestGate['reason'] : 'unknown' };
+}
 
 type Fields = Record<string, unknown>;
 const isObject = (v: unknown): v is Fields => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -562,15 +585,21 @@ export const tauriShareApi: ShareApi = {
   participantKick: (args) => invoke('share_participant_kick', args),
   requestAck: async (args) => (await invoke('share_request_ack', args)) === true,
   requestDone: (args) => invoke('share_request_done', args),
-  requestGate: async (args) => {
-    const answer: unknown = await invoke('share_request_gate', args);
-    if (isObject(answer) && answer.ok === true) return { ok: true };
-    const reason = isObject(answer) && GATE_REASONS.includes(answer.reason) ? answer.reason as RequestGate['reason'] : 'unknown';
-    return { ok: false, reason };
-  },
+  requestsReset: () => invoke('share_requests_reset'),
+  requestGate: async (args) => gateAnswer(await invoke('share_request_gate', args)),
+  ownGate: async (args) => gateAnswer(await invoke('share_own_gate', args)),
   onWithdrawn: (fn) => listenTo('share-request-withdrawn', (v) => (isObject(v) && text(v.shareId)
     ? { shareId: text(v.shareId), requestIds: list(v.requestIds, (id) => text(id) || null), why: text(v.why) }
     : null), fn),
+  onOrder: (fn) => listenTo('share-request-order', (v) => {
+    if (!isObject(v) || (v.what !== 'cancel' && v.what !== 'send')) return null;
+    const order: GuestOrder = {
+      orderId: text(v.orderId), shareId: text(v.shareId), terminalId: text(v.terminalId), requestId: text(v.requestId), what: v.what,
+    };
+    return order.orderId && order.terminalId && order.requestId ? order : null;
+  }, fn),
+  orderAnswer: (args) => invoke('share_order_answer', args),
+  publishQueue: (args) => invoke('share_queue_publish', args),
   chatSend: (args) => invoke('share_chat_send', args),
   chatList: async (args) => list(await invoke('share_chat_list', args), toChatItem),
   tunnelCheck: (args) => invoke('share_tunnel_check', args),

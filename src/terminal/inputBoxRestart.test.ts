@@ -150,6 +150,29 @@ describe('text of a guest that was left in the box', () => {
   });
 });
 
+describe('text of the host that the line of a shared tab has typed, and that got no Enter', () => {
+  it.each<[string, () => void]>([
+    ['the host says that the box is empty', () => box.confirmInputBoxEmpty(T)],
+    ['the terminal gets a new shell', () => box.dropInputBox(T, true)],
+  ])('is still known as that after a restart, whatever the host types behind it, until %s', async (_, end) => {
+    void gate.queueAutoInput(T, 'mine', { source: 'collab', origin: 'own', submitDelayMs: 200, maxWaitMs: 0, beforeSubmit: () => false });
+    await settle(500);
+    expect([written, box.holdsAppText(T)]).toEqual(['mine', true]);
+    for (const keys of ['', 'x', '\x1b[A']) {
+      await restart();
+      recovered();
+      if (keys) gate.writeHumanInput(T, keys, write);
+      expect([box.holdsAppText(T), box.leftoverOf(T)]).toEqual([true, undefined]);
+    }
+    end();
+    expect(box.holdsAppText(T)).toBe(false);
+    await restart();
+    recovered();
+    box.markInputBox(T);
+    expect(box.holdsAppText(T)).toBe(false);
+  });
+});
+
 describe('a new shell under the id of a terminal that is gone', () => {
   it('starts with an empty box, now and when it is attached again', async () => {
     void guest();

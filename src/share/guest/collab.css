@@ -10,7 +10,7 @@
   min-height: 44px;
   max-height: 150px;
   padding: 8px 10px;
-  border: 2.5px solid var(--share-ink);
+  border: 2.5px solid var(--share-edge);
   border-radius: var(--share-round-2);
   background: var(--share-paper);
   color: inherit;
@@ -55,7 +55,7 @@
 }
 .share-people li {
   padding: 7px 2px;
-  border-bottom: 2px dotted var(--share-ink);
+  border-bottom: 2px dotted var(--share-edge);
   font-weight: 600;
 }
 .share-people li:last-child { border-bottom: 0; }
@@ -85,7 +85,7 @@
   min-width: 0;
   margin-top: 14px;
   padding: 10px 12px 8px;
-  border: 3px solid var(--share-ink);
+  border: 3px solid var(--share-edge);
   border-radius: var(--share-round);
   background: var(--share-card);
   box-shadow: 6px 6px 0 var(--share-shadow);
@@ -154,7 +154,11 @@
   white-space: nowrap;
 }
 .share-own-reason { flex-basis: 100%; font-weight: 700; }
-.share-guest :is(.share-own, .share-chats) button {
+.share-line-place { font-weight: 700; white-space: nowrap; }
+/* A long name leaves room for the text and the buttons. */
+.share-line .share-person { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-guest .share-line button:disabled { opacity: 0.5; cursor: default; }
+.share-guest :is(.share-own, .share-chats, .share-field) button {
   padding: 0 8px;
   border-color: transparent;
   background: transparent;
@@ -164,8 +168,21 @@
   text-decoration: underline 2px;
   text-underline-offset: 3px;
 }
-.share-guest :is(.share-own, .share-chats) button:hover { border-color: #111; background: var(--share-yellow); color: #111; }
-.share-guest :is(.share-own, .share-chats) .share-dismiss { font-size: 18px; text-decoration: none; }
+.share-guest :is(.share-own, .share-chats, .share-field) button:hover { border-color: #111; background: var(--share-yellow); color: #111; }
+.share-guest :is(.share-own, .share-chats, .share-field) .share-dismiss { font-size: 18px; text-decoration: none; }
+/* Clears the field, in its corner at the top right: there also when the field has more rows. */
+.share-field { display: grid; position: relative; min-width: 0; }
+.share-field[data-clearable] textarea { padding-right: 44px; }
+.share-guest .share-field .share-clear {
+  position: absolute;
+  top: 4px;
+  right: var(--share-clear-right, 4px); /* set in Composer.tsx beside a scroll bar */
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+}
+/* 44 px for a finger, like every button. */
+.share-clear::after { content: ""; position: absolute; inset: -6px; }
 
 [data-layout="tall"] .share-ask {
   margin: 0;
@@ -211,7 +228,7 @@
 }
 .share-guest .share-history-head .share-tabs button[aria-selected="true"] {
   border-color: #111;
-  background: #fffdf6;
+  background: var(--share-white, #fffdf6);
   box-shadow: 2px 2px 0 #111;
 }
 .share-guest .share-header > button > .share-count { margin-left: 4px; }
@@ -236,7 +253,7 @@
   min-width: 0;
   padding: 5px 11px 8px;
   overflow: hidden;
-  border: 2.5px solid var(--share-ink);
+  border: 2.5px solid var(--share-edge);
   border-radius: 4px 15px 13px 16px / 4px 13px 16px 14px;
   background: var(--share-paper);
 }
@@ -269,7 +286,7 @@
 .share-chat-foot {
   position: relative;
   padding: 9px 14px 9px 12px;
-  border-top: 3px dashed var(--share-ink);
+  border-top: 3px dashed var(--share-edge);
 }
 .share-guest .share-new-below {
   position: absolute;

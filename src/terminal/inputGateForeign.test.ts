@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentQuitToShell, setAgentPresenceHost, type AgentPresence } from './agentPresence';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from './claudeSubmitKey';
-import { leftoverOf } from './inputBox';
+import { leftoverOf, resetInputBoxes } from './inputBox';
 import {
   autoInputRefusalMessage, queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, waitingInputCount, writeHumanInput,
   type AutoInputOptions,
@@ -112,6 +112,69 @@ describe('a Claude tab', () => {
     presence = 'shell';
     await settle();
     expect([await result, written]).toEqual([{ ...REFUSED, written: true }, 'GUEST']);
+  });
+});
+
+describe('what the host sends by hand (`hostSent`)', () => {
+  const sent = (opts: Partial<AutoInputOptions> = {}) => guest({ hostSent: true, ...opts });
+  beforeEach(() => { cliType = 'codex'; state = undefined; presence = 'left'; });
+
+  it.each(['left', 'unknown'] as const)('goes into an agent tab without reports: %s', async (now) => {
+    presence = now;
+    const result = sent();
+    await settle();
+    expect([(await result).ok, written]).toEqual([true, 'GUEST\r']);
+  });
+
+  it.each<[string, string | undefined, AgentTabState | undefined, AgentPresence]>([
+    ['an agent reports there', 'codex', 'idle', 'running'], ['the shell is back', 'codex', undefined, 'shell'],
+    ['it is a shell tab', 'shell', undefined, 'unknown'], ['nobody knows the kind of the tab', undefined, undefined, 'unknown'],
+    ['Claude Code has quit in a Claude tab', 'claude', undefined, 'left'],
+  ])('is refused like any other when %s', async (_, kind, now, seen) => {
+    cliType = kind; state = now; presence = seen;
+    expect(await sent()).toEqual(REFUSED);
+    expect(await sent({ force: true })).toEqual(REFUSED);
+    expect(written).toBe('');
+  });
+
+  it('counts for a request of the line only', async () => {
+    expect(await sent({ source: 'agent' })).toEqual(REFUSED);
+  });
+
+  it('gets no Enter when the shell is back, or an agent reports, after the text was written', async () => {
+    for (const change of [() => { presence = 'shell'; }, () => { state = 'idle'; presence = 'running'; }]) {
+      resetInputBoxes();
+      written = ''; state = undefined; presence = 'left';
+      const result = sent({ submitDelayMs: 500 });
+      await settle(100);
+      change();
+      await settle();
+      expect([await result, written]).toEqual([{ ...REFUSED, written: true }, 'GUEST']);
+    }
+  });
+
+  it('nor the Enter that is owed behind a dialog: who reports one is not such a tab any more', async () => {
+    const result = sent({ submitDelayMs: 500 });
+    await settle(100);
+    state = 'blocked'; presence = 'running';
+    await settle();
+    expect(await result).toMatchObject({ reason: 'blocked', unsent: true });
+    state = 'idle';
+    await settle(20_000);
+    expect(written).toBe('GUEST');
+    expect(leftoverOf(T)?.name).toBe('Bob');
+  });
+
+  it('is said in one place in the app: by the line, for a click of the host', () => {
+    const sources = import.meta.glob<string>(['/src/**/*.{ts,tsx}', '!/src/**/*.test.{ts,tsx}'], { query: '?raw', import: 'default', eager: true });
+    const uses = Object.entries(sources).filter(([, text]) => /\bhostSent\b/.test(text));
+    expect(uses.map(([file]) => file).sort()).toEqual(['/src/share/host/collabQueueHost.ts', '/src/terminal/inputGate.ts']);
+    const [, line] = uses.find(([file]) => file.endsWith('collabQueueHost.ts'))!;
+    expect(line.match(/\bhostSent\b/g)).toHaveLength(1);
+    expect(line).toContain('...(isHostSent && { hostSent: true })');
+    // The gate only reads it.
+    const [, gate] = uses.find(([file]) => file.endsWith('inputGate.ts'))!;
+    expect(gate).not.toMatch(/hostSent\s*:\s*true/);
   });
 });
 

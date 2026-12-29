@@ -176,6 +176,19 @@
 }
 .share-bar[data-state='paused'] { background: color-mix(in srgb, var(--share-paused) 12%, var(--bg-color)); }
 .share-bar[data-state='lost'] { background: color-mix(in srgb, var(--share-bad) 12%, var(--bg-color)); }
+/* Its height is MANUAL_NOTICE_HEIGHT, also while it is empty. */
+.share-manual-notice {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  padding: 0 8px;
+  overflow: hidden;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 12px;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .share-bar-dot,
 .share-mark {
   display: inline-block;
@@ -270,6 +283,74 @@
 .share-guest-row > button:hover { border-color: var(--accent-color); }
 .share-guest-unread { padding: 0 5px; border-radius: 7px; background: var(--share-paused); color: #000; font-weight: 700; }
 .light-theme .share-guest-unread { color: #fff; }
+
+/* ── The line of requests below that row (RequestWindow) ── */
+/* Fixed heights: the terminal above must not be resized when a request comes or goes. */
+.request-window {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  flex-shrink: 0;
+  width: 100%;
+  position: relative;
+  height: 129px;
+  overflow: hidden;
+  padding: 2px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--text-color) 14%, transparent);
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 12px;
+}
+/* One row. The field grows upwards over the list, up to three rows. */
+.request-window-composer { position: relative; flex-shrink: 0; width: 100%; height: 28px; }
+.request-window-composer textarea {
+  position: absolute;
+  left: 0;
+  right: 64px;
+  bottom: 2px;
+  box-sizing: border-box;
+  height: 24px;
+  max-height: 56px;
+  padding: 3px 6px;
+  resize: none;
+  border: 1px solid color-mix(in srgb, var(--text-color) 34%, transparent);
+  background: var(--bg-color);
+  color: inherit;
+  font: inherit;
+  line-height: 16px;
+}
+.request-window-composer textarea:focus { outline: none; border-color: var(--accent-color); }
+.request-window .request-window-composer button { position: absolute; right: 0; bottom: 4px; }
+/* In the row of the title, which has room for it. */
+.request-window-problem { position: absolute; right: 0; bottom: 106px; max-width: 75%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; font-weight: 750; }
+.request-window button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.request-window button:hover:enabled { border-color: var(--accent-color); }
+.request-window button:disabled { opacity: 0.4; cursor: default; }
+/* Its title alone: 20px, with the padding and the border. */
+.request-window.is-folded { height: 25px; }
+/* Three rows of 20px and one line of 16px for the reason. More of them scroll. */
+.request-window-body { flex-shrink: 0; width: 100%; height: 76px; overflow-y: auto; }
+.request-window-empty { margin: 0; padding-left: 4px; line-height: 20px; opacity: 0.6; }
+.request-window-late { flex-shrink: 0; opacity: 0.8; }
+.request-window-rows { margin: 0; padding: 0; list-style: none; }
+.request-window-rows li { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; line-height: 20px; }
+.request-window-place { flex: 0 0 16px; text-align: center; opacity: 0.7; }
+.request-window-author { flex: 0 1 auto; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 750; }
+.request-window-text { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.request-window-why { flex: 0 0 100%; box-sizing: border-box; padding-left: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; opacity: 0.8; }
 
 .share-people-layer { position: fixed; inset: 0; z-index: 9999; }
 .share-people {

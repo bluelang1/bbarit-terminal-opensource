@@ -22,7 +22,7 @@ use super::talk::{HostChatItem, RequestsFrom};
 use super::tls::{Certificates, CustomTls, PrivateTls};
 use super::tunnel::{Launcher, Look, TunnelCheck};
 use super::words::is_message_id;
-use super::{HistoryItem, RefusedReason, RequestState, Status};
+use super::{HistoryItem, Queue, QueueHead, RefusedReason, RequestState, Status};
 use crate::pty_backend::PtySelection;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
@@ -80,6 +80,7 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
                     // To one window, so that nothing is typed twice. A second answer is refused too.
                     News::Request(request) => windows.emit_to(MAIN_WINDOW, "share-request", request),
                     News::Withdrawn(gone) => windows.emit_to(MAIN_WINDOW, "share-request-withdrawn", gone),
+                    News::Order(order) => windows.emit_to(MAIN_WINDOW, "share-request-order", order),
                     News::Typing(typing) => windows.emit("share-typing", typing),
                     News::Chat(chat) => windows.emit("share-chat", chat),
                 };
@@ -293,7 +294,7 @@ pub fn share_request_ack(
     Ok(host.answer_request(&id(request_id, "requestId")?, refused))
 }
 
-/// The guest learns how it ended from the history the window publishes.
+/// The guest is told how it ended. The history that the window publishes may have no row of it.
 #[tauri::command(async)]
 pub fn share_request_done(
     host: Host<'_>,
@@ -306,15 +307,65 @@ pub fn share_request_done(
         "refused" => false,
         _ => return Err(invalid("status is not sent or refused")),
     };
-    refusal(sent, reason)?;
-    host.request_done(&id(request_id, "requestId")?);
+    let refused = refusal(sent, reason)?;
+    host.request_done(&id(request_id, "requestId")?, refused);
     Ok(())
+}
+
+/// The answer to a `share-request-order`: done, or why not. False: too late, the guest was told
+/// already that nobody answered.
+#[tauri::command(async)]
+pub fn share_order_answer(
+    host: Host<'_>,
+    order_id: String,
+    ok: bool,
+    reason: Option<String>,
+) -> Result<bool, ShareError> {
+    let refused = refusal(ok, reason)?;
+    Ok(host.answer_order(&id(order_id, "orderId")?, refused))
+}
+
+/// The requests that wait in this tab, in their order, and whether the author of the first one
+/// could send it now. False when the tab is not shared.
+#[tauri::command(async)]
+pub fn share_queue_publish(
+    host: Host<'_>,
+    terminal_id: String,
+    ids: Vec<String>,
+    author_can_send: bool,
+) -> Result<bool, ShareError> {
+    let queue = queue(ids, author_can_send)?;
+    Ok(host.publish_queue(&id(terminal_id, "terminalId")?, queue))
+}
+
+fn queue(ids: Vec<String>, author_can_send: bool) -> Result<Queue, ShareError> {
+    /// More than all places of a line.
+    const MAX_IDS: usize = 64;
+    if ids.len() > MAX_IDS {
+        return Err(invalid("there are too many ids"));
+    }
+    let ids: Vec<String> = ids.into_iter().map(|request| id(request, "ids")).collect::<Result<_, _>>()?;
+    let head = ids.first().map(|first| QueueHead { reference: first.clone(), author_can_send });
+    Ok(Queue { ids, head })
+}
+
+/// Once when the main window starts its line, before it takes a request: after a reload it knows
+/// nothing of those it had taken, and their guests could send nothing until the slots end.
+#[tauri::command(async)]
+pub fn share_requests_reset(host: Host<'_>) {
+    host.free_taken_requests();
 }
 
 /// Asked right before a guest's text is typed, and once more before Enter.
 #[tauri::command]
 pub async fn share_request_gate(host: Host<'_>, share_id: String, request_id: String) -> Result<Gate, ShareError> {
     Ok(host.request_gate(&id(share_id, "shareId")?, &id(request_id, "requestId")?).await)
+}
+
+/// The same for a text that the host has put into the line. It has no request here.
+#[tauri::command]
+pub async fn share_own_gate(host: Host<'_>, share_id: String) -> Result<Gate, ShareError> {
+    Ok(host.own_gate(&id(share_id, "shareId")?).await)
 }
 
 #[tauri::command(async)]
@@ -476,7 +527,8 @@ fn known_items<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Vec<History
         let status_known = !status.is_string() || RequestState::deserialize(status).is_ok();
         let reason_known = !reason.is_string() || (RefusedReason::deserialize(reason).is_ok() && status == "refused");
         let from_known = item["from"].as_str().is_none_or(|id| is_message_id(id) && id.len() <= 32 && id != "host");
-        let guests_only = ["from", "common", "status", "reason"].iter().any(|key| !item[*key].is_null());
+        // One of the host's own that was sent says nothing of it. One that waits in the line does.
+        let guests_only = ["from", "common"].iter().any(|key| !item[*key].is_null()) || status == "sent";
         status_known && reason_known && from_known && !(item["host"] == true && guests_only)
     });
     known.map(HistoryItem::deserialize).collect::<Result<_, _>>().map(Some).map_err(D::Error::custom)
@@ -556,6 +608,21 @@ mod tests {
     }
 
     #[test]
+    fn the_line_for_the_guests_has_at_most_64_ids_and_its_head_is_the_first() {
+        let ids = |count: usize| (0..count).map(|i| format!("rq{i}")).collect::<Vec<_>>();
+        for can_send in [true, false] {
+            let line = queue(ids(64), can_send).unwrap();
+            assert_eq!(line, Queue { ids: ids(64), head: Some(QueueHead { reference: "rq0".into(), author_can_send: can_send }) });
+        }
+        assert_eq!(queue(Vec::new(), true).unwrap(), Queue { ids: Vec::new(), head: None });
+        assert_eq!(queue(ids(65), true).unwrap_err().code, ErrorCode::Invalid);
+        for bad in [String::new(), "a b".into(), "<b>".into(), "x".repeat(MAX_ID_CHARS + 1)] {
+            let error = queue(vec!["rq0".into(), bad.clone()], true).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Invalid, "{bad}");
+        }
+    }
+
+    #[test]
     fn every_command_is_registered() {
         let main = include_str!("../main.rs");
         let commands = include_str!("commands.rs").lines().filter_map(|line| {
@@ -611,9 +678,12 @@ mod tests {
             item("x8", json!({ "host": true, "from": "p1" })),
             item("x9", json!({ "host": true, "common": true })),
             item("x10", json!({ "host": true, "status": "sent" })),
+            item("x11", json!({ "host": true, "status": "queued", "from": "p1" })),
+            item("host-queued", json!({ "host": true, "status": "queued" })),
+            item("host-refused", json!({ "host": true, "status": "refused", "reason": "cancelled" })),
         ]);
         let ids: Vec<_> = news.unwrap().history.unwrap().into_iter().map(|i| i.id).collect();
-        assert_eq!(ids, ["old", "queued", "refused", "host"]);
+        assert_eq!(ids, ["old", "queued", "refused", "host", "host-queued", "host-refused"]);
 
         let who = |word: &str| requests_from(Some(word.into())).map_err(|e| e.code);
         assert_eq!(requests_from(None).unwrap(), RequestsFrom::Personal);

@@ -49,6 +49,9 @@ export function setLastCommandHost(next: LastCommandHost | null) {
   host = next;
 }
 
+/** Is there a screen to compare the typed text with? Without one every line counts as shown. */
+export const hasEchoCheck = (): boolean => host !== null;
+
 /** 대기 글 상한(코드포인트). 넘으면 앞부분만 남기고 더 붙이지 않는다. */
 const MAX_PENDING = 4000;
 

@@ -275,6 +275,15 @@ export function StepIllustration({ id }: { id: GuideStepId }) {
         </div>
       </WindowFrame>
     );
+    case 'request-window': return (
+      <WindowFrame>
+        <TermLines count={3} className="gi-term-faint" />
+        <div className="gi-menu">
+          <span className="gi-menu-item">▶ Mina … [Send] ✕</span>
+          <span className="gi-menu-item">2 Me … ✕</span>
+        </div>
+      </WindowFrame>
+    );
     case 'pet': return <PetIllustration />;
   }
 }

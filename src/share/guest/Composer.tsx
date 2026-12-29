@@ -1,8 +1,8 @@
 // A field with a send button: for requests under the terminal, for messages in the chat.
 
-import { useLayoutEffect, type KeyboardEvent, type Ref, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type KeyboardEvent, type Ref, type RefObject } from 'react';
 import { textLength } from '../protocol';
-import { asDraft, type Draft } from './draft';
+import { asDraft, NO_DRAFT, type Draft } from './draft';
 import type { GuestStrings } from './strings';
 
 /** From here on the field says how many characters are left. */
@@ -41,16 +41,35 @@ export function Composer({
   const { text, cut } = draft;
   const left = max - textLength(text);
   const ready = !locked && !full && left >= 0 && text.trim() !== '';
+  const clearable = !locked && text !== '';
+  /** The letter the input method puts together; `dropped`: the field was cleared in the middle of it. */
+  const letter = useRef<'none' | 'open' | 'dropped'>('none');
 
-  // As high as the text, up to max-height in collab.css.
+  // As high as the text, up to max-height in collab.css. The button that clears it makes the lines shorter.
   useLayoutEffect(() => {
     const field = fieldRef.current;
     if (!field) return;
     field.style.height = 'auto';
     if (field.scrollHeight > 0) field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
-  }, [text, fieldRef]);
+    // A scroll bar that takes room gets its place: a press meant for it must not clear the text.
+    // The text needs no more padding, it already ends before the bar. (1 px or 2 are rounded borders.)
+    const bar = field.offsetWidth - field.clientWidth - 2 * field.clientLeft;
+    const place = field.parentElement!.style;
+    if (bar > 2) place.setProperty('--share-clear-right', `${bar + field.clientLeft + 5}px`);
+    else place.removeProperty('--share-clear-right');
+  }, [text, clearable, fieldRef]);
 
   const send = () => { if (ready) onSend(); };
+  const clear = () => {
+    const field = fieldRef.current;
+    // The end of an open letter writes the field into the draft: that has to come first. A browser
+    // that ends it later than this is not listened to until then.
+    if (letter.current === 'open') field?.blur();
+    if (letter.current === 'open') letter.current = 'dropped';
+    onDraft(NO_DRAFT);
+    onWriting?.(false);
+    field?.focus();
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (isComposing(event)) {
       if (event.key === 'Escape') event.stopPropagation(); // nor for the sheet around it
@@ -70,27 +89,40 @@ export function Composer({
 
   return (
     <div className="share-composer">
-      <textarea
-        ref={fieldRef as Ref<HTMLTextAreaElement>}
-        rows={1}
-        aria-label={label}
-        aria-describedby={describedBy}
-        placeholder={locked ? '' : placeholder}
-        value={text}
-        readOnly={locked}
-        enterKeyHint={touchKeyboard() ? 'enter' : 'send'}
-        onChange={event => {
-          const next = event.target.value;
-          // Cutting in the middle of a composed letter would break it: that waits for its end.
-          const composing = (event.nativeEvent as InputEvent).isComposing;
-          onDraft(composing ? { text: next, cut: false } : asDraft(next, max));
-          onWriting?.(next.trim() !== '');
-        }}
-        onCompositionEnd={event => onDraft(asDraft(event.currentTarget.value, max))}
-        onBlur={() => onWriting?.(false)}
-        onKeyDown={onKeyDown}
-      />
-      {/* Keeps the focus in the field, and with it the keyboard of a phone. */}
+      <div className="share-field" data-clearable={clearable || undefined}>
+        <textarea
+          ref={fieldRef as Ref<HTMLTextAreaElement>}
+          rows={1}
+          aria-label={label}
+          aria-describedby={describedBy}
+          placeholder={locked ? '' : placeholder}
+          value={text}
+          readOnly={locked}
+          enterKeyHint={touchKeyboard() ? 'enter' : 'send'}
+          onChange={event => {
+            const next = event.target.value;
+            // Cutting in the middle of a composed letter would break it: that waits for its end.
+            const composing = (event.nativeEvent as InputEvent).isComposing;
+            if (composing && letter.current === 'dropped') { onDraft(NO_DRAFT); return; }
+            onDraft(composing ? { text: next, cut: false } : asDraft(next, max));
+            onWriting?.(next.trim() !== '');
+          }}
+          onCompositionStart={() => { letter.current = 'open'; }}
+          onCompositionEnd={event => {
+            onDraft(letter.current === 'dropped' ? NO_DRAFT : asDraft(event.currentTarget.value, max));
+            letter.current = 'none';
+          }}
+          onBlur={() => onWriting?.(false)}
+          onKeyDown={onKeyDown}
+        />
+        {/* A press on either button keeps the focus in the field, and with it the keyboard of a phone. */}
+        {clearable && (
+          <button
+            type="button" className="share-dismiss share-clear" aria-label={strings.clearText} title={strings.clearText}
+            onMouseDown={event => event.preventDefault()} onClick={clear}
+          >✕</button>
+        )}
+      </div>
       <button type="button" className="share-primary share-send" disabled={!ready} onMouseDown={event => event.preventDefault()} onClick={send}>
         {strings.send}
       </button>

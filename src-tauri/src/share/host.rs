@@ -329,6 +329,8 @@ pub enum News {
     Request(GuestRequest),
     /// For the main window alone, too.
     Withdrawn(super::talk::Withdrawn),
+    /// And this.
+    Order(super::talk::GuestOrder),
     Typing(TypingNews),
     Chat(ChatNews),
 }
@@ -706,6 +708,10 @@ impl ShareHost {
                 // The rest changes nothing in the state.
                 Ok(ShareEvent::Request(request)) => {
                     (self.parts.tell)(News::Request(request));
+                    continue;
+                }
+                Ok(ShareEvent::Order(order)) => {
+                    (self.parts.tell)(News::Order(order));
                     continue;
                 }
                 Ok(ShareEvent::Withdrawn(withdrawn)) => {

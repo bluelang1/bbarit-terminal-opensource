@@ -3,11 +3,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Pause, Play, Users, type LucideIcon } from 'lucide-react';
+import { getTranslation, type Locale } from '../../i18n';
+import { isOtherAgentKind } from '../../terminal/agentReadiness';
+import { useManualTab } from '../../terminal/manualTab';
 import { errorText, fill, noticeText, privateAddressText, reachBadge, useShareStrings, type GuestNotice, type ShareStrings } from './strings';
 import { wayOf, type SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
 import { CollabHoldNotice, LeftoverBar } from './CollabHoldNotice';
 import { GuestRow } from './GuestRow';
+import { RequestWindow } from './RequestWindow';
 import { ShareConfirm } from './ShareConfirm';
 import { shareCountText } from './ShareMark';
 import { useBriefly, useShareAction } from './useShareAction';
@@ -15,6 +19,8 @@ import './share-host.css';
 
 /** Pixels, border included. */
 export const COLLAB_BAR_HEIGHT = 30;
+/** The row below it in the tab of another agent. */
+export const MANUAL_NOTICE_HEIGHT = 22;
 const NOTICE_MS = 5_000;
 
 export interface CollabBarProps {
@@ -45,9 +51,21 @@ export function CollabBar({ store = shareStore, guestRow = true, onChat, ...prop
   return (
     <>
       <Bar key={share.shareId} {...props} share={share} store={store} />
+      {isOtherAgentKind(props.cliType) && <ManualNotice terminalId={props.terminalId} language={props.language} />}
       {guestRow && <GuestRow key={`guests ${share.shareId}`} share={share} store={store} language={props.language} onChat={onChat} />}
+      {guestRow && <RequestWindow terminalId={props.terminalId} store={store} />}
     </>
   );
+}
+
+/**
+ * What the app cannot do in the tab of an agent that does not report its state. The row is there for every tab of
+ * another agent, and empty while one reports: with a row that comes and goes the terminal would be resized,
+ * maybe between the text of a request and its Enter.
+ */
+function ManualNotice({ terminalId, language }: { terminalId: string; language: string }) {
+  const text = useManualTab(terminalId) ? getTranslation(language as Locale, 'share.manualTab.notice') : '';
+  return <div className="share-manual-notice" style={{ height: MANUAL_NOTICE_HEIGHT }} title={text || undefined}>{text}</div>;
 }
 
 function barText(share: SharedTab, s: ShareStrings): { label: string; detail: string } {
