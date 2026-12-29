@@ -502,6 +502,47 @@ async fn the_gate_opens_only_for_an_agent_in_a_live_share_that_takes_requests() 
     assert_eq!(shut, json!({ "ok": false, "reason": "paused" }));
 }
 
+/// Whether an agent reports its state is known to the windows alone. From here the tab of one that does
+/// not is like any other: only the shell in front is in the way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tab_of_an_agent_that_reports_nothing_is_shared_and_takes_requests() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    let invite = || rig.host.invite(NewGuest { cli_type: "codex".into(), ..guest("t1", false) });
+    rig.front.say(&[Some(true)]);
+    assert_eq!(invite().await.err().unwrap().code, ErrorCode::NoAgent);
+    rig.front.say(&[Some(false)]);
+    let mina = invite().await.unwrap();
+    let share = &mina.share_id;
+    let on = || rig.host.allow_requests(share, true, RequestsFrom::Personal);
+    on().await.unwrap();
+    rig.host.pause(share).await.unwrap();
+    let codex = Resume { cli_type: "codex".into(), ..again(share, false) };
+    let link = rig.host.resume(codex).await.unwrap().link;
+    let shown = rig.share();
+    assert_eq!((shown.state, shown.cli_type.as_str(), shown.allow_requests), (ShareState::Live, "codex", false));
+
+    let mut one = join(&link, &mina.token).await;
+    welcome(&mut one).await;
+    on().await.unwrap();
+    read_until(&mut one, |m| m["t"] == "perm" && m["request"] == true).await;
+    say(&mut one, json!({ "t": "request", "id": "c1", "text": "run it" })).await;
+    let id = rig.request(1).await;
+    assert!(rig.host.answer_request(&id, None));
+    assert_eq!(answer(&mut one, "c1").await, json!({ "t": "result", "id": "c1", "ok": true, "ref": id }));
+    assert_eq!(rig.share().participants[0].waiting, 1);
+    assert_eq!(rig.host.request_gate(share, &id).await, Gate { ok: true, reason: None });
+
+    // It quits: nothing may be typed for that request, now or after the share goes on.
+    rig.front.say(&[Some(true)]);
+    rig.until("the pause", |r| r.share().paused_by == Some(PausedBy::AgentQuit)).await;
+    assert_eq!(rig.host.request_gate(share, &id).await, SHUT(GateReason::Paused));
+    rig.front.say(&[Some(false)]);
+    rig.host.resume(Resume { cli_type: "codex".into(), ..again(share, false) }).await.unwrap();
+    on().await.unwrap();
+    assert_eq!(rig.host.request_gate(share, &id).await, SHUT(GateReason::Withdrawn));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn requests_are_for_the_guests_and_the_program_the_host_allowed_them_for() {
     let rig = rig();

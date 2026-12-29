@@ -99,7 +99,7 @@ describe('RequestWindow', () => {
     ['working', '작업이 끝나면 들어갑니다'], ['dialog', '승인 창에 먼저 답해 주세요'], ['box', '터미널에 치던 글이 있습니다'],
     ['leftover', '입력창에 남은 글이 있습니다'], ['typing', '입력이 멈추면 들어갑니다'], ['noReaction', '에이전트가 반응하지 않습니다'],
     ['noSubmitKey', '전송 키를 확인해 주세요'], ['notRunning', '에이전트가 돌고 있지 않습니다'],
-    ['unknown', '에이전트 상태를 알 수 없습니다. 알려 오면 이어집니다'],
+    ['unknown', '에이전트 상태를 알 수 없습니다. 알려 오면 이어집니다'], ['manual', '화면을 확인하고 [보내기]를 눌러 주세요'],
   ])('says why the first one waits: %s', async (why, text) => {
     const { items } = await setup([row('r1', minsu, { why }), row('r2', jiyoung)]);
     expect(items().map((li) => li.querySelector('.request-window-why')?.textContent)).toEqual([text, undefined]);

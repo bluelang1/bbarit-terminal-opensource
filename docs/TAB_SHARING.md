@@ -135,9 +135,22 @@ The switch goes off by itself, and you have to turn it on again, when
 - The guest sees whether a request waits, was sent or was refused, and why. Everybody in the share sees
   it in the request history.
 
-Requests work only in a tab whose agent reports its status, and today that is Claude Code. They do not
-work **on Windows**, because the app cannot check there what runs in the tab, and the switch is disabled.
-While the terminal is in a window of its own, requests are refused.
+By itself the app types requests only into a tab opened for Claude Code, whose status it knows. In a tab
+opened for **another agent that does not report its status** (Codex, Gemini and others) you send each one by
+hand:
+
+- The first request says "Check the screen, then press Send", and nothing goes in until you press **Send**.
+  Guests can put requests into the line, but not send them.
+- **The app cannot see there whether the agent works or asks for an approval.** Look at the screen before you
+  press: with a question open, the text and its Enter could answer it.
+- **Send** is off for 3 seconds after you typed, while a guest's text is left in the box, and while the program
+  does not take pastes, for example while it is still starting ("No agent is running").
+- When an agent starts to report its status in such a tab, for example Claude Code that you started by hand,
+  requests are refused.
+
+Requests do not work in a plain shell tab. They do not work **on Windows** either, because the app cannot
+check there what runs in the tab, and the switch is disabled. While the terminal is in a window of its own,
+requests are refused.
 
 The bar below the terminal says when requests stand still and need you:
 
@@ -158,7 +171,8 @@ These end such a message, and nothing else does:
   by hand in another kind of tab. In all these cases press the button.
 - **You press The input box is empty.** The button is always beside **Clear**.
 - **The terminal is closed or gets a new shell.**
-- In a tab of another agent that does not report its status: you press Enter.
+- In a tab of another agent that does not report its status: you press Enter, and what you typed was shown on
+  the screen. Not for a prompt that you brought back with an arrow key. **Send** on a request ends it, too.
 
 **Clear** does not end it: the app cannot see whether the box is empty, so look at it and press **The input
 box is empty**. While Claude Code does not report its status, **Clear** presses nothing, because a question
@@ -236,10 +250,20 @@ Only while an agent runs in it. To start sharing, or to start again after a paus
 must be true:
 
 - The agent reports its status to the terminal (OSC 7501, see
-  [AGENT_STATUS_OSC7501.md](AGENT_STATUS_OSC7501.md)). Claude Code does so from version 2.1.295.
+  [AGENT_STATUS_OSC7501.md](AGENT_STATUS_OSC7501.md)). Claude Code does so from version 2.1.295. A tab that
+  was opened for another agent (Codex, Gemini and others) needs no report, unless the app knows that it shows
+  a shell prompt.
 - On macOS and Linux: a program is in the foreground of the tab's terminal, not the shell.
 
-So a plain shell and an agent without such reports cannot be shared. Neither can
+In a tab of another agent without reports, the share dialog and a row below the bar say: "The app cannot see
+this tab's state. Its screen is shown as it is, and requests must be sent by hand." The share pauses when the
+shell's prompt marks or the look at the foreground (below) show that the shell is back. When neither does, as
+on Windows without prompt marks, **guests go on seeing whatever the tab shows**.
+
+A plain shell tab cannot be shared, unless an agent reports in it. Neither can
+
+- a tab of another agent whose shell marks its prompts but not the start of a command (OSC 133 `A` without
+  `C`): to the app the prompt is still there,
 
 - a tab whose shell runs with job control off (`set +m`), because the app cannot tell its programs
   from the shell, or
@@ -251,7 +275,7 @@ off, when
 
 - the agent quits, crashes, is killed or is suspended with Ctrl-Z, and the tab shows the shell,
 - the app cannot tell whether an agent is still running: no report is there 3 seconds after the
-  start, five looks at the terminal in a row fail or get no answer (macOS and Linux), or the app
+  start (not in a tab of another agent), five looks at the terminal in a row fail or get no answer (macOS and Linux), or the app
   lost the background process that keeps the terminal,
 - the app restarts,
 - the tunnel breaks (this pauses only the shares that use it), or

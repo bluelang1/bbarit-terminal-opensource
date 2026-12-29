@@ -176,6 +176,19 @@
 }
 .share-bar[data-state='paused'] { background: color-mix(in srgb, var(--share-paused) 12%, var(--bg-color)); }
 .share-bar[data-state='lost'] { background: color-mix(in srgb, var(--share-bad) 12%, var(--bg-color)); }
+/* Its height is MANUAL_NOTICE_HEIGHT, also while it is empty. */
+.share-manual-notice {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  padding: 0 8px;
+  overflow: hidden;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 12px;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .share-bar-dot,
 .share-mark {
   display: inline-block;

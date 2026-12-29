@@ -215,7 +215,15 @@ Rust 쪽 게이트가 필요해지면 `write_to_pty` 에 `origin` 을 추가하�
 `not-claude` 로 거부한다. 쌓아 두지 않고 나중에 입력하지도 않는다. 다른 탭에서는 입력창에 무엇이 있는지 앱이 알 방법이 없기 때문이다.
 Claude 탭이라도 에이전트가 끝난 것을 알면(`agentPresenceHere` 가 `shell` 이나 `left`) 같은 이유로 거부한다. 들어올 때, 기다리는 동안,
 글을 쓰기 직전, Enter 직전에 본다(`isForeignRefused`). `guestName` 이 있는 글과, `origin` 도 `force` 도 없는 글은 손님의 글로 본다.
-탭을 보는 것은 어느 탭이든 전과 같다.
+
+예외는 하나, `hostSent: true` 다. 상태를 알리지 않는 다른 에이전트의 탭(`isManualTab`, src/terminal/manualTab.ts: 종류가 셸도 `claude` 도
+아니고 `agentPresence` 가 `running` 이 아님)에서 주인이 화면을 보고 요청 창의 [보내기] 를 누른 그 한 건에만 붙는다. 붙이는 곳은
+`collabQueueHost.ts` 하나뿐이고(inputGateForeign.test.ts 가 소스 전체를 훑어 확인), 자동 전송과 손님의 전송에는 붙지 않는다. `source` 가
+`collab` 이 아니거나, 셸 프롬프트가 돌아온 것을 알거나(`shell`), 에이전트가 상태를 알리기 시작하면(`running`) 붙어 있어도 거부한다. Enter
+직전에도 같다. 다른 검사(남은 손님 글, 조용한 3초, `beforeSubmit`)는 그대로다. 이런 탭의 승인 창은 앱이 볼 수 없으므로 주인이 판단한다.
+
+이런 탭의 "글이 있을 수 있음" 표시는 주인의 Enter 만으로는 풀리지 않는다. 친 글이 화면에 보였을 때만(`needsEcho`, lastCommand.ts 의 에코
+확인) 풀리고, 그 뒤에 무엇이든 더 들어왔으면 풀리지 않는다. 나머지는 버튼과 [보내기] 가 푼다. Claude 탭의 규칙은 그대로다.
 
 알려진 한계: 손님에게는 `not-claude` 가 따로 가지 않고 `no-agent` 의 문구("실행 중인 AI 가 없거나, 상태를 알리지 않는 AI")가 보이므로,
 Codex 가 돌고 있는 탭에서는 이유가 정확하지 않다.
