@@ -139,13 +139,8 @@ const setMayHold = (terminalId: string, mayHoldText: boolean) => {
   saveKnownText(terminalId);
   if (isNew) notify();
 };
-/**
- * Boxes with a text of the host that the line of a shared tab has typed, and that got no Enter. Until the box is
- * empty, whatever was typed behind it: `left` says less when nothing is known of the text any more.
- */
-const lineTexts = new Set<string>();
 const setEmpty = (terminalId: string) => {
-  lineTexts.delete(terminalId);
+  appTexts.clear(terminalId);
   Object.assign(boxOf(terminalId), emptyText());
   save(TEXT_KEY + terminalId, null);
   saveEmpty(terminalId, true);
@@ -235,7 +230,7 @@ export function feedInputBox(
     if (!blocked && box.left) box.left = 'mixed';
   }
   if (emptied && !mayHold) setEmpty(terminalId);
-  else { if (emptied) { couldType.delete(terminalId); lineTexts.delete(terminalId); endLeftover(terminalId); } setMayHold(terminalId, mayHold); }
+  else { if (emptied) { couldType.delete(terminalId); appTexts.clear(terminalId); endLeftover(terminalId); } setMayHold(terminalId, mayHold); }
 }
 
 /** The key that sends was pressed, by a person or by the app, in a tab that reports its prompts. */
@@ -421,11 +416,11 @@ export function automaticTextStays(terminalId: string, isKnown = true): void {
 /** The same for a text of the host from the line of a shared tab. */
 export function lineTextStays(terminalId: string): void {
   automaticTextStays(terminalId);
-  lineTexts.add(terminalId);
+  appTexts.set(terminalId);
 }
 /** Text that the app has written is in the box for sure, so nobody can say that it is empty by sending something else. */
 export const holdsAppText = (terminalId: string): boolean => (
-  inputBoxMayHoldText(terminalId) && (lineTexts.has(terminalId) || knownTextOf(terminalId) === 'app'));
+  inputBoxMayHoldText(terminalId) && (appTexts.has(terminalId) || knownTextOf(terminalId) === 'app'));
 
 /**
  * Bytes of the app that send nothing, in an agent tab. Its keys count like those of the host: an Esc or a
@@ -562,6 +557,12 @@ function tabFlag(start: string) {
 }
 
 /**
+ * Boxes with a text of the host that the line of a shared tab has typed, and that got no Enter. Until the box is
+ * empty, whatever was typed behind it: `left` says less when nothing is known of the text any more.
+ */
+const appTexts = tabFlag('octo-input-box-app-text:');
+
+/**
  * Tabs that were in a window of their own, now or once. While a tab moves, neither window sees all that is
  * typed, so nothing that a window can see proves that the box is empty.
  */
@@ -686,7 +687,7 @@ export const inputBoxForTests = (terminalId: string): Readonly<Box> => boxOf(ter
 export function resetInputBoxes(): void {
   boxes.clear();
   leftovers.clear();
-  lineTexts.clear();
+  appTexts.reset();
   inFlight.clear();
   poppedOut.reset();
   stashUsed.reset();
