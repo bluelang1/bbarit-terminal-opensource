@@ -54,7 +54,9 @@ import {
   type ProgramStatusStore,
 } from './terminal/programStatus';
 import {
+  agentInputState,
   answerProgramStatusProbe,
+  dropStaleProgramStatus,
   handleProgramStatusOsc as handleProgramStatusOscCore,
   handleShellIntegrationOsc as handleShellIntegrationOscCore,
   isProgramStatusStale,
@@ -460,6 +462,7 @@ interface TerminalState {
   lastCommandStartAt?: number;
   lastCommandExitCode?: number | null;
   agentLeft?: 'prompt' | 'command';      // 셸 프롬프트·프로세스 종료 뒤 에이전트 보고 없음 (terminal/agentPresence.ts)
+  dialogMayBeOpen?: boolean;             // 오래돼 버린 보고가 blocked 였다 (terminal/programStatusHandler.ts)
 }
 const terminalStates = new Map<string, TerminalState>();
 
@@ -548,6 +551,7 @@ const notifyPtyExited = (terminalId: string) => {
   if (!state || state._ptyExitDispatched) return;
   state._ptyExitDispatched = true;
   state.agentLeft = 'prompt';
+  state.dialogMayBeOpen = false;
   dropProgramStatusOnExit(terminalId);
   window.dispatchEvent(new CustomEvent(PTY_EXITED_EVENT, { detail: { terminalId } }));
   reportAgentGone(terminalId);
@@ -597,7 +601,7 @@ export const isTerminalPtyStarted = (terminalId: string) => !!terminalStates.get
 // 자동 입력 게이트(docs/AGENT_INPUT_GATE.md)가 마운트된 터미널의 writer·상태·paste 모드를 읽는다.
 setInputGateHost({
   getWriter: (terminalId) => terminalStates.get(terminalId)?.writeToPty ?? null,
-  getAgentState: getTerminalAgentState,
+  getAgentState: (terminalId) => agentInputState(terminalStates.get(terminalId) ?? {}),
   isBracketedPaste: (terminalId) => !!terminalStates.get(terminalId)?.term?.modes?.bracketedPasteMode,
   getColumns: (terminalId) => terminalStates.get(terminalId)?.term?.cols,
   isAgentRunning: isTerminalAgentRunning,
@@ -1780,8 +1784,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         .then((idleMs) => {
           const st = terminalStates.get(terminalId);
           if (!st || st.programStatus !== store || !isProgramStatusStale(store, Date.now(), idleMs)) return;
-          st.programStatus = createProgramStatusStore();
-          dispatchAgentStatus(terminalId, st.programStatus, { stale: true });
+          dispatchAgentStatus(terminalId, dropStaleProgramStatus(st), { stale: true });
         });
     }, 60000);
     return () => window.clearInterval(timer);
@@ -4203,7 +4206,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
             await finishAttach(undefined, buffered);
           } else {
             const currentState = terminalStates.get(terminalId);
-            if (currentState) currentState.ptyCreated = true;
+            if (currentState) Object.assign(currentState, { ptyCreated: true, dialogMayBeOpen: false });
           }
         }
 

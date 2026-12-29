@@ -515,7 +515,8 @@ function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap, type
     if (typed) {
       const { key, uncertain, needsReport } = submitKeyFor(terminalId);
       const blocked = isBlocked(terminalId);
-      feedInputBox(terminalId, data, { submitKey: uncertain && !blocked ? null : key, blocked, needsReport });
+      // A dialog takes a plain Enter, whatever sends in the input box.
+      feedInputBox(terminalId, data, { submitKey: blocked ? '\r' : uncertain ? null : key, blocked, needsReport });
     }
     feedTerminalInput(terminalId, data, tap);
     write(data);
@@ -535,7 +536,8 @@ function resolveWriter(terminalId: string, opts: AutoInputOptions): PtyWriter | 
 /** For whoever tells why nothing was sent: is there a way at all to write into the terminal now? */
 export const hasInputWriter = (terminalId: string, opts: AutoInputOptions): boolean => resolveWriter(terminalId, opts) !== null;
 
-function isBlocked(terminalId: string): boolean {
+/** A dialog is open, or may be: also when the report of it was dropped as too old (`agentInputState`). */
+export function isBlocked(terminalId: string): boolean {
   return host?.getAgentState?.(terminalId) === 'blocked';
 }
 

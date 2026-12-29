@@ -13,11 +13,12 @@ import type { ProgramStatusHost } from './programStatusHandler';
  */
 export type AgentPresence = 'running' | 'shell' | 'left' | 'unknown';
 
-export function agentPresenceOf(state: Pick<ProgramStatusHost, 'programStatus' | 'agentLeft'>): AgentPresence {
+export function agentPresenceOf(state: Pick<ProgramStatusHost, 'programStatus' | 'agentLeft' | 'dialogMayBeOpen'>): AgentPresence {
   // Before the records: `done` and `idle` ones outlive an agent that was killed.
   if (state.agentLeft) return state.agentLeft === 'prompt' ? 'shell' : 'left';
   if (agentProgramRunning(state.programStatus)) return 'running';
-  return state.programStatus?.reported ? 'shell' : 'unknown';
+  // The record of the agent itself was dropped as too old: that only a child took its own back says nothing of it.
+  return state.programStatus?.reported && !state.dialogMayBeOpen ? 'shell' : 'unknown';
 }
 
 /**
@@ -25,7 +26,7 @@ export function agentPresenceOf(state: Pick<ProgramStatusHost, 'programStatus' |
  * agent that never reports may run behind a prompt mark when the shell does not mark command starts.
  */
 export function agentQuitToShell(
-  state: Pick<ProgramStatusHost, 'programStatus' | 'agentLeft' | 'lastCommandStartAt' | 'replayingOutput'> | undefined,
+  state: Pick<ProgramStatusHost, 'programStatus' | 'agentLeft' | 'dialogMayBeOpen' | 'lastCommandStartAt' | 'replayingOutput'> | undefined,
 ): boolean {
   return !!state && !state.replayingOutput && agentPresenceOf(state) === 'shell'
     && (!!state.programStatus?.reported || state.lastCommandStartAt !== undefined);

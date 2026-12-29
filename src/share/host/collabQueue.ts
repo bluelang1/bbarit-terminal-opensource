@@ -201,17 +201,22 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     return justCame || share.participants.some((p) => p.id === author.id) ? null : 'cancelled';
   };
   const tooOld = (item: Item) => deps.now() - item.cameAt >= MAX_LINE_AGE_MS;
+  /** Whose dialog may still be open is there, also when its last report got too old. */
+  const presenceOf = (terminalId: string): AgentPresence | undefined => {
+    const presence = deps.presence(terminalId);
+    return presence === 'unknown' && deps.agentState(terminalId) === 'blocked' ? 'running' : presence;
+  };
   /**
    * Nobody knows whether the agent is there. After ten quiet minutes the app drops the last report of
-   * one that works or has a dialog open (isProgramStatusStale), and the agent reports again later.
+   * one that works (isProgramStatusStale), and the agent reports again later.
    */
-  const lostSight = (item: Item) => item.sawAgent && deps.presence(item.request.terminalId) === 'unknown';
+  const lostSight = (item: Item) => item.sawAgent && presenceOf(item.request.terminalId) === 'unknown';
   /** The same and what it knows about the terminal, for the moment something is written to it. */
   const notHere = (item: Item): End | null => {
     const why = notNow(item.request);
     if (why || item.over) return refused(why ?? 'cancelled');
     const { terminalId } = item.request;
-    return deps.presence(terminalId) === 'running' && deps.takesPastes(terminalId) ? null : refused('no-agent');
+    return presenceOf(terminalId) === 'running' && deps.takesPastes(terminalId) ? null : refused('no-agent');
   };
   const forget = (terminalId: string, line: Line) => {
     const idle = !line.running && line.items.length === 0 && !line.inAgent;
@@ -226,7 +231,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     const state = deps.agentState(terminalId);
     return item === line.items[0] && item.asked && item.state === 'waiting' && !item.press && !tooOld(item)
       && !notNow(item.request) && !deps.shareForTerminal(terminalId)?.participants.find((p) => p.id === author.id)?.chatMuted
-      && deps.isClaudeTab(terminalId) && deps.presence(terminalId) === 'running' && state !== 'blocked' && state !== 'working'
+      && deps.isClaudeTab(terminalId) && presenceOf(terminalId) === 'running' && state !== 'blocked' && state !== 'working'
       && (!line.inAgent || didNotReact(line)) && !deps.hasUnsent(terminalId) && !deps.hasLeftover(terminalId)
       && !deps.isHumanTyping(terminalId) && deps.canSubmit(terminalId)
       && (by === 'host' || (!deps.boxMayHoldText(terminalId) && !deps.manualOnly(terminalId)));
@@ -309,7 +314,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     // The gate still owes an Enter: whatever is typed now would go out together with that text.
     if (deps.hasUnsent(terminalId)) return dialogOrWork();
 
-    const presence = deps.presence(terminalId);
+    const presence = presenceOf(terminalId);
     if (presence === undefined) {
       item.awaySince ??= deps.now();
       if (deps.now() - item.awaySince < AWAY_LIMIT_MS) return wait();
@@ -346,7 +351,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       // Nor is a key known while a dialog is open or without an agent, which may be so since the look above.
       if (deps.agentState(terminalId) === 'blocked') return wait('dialog');
       if (lostSight(item)) return wait('notRunning');
-      if (deps.presence(terminalId) !== 'running') return refused('no-agent');
+      if (presenceOf(terminalId) !== 'running') return refused('no-agent');
       line.hold = 'noSubmitKey';
       return refused('no-writer');
     }
@@ -491,7 +496,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
 
       const item: Item = {
         request, text: checked.text, cameAt: deps.now(), accepted: Promise.resolve(false), asked: false, state: 'waiting', over: false,
-        sawAgent: deps.presence(terminalId) === 'running',
+        sawAgent: presenceOf(terminalId) === 'running',
       };
       // In line right away: a later request must not get past it while the server is asked.
       line.items.push(item);
@@ -511,7 +516,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
           status: 'queued',
         });
         const changed = notNow(request);
-        const presence = deps.presence(terminalId);
+        const presence = presenceOf(terminalId);
         item.sawAgent ||= presence === 'running';
         // At once, not when its turn comes: those before it may wait for the agent to be seen again.
         const isNoAgent = !item.sawAgent && presence !== undefined;

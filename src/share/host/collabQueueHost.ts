@@ -8,7 +8,7 @@ import { agentPresenceHere } from '../../terminal/agentPresence';
 import { looksLikePlainShellPrompt } from '../../terminal/agentReadiness';
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markInputBox, setGuestsMayType } from '../../terminal/inputBox';
 import {
-  cancelPendingUnsent, isBracketedPasteOn, isClaudeTab, isHumanTyping, pendingUnsentText, queueAutoInput, submitKeyFor,
+  cancelPendingUnsent, isBlocked, isBracketedPasteOn, isClaudeTab, isHumanTyping, pendingUnsentText, queueAutoInput, submitKeyFor,
 } from '../../terminal/inputGate';
 import type { AgentTabState } from '../../terminal/programStatus';
 import { addRequest, noteGuestLine, updateRequest } from '../../terminal/requestHistory';
@@ -56,7 +56,8 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     api: store.api,
     presence: agentPresenceHere,
     isClaudeTab,
-    agentState: (id) => typing().agentState(id),
+    // The gate still knows of a dialog when the report of it got too old to be shown.
+    agentState: (id) => (isBlocked(id) ? 'blocked' : typing().agentState(id)),
     isHumanTyping,
     boxMayHoldText: inputBoxMayHoldText,
     confirmBoxEmpty: confirmInputBoxEmpty,
