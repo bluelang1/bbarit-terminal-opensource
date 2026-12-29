@@ -95,9 +95,9 @@ impl Registry {
             if !room.may_ask(&id) {
                 return Err(RefusedReason::NotAllowed);
             }
-            // Before the line is looked at: guessing ids costs as much as asking.
+            // Before the line is looked at, so that guessing ids is limited too.
             let person = room.person_mut(&id).ok_or(RefusedReason::NotAllowed)?;
-            if !person.requests.take(now) {
+            if !person.orders.take(now) {
                 return Err(RefusedReason::Rate);
             }
             let request = room.waiting.iter().find(|w| w.taken && w.id == request_id).ok_or(RefusedReason::Gone)?;
@@ -284,9 +284,9 @@ mod tests {
     fn too_many_are_refused_and_so_is_one_that_nobody_answers() {
         let (mut desk, mut mina, _juno) = desk();
         let id = desk.ask(&mut mina, true);
-        (0..5).for_each(|_| desk.order(&mina, Send, &id, 10));
+        (0..7).for_each(|_| desk.order(&mina, Send, &id, 10));
         let orders = desk.orders();
-        assert_eq!(orders.len(), 3);
+        assert_eq!(orders.len(), 5);
         let rate = (id.clone(), Some(RefusedReason::Rate));
         assert_eq!(results(&mut mina), [rate.clone(), rate]);
 
@@ -296,8 +296,21 @@ mod tests {
         assert_eq!(next, Some(desk.start + Duration::from_secs(13)));
         desk.registry.tidy(desk.start + Duration::from_secs(13));
         let late = (id, Some(RefusedReason::NoWriter));
-        assert_eq!(results(&mut mina), [late.clone(), late]);
+        assert_eq!(results(&mut mina), vec![late; 4]);
         assert!(!desk.registry.answer_order(&orders[1].order_id, None));
+    }
+
+    #[test]
+    fn who_has_just_sent_three_requests_can_cancel_them_at_once() {
+        let (mut desk, mut mina, _juno) = desk();
+        let ids = [(); 3].map(|()| desk.ask(&mut mina, true));
+        ids.iter().for_each(|id| desk.order(&mina, Cancel, id, 0));
+        assert_eq!(results(&mut mina), []);
+        assert_eq!(desk.orders().into_iter().map(|o| o.request_id).collect::<Vec<_>>(), ids);
+        // Nor does that count as asking: one second later there is room for one request again.
+        ids.iter().for_each(|id| desk.registry.request_done(id));
+        desk.registry.request_at(mina.connection, "c2", "x", Instant::now() + Duration::from_secs(1));
+        assert_eq!(results(&mut mina), [], "the app is asked");
     }
 
     #[test]

@@ -81,6 +81,8 @@ pub(super) struct Participant {
     /// When the last connection went.
     pub gone: Option<Instant>,
     requests: Bucket,
+    /// To cancel or send what waits. Of its own: who has just asked three times can take it back.
+    orders: Bucket,
     chats: Bucket,
     typed: Bucket,
     typing_until: Option<Instant>,
@@ -100,6 +102,7 @@ impl Participant {
             replaced_told: None,
             gone: None,
             requests: Bucket::new(3, 60),
+            orders: Bucket::new(5, 60),
             chats: Bucket::new(5, 60),
             typed: Bucket::new(2, 120),
             typing_until: None,
