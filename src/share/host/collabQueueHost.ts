@@ -6,6 +6,7 @@ import { isMainWindow } from '../../mainWindow';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
 import { agentPresenceHere } from '../../terminal/agentPresence';
 import { looksLikePlainShellPrompt, looksLikeShellScreen } from '../../terminal/agentReadiness';
+import { noteForeignWork } from '../../terminal/autoApproveHost';
 import { holdsAppText, inputBoxMayHoldText, leftoverOf, setGuestsMayType } from '../../terminal/inputBox';
 import {
   cancelPendingUnsent, giveBoxToRequest, isBlocked, isBracketedPasteOn, isClaudeTab, isHumanTyping, pendingUnsentText, queueAutoInput,
@@ -91,11 +92,15 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     prepare: (id) => typing().prepare(id).catch(() => {}),
     canSubmit: (id) => !submitKeyFor(id).uncertain,
     // Without a wait in the gate: a request that waits for the host is looked at anew each time.
-    type: (id, text, author, questions, isHostSent) => queueAutoInput(id, text, {
-      source: 'collab', submit: true, maxWaitMs: 0, ...questions,
-      ...(author ? { origin: 'foreign', guestName: author.name, guestCommon: author.invite !== 'personal' } : { origin: 'own' }),
-      ...(isHostSent && { hostSent: true }),
-    }),
+    type: (id, text, author, questions, isHostSent) => {
+      // A guest's text is somebody else's work in this tab; the host's own request is not.
+      if (author) noteForeignWork(id, 'guests');
+      return queueAutoInput(id, text, {
+        source: 'collab', submit: true, maxWaitMs: 0, ...questions,
+        ...(author ? { origin: 'foreign', guestName: author.name, guestCommon: author.invite !== 'personal' } : { origin: 'own' }),
+        ...(isHostSent && { hostSent: true }),
+      });
+    },
     noteLine: (id, line, ownRow) => { if (ownRow === undefined) noteGuestLine(id, line); else noteOwnLine(id, line, ownRow); },
     record: addRequest,
     update: updateRequest,

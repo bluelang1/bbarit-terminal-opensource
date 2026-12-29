@@ -5,10 +5,11 @@
 import { agentPresence, watchAgentQuit } from '../terminal/agentPresence';
 import { gateSubmitDelayFor } from '../terminal/buttonInput';
 import {
-  autoInputRefusalMessage, autoInputResultMessage, followUnsent, queueAutoInput, unsentOutcomeMessage,
+  autoInputRefusalMessage, autoInputResultMessage, followUnsent, unsentOutcomeMessage,
   type AutoInputResult, type PtyWriter,
 } from '../terminal/inputGate';
 import { isInteractiveAgentTerminal } from '../terminal/terminalSubmit';
+import { typeJob } from './scheduleCtl';
 import { finishOnceJob, mayRunAgain, noteJobTyped, type JobWaiting, type ScheduledJob } from './scheduler';
 
 export interface JobRunnerDeps {
@@ -116,7 +117,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
     /** The tab was closed meanwhile. `fallbackWrite` would write into nothing, and that looks like typed. */
     const isTabClosed = () => !deps.tabs().some((tab) => tab.id === terminalId);
     if (isOnce) { queued.set(job.id, waiting); noteJobTyped(job.id, false); }
-    void queueAutoInput(terminalId, job.command, {
+    void typeJob(job, terminalId, {
       source: 'scheduler', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(cliTypeOf(terminalId)),
       stillWanted: () => !isTabClosed() && !isAway() && !hasQuit() && isWanted() && !isEdited(),
       onWriting: () => { isTyped = true; if (isOnce) noteJobTyped(job.id, true); }, fallbackWrite: deps.writeTo(terminalId),

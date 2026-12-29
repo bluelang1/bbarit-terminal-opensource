@@ -260,6 +260,15 @@ export function StepIllustration({ id }: { id: GuideStepId }) {
     case 'ai-terminal': return <AiTerminalIllustration />;
     case 'status': return <StatusIllustration />;
     case 'approvals': return <ApprovalsIllustration />;
+    case 'auto-approve': return (
+      <WindowFrame>
+        <TermLines count={3} className="gi-term-faint" />
+        <div className="gi-menu">
+          <span className="gi-menu-item">☑ Approve automatically</span>
+          <span className="gi-menu-item">❯ 1. Yes</span>
+        </div>
+      </WindowFrame>
+    );
     case 'keep-running': return <KeepRunningIllustration />;
     case 'git-keys': return <GitKeysIllustration />;
     case 'hints': return <HintsIllustration />;
