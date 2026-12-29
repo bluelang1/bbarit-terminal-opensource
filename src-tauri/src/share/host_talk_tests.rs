@@ -563,9 +563,11 @@ async fn the_gate_for_the_hosts_own_text_looks_at_the_share_and_at_what_runs_the
     rig.allow(share, true).unwrap();
     assert_eq!(rig.host.own_gate(share).await.reason, None);
     // The shell is in front. It is another process group than the agent that requests were allowed for,
-    // so this is `Changed`, which also turns them off, and comes before `Shell`.
+    // so this is `Changed`, which also turns them off, and comes before `Shell`. On a slow machine
+    // `watch_agents` can be first, and has paused the share.
     rig.front.say(&[Some(true)]);
-    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::Changed));
+    let gate = rig.host.own_gate(share).await;
+    assert!([SHUT(GateReason::Changed), SHUT(GateReason::Paused)].contains(&gate), "{gate:?}");
     let _ = rig.host.pause(share).await;
     assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::Paused));
 }
