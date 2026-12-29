@@ -608,6 +608,21 @@ mod tests {
     }
 
     #[test]
+    fn the_line_for_the_guests_has_at_most_64_ids_and_its_head_is_the_first() {
+        let ids = |count: usize| (0..count).map(|i| format!("rq{i}")).collect::<Vec<_>>();
+        for can_send in [true, false] {
+            let line = queue(ids(64), can_send).unwrap();
+            assert_eq!(line, Queue { ids: ids(64), head: Some(QueueHead { reference: "rq0".into(), author_can_send: can_send }) });
+        }
+        assert_eq!(queue(Vec::new(), true).unwrap(), Queue { ids: Vec::new(), head: None });
+        assert_eq!(queue(ids(65), true).unwrap_err().code, ErrorCode::Invalid);
+        for bad in [String::new(), "a b".into(), "<b>".into(), "x".repeat(MAX_ID_CHARS + 1)] {
+            let error = queue(vec!["rq0".into(), bad.clone()], true).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Invalid, "{bad}");
+        }
+    }
+
+    #[test]
     fn every_command_is_registered() {
         let main = include_str!("../main.rs");
         let commands = include_str!("commands.rs").lines().filter_map(|line| {

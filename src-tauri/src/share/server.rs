@@ -2790,6 +2790,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_guest_cancels_and_sends_a_waiting_request_and_gets_the_line_after_the_history() {
+        async fn result(client: &mut Client) -> Value {
+            loop {
+                let message = message(client).await;
+                if message["t"] == "result" {
+                    return message;
+                }
+            }
+        }
+        let mut rig = rig().await;
+        rig.source.start("t1", "", 256);
+        let invite = rig.invite("t1");
+        rig.registry.allow_requests(&invite.share_id, true).unwrap();
+        let mut client = rig.watching(&invite).await;
+        client.send(Frame::text(r#"{"t":"request","id":"c1","text":"run it"}"#)).await.unwrap();
+        let id = loop {
+            if let ShareEvent::Request(request) = rig.event().await {
+                break request.request_id;
+            }
+        };
+        assert!(rig.registry.answer_request(&id, None));
+        assert_eq!(result(&mut client).await, json!({ "t": "result", "id": "c1", "ok": true, "ref": id }));
+
+        let refused = json!({ "t": "result", "id": id, "ok": false, "reason": "notNow" });
+        let done = json!({ "t": "result", "id": id, "ok": true, "ref": id });
+        for (word, kind, answer, told) in [
+            ("send", OrderKind::Send, Some(super::super::RefusedReason::NotNow), refused),
+            ("cancel", OrderKind::Cancel, None, done),
+        ] {
+            client.send(Frame::text(json!({ "t": word, "ref": id }).to_string())).await.unwrap();
+            let order = loop {
+                if let ShareEvent::Order(order) = rig.event().await {
+                    break order;
+                }
+            };
+            assert_eq!((order.what, &order.request_id, order.terminal_id.as_str()), (kind, &id, "t1"), "{word}");
+            assert!(rig.registry.answer_order(&order.order_id, answer));
+            assert_eq!(result(&mut client).await, told, "{word}");
+        }
+        drop(client);
+
+        // Like all else that no page of ours sends: it ends the connection, and the app hears nothing.
+        for bad in [json!({ "t": "cancel", "ref": "a b" }), json!({ "t": "send", "ref": "" }), json!({ "t": "cancel", "ref": 7 })] {
+            let mut client = rig.watching(&invite).await;
+            client.send(Frame::text(bad.to_string())).await.unwrap();
+            assert_eq!(rest(&mut client).await, (vec![], Some(CLOSE_POLICY)), "{bad}");
+        }
+        while let Ok(event) = rig.events.try_recv() {
+            assert!(!matches!(event, ShareEvent::Order(_)), "{event:?}");
+        }
+
+        let head = Some(super::super::QueueHead { reference: id.clone(), author_can_send: true });
+        assert!(rig.registry.publish_queue("t1", super::super::Queue { ids: vec![id.clone(), "rq2".into()], head }));
+        // `watching` reads the history, and all else that comes first.
+        let mut client = rig.watching(&invite).await;
+        let line = json!({ "t": "queue", "ids": [id, "rq2"], "head": { "ref": id, "authorCanSend": true } });
+        assert_eq!(message(&mut client).await, line);
+    }
+
+    #[tokio::test]
     async fn nothing_the_server_sends_contains_the_token() {
         let rig = rig().await;
         rig.source.start("t1", "", 256);
