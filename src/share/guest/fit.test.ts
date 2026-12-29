@@ -24,20 +24,30 @@ describe('placeTerminal', () => {
     ['tablet', [820, 1080], 80, 24, 16.4, false, false],
     ['laptop', [999, 672], 160, 45, 11, true, false],
     ['desktop', [1160, 852], 160, 45, 11.8, false, false],
-    ['desktop', [1160, 852], 80, 24, 23.3, false, false],
-    ['large', [1640, 1032], 80, 24, 28, false, false],
+    ['desktop', [1160, 852], 80, 24, 20, false, false],
+    ['large', [1640, 1032], 80, 24, 20, false, false],
     ['large', [1640, 1032], 160, 45, 16.7, false, false],
-    ['large, small terminal', [1640, 1032], 40, 10, 28, false, false],
+    ['large, small terminal', [1640, 1032], 40, 10, 20, false, false],
   ] as const)('%s %j, %i x %i: %f px', (_name, view, cols, rows, font, overflowX, overflowY) => {
     expect(place([...view], cols, rows)).toMatchObject({ font, overflowX, overflowY });
   });
 
-  it('centres what fits', () => {
-    const { left, top, scale, box } = place([1640, 1032], 80, 24);
-    const { width, height } = terminal(80, 24);
-    expect(left).toBeCloseTo((1640 - width * scale) / 2);
-    expect(top).toBeCloseTo((1032 - height * scale) / 2);
+  it.each(['auto', 'whole', 14] as const)('puts a small terminal at the top left, on a surface that fills the view: %s', zoom => {
+    const { left, top, scale, box, surface } = place([1640, 1032], 80, 24, zoom);
+    expect([left, top]).toEqual([8, 8]);
     expect(box).toEqual({ width: 1640, height: 1032 });
+    expect(surface.width * scale).toBeCloseTo(1640 - 16);
+    expect(surface.height * scale).toBeCloseTo(1032 - 16);
+  });
+
+  it('has a surface no smaller than the terminal where that is larger than the view', () => {
+    const { surface, overflowX, overflowY } = place([844, 390], 160, 45);
+    expect([overflowX, overflowY]).toEqual([true, true]);
+    expect(surface.width).toBeGreaterThanOrEqual(terminal(160, 45).width);
+    expect(surface.height).toBeGreaterThanOrEqual(terminal(160, 45).height);
+    // Too wide only: it still goes down to the end of the view.
+    const wide = place([390, 750], 160, 45);
+    expect(wide.surface.height * wide.scale).toBeCloseTo(750 - 16);
   });
 
   it('starts at the top when it is too wide, without an empty band above it', () => {
@@ -61,22 +71,11 @@ describe('placeTerminal', () => {
       }
     });
 
-    it.each([
-      // cols, rows -> font: above 20 px only as far as it stays clear
-      [50, 12, 24.1], [40, 11, 26.25], [40, 9, 28],
-      // 20 px was under it before, too
-      [50, 15, 20],
-    ])('does not grow under it: %i x %i, %f px', (cols, rows, font) => {
-      const placed = under(cols, rows);
-      expect(placed.font).toBeCloseTo(font, 1);
-      expect(placed.overflowY).toBe(rows === 15);
-      expect(placed.top).toBeGreaterThanOrEqual(52);
-    });
-
-    it('stays centred when it is clear of it anyway', () => {
-      const { top, scale, box, overflowY } = under(80, 10);
-      expect(top).toBeCloseTo((390 - 160 * scale) / 2);
-      expect([box.height, overflowY]).toEqual([390, false]);
+    it.each([[80, 10], [50, 12], [40, 11], [40, 9]])('starts below it and does not scroll when it is small: %i x %i', (cols, rows) => {
+      const { font, top, scale, box, overflowY, surface } = under(cols, rows);
+      expect(font).toBeLessThanOrEqual(20);
+      expect([top, box.height, overflowY]).toEqual([52, 390, false]);
+      expect(top + surface.height * scale).toBeCloseTo(390 - 8);
     });
   });
 
@@ -91,15 +90,7 @@ describe('placeTerminal', () => {
   it('shows all of it when asked, however small', () => {
     const placed = place([390, 750], 160, 45, 'whole');
     expect(placed).toMatchObject({ font: 3.8, overflowX: false, overflowY: false });
-    expect(place([1640, 1032], 80, 24, 'whole').font).toBe(28);
-  });
-
-  it.each(['auto', 'whole'] as const)('fills the view with a small terminal until it touches one side: %s', zoom => {
-    for (const [view, touches] of [[[1160, 852], 'width'], [[1500, 600], 'height']] as const) {
-      const { scale, font } = place([...view], 80, 24, zoom);
-      expect(font).toBeGreaterThan(20);
-      expect(terminal(80, 24)[touches] * scale).toBeCloseTo(view[touches === 'width' ? 0 : 1] - 16);
-    }
+    expect(place([1640, 1032], 80, 24, 'whole').font).toBe(20);
   });
 
   it('uses the font the guest chose, within limits', () => {

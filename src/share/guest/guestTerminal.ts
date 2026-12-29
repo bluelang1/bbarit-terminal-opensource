@@ -101,7 +101,8 @@ export function createGuestTerminal(
   let baseFont = look.fontSize;
   let zoom = options.zoom ?? 'auto';
   let frame = options.frame ?? { minFont: MIN_FONT, roomAbove: 0 };
-  let placed: Placement = { font: baseFont, scale: 1, left: 0, top: 0, box: { width: 0, height: 0 }, overflowX: false, overflowY: false };
+  const none: Size = { width: 0, height: 0 };
+  let placed: Placement = { font: baseFont, scale: 1, left: 0, top: 0, box: none, surface: none, overflowX: false, overflowY: false };
   let view: Size = { width: 0, height: 0 };
   let following = true;
   /** A finger is on the terminal. */
@@ -157,8 +158,9 @@ export function createGuestTerminal(
     // Set from script, which the page's CSP allows whatever its style-src says.
     box.style.width = `${placed.box.width}px`;
     box.style.height = `${placed.box.height}px`;
-    mount.style.width = `${natural.width}px`;
-    mount.style.height = `${natural.height}px`;
+    // xterm paints all of this with its background and has its scroll bar at the end of it.
+    mount.style.width = `${placed.surface.width}px`;
+    mount.style.height = `${placed.surface.height}px`;
     mount.style.left = `${placed.left}px`;
     mount.style.top = `${placed.top}px`;
     mount.style.transform = `scale(${placed.scale})`;

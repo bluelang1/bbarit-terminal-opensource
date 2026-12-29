@@ -622,8 +622,6 @@
   top: 0;
   left: 0;
   transform-origin: 0 0;
-  /* Where the host's screen ends. */
-  outline: 1px solid rgba(128, 128, 128, 0.35);
 }
 .share-screen-scaled .xterm {
   height: 100%;

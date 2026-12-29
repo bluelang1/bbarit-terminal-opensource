@@ -2,6 +2,7 @@
 // ?state=token|refused|revoked|connecting|waiting|reconnecting|ended|replaced|closing|slow|busy  ?lang=ko|en
 // ?output=claude (a full-screen agent, still) | log (200 lines of scrollback, one more per second)
 // ?cols=160&rows=45  size of the host's terminal     ?status=working|blocked|done|idle
+// ?resize=1          without ?output: after 12 s the host's terminal gets 80 x 24, which wraps the box in it
 // ?history=40        number of requests              ?host=…&tab=…  names in the header
 // ?w=390&h=844       size of the page itself, to see a phone's layout in a desktop browser
 // ?state=name | name-refused   the form for the name
@@ -220,7 +221,7 @@ function fakeTransport(): ShareTransport {
     timer = setInterval(() => {
       send({ t: 'out', data: `line ${++n}\r\n` });
       if (n % 5 === 0 && !params.has('status')) send({ ...status, status: { state: states[(n / 5) % states.length] } });
-      if (n === 12 && !params.has('cols') && !params.has('rows')) send({ t: 'size', cols: 80, rows: 24 });
+      if (n === 12 && params.has('resize')) send({ t: 'size', cols: 80, rows: 24 });
     }, 1_000);
   };
   return {

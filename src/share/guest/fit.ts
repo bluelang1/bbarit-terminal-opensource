@@ -10,8 +10,9 @@ export type Zoom = 'auto' | 'whole' | number;
 /** Smallest font of `auto`, and the one for a view that is less than SHORT_VIEW high. */
 export const MIN_FONT = 11;
 export const MIN_FONT_SHORT = 10;
-/** Limits of what the guest can choose, with the buttons and by pinching. The largest is also that of
- *  `auto` and `whole`, so that a small terminal fills the view. */
+/** Largest font of `auto` and `whole`. */
+export const MAX_FONT = 20;
+/** Limits of what the guest can choose, with the buttons and by pinching. */
 export const SMALLEST_FONT = 8;
 export const LARGEST_FONT = 28;
 /** The sizes in the menu. */
@@ -23,16 +24,11 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 
 export const minFontFor = (viewHeight: number): number => (viewHeight < SHORT_VIEW ? MIN_FONT_SHORT : MIN_FONT);
 
-/** `auto` and `whole` go above this only where the terminal stays clear of what floats over the top. */
-const LARGE_ENOUGH = 20;
-
-/** Font for a terminal that is `natural` large when drawn with `baseFont`, in `area`. `roomAbove`:
- *  see placeTerminal. */
-export function fontFor(natural: Size, baseFont: number, area: Size, zoom: Zoom, minFont: number, roomAbove = 0): number {
+/** Font for a terminal that is `natural` large when drawn with `baseFont`, in `area`. */
+export function fontFor(natural: Size, baseFont: number, area: Size, zoom: Zoom, minFont: number): number {
   if (typeof zoom === 'number') return clamp(zoom, SMALLEST_FONT, LARGEST_FONT);
   if (!(natural.width > 0 && natural.height > 0 && area.width > 0 && area.height > 0)) return baseFont;
-  const filling = (height: number) => baseFont * Math.min(area.width / natural.width, height / natural.height);
-  const whole = Math.min(LARGEST_FONT, Math.max(Math.min(LARGE_ENOUGH, filling(area.height)), filling(area.height - roomAbove)));
+  const whole = Math.min(MAX_FONT, baseFont * Math.min(area.width / natural.width, area.height / natural.height));
   return zoom === 'whole' ? whole : Math.max(minFont, whole);
 }
 
@@ -49,37 +45,36 @@ export interface Placement {
   top: number;
   /** The box to scroll in: as large as the view, or larger when the picture does not fit. */
   box: Size;
+  /** The empty terminal around the picture, down to the end of the box; not scaled, like `natural`. */
+  surface: Size;
   overflowX: boolean;
   overflowY: boolean;
 }
 
-/** Centred where all of it fits; from the left and the top, with `pad` around it, where it does not.
+/** From the left and the top, with `pad` around it, like the text in a terminal window.
  *  `roomAbove`: something floats over the top of the view. That much more can be scrolled to above
- *  the first row, so no row stays under it; the font only stops growing for it, above LARGE_ENOUGH. */
+ *  the first row, so no row stays under it; the font does not get smaller for it. */
 export function placeTerminal(
   natural: Size, baseFont: number, view: Size, options: { zoom: Zoom; minFont: number; pad: number; roomAbove?: number },
 ): Placement {
   const { zoom, minFont, pad, roomAbove = 0 } = options;
   const area = { width: view.width - 2 * pad, height: view.height - 2 * pad };
-  const font = fontFor(natural, baseFont, area, zoom, minFont, roomAbove);
+  const font = fontFor(natural, baseFont, area, zoom, minFont);
   const scale = font / baseFont;
   const picture = { width: natural.width * scale, height: natural.height * scale };
   const first = pad + roomAbove;
   // Half a pixel of rounding is not worth a scroll bar.
   const overflowX = picture.width > area.width + 0.5;
   const overflowY = picture.height > area.height - roomAbove + 0.5;
-  return {
-    font,
-    scale,
-    left: overflowX ? pad : Math.max(0, (view.width - picture.width) / 2),
-    top: overflowX || overflowY ? first : Math.max(roomAbove && first, (view.height - picture.height) / 2),
-    box: {
-      width: overflowX ? Math.ceil(picture.width + 2 * pad) : view.width,
-      height: overflowY ? Math.ceil(picture.height + first + pad) : view.height,
-    },
-    overflowX,
-    overflowY,
+  const box = {
+    width: overflowX ? Math.ceil(picture.width + 2 * pad) : view.width,
+    height: overflowY ? Math.ceil(picture.height + first + pad) : view.height,
   };
+  const surface = {
+    width: Math.max(natural.width, (box.width - 2 * pad) / scale),
+    height: Math.max(natural.height, (box.height - first - pad) / scale),
+  };
+  return { font, scale, left: pad, top: first, box, surface, overflowX, overflowY };
 }
 
 /** Rows kept in view above and below the cursor: under it are the input box and its hints. */

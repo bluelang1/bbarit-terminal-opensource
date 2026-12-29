@@ -519,6 +519,18 @@ describe('createGuestTerminal', () => {
     terminal.dispose();
   });
 
+  it('fills the view with its background when the terminal of the host is small', async () => {
+    const terminal = await openMeasured(45, 'x', { frame: { minFont: 10, roomAbove: 44 } });
+    terminal.show({ t: 'size', cols: 40, rows: 9 });
+    await written(terminal);
+    const { left, top, width, height, transform } = terminal.mount.style;
+    const scale = Number(/scale\((.+)\)/.exec(transform)![1]);
+    expect([left, top, scale * 14]).toEqual(['8px', '52px', 20]);
+    expect(parseFloat(width) * scale).toBeCloseTo(844 - 16);
+    expect(parseFloat(height) * scale).toBeCloseTo(390 - 52 - 8);
+    terminal.dispose();
+  });
+
   it('keeps the chosen zoom when the terminal changes its size', async () => {
     const terminal = await openMeasured(45, 'x', { zoom: 'whole' });
     expect(terminal.onView.mock.lastCall![0].font).toBeCloseTo(((390 - 16) / (45 * 16)) * 14);
