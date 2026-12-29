@@ -11,7 +11,7 @@ import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
 import { agentPresenceOf, setAgentPresenceHost } from '../../terminal/agentPresence';
 import { recordReportedPrompt } from '../../terminal/claudePromptReport';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from '../../terminal/claudeSubmitKey';
-import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markLeftover } from '../../terminal/inputBox';
+import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markLeftover, notePoppedOut } from '../../terminal/inputBox';
 import { resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../../terminal/inputGate';
 import { dropLastCommand } from '../../terminal/lastCommand';
 import { agentProgramRunning, rollupAgentState } from '../../terminal/programStatus';
@@ -294,6 +294,70 @@ describe('a text of the host never gets into a shell', () => {
     expect(sent).toEqual(['one', 'two', '[손님 민수] three [/손님]']);
     expect(history()).toEqual([['three', 'sent'], ['two', 'sent'], ['one', 'sent']]);
   });
+});
+
+describe('a text of the host that is in the box without its Enter', () => {
+  it('because a dialog has opened, and that is cancelled then, gets none any more, also when the agent ends', async () => {
+    const { ask } = await setup();
+    onWrite = () => { onWrite = () => {}; report('state=blocked'); };
+    add('mine');
+    await settle();
+    expect(lineOf()).toEqual([['mine', 'owed', 'dialog']]);
+    expect(cancelRequest('t1', requestRowsOf('t1')[0].id)).toBe('cancelled');
+    ask('b');
+    report('state=idle');
+    await settle(60_000);
+    expect([sent, lineOf(), inputBoxMayHoldText('t1')]).toEqual([[], [['b', 'waiting', 'box']], true]);
+    report('state=clear');
+    await settle(60_000);
+    expect([plain(box), sent]).toEqual(['mine', []]);
+    expect(history()).toEqual([['b', 'refused', 'no-agent'], ['mine', 'refused', 'cancelled']]);
+  });
+
+  it('because a dialog has opened, in which the agent ends, gets none either', async () => {
+    await setup();
+    onWrite = () => { onWrite = () => {}; report('state=blocked'); };
+    add('mine');
+    await settle();
+    report('state=clear');
+    await settle(60_000);
+    expect([plain(box), sent, history()]).toEqual(['mine', [], [['mine', 'refused', 'no-agent']]]);
+  });
+
+  it.each<[string, () => void]>([
+    ['the saved output is written again', () => { away = true; }],
+    ['the tab goes into a window of its own', () => { away = true; notePoppedOut('t1'); }],
+  ])('gets none when %s, and holds the next one afterwards', async (_, act) => {
+    const { ask } = await setup();
+    onWrite = () => { onWrite = () => {}; act(); };
+    add('mine');
+    await settle(10_000);
+    away = false;
+    ask('b');
+    await settle(60_000);
+    expect([sent, history(), lineOf()]).toEqual([[], [['b', 'queued'], ['mine', 'refused', 'no-agent']], [['b', 'waiting', 'box']]]);
+  });
+});
+
+it('is not typed when the host cancels it during the last look', async () => {
+  const { api } = await setup();
+  vi.spyOn(api, 'ownGate').mockImplementationOnce(async () => {
+    expect(cancelRequest('t1', requestRowsOf('t1')[0].id)).toBe('cancelled');
+    return { ok: true };
+  });
+  add('mine');
+  await settle(60_000);
+  expect([written, history(), lineOf()]).toEqual(['', [['mine', 'refused', 'cancelled']], []]);
+});
+
+it('cannot be cancelled by a guest', async () => {
+  const { api } = await setup();
+  report('state=working');
+  add('mine');
+  const orderId = api.order('cancel', requestRowsOf('t1')[0].id);
+  await settle();
+  expect(api.orderAnswers).toEqual([{ orderId, ok: false, reason: 'gone' }]);
+  expect([lineOf(), history()]).toEqual([[['mine', 'waiting', 'working']], [['mine', 'queued']]]);
 });
 
 describe('in a tab whose agent does not report its state, a text of the host', () => {

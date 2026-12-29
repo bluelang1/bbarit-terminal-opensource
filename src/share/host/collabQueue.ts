@@ -684,6 +684,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       const line = lines.get(terminalId);
       const item = line?.items.find(({ request }) => request.requestId === requestId);
       if (!line || !item) return seen.get(requestId) ? 'tooLate' : 'gone';
+      // The server lets no guest ask for that. It is no request of theirs.
+      if (by === 'author' && isOwn(item.request)) return 'gone';
       if (item.state === 'writing') return 'tooLate';
       if (item.state === 'owed') {
         // The gate has pressed it already.
