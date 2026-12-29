@@ -36,6 +36,11 @@ export const historyWidth = (wanted: number | undefined, viewWidth: number): num
 export type ThemeChoice = 'system' | 'light' | 'dark';
 export const THEME_CHOICES: readonly ThemeChoice[] = ['system', 'light', 'dark'];
 
+/** How the page is drawn, with every theme: calm.css, or guest.css and collab.css as they are. */
+export type StyleChoice = 'calm' | 'comic';
+export const STYLE_CHOICES: readonly StyleChoice[] = ['calm', 'comic'];
+export const DEFAULT_STYLE: StyleChoice = 'calm';
+
 export interface GuestPrefs {
   zoom: Zoom;
   /** Requests open in the `wide` layout; not set = by width. */
@@ -45,6 +50,8 @@ export interface GuestPrefs {
   oldestFirst?: boolean;
   /** Not set = like the system. */
   theme?: ThemeChoice;
+  /** Not set = DEFAULT_STYLE. */
+  style?: StyleChoice;
   /** Keep the screen of the device on. */
   awake?: boolean;
 }
@@ -54,7 +61,7 @@ const PREFS_KEY = 'bbarit-share-view';
 export function loadPrefs(): GuestPrefs {
   try {
     const stored = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}');
-    const { zoom, theme } = stored;
+    const { zoom, theme, style } = stored;
     const known = zoom === 'whole' || (typeof zoom === 'number' && zoom >= SMALLEST_FONT && zoom <= LARGEST_FONT);
     const flag = (value: unknown) => (typeof value === 'boolean' ? value : undefined);
     return {
@@ -63,6 +70,7 @@ export function loadPrefs(): GuestPrefs {
       historyWidth: typeof stored.historyWidth === 'number' && stored.historyWidth >= MIN_HISTORY ? stored.historyWidth : undefined,
       oldestFirst: flag(stored.oldestFirst),
       theme: THEME_CHOICES.includes(theme) ? theme : undefined,
+      style: STYLE_CHOICES.includes(style) ? style : undefined,
       awake: flag(stored.awake),
     };
   } catch {

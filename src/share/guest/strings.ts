@@ -47,6 +47,9 @@ export interface GuestStrings {
   themeSystem: string;
   themeLight: string;
   themeDark: string;
+  style: string;
+  styleCalm: string;
+  styleComic: string;
   fullscreen: string;
   fullscreenOff: string;
   awake: string;
@@ -256,6 +259,9 @@ const ko: GuestStrings = {
   themeSystem: '시스템',
   themeLight: '밝게',
   themeDark: '어둡게',
+  style: '화면 스타일',
+  styleCalm: '차분',
+  styleComic: '만화',
   fullscreen: '전체 화면',
   fullscreenOff: '전체 화면 끝내기',
   awake: '화면 꺼지지 않게',
@@ -428,6 +434,9 @@ const en: GuestStrings = {
   themeSystem: 'System',
   themeLight: 'Light',
   themeDark: 'Dark',
+  style: 'Style',
+  styleCalm: 'Calm',
+  styleComic: 'Comic',
   fullscreen: 'Full screen',
   fullscreenOff: 'Leave full screen',
   awake: 'Keep the screen on',
