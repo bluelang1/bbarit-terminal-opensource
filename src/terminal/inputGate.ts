@@ -955,6 +955,8 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
       if (isBlocked(terminalId) || host?.isReplaying?.(terminalId)) return 'blocked';
       const ended = agentEndedWhy(terminalId);
       if (ended) { dropPending(g, ended); return 'stopped'; }
+      // The owed Enter of a guest's text follows the same rule as the text: Claude tabs only.
+      if (isForeignRefused(terminalId, rec.opts)) { dropPending(g, 'cancelled'); return 'stopped'; }
       const enter = resolveWriter(terminalId, rec.opts);
       if (!enter) { dropPending(g, 'disposed'); return 'stopped'; }
       noteAutomaticInput(terminalId, rec.text, rec.source);
