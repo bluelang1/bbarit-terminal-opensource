@@ -103,8 +103,19 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
   }, []);
 
   const you = hello?.you ?? null;
-  const rows = useMemo(() => ownRequests(sent, history, you), [sent, history, you]);
-  const line = useMemo(() => lineRows(queue, history, rows, you, orders), [queue, history, rows, you, orders]);
+  // What this guest has cancelled is gone at once: the line and the history come later. A row that the
+  // history keeps of it would only say that it was refused.
+  const cancelled = Object.keys(orders).filter(ref => orders[ref].state === 'done').join(' ');
+  const isCancelled = ({ answer }: SentRequest) => answer?.ok === true && answer.ref !== undefined && cancelled.split(' ').includes(answer.ref);
+  if (sent.some(isCancelled)) setSent(sent.filter(request => !isCancelled(request)));
+  const rows = useMemo(
+    () => ownRequests(sent, history, you).filter(({ ref }) => ref === undefined || !cancelled.split(' ').includes(ref)),
+    [sent, history, you, cancelled],
+  );
+  const line = useMemo(
+    () => lineRows(queue, history, rows, you, orders).filter(({ id }) => !cancelled.split(' ').includes(id)),
+    [queue, history, rows, you, orders, cancelled],
+  );
 
   // What became of a request, and of a message that did not go.
   const spokenStates = useRef<ReadonlyMap<string, string>>(new Map());

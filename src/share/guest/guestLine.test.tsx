@@ -88,10 +88,33 @@ it('cancels an own request, and the button is used once', () => {
   fireEvent.click(buttons(2)[0]);
   fireEvent.click(buttons(2)[0]);
   expect(sent).toEqual([fixture.client.cancel]);
-  result('rq3', { ok: true, ref: 'rq3' });
   expect(buttons(2)[0].disabled).toBe(true);
+  result('rq3', { ok: true, ref: 'rq3' });
+  expect(rows().length).toBe(2);
   queue(['rq1', 'rq2']);
   expect(rows().length).toBe(2);
+});
+
+it('shows nothing more of a request that this guest has cancelled, and does not say that the host did', () => {
+  const { view, queue, buttons, sent, result, rows, own, message, spoken } = setup(hello, []);
+  fireEvent.change(view.container.querySelector('.share-ask textarea')!, { target: { value: 'mine' } });
+  fireEvent.click([...view.container.querySelectorAll('.share-ask button')].find(button => button.textContent === ko.send)!);
+  const { id } = sent.find(msg => (msg as { t: string }).t === 'request') as { id: string };
+  result(id, { ok: true, ref: 'rq7' });
+  const row = waiting('rq7', 'mine', 'p1');
+  message({ t: 'history', items: [row] });
+  queue(['rq7']);
+  fireEvent.click(buttons(0)[0]);
+  result('rq7', { ok: true, ref: 'rq7' });
+  const nothing = () => expect([rows().length, own().length, spoken()]).toEqual([0, 0, '']);
+  nothing();
+  // The line and the history come later, in any order. Of one that was in the box the history keeps a row.
+  queue([]);
+  nothing();
+  message({ t: 'history', items: [{ ...row, status: 'refused', reason: 'cancelled' }] });
+  nothing();
+  message({ t: 'history', items: [] });
+  nothing();
 });
 
 it('sends the own first one when the host says that it can go, and never one of somebody else', () => {
