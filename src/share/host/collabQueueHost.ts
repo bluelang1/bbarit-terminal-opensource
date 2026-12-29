@@ -13,7 +13,7 @@ import {
 } from '../../terminal/inputGate';
 import { isManualTab } from '../../terminal/manualTab';
 import type { AgentTabState } from '../../terminal/programStatus';
-import { addRequest, noteGuestLine, noteOwnLine, updateRequest } from '../../terminal/requestHistory';
+import { addRequest, noteGuestLine, noteOwnLine, removeRequest, updateRequest } from '../../terminal/requestHistory';
 import { setCollabHold } from './collabHold';
 import { createCollabQueue, type CollabQueue, type OwnAnswer, type QueueRow } from './collabQueue';
 import { startQueuePublisher } from './queuePublisher';
@@ -46,7 +46,7 @@ export const requestRowsOf = (terminalId: string): readonly QueueRow[] => runnin
 export const useRequestRows = (terminalId: string): readonly QueueRow[] => useSyncExternalStore(subscribeRequestRows, () => requestRowsOf(terminalId));
 /** What the answers mean: CollabQueue. */
 export const cancelRequest = (terminalId: string, requestId: string): ReturnType<CollabQueue['cancel']> => (
-  running?.cancel(terminalId, requestId) ?? 'gone');
+  running?.cancel(terminalId, requestId, 'host') ?? 'gone');
 export const sendRequestNow = (terminalId: string, requestId: string): ReturnType<CollabQueue['sendNow']> => (
   running?.sendNow(terminalId, requestId, 'host') ?? 'gone');
 export const addOwnRequest = (terminalId: string, text: string): OwnAnswer => running?.addOwn(terminalId, text) ?? 'off';
@@ -98,6 +98,7 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     noteLine: (id, line, ownRow) => { if (ownRow === undefined) noteGuestLine(id, line); else noteOwnLine(id, line, ownRow); },
     record: addRequest,
     update: updateRequest,
+    remove: removeRequest,
     setHold: (id, kind) => setCollabHold(id, kind === 'noReaction' ? { kind, goOn: () => queue.goOn(id) } : kind && { kind }),
     now: () => Date.now(),
     sleep: (ms) => new Promise((done) => { setTimeout(done, ms); }),
@@ -117,7 +118,7 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
   noteWhoTypes();
   /** From the author, as the server has checked. Whether it can be done is for the line to say. */
   const onOrder = ({ orderId, terminalId, requestId, what }: GuestOrder) => {
-    const done = what === 'cancel' ? queue.cancel(terminalId, requestId) : queue.sendNow(terminalId, requestId, 'author');
+    const done = what === 'cancel' ? queue.cancel(terminalId, requestId, 'author') : queue.sendNow(terminalId, requestId, 'author');
     const isOk = done === 'cancelled' || done === 'sending';
     api.orderAnswer({ orderId, ...(isOk ? { ok: true } : { ok: false, reason: done }) })
       .catch(() => { console.error('[Share] share_order_answer failed'); });

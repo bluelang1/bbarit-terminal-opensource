@@ -36,9 +36,11 @@ import {
   loadRequestHistory,
   parseStoredRequests,
   recordHostPrompt,
+  removeRequest,
   requestHistoryKey,
   requestHistoryOf,
   subscribeRequestHistory,
+  updateRequest,
   type SharedRequest,
 } from './requestHistory';
 
@@ -94,6 +96,24 @@ describe('request history store', () => {
     expect(total).toBeLessThanOrEqual(REQUEST_HISTORY_TOTAL_TEXT);
     expect(texts(big).length).toBeGreaterThanOrEqual(20);
     expect(texts(big)[0].startsWith('50 ')).toBe(true);
+  });
+
+  it('gives a waiting request no place of another until it is sent, and removes one without a trace', async () => {
+    for (let i = 1; i <= REQUEST_HISTORY_LIMIT; i++) addRequest(entry(T, i));
+    const before = texts(T);
+    const waiting = entry(T, 900, { status: 'queued', text: 'x'.repeat(REQUEST_HISTORY_TOTAL_TEXT) });
+    addRequest(waiting);
+    expect(texts(T).slice(1)).toEqual(before);
+    removeRequest(T, waiting.id);
+    removeRequest(T, 'nothing');
+    removeRequest(`${T}-other`, waiting.id);
+    expect(texts(T)).toEqual(before);
+    await settle();
+    expect(saved(T)).toEqual(before);
+
+    addRequest(entry(T, 901, { status: 'queued' }));
+    updateRequest(T, 'r901', { status: 'sent' });
+    expect(texts(T)).toEqual(['text 901', ...before.slice(0, -1)]);
   });
 
   it('keeps a text up to the limit whole and marks a longer one as cut', () => {

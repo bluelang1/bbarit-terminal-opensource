@@ -1266,7 +1266,7 @@ describe('a request that its author sends now', () => {
         byHost.push(isHostSent);
         return { ok: true, waitedMs: 0 };
       },
-      noteLine: () => {}, record: () => {}, update: () => {}, setHold: () => {},
+      noteLine: () => {}, record: () => {}, update: () => {}, remove: () => {}, setHold: () => {},
       now: () => Date.now(), sleep: (ms) => new Promise((done) => { setTimeout(done, ms); }),
       ...more,
     });

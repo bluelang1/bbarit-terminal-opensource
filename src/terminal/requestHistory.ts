@@ -80,15 +80,23 @@ function isSharedRequest(v: unknown, terminalId: string): v is SharedRequest {
     && optionalOneOf(a.invite, ['personal', 'common']);
 }
 
-/** Newest first: `newer` in front of `older`, each id once, within both limits (the newest always stays). */
+/**
+ * Newest first: `newer` in front of `older`, each id once, within both limits (the newest always stays).
+ * What still waits is not counted: it can be cancelled without a trace, and must not have pushed anything
+ * out by then. The line it waits in has limits of its own (collabQueue.ts).
+ */
 export function mergeRequests(newer: readonly SharedRequest[], older: readonly SharedRequest[]): SharedRequest[] {
   const seen = new Set<string>();
   const out: SharedRequest[] = [];
+  let count = 0;
   let total = 0;
   for (const r of [...newer, ...older]) {
     if (seen.has(r.id)) continue;
-    total += r.text.length;
-    if (out.length >= REQUEST_HISTORY_LIMIT || (out.length > 0 && total > REQUEST_HISTORY_TOTAL_TEXT)) break;
+    if (r.status !== 'queued') {
+      total += r.text.length;
+      if (count >= REQUEST_HISTORY_LIMIT || (count > 0 && total > REQUEST_HISTORY_TOTAL_TEXT)) break;
+      count += 1;
+    }
     seen.add(r.id);
     out.push(r);
   }
@@ -217,7 +225,18 @@ export function updateRequest(terminalId: string, id: string, change: Pick<Share
   const h = histories.get(terminalId);
   const old = h?.entries.find((r) => r.id === id);
   if (!h || !old) return;
-  h.entries = h.entries.map((r) => (r === old ? { ...old, ...change } : r));
+  // From now on it counts for the limits.
+  h.entries = mergeRequests([], h.entries.map((r) => (r === old ? { ...old, ...change } : r)));
+  h.dirty = true;
+  sync(terminalId);
+  notify();
+}
+
+/** Its author took it back before anything was typed: nothing of it is kept. */
+export function removeRequest(terminalId: string, id: string): void {
+  const h = histories.get(terminalId);
+  if (!h?.entries.some((r) => r.id === id)) return;
+  h.entries = h.entries.filter((r) => r.id !== id);
   h.dirty = true;
   sync(terminalId);
   notify();

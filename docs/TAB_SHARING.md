@@ -153,7 +153,9 @@ Who may do what with a request that waits:
 
 The app checks who wrote a request by the guest's connection, not by what the page shows. A guest whose input
 you blocked can do neither. A request that has started to go in cannot be cancelled ("It has started to go
-in"); one whose text is in the box behind an open approval can, and its text stays in the box. A guest cannot
+in"); one whose text is in the box behind an open approval can, and its text stays in the box. A request
+that its guest cancels before anything of it was typed leaves the history, too; one that you cancel stays there
+as refused. What waits does not count for the limits of the history, so it pushes nothing out. A guest cannot
 say that your input box is empty, so while text of yours may be in it only you can send. As the app sends the
 first request by itself as soon as nothing is in the way, guests see **Send** only for a moment, if at all.
 
@@ -529,7 +531,8 @@ of them are paused start them again. This was not tried with this app either.
 - One connection per personal invite, and one per browser with the common invite. When the same one
   connects from another place, the earlier connection is closed.
 - One guest can send 3 requests at once, then one a second, and 5 chat messages at once, then one a
-  second. Cancelling and sending what waits has a limit of its own: 5 at once, then one a second. All guests of a tab together can send 20 chat messages at once, then 600 a minute.
+  second. Cancelling and sending what waits has a limit of its own: 5 at once, then one a second. A guest who
+  has cancelled 5 own requests within a minute can send the next one when the first of them is a minute ago. All guests of a tab together can send 20 chat messages at once, then 600 a minute.
 - The internet address is a temporary Cloudflare one. It changes with every new tunnel.
 - The tokens you see in the dialog are gone after a restart of the app; the ones your guests
   have still work.

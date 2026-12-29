@@ -11,7 +11,7 @@ import { confirmInputBoxEmpty } from '../../terminal/inputBox';
 import { resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../../terminal/inputGate';
 import { dropLastCommand } from '../../terminal/lastCommand';
 import type { AgentTabState } from '../../terminal/programStatus';
-import { dropRequestHistory, requestHistoryOf } from '../../terminal/requestHistory';
+import { addRequest, dropRequestHistory, REQUEST_HISTORY_LIMIT, requestHistoryOf } from '../../terminal/requestHistory';
 import { requestRowsOf, startCollabQueue } from './collabQueueHost';
 import type { QueueRow } from './collabQueue';
 import { createFakeShareApi, fakeParticipant, fakeShare } from './fakeShareApi';
@@ -69,7 +69,7 @@ describe('what the author wants', () => {
     await settle(0);
     expect(api.orderAnswers).toEqual([{ orderId: order, ok: true }]);
     expect(requestRowsOf('t1').map((r) => r.id)).toEqual([a]);
-    expect(requestHistoryOf('t1').find((r) => r.id === b)).toMatchObject({ status: 'refused', refusedReason: 'cancelled' });
+    expect(requestHistoryOf('t1').map((r) => r.id)).toEqual([a]);
     const again = api.order('cancel', b);
     await settle(0);
     expect(api.orderAnswers.at(-1)).toEqual({ orderId: again, ok: false, reason: 'gone' });
@@ -77,6 +77,38 @@ describe('what the author wants', () => {
     await settle(5_000);
     expect(written).toContain(' a ');
     expect(written).not.toContain(' b ');
+  });
+
+  it('pushes nothing out of a full history, however often a guest asks and cancels', async () => {
+    agent = 'working';
+    const { api, ask } = await setup();
+    for (let i = 0; i < REQUEST_HISTORY_LIMIT; i++) {
+      const author = i % 2 ? { id: 'host', name: '', kind: 'host' as const } : { id: 'p2', name: '지영', kind: 'guest' as const };
+      addRequest({ id: `old${i}`, terminalId: 't1', at: i, kind: 'prompt', author, text: `old ${i}`, status: 'sent' });
+    }
+    const before = requestHistoryOf('t1').map((r) => r.id);
+    for (let i = 0; i < 20; i++) {
+      const id = ask(`again ${i}`);
+      await settle(500);
+      expect(requestHistoryOf('t1')[0]).toMatchObject({ id, status: 'queued' });
+      api.order('cancel', id);
+      await settle(500);
+    }
+    expect(api.orderAnswers.filter((x) => x.ok).length).toBe(20);
+    expect(requestHistoryOf('t1').map((r) => r.id)).toEqual(before);
+  });
+
+  it('leaves the row of a cancelled request whose text is in the box already', async () => {
+    const { api, ask } = await setup();
+    const a = ask('a');
+    for (let i = 0; i < 500 && written === ''; i++) await settle(10);
+    report('blocked');
+    await settle(5_000);
+    expect(requestRowsOf('t1').map((r) => r.state)).toEqual(['owed']);
+    api.order('cancel', a);
+    await settle(0);
+    expect(api.orderAnswers.map((x) => x.ok)).toEqual([true]);
+    expect(requestHistoryOf('t1')).toMatchObject([{ id: a, status: 'refused', refusedReason: 'cancelled' }]);
   });
 
   it('comes too late once the first character went in', async () => {

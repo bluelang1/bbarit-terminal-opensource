@@ -31,6 +31,10 @@ pub const MAX_SHARE_WAITING: usize = 20;
 /// The last of those places are for guests with a personal invite: enough for two of them, however
 /// many names somebody with the common token goes by.
 const KEPT_WAITING: usize = 2 * MAX_WAITING;
+/// Who has cancelled so many own requests within this time can ask for nothing until the first of
+/// them is that old.
+const MAX_CANCELS: usize = 5;
+const CANCEL_WINDOW: Duration = Duration::from_secs(60);
 /// Messages kept of the group room, and of each 1:1.
 pub const MAX_CHATS: usize = 200;
 /// People remembered who came with the common token. Somebody new takes the place of who is gone
@@ -83,6 +87,8 @@ pub(super) struct Participant {
     requests: Bucket,
     /// To cancel or send what waits. Of its own: who has just asked three times can take it back.
     orders: Bucket,
+    /// Own requests taken back within the last [`CANCEL_WINDOW`].
+    cancelled: VecDeque<Instant>,
     chats: Bucket,
     typed: Bucket,
     typing_until: Option<Instant>,
@@ -103,6 +109,7 @@ impl Participant {
             gone: None,
             requests: Bucket::new(3, 60),
             orders: Bucket::new(5, 60),
+            cancelled: VecDeque::new(),
             chats: Bucket::new(5, 60),
             typed: Bucket::new(2, 120),
             typing_until: None,
@@ -113,6 +120,13 @@ impl Participant {
     pub fn leave(&mut self) {
         self.gone = Some(Instant::now());
         self.typing_until = None;
+    }
+
+    /// A request that is cancelled gives its place back at once. The app writes the history for each
+    /// one twice, so who only asks and cancels has to wait for a while.
+    fn cancels_too_much(&mut self, now: Instant) -> bool {
+        self.cancelled.retain(|at| now.saturating_duration_since(*at) < CANCEL_WINDOW);
+        self.cancelled.len() >= MAX_CANCELS
     }
 
     fn author(&self) -> ChatAuthor {
@@ -842,7 +856,7 @@ impl Registry {
             let person = room.person_mut(&id).ok_or(RefusedReason::NotAllowed)?;
             let places = if person.common { MAX_SHARE_WAITING - KEPT_WAITING } else { MAX_SHARE_WAITING };
             let full = own >= MAX_WAITING || all >= places;
-            if !person.requests.take(now) {
+            if !person.requests.take(now) || person.cancels_too_much(now) {
                 return Err(RefusedReason::Rate);
             }
             let text = clean_text(text, MAX_REQUEST_CHARS)?;

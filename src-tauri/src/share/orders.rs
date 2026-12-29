@@ -5,7 +5,7 @@
 //! the main window to decide: it gets a [`ShareEvent::Order`] and answers with
 //! [`Registry::answer_order`]. What is refused here never gets to it.
 
-use super::super::registry::{random_id, replace_if_new, Live, Registry, ShareEvent};
+use super::super::registry::{random_id, replace_if_new, Entry, Live, Registry, ShareEvent};
 use super::super::{Queue, RefusedReason};
 use super::{done, post, refusal, speaker};
 use serde::Serialize;
@@ -37,6 +37,8 @@ pub struct GuestOrder {
 struct Pending {
     id: String,
     connection: u64,
+    participant: String,
+    what: OrderKind,
     request_id: String,
     until: Instant,
 }
@@ -113,6 +115,8 @@ impl Registry {
                 room.orders.pending.push(Pending {
                     id: order_id.clone(),
                     connection,
+                    participant: id,
+                    what,
                     request_id: request_id.clone(),
                     until: now + patience.answer,
                 });
@@ -130,14 +134,23 @@ impl Registry {
 
     /// The app's answer. False when it comes too late, or a second time.
     pub fn answer_order(&self, order_id: &str, refused: Option<RefusedReason>) -> bool {
+        self.answer_order_at(order_id, refused, Instant::now())
+    }
+
+    fn answer_order_at(&self, order_id: &str, refused: Option<RefusedReason>, now: Instant) -> bool {
         let mut inner = self.lock();
         let inner = &mut *inner;
-        for entry in inner.shares.values_mut() {
-            let pending = &mut entry.room.orders.pending;
+        for Entry { room, .. } in inner.shares.values_mut() {
+            let pending = &mut room.orders.pending;
             let Some(at) = pending.iter().position(|order| order.id == order_id) else {
                 continue;
             };
-            let Pending { connection, request_id, .. } = pending.remove(at);
+            let Pending { connection, participant, what, request_id, .. } = pending.remove(at);
+            if what == OrderKind::Cancel && refused.is_none() {
+                if let Some(person) = room.person_mut(&participant) {
+                    person.cancelled.push_back(now);
+                }
+            }
             let answer = match refused {
                 None => done(request_id.clone(), request_id),
                 Some(reason) => refusal(request_id, reason),
@@ -311,6 +324,41 @@ mod tests {
         ids.iter().for_each(|id| desk.registry.request_done(id));
         desk.registry.request_at(mina.connection, "c2", "x", Instant::now() + Duration::from_secs(1));
         assert_eq!(results(&mut mina), [], "the app is asked");
+    }
+
+    /// Each of them has made the app write a row and take it out again.
+    #[test]
+    fn who_has_cancelled_five_requests_within_a_minute_waits_before_the_next_one() {
+        let (mut desk, mut mina, mut juno) = desk();
+        let at = |desk: &Desk, s| desk.start + Duration::from_secs(s);
+        let ask = |desk: &mut Desk, guest: &Guest, s| {
+            desk.registry.request_at(guest.connection, "c1", "run it", at(desk, s));
+            let events = std::iter::from_fn(|| desk.events.try_recv().ok());
+            events.filter_map(|e| if let ShareEvent::Request(r) = e { Some(r.request_id) } else { None }).last()
+        };
+        let round = |desk: &mut Desk, guest: &Guest, what, refused, s| {
+            let id = ask(desk, guest, s).expect("the app is asked");
+            assert!(desk.registry.answer_request(&id, None));
+            desk.order(guest, what, &id, s);
+            let order = desk.orders().remove(0);
+            desk.registry.request_done(&id);
+            assert!(desk.registry.answer_order_at(&order.order_id, refused, at(desk, s)));
+        };
+        // What was sent, or could not be cancelled, does not count.
+        (0..5).for_each(|i| round(&mut desk, &mina, Send, None, 10 + 2 * i));
+        (0..5).for_each(|i| round(&mut desk, &mina, Cancel, Some(RefusedReason::TooLate), 30 + 2 * i));
+        (0..5).for_each(|i| round(&mut desk, &mina, Cancel, None, 100 + 2 * i));
+        results(&mut mina);
+        for s in [110, 130, 159] {
+            assert_eq!(ask(&mut desk, &mina, s), None, "{s}");
+            assert_eq!(results(&mut mina), [("c1".to_string(), Some(RefusedReason::Rate))], "{s}");
+        }
+        assert!(ask(&mut desk, &juno, 130).is_some(), "only that guest waits");
+        assert_eq!(results(&mut juno), []);
+        // The first of the five is a minute old: there is room for one.
+        round(&mut desk, &mina, Cancel, None, 160);
+        assert_eq!(ask(&mut desk, &mina, 161), None);
+        assert!(ask(&mut desk, &mina, 162).is_some());
     }
 
     #[test]

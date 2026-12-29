@@ -124,6 +124,7 @@ export interface CollabQueueDeps {
   noteLine(terminalId: string, line: string, ownRow?: string): void;
   record(entry: SharedRequest): void;
   update(terminalId: string, id: string, change: Pick<SharedRequest, 'status' | 'refusedReason'>): void;
+  remove(terminalId: string, id: string): void;
   /** For the bar under the terminal. null: the line goes on by itself. */
   setHold(terminalId: string, hold: HoldKind | null): void;
   now(): number;
@@ -181,7 +182,8 @@ const GATE_REASON = {
   paused: 'cancelled', notAllowed: 'not-allowed', shell: 'no-agent', unknown: 'no-agent', withdrawn: 'cancelled', changed: 'cancelled',
 } satisfies Record<NonNullable<RequestGate['reason']>, RefusedReason>;
 
-type End = { status: 'sent' } | { status: 'refused'; reason: Exclude<RefusedReason, 'invalid' | 'too-long' | 'rate'> };
+/** isTakenBack: by the guest who wrote it, before anything was typed. The history does not keep it. */
+type End = { status: 'sent' } | { status: 'refused'; reason: Exclude<RefusedReason, 'invalid' | 'too-long' | 'rate'>; isTakenBack?: true };
 const refused = (reason: Extract<End, { status: 'refused' }>['reason']): End => ({ status: 'refused', reason });
 const SENT: End = { status: 'sent' };
 
@@ -199,10 +201,11 @@ export interface CollabQueue {
   /** Called when the rows of a terminal have changed. Returns the function that stops it. */
   subscribeRows(fn: () => void): () => void;
   /**
-   * The host takes a request out of the line. cancelled: it is not typed, or gets no Enter. tooLate: it
-   * went in, or is going in now. gone: it is not in the line.
+   * The host, or the guest who wrote it, takes a request out of the line. cancelled: it is not typed, or
+   * gets no Enter. tooLate: it went in, or is going in now. gone: it is not in the line. The history keeps
+   * what the host cancels. What its author takes back it keeps only when the text is in the box already.
    */
-  cancel(terminalId: string, requestId: string): 'cancelled' | 'tooLate' | 'gone';
+  cancel(terminalId: string, requestId: string, by: 'host' | 'author'): 'cancelled' | 'tooLate' | 'gone';
   /**
    * Somebody wants the first request typed now, not when the line gets to it. It goes the way of all others,
    * with the same questions, and may still not be typed (sending: it is tried once). From the host it also
@@ -345,7 +348,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     if (line) line.items = line.items.filter((other) => other !== item);
     if (end.status === 'sent') remember(requestId, true);
     const reason = end.status === 'refused' ? end.reason : undefined;
-    deps.update(terminalId, requestId, { status: end.status, ...(reason ? { refusedReason: reason } : {}) });
+    if (end.status === 'refused' && end.isTakenBack) deps.remove(terminalId, requestId);
+    else deps.update(terminalId, requestId, { status: end.status, ...(reason ? { refusedReason: reason } : {}) });
     if (!isOwn(item.request)) {
       deps.api.requestDone({ requestId, status: end.status, ...(reason ? { reason } : {}) })
         .catch(() => { console.error('[Share] share_request_done failed'); });
@@ -671,7 +675,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       rowListeners.add(fn);
       return () => { rowListeners.delete(fn); };
     },
-    cancel(terminalId, requestId) {
+    cancel(terminalId, requestId, by) {
       const line = lines.get(terminalId);
       const item = line?.items.find(({ request }) => request.requestId === requestId);
       if (!line || !item) return seen.get(requestId) ? 'tooLate' : 'gone';
@@ -680,7 +684,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
         // The gate has pressed it already.
         if (!deps.cancelUnsent(terminalId)) return 'tooLate';
         finish(item, refused('cancelled'));
-      } else endNow(item, refused('cancelled'));
+      } else endNow(item, { status: 'refused', reason: 'cancelled', ...(by === 'author' && { isTakenBack: true }) });
       // The reason in the bar was that of this one, and the next one need not wait for a timer.
       line.wake?.();
       return 'cancelled';
