@@ -3,6 +3,7 @@
 // 때까지 대기, bracketed paste, Enter 는 따로, OSC 7501 blocked 면 거부.
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
+  type BoxContent, boxContentOf, putBackBoxContent,
   automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, automaticWriteComes, automaticWriteOver, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, confirmInputBoxEmpty, dropInputBox, feedInputBox,
   guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, markInputBox, markLeftover, noteEnter, noteEnterAfterStash,
   noteMouseReport, noteStashKey, resetInputBoxes, setTerminalIsHere, wasPoppedOut,
@@ -330,6 +331,7 @@ export function takeAutomaticInput(terminalId: string, text: string, prefix = fa
 /** 테스트용: 모든 상태와 등록을 지운다. */
 export function resetInputGate(): void {
   automaticInputs.clear();
+  boxGiven.clear();
   for (const g of gates.values()) dropPending(g, 'disposed');
   gates.clear();
   resetInputBoxes();
@@ -343,6 +345,7 @@ export function resetInputGate(): void {
 /** 터미널이 닫히면 기록과 보류 키를 버린다. 대기 중인 요청은 writer 가 없어 끝난다. */
 export function disposeInputGate(terminalId: string): void {
   automaticInputs.delete(terminalId);
+  boxGiven.delete(terminalId);
   dropInputBox(terminalId);
   const g = gates.get(terminalId);
   if (!g) return;
@@ -628,20 +631,17 @@ const isHeldBack = (terminalId: string, text: string, opts: AutoInputOptions): b
 );
 
 /** Boxes that the host has called empty for one request of a guest, and what was known of the text in there. */
-const boxGiven = new Map<string, ReturnType<typeof knownTextOf>>();
+const boxGiven = new Map<string, BoxContent>();
 /** That request goes in first: what else waits for the box waits on until `takeBoxBack`. A click does not wait. */
 export function giveBoxToRequest(terminalId: string): void {
-  boxGiven.set(terminalId, knownTextOf(terminalId));
+  boxGiven.set(terminalId, boxContentOf(terminalId));
   confirmInputBoxEmpty(terminalId);
 }
-/**
- * `isUnused`: nothing was typed for it, so the box is as it was. Not when it is marked again: the host has typed
- * since, and that text is known.
- */
+/** `isUnused`: nothing was typed for it, so the box is as it was. Nothing happens when the terminal was closed since. */
 export function takeBoxBack(terminalId: string, isUnused: boolean): void {
-  const known = boxGiven.get(terminalId) ?? null;
+  const before = boxGiven.get(terminalId);
   boxGiven.delete(terminalId);
-  if (isUnused && !inputBoxMayHoldText(terminalId)) markInputBox(terminalId, known);
+  if (before && isUnused) putBackBoxContent(terminalId, before);
 }
 
 const waitingListeners = new Set<() => void>();

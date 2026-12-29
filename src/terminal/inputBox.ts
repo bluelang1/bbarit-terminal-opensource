@@ -316,12 +316,32 @@ export function knownTextOf(terminalId: string): 'app' | 'mixed' | null {
 
 /**
  * Something else than typing may have put text there, or changed it, an Enter for example. So it forgets what
- * is known of the text, also in a box that is marked already. `known`: that some is there is known all the same.
+ * is known of the text, also in a box that is marked already.
  */
-export function markInputBox(terminalId: string, known: Box['left'] = null): void {
+export function markInputBox(terminalId: string): void {
+  addText(boxOf(terminalId), null);
+  setMayHold(terminalId, true);
+}
+
+/** All that is known of the text in a box. */
+export type BoxContent = Pick<Box, 'typed' | 'back' | 'breaks' | 'sent' | 'left'>;
+export function boxContentOf(terminalId: string): BoxContent {
+  const { typed, back, breaks, sent, left } = boxOf(terminalId);
+  return { typed, back, breaks, sent, left };
+}
+/**
+ * The host said that the box is empty, for something that did not come: `before` is in there after all. When the
+ * box is marked again, more has come behind it. That keeps its mark, but text of the app is not alone there then.
+ */
+export function putBackBoxContent(terminalId: string, before: BoxContent): void {
   const box = boxOf(terminalId);
-  addText(box, null);
-  if (known) box.left = known;
+  if (box.mayHoldText) {
+    const wasMixed = before.left === 'mixed' || (!before.left && !!before.typed?.length);
+    if (box.left === 'app' && wasMixed) box.left = 'mixed';
+    return;
+  }
+  isEntered.delete(box);
+  Object.assign(box, before);
   setMayHold(terminalId, true);
 }
 

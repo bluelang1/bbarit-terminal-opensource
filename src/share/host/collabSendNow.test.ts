@@ -7,9 +7,10 @@ vi.mock('../../hooks/useKV', () => ({
 
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
 import { setAgentPresenceHost } from '../../terminal/agentPresence';
-import { inputBoxMayHoldText, knownTextOf } from '../../terminal/inputBox';
+import { inputBoxMayHoldText, knownTextOf, promptReported } from '../../terminal/inputBox';
 import {
-  queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, waitingInputCount, writeHumanInput,
+  disposeInputGate, giveBoxToRequest, queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, takeBoxBack,
+  waitingInputCount, writeHumanInput,
 } from '../../terminal/inputGate';
 import { dropLastCommand } from '../../terminal/lastCommand';
 import type { AgentTabState } from '../../terminal/programStatus';
@@ -103,6 +104,68 @@ describe("the app's own input", () => {
     report('idle');
     await settle(60_000);
     expect([written, inputBoxMayHoldText('t1'), waitingInputCount('t1')]).toEqual(['', true, 1]);
+  });
+});
+
+describe('what is known of a draft, after a click for which nothing was typed', () => {
+  /** The click finds a dialog, after `during`. */
+  async function failedClick(keys: string, during: () => unknown = () => {}) {
+    const { prepare, id } = await behind(keys);
+    prepare.mockImplementationOnce(async () => { await during(); report('blocked'); });
+    expect(sendRequestNow('t1', id)).toBe('sending');
+    await settle(1_000);
+    cancelRequest('t1', id);
+    report('idle');
+  }
+
+  it('is all there again: its report ends the mark, and the next draft holds the own input', async () => {
+    await failedClick('abc');
+    expect(knownTextOf('t1')).toBe('mixed');
+    type('d');
+    type('\r');
+    promptReported('t1', { text: 'abcd' });
+    expect(inputBoxMayHoldText('t1')).toBe(false);
+    type('next');
+    void note();
+    await settle(60_000);
+    expect([written, knownTextOf('t1'), waitingInputCount('t1')]).toEqual(['d\rnext', 'mixed', 1]);
+  });
+
+  it('is not taken for less when the host has pressed Enter meanwhile: only he knows whether it went out', async () => {
+    await failedClick('abc', () => type('\r'));
+    promptReported('t1', { text: 'abc' });
+    expect([inputBoxMayHoldText('t1'), knownTextOf('t1')]).toEqual([true, 'mixed']);
+  });
+
+  it('is what the host has typed since, when he has', async () => {
+    await failedClick('\x1b[A', () => type('abc'));
+    expect(knownTextOf('t1')).toBe('mixed');
+    type('\r');
+    promptReported('t1', { text: 'abc' });
+    expect(inputBoxMayHoldText('t1')).toBe(false);
+  });
+
+  it('is still that the host wrote there, also when a button has put text behind it', async () => {
+    await failedClick('abc', () => queueAutoInput('t1', 'snippet', { source: 'button', submit: false, force: true, quietMs: 0 }));
+    expect([written, knownTextOf('t1')]).toEqual(['snippet', 'mixed']);
+  });
+
+  it.each([['closed', () => disposeInputGate('t1')], ['reset', resetInputGate]])('is nothing when the terminal was %s', (_, end) => {
+    type('abc');
+    giveBoxToRequest('t1');
+    end();
+    takeBoxBack('t1', true);
+    expect(inputBoxMayHoldText('t1')).toBe(false);
+  });
+
+  it('nor does a box that was given hold anything in a terminal that was closed since', async () => {
+    type('abc');
+    giveBoxToRequest('t1');
+    disposeInputGate('t1');
+    written = '';
+    void note();
+    await settle(10_000);
+    expect(prompts()).toEqual(['note']);
   });
 });
 
