@@ -124,7 +124,7 @@ describe('a tab that is not a Claude tab', () => {
     // Less than the time to the next look.
     await settle(RETRY_MS - 100);
     expect(done.mock.calls.map(([answer]) => answer)).toEqual(requestIds.map((requestId) => ({ requestId, status: 'refused', reason: 'no-agent' })));
-    expect(history().map(([, status]) => status)).toEqual(['refused', 'refused']);
+    expect(history()).toEqual([]);
     expect(collabHoldOf('t1')).toBeUndefined();
     // And nothing comes later, whatever the host does there.
     confirmInputBoxEmpty('t1');
@@ -365,7 +365,7 @@ describe('an agent whose last report got too old', () => {
     const requestId = ask(CHULSU, 'c');
     await settle(RETRY_MS);
     expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'no-agent' });
-    expect(history()).toEqual([['c', 'refused', 'no-agent'], ['b', 'queued'], ['a', 'queued']]);
+    expect(history()).toEqual([['b', 'queued'], ['a', 'queued']]);
     // The dialog is answered.
     presence = 'running';
     report('working');
@@ -421,42 +421,46 @@ describe('what keeps a request out of the tab', () => {
     ['paused', 'cancelled'], ['notAllowed', 'not-allowed'], ['shell', 'no-agent'], ['unknown', 'no-agent'],
     ['withdrawn', 'cancelled'], ['changed', 'cancelled'],
   ] as const)('the look of the Rust side: %s', async (reason, refusedReason) => {
-    const { ask } = await setup({}, { gate: { ok: false, reason } });
-    ask(MINSU, 'a');
+    const { api, ask } = await setup({}, { gate: { ok: false, reason } });
+    const requestId = ask(MINSU, 'a');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['a', 'refused', refusedReason]]]);
+    // A guest can get no-agent again and again, so it has no row (refusedAtOnce.test.ts).
+    expect([written, history()]).toEqual(['', refusedReason === 'no-agent' ? [] : [['a', 'refused', refusedReason]]]);
+    expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: refusedReason });
   });
   it('a look that failed', async () => {
     const { api, ask } = await setup();
     vi.spyOn(api, 'requestGate').mockRejectedValue('no');
-    ask(MINSU, 'a');
+    const requestId = ask(MINSU, 'a');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['a', 'refused', 'no-writer']]]);
+    expect([written, history(), api.answers.at(-1)]).toEqual(['', [], { requestId, status: 'refused', reason: 'no-writer' }]);
   });
   it.each(['shell', 'left', 'unknown'] as const)('no agent that says it is there: %s', async (now) => {
     presence = now;
-    const { ask } = await setup();
-    ask(MINSU, 'a');
+    const { api, ask } = await setup();
+    const requestId = ask(MINSU, 'a');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['a', 'refused', 'no-agent']]]);
+    expect([written, history(), api.answers.at(-1)]).toEqual(['', [], { requestId, status: 'refused', reason: 'no-agent' }]);
   });
   it('a shell prompt, whatever the agent said last', async () => {
     tail = 'Resume this session with:\n$ ';
-    const { ask } = await setup();
-    ask(MINSU, 'a');
+    const { api, ask } = await setup();
+    const requestId = ask(MINSU, 'a');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['a', 'refused', 'no-agent']]]);
+    expect([written, history(), api.answers.at(-1)]).toEqual(['', [], { requestId, status: 'refused', reason: 'no-agent' }]);
   });
   it('a terminal in another window, or without a writer', async () => {
     presence = undefined;
-    const { ask } = await setup();
+    const { api, ask } = await setup();
     ask(MINSU, 'a');
     await settle(AWAY_LIMIT_MS + 1_000);
     presence = 'running';
     hasWriter = false;
-    ask(MINSU, 'b');
+    const requestId = ask(MINSU, 'b');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['b', 'refused', 'no-writer'], ['a', 'refused', 'no-writer']]]);
+    // The first one has waited for the terminal to come back.
+    expect([written, history()]).toEqual(['', [['a', 'refused', 'no-writer']]]);
+    expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'no-writer' });
   });
   it('requests that are off, another share, or a tab that is not shared, whatever the event says', async () => {
     const { api } = await setup({ allowRequests: false });
@@ -706,11 +710,11 @@ describe('the input box of the host', () => {
     expect(history()).toEqual([['a', 'sent']]);
   });
   it('gets nothing that would not arrive as a paste', async () => {
-    const { ask } = await setup();
+    const { api, ask } = await setup();
     pastes = false;
-    ask(MINSU, 'a\nb');
+    const requestId = ask(MINSU, 'a\nb');
     await settle(10_000);
-    expect([written, history()]).toEqual(['', [['a\nb', 'refused', 'no-agent']]]);
+    expect([written, history(), api.answers.at(-1)]).toEqual(['', [], { requestId, status: 'refused', reason: 'no-agent' }]);
   });
 });
 
@@ -1402,7 +1406,7 @@ describe('Claude Code with a key for sending that the app cannot press', () => {
     const requestId = ask(MINSU, 'a');
     await settle();
     expect(written).toBe('');
-    expect(history()).toEqual([['a', 'refused', 'no-writer']]);
+    expect(history()).toEqual([]);
     expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'no-writer' });
     expect(collabHoldOf('t1')?.kind).toBe('noSubmitKey');
     ask(JIYOUNG, 'b');

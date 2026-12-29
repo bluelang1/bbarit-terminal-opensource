@@ -344,6 +344,17 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     rowListeners.forEach((fn) => fn());
   };
 
+  /** In line while a look ended without a refusal at once: that of their own, or of the one in front of them. */
+  const hasWaited = new WeakSet<Item>();
+  /**
+   * A guest's that the tab refused before it ever waited, and before anything was typed. The history does not
+   * keep it: one a second of those would push out all that the host has there. The guest is told all the same.
+   * Only for the reasons that a guest can get again and again: what the host or the server ends stays.
+   */
+  const isRefusedAtOnce = (item: Item, end: End) => (
+    end.status === 'refused' && (end.reason === 'no-agent' || end.reason === 'no-writer')
+    && !isOwn(item.request) && item.state === 'waiting' && !hasWaited.has(item));
+
   const finish = (item: Item, end: End) => {
     if (item.over) return;
     item.over = true;
@@ -353,7 +364,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     if (line) line.items = line.items.filter((other) => other !== item);
     if (end.status === 'sent') remember(requestId, true);
     const reason = end.status === 'refused' ? end.reason : undefined;
-    if (end.status === 'refused' && end.isTakenBack) deps.remove(terminalId, requestId);
+    if ((end.status === 'refused' && end.isTakenBack) || isRefusedAtOnce(item, end)) deps.remove(terminalId, requestId);
     else deps.update(terminalId, requestId, { status: end.status, ...(reason ? { refusedReason: reason } : {}) });
     if (!isOwn(item.request)) {
       deps.api.requestDone({ requestId, status: end.status, ...(reason ? { reason } : {}) })
@@ -556,6 +567,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       // One that came during this look gets a look of its own.
       if (press && item.press === press) endPress(item);
       if (end) finish(item, end); else showRows(terminalId);
+      if (!end || !isRefusedAtOnce(item, end)) line.items.forEach((other) => hasWaited.add(other));
       // That one is about a request that is over, and stays for the host to read.
       const isNews = line.hold === 'noSubmitKey';
       deps.setHold(terminalId, item.over && !isNews ? null : line.hold);
