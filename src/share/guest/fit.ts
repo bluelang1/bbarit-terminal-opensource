@@ -23,11 +23,16 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 
 export const minFontFor = (viewHeight: number): number => (viewHeight < SHORT_VIEW ? MIN_FONT_SHORT : MIN_FONT);
 
-/** Font for a terminal that is `natural` large when drawn with `baseFont`, in `area`. */
-export function fontFor(natural: Size, baseFont: number, area: Size, zoom: Zoom, minFont: number): number {
+/** `auto` and `whole` go above this only where the terminal stays clear of what floats over the top. */
+const LARGE_ENOUGH = 20;
+
+/** Font for a terminal that is `natural` large when drawn with `baseFont`, in `area`. `roomAbove`:
+ *  see placeTerminal. */
+export function fontFor(natural: Size, baseFont: number, area: Size, zoom: Zoom, minFont: number, roomAbove = 0): number {
   if (typeof zoom === 'number') return clamp(zoom, SMALLEST_FONT, LARGEST_FONT);
   if (!(natural.width > 0 && natural.height > 0 && area.width > 0 && area.height > 0)) return baseFont;
-  const whole = Math.min(LARGEST_FONT,baseFont * Math.min(area.width / natural.width, area.height / natural.height));
+  const filling = (height: number) => baseFont * Math.min(area.width / natural.width, height / natural.height);
+  const whole = Math.min(LARGEST_FONT, Math.max(Math.min(LARGE_ENOUGH, filling(area.height)), filling(area.height - roomAbove)));
   return zoom === 'whole' ? whole : Math.max(minFont, whole);
 }
 
@@ -50,13 +55,13 @@ export interface Placement {
 
 /** Centred where all of it fits; from the left and the top, with `pad` around it, where it does not.
  *  `roomAbove`: something floats over the top of the view. That much more can be scrolled to above
- *  the first row, so no row stays under it; the font does not get smaller for it. */
+ *  the first row, so no row stays under it; the font only stops growing for it, above LARGE_ENOUGH. */
 export function placeTerminal(
   natural: Size, baseFont: number, view: Size, options: { zoom: Zoom; minFont: number; pad: number; roomAbove?: number },
 ): Placement {
   const { zoom, minFont, pad, roomAbove = 0 } = options;
   const area = { width: view.width - 2 * pad, height: view.height - 2 * pad };
-  const font = fontFor(natural, baseFont, area, zoom, minFont);
+  const font = fontFor(natural, baseFont, area, zoom, minFont, roomAbove);
   const scale = font / baseFont;
   const picture = { width: natural.width * scale, height: natural.height * scale };
   const first = pad + roomAbove;

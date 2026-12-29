@@ -61,6 +61,18 @@ describe('placeTerminal', () => {
       }
     });
 
+    it.each([
+      // cols, rows -> font: above 20 px only as far as it stays clear
+      [50, 12, 24.1], [40, 11, 26.25], [40, 9, 28],
+      // 20 px was under it before, too
+      [50, 15, 20],
+    ])('does not grow under it: %i x %i, %f px', (cols, rows, font) => {
+      const placed = under(cols, rows);
+      expect(placed.font).toBeCloseTo(font, 1);
+      expect(placed.overflowY).toBe(rows === 15);
+      expect(placed.top).toBeGreaterThanOrEqual(52);
+    });
+
     it('stays centred when it is clear of it anyway', () => {
       const { top, scale, box, overflowY } = under(80, 10);
       expect(top).toBeCloseTo((390 - 160 * scale) / 2);
