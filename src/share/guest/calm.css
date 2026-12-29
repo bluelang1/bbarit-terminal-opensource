@@ -6,7 +6,7 @@
 
 /* ---------- colours and shapes ---------- */
 .share-guest[data-style="calm"] {
-  /* Light, but no glare around the dark terminal; nothing is white. */
+  /* Light, but no glare, also around a terminal the guest keeps dark; nothing is white. */
   --share-paper: #dcdbd7; /* PAGE_COLORS in theme.ts */
   --share-card: #e4e3df;
   --share-ink: #24273a;

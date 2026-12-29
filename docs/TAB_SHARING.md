@@ -56,7 +56,7 @@ can:
 - **Style**, under the theme in the settings menu: **Calm** (the first one, in the colours of the
   terminal) or **Comic** (heavy lines and drawn parts), each with every theme.
 - **Terminal colours**, under the style: **Match the theme** (the first one), **Dark** or **Light**;
-  colours a program sets itself do not change.
+  colours a program sets itself are not replaced; text may be darkened to stay readable.
 - `?` lists the keys (on wide screens).
 
 These choices are saved in the guest's browser only. The invite token is kept there only until the
