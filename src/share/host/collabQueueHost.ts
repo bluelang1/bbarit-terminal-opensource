@@ -16,6 +16,8 @@ import type { AgentTabState } from '../../terminal/programStatus';
 import { addRequest, noteGuestLine, updateRequest } from '../../terminal/requestHistory';
 import { setCollabHold } from './collabHold';
 import { createCollabQueue, type CollabQueue, type QueueRow } from './collabQueue';
+import { startQueuePublisher } from './queuePublisher';
+import type { GuestOrder } from './shareApi';
 import type { ShareStore } from './shareStore';
 
 /** What only App.tsx and XTerminal know about a terminal. */
@@ -108,10 +110,19 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
   const noteWhoTypes = () => setGuestsMayType(store.getSnapshot().shares.filter((share) => share.allowRequests).map((share) => share.terminalId));
   const unsubscribe = store.subscribe(noteWhoTypes);
   noteWhoTypes();
-  const listening =[store.api.onRequest(queue.onRequest), store.api.onWithdrawn(queue.onWithdrawn)];
+  /** From the author, as the server has checked. Whether it can be done is for the line to say. */
+  const onOrder = ({ orderId, terminalId, requestId, what }: GuestOrder) => {
+    const done = what === 'cancel' ? queue.cancel(terminalId, requestId) : queue.sendNow(terminalId, requestId, 'author');
+    const isOk = done === 'cancelled' || done === 'sending';
+    api.orderAnswer({ orderId, ...(isOk ? { ok: true } : { ok: false, reason: done }) })
+      .catch(() => { console.error('[Share] share_order_answer failed'); });
+  };
+  const listening = [api.onRequest(queue.onRequest), api.onWithdrawn(queue.onWithdrawn), api.onOrder(onOrder)];
   listening.forEach((l) => { l.catch(() => { console.error('[Share] listening for requests failed'); }); });
+  const stopPublishing = startQueuePublisher(store, queue);
 
   return () => {
+    stopPublishing();
     window.removeEventListener(AGENT_STATUS_EVENT, onStatus);
     unsubscribe();
     listening.forEach((l) => { l.then((unlisten) => unlisten()).catch(() => {}); });

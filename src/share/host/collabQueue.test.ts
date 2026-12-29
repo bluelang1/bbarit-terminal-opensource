@@ -1280,6 +1280,27 @@ describe('a request that its author sends now', () => {
     return { queue, typed, byHost, state, confirmBoxEmpty };
   }
 
+  it('is said to be possible exactly while it is', async () => {
+    const { queue, state } = await line();
+    const told = vi.fn();
+    queue.subscribeRows(told);
+    const now = () => [queue.authorCanSend('t1'), queue.rows('t1')[0].canSend];
+    expect(now()).toEqual([false, true]); // the box
+    state.box = false;
+    expect(now()).toEqual([true, true]);
+    state.working = true;
+    expect(queue.authorCanSend('t1')).toBe(false);
+    expect(queue.authorCanSend('t2')).toBe(false);
+    expect(told).not.toHaveBeenCalled();
+
+    const manual = await line({ manualOnly: () => true, isClaudeTab: () => false, presence: () => 'left' });
+    manual.state.box = false;
+    expect([manual.queue.authorCanSend('t1'), manual.queue.sendNow('t1', 'a', 'author')]).toEqual([false, 'notNow']);
+    manual.queue.stop();
+    queue.stop();
+    expect(queue.authorCanSend('t1')).toBe(false);
+  });
+
   it('needs an empty box, and never says that it is', async () => {
     const { queue, typed, state, confirmBoxEmpty } = await line();
     expect(queue.sendNow('t1', 'a', 'author')).toBe('notNow');

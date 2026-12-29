@@ -98,7 +98,18 @@ export type ClientMsg =
   | { t: 'auth'; v: 2; token: string; guest?: string; name?: string }
   | { t: 'request'; id: string; text: string }
   | { t: 'chat'; id: string; room: ChatRoom; text: string }
-  | { t: 'typing'; on: boolean };
+  | { t: 'typing'; on: boolean }
+  /**
+   * What the author wants with a waiting request: it goes out of the line, or is typed now. Only after a
+   * `hello` with `queue`. `ref`: its id in `history` and `queue`; the `result` has it as its `id`.
+   */
+  | { t: 'cancel' | 'send'; ref: string };
+
+/**
+ * Why a `cancel` or a `send` was refused by the host's app. `tooLate`: it went in, or is going in now.
+ * `notHead`: another one is before it. `notNow`: something is in the way. `gone`: it does not wait.
+ */
+export type LineReason = 'tooLate' | 'notHead' | 'notNow' | 'gone';
 
 export const PROTOCOL_VERSION = 2;
 

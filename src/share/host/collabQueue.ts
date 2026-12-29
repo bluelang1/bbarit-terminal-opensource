@@ -184,6 +184,8 @@ export interface CollabQueue {
    * says that the box is empty, for this one time. notNow: something is in the way that a click does not end.
    */
   sendNow(terminalId: string, requestId: string, by: 'host' | 'author'): 'sending' | 'notHead' | 'notNow' | 'gone';
+  /** `sendNow` would take it right now from the author of the first request. The listeners hear when that has changed. */
+  authorCanSend(terminalId: string): boolean;
   /** Nothing goes by itself there, and only the host sends. */
   manualOnly(terminalId: string): boolean;
   stop(): void;
@@ -195,6 +197,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
   const seen = new Map<string, boolean>();
   /** The rows as they were told last. */
   const shown = new Map<string, readonly QueueRow[]>();
+  /** Where the author of the first one could send it, as it was told last. */
+  const authorsTold = new Set<string>();
   const rowListeners = new Set<() => void>();
   let stopped = false;
 
@@ -254,6 +258,10 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       // With text in the box, no look has asked for the key that sends yet. The one for the click does.
       && (deps.boxMayHoldText(terminalId) ? by === 'host' : deps.canSubmit(terminalId));
   };
+  const authorCanSend = (terminalId: string): boolean => {
+    const line = lines.get(terminalId);
+    return !!line && line.items.length > 0 && canSendNow(line, line.items[0], 'author');
+  };
   /** The look for a click is over. What the host said about the box counted for that alone. */
   const endPress = (item: Item) => {
     const { press } = item;
@@ -275,7 +283,12 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     const canSend = !!line && items.length > 0 && canSendNow(line, items[0], 'host');
     const isSame = items.length === before.length && items.every(({ request, state, why }, i) => (
       request.requestId === before[i].id && state === before[i].state && why === before[i].why && (i > 0 || canSend === before[i].canSend)));
-    if (isSame) return;
+    const authorCan = authorCanSend(terminalId);
+    const isSameForAuthor = authorCan === authorsTold.has(terminalId);
+    if (authorCan) authorsTold.add(terminalId); else authorsTold.delete(terminalId);
+    if (isSame && isSameForAuthor) return;
+    // The host sees nothing of that, so the rows stay the same array.
+    if (isSame) { rowListeners.forEach((fn) => fn()); return; }
     if (items.length === 0) shown.delete(terminalId);
     else {
       shown.set(terminalId, items.map(({ request: { requestId, author }, text, cameAt, state, why }, i) => ({
@@ -609,6 +622,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       line.wake?.();
       return 'sending';
     },
+    authorCanSend,
     manualOnly: deps.manualOnly,
     stop() {
       stopped = true;
