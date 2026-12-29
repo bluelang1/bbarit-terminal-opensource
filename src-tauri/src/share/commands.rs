@@ -521,7 +521,8 @@ fn known_items<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Vec<History
         let status_known = !status.is_string() || RequestState::deserialize(status).is_ok();
         let reason_known = !reason.is_string() || (RefusedReason::deserialize(reason).is_ok() && status == "refused");
         let from_known = item["from"].as_str().is_none_or(|id| is_message_id(id) && id.len() <= 32 && id != "host");
-        let guests_only = ["from", "common", "status", "reason"].iter().any(|key| !item[*key].is_null());
+        // One of the host's own that was sent says nothing of it. One that waits in the line does.
+        let guests_only = ["from", "common"].iter().any(|key| !item[*key].is_null()) || status == "sent";
         status_known && reason_known && from_known && !(item["host"] == true && guests_only)
     });
     known.map(HistoryItem::deserialize).collect::<Result<_, _>>().map(Some).map_err(D::Error::custom)
@@ -656,9 +657,12 @@ mod tests {
             item("x8", json!({ "host": true, "from": "p1" })),
             item("x9", json!({ "host": true, "common": true })),
             item("x10", json!({ "host": true, "status": "sent" })),
+            item("x11", json!({ "host": true, "status": "queued", "from": "p1" })),
+            item("host-queued", json!({ "host": true, "status": "queued" })),
+            item("host-refused", json!({ "host": true, "status": "refused", "reason": "cancelled" })),
         ]);
         let ids: Vec<_> = news.unwrap().history.unwrap().into_iter().map(|i| i.id).collect();
-        assert_eq!(ids, ["old", "queued", "refused", "host"]);
+        assert_eq!(ids, ["old", "queued", "refused", "host", "host-queued", "host-refused"]);
 
         let who = |word: &str| requests_from(Some(word.into())).map_err(|e| e.code);
         assert_eq!(requests_from(None).unwrap(), RequestsFrom::Personal);

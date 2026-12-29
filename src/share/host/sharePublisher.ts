@@ -34,11 +34,12 @@ export function guestStatus(
   return state === 'blocked' && report.kind && KINDS.includes(report.kind) ? { state, kind: report.kind } : { state };
 }
 
-/** Who sent a request and what became of it. Nothing for the host's own. */
+/** Who sent a request and what became of it. Of the host's own only that it waits, or was not sent. */
 function guestPart({ author, status, refusedReason }: SharedRequest): Partial<GuestHistoryItem> {
-  if (author.kind === 'host') return {};
+  const isHosts = author.kind === 'host';
+  if (isHosts && status === 'sent') return {};
   return {
-    from: author.id,
+    ...(isHosts ? {} : { from: author.id }),
     ...(author.invite === 'common' ? { common: true } : {}),
     status,
     // `stale` is about approvals; guests do not know the word, and the server refuses it.
