@@ -17,7 +17,7 @@ export const WEB_GUEST_THEME: GuestTerminalLook = {
 
 /** Background of the page around the view: `--share-paper` in calm.css and guest.css, and page.css. */
 const PAGE_COLORS: Record<StyleChoice, Record<'light' | 'dark', string>> = {
-  calm: { light: '#eff1f5', dark: '#1e1e2e' },
+  calm: { light: '#dcdbd7', dark: '#1e1e2e' },
   comic: { light: '#fff6dc', dark: '#15131a' },
 };
 

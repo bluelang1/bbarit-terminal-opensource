@@ -25,20 +25,26 @@ bubble are hidden, their words stay as plain text. The states keep their signs a
 
 | | Calm dark | Calm light | Comic dark | Comic light |
 |---|---|---|---|---|
-| page | `#1e1e2e` | `#eff1f5` | `#15131a` | `#fff6dc` |
-| panels | `#181825` | `#e6e9ef` | `#231f2c` | `#fffdf6` |
-| text | `#cdd6f4` | `#4c4f69` | `#ddd3ba` | `#111` |
-| muted text | `#a6adc8` | `#5c5f77` | - | - |
-| lines | `#313244` | `#ccd0da` | `#a08f6f` | `#111` |
-| accent | `#89b4fa` | `#1e66f5` | several | several |
-| on the accent | `#1e1e2e` | `#ffffff` | `#111` | `#111` |
-| ok | `#a6e3a1` | `#40a02b` | `#58b083` | `#5be39b` |
-| warning | `#f9e2af` | `#df8e1d` | `#d9655a` | `#ff5a4f` |
+| page | `#1e1e2e` | `#dcdbd7` | `#15131a` | `#fff6dc` |
+| panels | `#181825` | `#e4e3df` | `#231f2c` | `#fffdf6` |
+| text | `#cdd6f4` | `#24273a` | `#ddd3ba` | `#111` |
+| muted text | `#a6adc8` | `#454960` | - | - |
+| lines | `#313244` | `#6c6e76` | `#a08f6f` | `#111` |
+| pressed | `#313244` | `#c9c8c3` | several | several |
+| accent | `#89b4fa` | `#1b4db8` | several | several |
+| on the accent | `#1e1e2e` | `#f4f3ef` | `#111` | `#111` |
+| ok | `#a6e3a1` | `#22611a` | `#58b083` | `#5be39b` |
+| warning | `#f9e2af` | `#7a4700` | `#d9655a` | `#ff5a4f` |
 
-- Text is at least 4.5:1. The muted text first proposed for the light theme, `#6c6f85`, has 4.37 on the
-  page and 4.06 on the panels, so it is `#5c5f77` (5.53 and 5.14).
-- Accent, ok and warning are only lines and fills. In the light theme they are too pale for text
-  (accent 4.34, ok 2.96, warning 2.31 on the page). The word beside them says the state.
+- Text is at least 4.5:1.
+- Calm light was changed on 2026-12-30: the page was so bright around the dark terminal that it hurt the
+  eyes, and lines of 1.3:1 could not be seen. The page is dimmer and a little warm (L* 87), nothing is
+  white, and on the page and the panels the text has 10.6 and 11.5, the muted text and the edge of a
+  field 6.4 and 6.9, the lines 3.7 and 4.0. The lines are now too dark to be a background, so a pressed
+  button has its own colour.
+- Accent, ok and warning are lines and fills; the word beside them says the state. In the light theme
+  they are dark enough for small text (accent 5.4, ok 5.4, warning 5.5 on the page). The accent is too
+  dark on the terminal, so the frame of its focus is `#1e66f5` there (3.3).
 - There is no red: what was refused, lost or cut has the warning colour and its word.
 - The terminal stays dark in every theme, because programs on the host choose their colours for the
   background there. Page and terminal are one piece in Calm dark; in Calm light the page is around a

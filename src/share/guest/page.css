@@ -1,8 +1,8 @@
 /* Only for the standalone web page, never for the app. */
 html {
   color-scheme: light dark;
-  background: #eff1f5;
-  color: #4c4f69;
+  background: #dcdbd7;
+  color: #24273a;
 }
 /* Set by main.tsx, before the view is there. */
 html[data-style="comic"] {

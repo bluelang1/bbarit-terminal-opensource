@@ -134,12 +134,12 @@ describe('the page around the view', () => {
       expect(document.documentElement.style.colorScheme).toBe(theme);
       return document.querySelector('meta')!.getAttribute('content');
     }));
-    expect(colors).toEqual(['#eff1f5', '#1e1e2e', '#fff6dc', '#15131a']);
+    expect(colors).toEqual(['#dcdbd7', '#1e1e2e', '#fff6dc', '#15131a']);
   });
 
   it('is calm before the script runs', () => {
     const [light, dark] = [...css('page.css').matchAll(/(?:^|\s)html \{[^}]*background: (#\w+)/g)].map(match => match[1]);
-    expect([light, dark]).toEqual(['#eff1f5', '#1e1e2e']);
+    expect([light, dark]).toEqual(['#dcdbd7', '#1e1e2e']);
     expect(readFileSync('share.html', 'utf8')).toContain('name="theme-color" content="#1e1e2e"');
     // The page and the terminal are one piece in the dark.
     expect(WEB_GUEST_THEME.colors.background).toBe(dark);
@@ -240,8 +240,9 @@ describe('the outlines', () => {
     for (const theme of ['light', 'dark'] as const) {
       const calm = colorsOf('calm', theme);
       expect(calm('edge')).toBe(calm('ink'));
-      expect([calm('cyan'), calm('frame')]).toEqual([calm('accent'), calm('accent')]);
+      expect(calm('cyan')).toBe(calm('accent'));
     }
+    expect(['frame', 'fill'].map(colorsOf('calm', 'dark'))).toEqual(['accent', 'line'].map(colorsOf('calm', 'dark')));
     // The other colours of the comic style: no calm rule may use one.
     expect(CALM).not.toMatch(/var\(--share-(edge|ring|white|frame|yellow|pink|mint|red)\b/);
   });
@@ -258,13 +259,38 @@ describe('calm.css', () => {
     }
   });
 
-  it.each([['light', '#eff1f5', ''], ['dark', '#1e1e2e', '[data-theme="dark"]']])('can be read in the %s theme', (_name, page, theme) => {
-    const { body } = rules.find(rule => rule.selector === `.share-guest[data-style="calm"]${theme}`)!;
-    const color = Object.fromEntries([...body.matchAll(/--share-([\w-]+): (#\w{6});/g)].map(([, name, value]) => [name, value]));
+  const colorsIn = (theme: 'light' | 'dark') => {
+    const { body } = rules.find(rule => rule.selector === `.share-guest[data-style="calm"]${theme === 'dark' ? '[data-theme="dark"]' : ''}`)!;
+    return Object.fromEntries([...body.matchAll(/--share-([\w-]+): (#\w{6});/g)].map(([, name, value]) => [name, value]));
+  };
+
+  it.each([['light', '#dcdbd7'], ['dark', '#1e1e2e']] as const)('can be read in the %s theme', (theme, page) => {
+    const color = colorsIn(theme);
     expect(color.paper).toBe(page);
+    // In the dark a pressed button has the colour of the lines.
     for (const [text, behind] of [
-      ['ink', 'paper'], ['ink', 'card'], ['ink', 'line'], ['muted', 'paper'], ['muted', 'card'], ['on-accent', 'accent'],
+      ['ink', 'paper'], ['ink', 'card'], ['ink', theme === 'dark' ? 'line' : 'fill'], ['muted', 'paper'], ['muted', 'card'], ['on-accent', 'accent'],
     ]) expect(contrast(color[text], color[behind]), `${text} on ${behind}`).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('has lines that can be seen in the light theme, and no glare', () => {
+    const color = colorsIn('light');
+    for (const behind of ['paper', 'card']) {
+      for (const [name, least] of [['ink', 10], ['muted', 6], ['line', 3], ['accent', 4.5], ['ok', 4.5], ['warning', 4.5]] as const) {
+        expect(contrast(color[name], color[behind]), `${name} on ${behind}`).toBeGreaterThanOrEqual(least);
+      }
+    }
+    for (const [name, value] of Object.entries(color)) expect(luminance(value), name).toBeLessThan(0.92);
+    expect(luminance(color.paper)).toBeLessThan(0.73);
+    // The frame of the focus is drawn on the terminal.
+    expect(contrast(color.frame, WEB_GUEST_THEME.colors.background!)).toBeGreaterThanOrEqual(3);
+  });
+
+  it('is as it was in the dark theme', () => {
+    expect(colorsIn('dark')).toEqual({
+      paper: '#1e1e2e', card: '#181825', ink: '#cdd6f4', muted: '#a6adc8', line: '#313244', accent: '#89b4fa',
+      'on-accent': '#1e1e2e', ok: '#a6e3a1', warning: '#f9e2af',
+    });
   });
 
   it('writes in no other colour than those', () => {
