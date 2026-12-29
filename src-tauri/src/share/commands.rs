@@ -311,6 +311,13 @@ pub fn share_request_done(
     Ok(())
 }
 
+/// Once when the main window starts its line, before it takes a request: after a reload it knows
+/// nothing of those it had taken, and their guests could send nothing until the slots end.
+#[tauri::command(async)]
+pub fn share_requests_reset(host: Host<'_>) {
+    host.free_taken_requests();
+}
+
 /// Asked right before a guest's text is typed, and once more before Enter.
 #[tauri::command]
 pub async fn share_request_gate(host: Host<'_>, share_id: String, request_id: String) -> Result<Gate, ShareError> {

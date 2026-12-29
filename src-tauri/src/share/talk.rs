@@ -900,6 +900,21 @@ impl Registry {
         }
     }
 
+    /// The window starts anew, and has forgotten what it had taken: nobody will say how that ended.
+    /// What it has not answered yet stays.
+    pub fn free_taken_requests(&self) {
+        let mut inner = self.lock();
+        let mut freed = false;
+        for entry in inner.shares.values_mut() {
+            let before = entry.room.waiting.len();
+            entry.room.waiting.retain(|w| !w.taken);
+            freed |= entry.room.waiting.len() < before;
+        }
+        if freed {
+            self.emit(ShareEvent::Changed);
+        }
+    }
+
     pub fn typing(&self, connection: u64, on: bool) {
         self.typing_at(connection, on, Instant::now());
     }

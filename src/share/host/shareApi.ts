@@ -301,6 +301,8 @@ export interface ShareApi {
   /** False: too late, the guest was told no already. The request must be dropped, never typed. */
   requestAck(args: { requestId: string; accepted: boolean; reason?: RefusedReason }): Promise<boolean>;
   requestDone(args: { requestId: string; status: 'sent' | 'refused'; reason?: RefusedReason }): Promise<void>;
+  /** All that this window has taken so far is over, in every share. For its start, when it knows of none. */
+  requestsReset(): Promise<void>;
   /** Right before a guest's text is typed: a fresh look at the share and at what runs in the tab. */
   requestGate(args: { shareId: string; requestId: string }): Promise<RequestGate>;
   /** For the main window only. Resolves to the function that stops listening. */
@@ -562,6 +564,7 @@ export const tauriShareApi: ShareApi = {
   participantKick: (args) => invoke('share_participant_kick', args),
   requestAck: async (args) => (await invoke('share_request_ack', args)) === true,
   requestDone: (args) => invoke('share_request_done', args),
+  requestsReset: () => invoke('share_requests_reset'),
   requestGate: async (args) => {
     const answer: unknown = await invoke('share_request_gate', args);
     if (isObject(answer) && answer.ok === true) return { ok: true };

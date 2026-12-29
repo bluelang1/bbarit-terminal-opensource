@@ -366,6 +366,52 @@ fn three_may_wait_and_one_a_second_may_be_asked() {
 }
 
 #[test]
+fn a_window_that_starts_again_frees_what_was_taken_in_every_share_and_nothing_else() {
+    let desk = desk();
+    let (other, token) = desk.registry.create_common(new_share("t2", ""), None).unwrap();
+    let caller = Caller { token: token.expose(), guest: Some(&key(1)), name: Some("Juno") };
+    let mut juno = desk.registry.admit(&other, caller, Way::Local).unwrap();
+    let mut mina = desk.invited("Mina");
+    let mut events = desk.registry.subscribe();
+    for share_id in [&desk.share_id, &other] {
+        desk.registry.allow_requests(share_id, true).unwrap();
+    }
+    let start = Instant::now();
+    let ask = |guest: &Guest, id: &str, ms| {
+        desk.registry.request_at(guest.connection, id, "x", start + Duration::from_millis(ms));
+    };
+    for id in ["c1", "c2", "c3"] {
+        ask(&mina, id, 0);
+    }
+    ask(&juno, "j1", 0);
+    let asked = requests(&mut events);
+    for taken in [&asked[0], &asked[1], &asked[3]] {
+        assert!(desk.registry.answer_request(&taken.request_id, None));
+    }
+    let waiting = || {
+        let of = |s: super::super::registry::ShareView| s.participants.iter().map(|p| p.waiting).sum::<usize>();
+        desk.registry.states().into_iter().map(of).sum::<usize>()
+    };
+    assert_eq!(waiting(), 3);
+
+    while events.try_recv().is_ok() {}
+    desk.registry.free_taken_requests();
+    assert_eq!(waiting(), 0);
+    let told: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert!(matches!(told[..], [ShareEvent::Changed]), "{told:?}");
+    desk.registry.free_taken_requests();
+    assert!(events.try_recv().is_err(), "there was nothing left to free");
+
+    // The one that the window has still to answer keeps its place, and there is room beside it.
+    assert!(desk.registry.answer_request(&asked[2].request_id, None));
+    for (id, ms) in [("c4", 5_000), ("c5", 5_000), ("c6", 5_000)] {
+        ask(&mina, id, ms);
+    }
+    assert_eq!(answers(&mut mina), [yes("c1"), yes("c2"), yes("c3"), no("c6", RefusedReason::QueueFull)]);
+    assert_eq!(answers(&mut juno), [yes("j1")]);
+}
+
+#[test]
 fn the_switch_a_pause_and_a_kick_take_back_what_waits() {
     let desk = desk();
     let mut events = desk.registry.subscribe();

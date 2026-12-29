@@ -428,6 +428,8 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       return true;
     },
     async requestDone(answer) { answers.push(answer); waits(answer.requestId, -1); },
+    // Nothing is taken yet when a line starts here.
+    async requestsReset() {},
     requestGate: async ({ shareId, requestId }) => {
       const share = view.shares.find((s) => s.shareId === shareId);
       if (!share || !isLive(share)) return { ok: false, reason: 'paused' };

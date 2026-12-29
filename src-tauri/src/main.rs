@@ -11428,6 +11428,7 @@ fn main() {
             share::commands::share_common_open,
             share::commands::share_request_ack,
             share::commands::share_request_done,
+            share::commands::share_requests_reset,
             share::commands::share_request_gate,
             share::commands::share_chat_send,
             share::commands::share_chat_list,

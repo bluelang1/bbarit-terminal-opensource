@@ -173,6 +173,11 @@ impl ShareHost {
         self.registry.request_done(request_id);
     }
 
+    /// The window starts anew: what it had taken before is over.
+    pub fn free_taken_requests(&self) {
+        self.registry.free_taken_requests();
+    }
+
     /// Asked right before a guest's text is typed.
     pub async fn request_gate(&self, share_id: &str, request_id: &str) -> Gate {
         let shut = || self.registry.shut(share_id, request_id);

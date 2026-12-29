@@ -51,10 +51,20 @@ export const sendRequestNow = (terminalId: string, requestId: string): ReturnTyp
 export function startCollabQueue(store: ShareStore, typing: () => CollabTyping & { guestWord: string }, inMain = isMainWindow): () => void {
   if (!inMain()) return () => {};
 
+  const { api } = store;
+  // After a reload the server still counts what the page before had taken, and nobody else ends that. What
+  // comes meanwhile is not taken before it is over, or it would be freed with the others.
+  let freeing: Promise<void> | null = api.requestsReset()
+    .catch(() => { console.error('[Share] share_requests_reset failed'); })
+    .then(() => { freeing = null; });
   const queue = createCollabQueue({
     shareForTerminal: store.shareForTerminal,
     subscribe: store.subscribe,
-    api: store.api,
+    api: {
+      requestAck: (answer) => (freeing ? freeing.then(() => api.requestAck(answer)) : api.requestAck(answer)),
+      requestDone: (end) => api.requestDone(end),
+      requestGate: (asked) => api.requestGate(asked),
+    },
     presence: agentPresenceHere,
     isClaudeTab,
     // The gate still knows of a dialog when the report of it got too old to be shown.
