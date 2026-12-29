@@ -137,8 +137,13 @@ The switch goes off by itself, and you have to turn it on again, when
   commands and `@file` work. After a command that Claude Code answers without a turn, such as `/clear`, the
   line can stop with "The agent does not react": press **Send** on the next one. A text has at most 4,000
   characters, and 20 can wait in a tab; they take no places of the guests. Guests see them in the line and in
-  the history. The app never types them into a shell: without an agent in the tab they are not taken, and the
-  checks right before typing and before Enter are those for guests.
+  the history. They are not taken without an agent in the tab, and pass the same checks as those of guests right
+  before typing and before Enter. That keeps them out of a shell that the app can recognise. In a tab where you
+  send by hand they can still get into one: when the app does not know its prompt, or when you press **Send** a
+  second time (see below). When your text was typed and its Enter was not pressed, the row says that it was
+  refused, and the text stays in the box. The next request then waits ("The terminal has text you were
+  typing"): send or clear the text, and if the line does not go on, press **The input box is empty** (or
+  **Send** on the next request, which says the same). What you send that way is a new row in the history.
 - While the window of the app is hidden, the system slows its timers down, and requests can be typed later
   than otherwise. A look that comes late checks the tab once more before it refuses a request.
 - The guest sees whether a request waits, was sent or was refused, and why. Everybody in the share sees
@@ -152,7 +157,7 @@ Who may do what with a request that waits:
 | **Send** the first one now | yes | only when nothing is in the way; never in a tab where you send by hand | no |
 
 The app checks who wrote a request by the guest's connection, not by what the page shows. A guest whose input
-you blocked can do neither. A request that has started to go in cannot be cancelled ("It has started to go
+you blocked can do neither. A request that has started to go in cannot be cancelled ("It is already going
 in"); one whose text is in the box behind an open approval can, and its text stays in the box. A request
 that its guest cancels before anything of it was typed leaves the history, too; one that you cancel stays there
 as refused. What waits does not count for the limits of the history, so it pushes nothing out. A guest cannot
@@ -169,9 +174,10 @@ hand:
   press: with a question open, the text and its Enter could answer it.
 - **Send** is off for 3 seconds after you typed, while a guest's text is left in the box, and while the program
   does not take pastes, for example while it is still starting ("No agent is running").
-- **If the agent has quit to a shell, pressing Send can run the guest's text as a command.** The app notices a
-  shell in front of the tab itself, but not one inside tmux, ssh or another shell. There it can only look at
-  the screen: when the end of it looks like a shell prompt, nothing is typed and the request says "This looks
+- **If the agent has quit to a shell, pressing Send can run the text in the line, a guest's or yours, as a
+  command.** The app notices a shell in front of the tab itself, but not one inside tmux, ssh or another shell.
+  There it can only look at the screen: when the end of it looks like a shell prompt, with or without a text
+  behind it, nothing is typed and the request says "This looks
   like a shell prompt. Check that the agent is running". If you see that it is no shell, press **Send** again
   within 10 seconds; that counts once, for that request. The app looks again before it presses Enter; when a
   shell prompt is there by then, the text stays in the box without its Enter and the request is refused. It

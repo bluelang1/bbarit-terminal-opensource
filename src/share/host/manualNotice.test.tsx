@@ -76,9 +76,9 @@ it.each(['claude', 'shell'])('is not there in another tab: %s', async (kind) => 
 it.each<[string, () => SharedTab[]]>([['shared', () => []], ['shared again', () => [fakeShare({ cliType, state: 'paused' })]]])(
   'is in the dialog before the tab is %s', async (_, shares) => {
     await dialog(shares());
-    const RISK = '에이전트가 꺼져 셸이 된 뒤 [보내기]를 누르면 손님 글이 명령으로 실행될 수 있습니다.';
+    const RISK = '에이전트가 꺼져 셸이 된 뒤 [보내기]를 누르면 줄에 있는 글(손님 글과 내 글)이 명령으로 실행될 수 있습니다.';
     expect([screen.getByText(NOTICE), screen.getByText(RISK)]).toHaveLength(2);
-    expect(getTranslation('en', 'share.manualTab.risk')).toBe("If the agent has quit to a shell, pressing Send can run the guest's text as a command.");
+    expect(getTranslation('en', 'share.manualTab.risk')).toBe("If the agent has quit to a shell, pressing Send can run the text in the line (a guest's or yours) as a command.");
     // It does not say so of a tab that cannot be shared now, nor of one that reports.
     await reports('shell');
     expect([screen.queryByText(NOTICE), screen.queryByText(RISK)]).toEqual([null, null]);

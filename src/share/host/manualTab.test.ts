@@ -18,7 +18,7 @@ import type { AgentTabState } from '../../terminal/programStatus';
 import { dropRequestHistory, requestHistoryOf } from '../../terminal/requestHistory';
 import { collabHoldOf } from './collabHold';
 import { MAX_LINE_AGE_MS, SHELL_OVERRIDE_MS } from './collabQueue';
-import { requestRowsOf, sendRequestNow, startCollabQueue } from './collabQueueHost';
+import { addOwnRequest, requestRowsOf, sendRequestNow, startCollabQueue } from './collabQueueHost';
 import { createFakeShareApi, fakeParticipant, fakeShare } from './fakeShareApi';
 import { createShareStore } from './shareStore';
 import { startAgentQuitPause } from './tabLifecycle';
@@ -339,6 +339,25 @@ describe('sharing such a tab', () => {
 });
 
 describe('the mark of the box in such a tab', () => {
+  // The app has typed the text, so there is no echo of the host's keys to look for behind an Enter alone.
+  it.each<[string, string, boolean]>([
+    ['stays with an Enter alone', '', true],
+    ['ends with an Enter behind more text that was on the screen', ' -la', false],
+  ])('for a text of the host that the line has typed without its Enter %s', async (_, more, stays) => {
+    const { api, ask } = await setup();
+    vi.spyOn(api, 'ownGate').mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, reason: 'unknown' });
+    addOwnRequest('t1', 'ls');
+    ask('b');
+    await settle();
+    expect(sendRequestNow('t1', requestRowsOf('t1')[0].id)).toBe('sending');
+    await settle(10_000);
+    expect([bare(written), inputBoxMayHoldText('t1'), lineOf()]).toEqual(['ls', true, [['b', 'waiting', 'box']]]);
+    if (more) { type(more); await settle(1_000); }
+    type('\r');
+    await settle(10_000);
+    expect([inputBoxMayHoldText('t1'), lineOf()]).toEqual([stays, [['b', 'waiting', stays ? 'box' : 'manual']]]);
+  });
+
   it('ends with the Enter of the host behind text that was on the screen', async () => {
     type('hello');
     await settle(100);
