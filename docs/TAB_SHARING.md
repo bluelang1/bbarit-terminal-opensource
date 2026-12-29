@@ -130,6 +130,15 @@ The switch goes off by itself, and you have to turn it on again, when
   **Send** on the first one sends it now. When text of yours may be in the input box, you say with it that the
   box is empty, for this one time; your own automatic input that waits goes in after it. **Send** is off while
   the agent works or waits for an answer, while you type, and while a guest's text is left in the box.
+- **Requests of your own** go into the same line: write in the field at the bottom of the window, then press
+  Enter or **Add** (Shift+Enter makes a new line). They keep their place between those of the guests, wait for
+  the same things (also for text of yours in the terminal's input box), and in a tab where you send by hand
+  they need **Send**, too. They are typed as you wrote them, with their line breaks and without a label, so `/`
+  commands and `@file` work. After a command that Claude Code answers without a turn, such as `/clear`, the
+  line can stop with "The agent does not react": press **Send** on the next one. A text has at most 4,000
+  characters, and 20 can wait in a tab; they take no places of the guests. Guests see them in the line and in
+  the history. The app never types them into a shell: without an agent in the tab they are not taken, and the
+  checks right before typing and before Enter are those for guests.
 - While the window of the app is hidden, the system slows its timers down, and requests can be typed later
   than otherwise. A look that comes late checks the tab once more before it refuses a request.
 - The guest sees whether a request waits, was sent or was refused, and why. Everybody in the share sees
@@ -563,6 +572,7 @@ Commands of the app's windows for this part:
 | --- | --- |
 | `share_allow_requests` | switches requests on (`who`: `personal` or `all`) or off. Fails with `noLook` where the system cannot say what runs in the tab, with `noAgent` when the shell is in front, and with `cancelled` when a later choice counts |
 | `share_request_ack`, `share_request_gate`, `share_request_done` | the window takes a request, asks right before typing and before Enter whether it still may, and says how it ended |
+| `share_own_gate` | the same question as `share_request_gate` for a text of the host's own from the line, which has no request on the server |
 | `share_requests_reset` | the main window starts its line, also after a reload: frees the places of all requests it had taken before |
 | `share_participant_mute`, `share_participant_kick` | **Block input** and **Remove** |
 | `share_common_create`, `share_common_secret`, `share_common_set_max`, `share_common_open`, `share_common_off` | the common invite. `create` on one that exists makes a new token; `open` keeps the token. `create`, `off` and opening a closed one set `requestsFrom` from `all` to `personal` |
