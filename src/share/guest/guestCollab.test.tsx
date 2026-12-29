@@ -196,6 +196,52 @@ describe('the request box', () => {
       expect(view.transport.sendRequest).toHaveBeenCalledTimes(1);
     });
 
+    describe('in the middle of a letter', () => {
+      const compose = (field: HTMLTextAreaElement, value: string) => {
+        field.focus();
+        fireEvent.compositionStart(field);
+        type(field, value, { isComposing: true });
+      };
+
+      it('ends the letter first, so that it does not come back', () => {
+        const { box, transport } = setup();
+        const field = box()!;
+        compose(field, '안녕 한');
+        // As browsers do: the letter is done when the field loses the keyboard.
+        const ended = vi.fn(() => { fireEvent.compositionEnd(field); });
+        field.addEventListener('blur', ended, { once: true });
+        fireEvent.click(clear()!);
+        expect(ended).toHaveBeenCalledTimes(1);
+        expect([field.value, document.activeElement]).toEqual(['', field]);
+        expect(transport.setTyping).toHaveBeenLastCalledWith(false);
+      });
+
+      it('drops the letter when its end comes later, and only that one', () => {
+        const { box, transport } = setup();
+        const field = box()!;
+        compose(field, '안녕 한');
+        fireEvent.click(clear()!);
+        type(field, '한', { isComposing: true });
+        expect(field.value).toBe('');
+        expect(transport.setTyping).toHaveBeenLastCalledWith(false);
+        // The browser can put it into the field without a word.
+        field.value = '한';
+        fireEvent.compositionEnd(field);
+        expect([field.value, clear()]).toEqual(['', null]);
+        compose(field, '글');
+        fireEvent.compositionEnd(field);
+        expect(field.value).toBe('글');
+      });
+
+      it('takes what is typed next without a letter being put together', () => {
+        const { box } = setup();
+        compose(box()!, '한');
+        fireEvent.click(clear()!);
+        type(box()!, 'a');
+        expect(box()!.value).toBe('a');
+      });
+    });
+
     it('moves beside the scroll bar of the field, where that takes room', () => {
       const { box, find } = setup(); // the field is 1440 px wide inside
       const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get');

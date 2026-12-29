@@ -1,6 +1,6 @@
 // A field with a send button: for requests under the terminal, for messages in the chat.
 
-import { useLayoutEffect, type KeyboardEvent, type Ref, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type KeyboardEvent, type Ref, type RefObject } from 'react';
 import { textLength } from '../protocol';
 import { asDraft, NO_DRAFT, type Draft } from './draft';
 import type { GuestStrings } from './strings';
@@ -42,6 +42,8 @@ export function Composer({
   const left = max - textLength(text);
   const ready = !locked && !full && left >= 0 && text.trim() !== '';
   const clearable = !locked && text !== '';
+  /** The letter the input method puts together; `dropped`: the field was cleared in the middle of it. */
+  const letter = useRef<'none' | 'open' | 'dropped'>('none');
 
   // As high as the text, up to max-height in collab.css. The button that clears it makes the lines shorter.
   useLayoutEffect(() => {
@@ -59,9 +61,14 @@ export function Composer({
 
   const send = () => { if (ready) onSend(); };
   const clear = () => {
+    const field = fieldRef.current;
+    // The end of an open letter writes the field into the draft: that has to come first. A browser
+    // that ends it later than this is not listened to until then.
+    if (letter.current === 'open') field?.blur();
+    if (letter.current === 'open') letter.current = 'dropped';
     onDraft(NO_DRAFT);
     onWriting?.(false);
-    fieldRef.current?.focus();
+    field?.focus();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (isComposing(event)) {
@@ -96,10 +103,15 @@ export function Composer({
             const next = event.target.value;
             // Cutting in the middle of a composed letter would break it: that waits for its end.
             const composing = (event.nativeEvent as InputEvent).isComposing;
+            if (composing && letter.current === 'dropped') { onDraft(NO_DRAFT); return; }
             onDraft(composing ? { text: next, cut: false } : asDraft(next, max));
             onWriting?.(next.trim() !== '');
           }}
-          onCompositionEnd={event => onDraft(asDraft(event.currentTarget.value, max))}
+          onCompositionStart={() => { letter.current = 'open'; }}
+          onCompositionEnd={event => {
+            onDraft(letter.current === 'dropped' ? NO_DRAFT : asDraft(event.currentTarget.value, max));
+            letter.current = 'none';
+          }}
           onBlur={() => onWriting?.(false)}
           onKeyDown={onKeyDown}
         />
