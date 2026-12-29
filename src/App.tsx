@@ -6793,7 +6793,8 @@ Office project scaffold created by BBARIT Terminal.
         };
       }),
     // Never forced: the gate refuses while the child is blocked or a person is typing, and
-    // presses no Enter if a dialog opened after the paste (`blocked-unsent`, never retried).
+    // presses no Enter if a dialog opened after the paste (`unsent`: it does so once that is answered).
+    // Text that was typed (`written`) is never sent again.
     sendToChild: async (c, text, stillWanted) => {
       const term = findTerminalAnywhere(c.id);
       if (!term || !term.cliType || term.cliType === 'shell') return { ok: false, reason: 'disposed' };
