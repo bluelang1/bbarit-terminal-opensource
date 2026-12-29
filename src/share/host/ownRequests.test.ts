@@ -12,7 +12,7 @@ import { agentPresenceOf, setAgentPresenceHost } from '../../terminal/agentPrese
 import { recordReportedPrompt } from '../../terminal/claudePromptReport';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from '../../terminal/claudeSubmitKey';
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markLeftover, notePoppedOut } from '../../terminal/inputBox';
-import { resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../../terminal/inputGate';
+import { queueAutoInput, resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver, writeHumanInput } from '../../terminal/inputGate';
 import { dropLastCommand } from '../../terminal/lastCommand';
 import { agentProgramRunning, rollupAgentState } from '../../terminal/programStatus';
 import { agentInputState, dropStaleProgramStatus, handleProgramStatusOsc, type ProgramStatusHost } from '../../terminal/programStatusHandler';
@@ -382,6 +382,30 @@ describe('in a Claude tab, a text of the host that got no Enter', () => {
     // The host has pressed a key, so the gate is quiet for a while.
     await settle(20_000);
     expect([sent, lineOf()]).toEqual([prompts, []]);
+  });
+});
+
+describe('in a Claude tab, another text that the app has typed for the host and that got no Enter', () => {
+  it.each<[string, () => Promise<unknown>]>([
+    ['a note of an agent', () => queueAutoInput('t1', 'done', { source: 'agent', origin: 'own', submitDelayMs: 200, beforeSubmit: () => false })],
+    ['a saved prompt that was clicked', () => queueAutoInput('t1', 'done', { source: 'button', submit: false, force: true, quietMs: 0 })],
+  ])('keeps Send off, whatever the host types behind it, until he has sent it: %s', async (_, put) => {
+    const { ask } = await setup();
+    void put();
+    await settle(5_000);
+    expect(plain(box)).toBe('done');
+    const id = ask('b');
+    await settle(5_000);
+    for (const keys of ['', ' x', '\x1b[D']) {
+      if (keys) type(keys);
+      await settle(5_000);
+      expect([lineOf(), requestRowsOf('t1')[0].canSend, sendRequestNow('t1', id)]).toEqual([[['b', 'waiting', 'ownLeftover']], false, 'notNow']);
+    }
+    // Claude reports another text than the app knows. Whether something is left is for the host to judge then.
+    reacts = false;
+    type('\r');
+    await settle(5_000);
+    expect(requestRowsOf('t1')[0]).toMatchObject({ canSend: true, why: 'box' });
   });
 });
 

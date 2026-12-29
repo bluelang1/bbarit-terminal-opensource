@@ -58,6 +58,8 @@ interface Box {
    * Ends with the key that sends, and when nothing is known any more.
    */
   left: 'app' | 'mixed' | null;
+  /** What `appTexts` says of this box ends with the key that sends. Not for a text from the line of a shared tab. */
+  endsWithEnter: boolean;
 }
 
 // ── Ctrl+U. Measured in Claude Code 2.1.358, and in no other agent: one press removes what is before
@@ -91,7 +93,7 @@ export function setTerminalIsHere(lookup: ((terminalId: string) => boolean) | nu
 export const isTerminalHere = (terminalId: string): boolean => isHere(terminalId);
 
 const emptyText = () => (
-  { typed: startDigest(), back: [], breaks: 0, sent: null, wasEmpty: false, outside: null, left: null }
+  { typed: startDigest(), back: [], breaks: 0, sent: null, wasEmpty: false, outside: null, left: null, endsWithEnter: false }
 ) satisfies Partial<Box>;
 const boxOf = (terminalId: string): Box => {
   let box = boxes.get(terminalId);
@@ -233,10 +235,16 @@ export function feedInputBox(
   else { if (emptied) { couldType.delete(terminalId); appTexts.clear(terminalId); endLeftover(terminalId); } setMayHold(terminalId, mayHold); }
 }
 
+const endAppText = (terminalId: string, box: Box) => {
+  if (box.endsWithEnter) appTexts.clear(terminalId);
+  box.endsWithEnter = false;
+};
+
 /** The key that sends was pressed, by a person or by the app, in a tab that reports its prompts. */
 export function noteEnter(terminalId: string, isApps = false): void {
   const box = boxOf(terminalId);
   box.left = null;
+  endAppText(terminalId, box);
   // It is pressed again, or behind nothing.
   if (box.typed?.length === 0) { saveKnownText(terminalId); return; }
   const digest = box.sent ? undefined : digestOf(box.typed);
@@ -255,6 +263,7 @@ export function noteEnter(terminalId: string, isApps = false): void {
 export function noteEnterAfterStash(terminalId: string, isDialogs = false): boolean {
   if (!isStashUsed(terminalId)) return false;
   if (isDialogs) { setMayHold(terminalId, true); return true; }
+  endAppText(terminalId, boxOf(terminalId));
   markInputBox(terminalId);
   // What is typed from now on is known to be there, and holds the app's own input as in any other tab. The
   // size of what came back is not known: Clear has to press as often as it can.
@@ -410,6 +419,7 @@ export function automaticTextGone(terminalId: string, isSent = true): void {
 export function automaticTextStays(terminalId: string, isKnown = true): void {
   const box = boxOf(terminalId);
   if (isKnown) box.left ??= 'app';
+  if (isKnown && box.left === 'app' && !appTexts.has(terminalId)) { appTexts.set(terminalId); box.endsWithEnter = true; }
   setMayHold(terminalId, true);
 }
 
@@ -417,10 +427,10 @@ export function automaticTextStays(terminalId: string, isKnown = true): void {
 export function lineTextStays(terminalId: string): void {
   automaticTextStays(terminalId);
   appTexts.set(terminalId);
+  boxOf(terminalId).endsWithEnter = false;
 }
 /** Text that the app has written is in the box for sure, so nobody can say that it is empty by sending something else. */
-export const holdsAppText = (terminalId: string): boolean => (
-  inputBoxMayHoldText(terminalId) && (appTexts.has(terminalId) || knownTextOf(terminalId) === 'app'));
+export const holdsAppText = (terminalId: string): boolean => inputBoxMayHoldText(terminalId) && appTexts.has(terminalId);
 
 /**
  * Bytes of the app that send nothing, in an agent tab. Its keys count like those of the host: an Esc or a
@@ -557,8 +567,8 @@ function tabFlag(start: string) {
 }
 
 /**
- * Boxes with a text of the host that the line of a shared tab has typed, and that got no Enter. Until the box is
- * empty, whatever was typed behind it: `left` says less when nothing is known of the text any more.
+ * Boxes with a text that the app has typed for the host, and that got no Enter: from the line of a shared tab, or
+ * alone in the box. Until the box is empty (or `endsWithEnter`), whatever was typed behind it: `left` says less then.
  */
 const appTexts = tabFlag('octo-input-box-app-text:');
 

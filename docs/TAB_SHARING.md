@@ -160,7 +160,7 @@ it was typed leaves the history, too. One that you cancel stays there as refused
   agent does not react": press **Send** on the next one.
 - Guests see them in the line and in the history.
 - When your text was typed and its Enter was not pressed, the row says that it was refused, and the text stays
-  in the box. The next request then waits behind it ("Text of yours from the line is still in the input box"),
+  in the box. The next request then waits behind it ("Text the app typed for you is still in the input box"),
   and **Send** on it is off, because both would go out as one prompt. Send or clear the text, and if the line
   does not go on, press **The input box is empty** in the bar. What you send that way is a new row in the history.
 
@@ -172,7 +172,7 @@ it was typed leaves the history, too. One that you cancel stays there as refused
 | "Answer the approval dialog first" | The agent waits for an approval or an answer. | off |
 | "Goes in when you stop typing" | You typed in the terminal within the last 3 seconds. | off |
 | "The terminal has text you were typing" | Text of yours may be in the input box. | says that the box is empty, for this one time. Your own automatic input that waits goes in after the request |
-| "Text of yours from the line is still in the input box. …" | The app typed a text for you, a request of your own for example, and did not press Enter. | off: send or clear it, then press **The input box is empty** in the bar |
+| "Text the app typed for you is still in the input box. …" | The app typed a text for you, a request of your own for example, and did not press Enter. | off: send or clear it, then press **The input box is empty** in the bar |
 | "There is text left in the input box" | A guest's text was written there and not sent. | off: use **Clear** and **The input box is empty** in the bar |
 | "The agent does not react" | It reported no work within 10 seconds after the last request. | on |
 | "Check the key that sends a message" | You pressed **Send**, and the app knows no key that sends in this Claude Code. | on |
