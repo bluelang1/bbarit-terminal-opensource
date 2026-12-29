@@ -176,7 +176,7 @@
 .share-guest .share-field .share-clear {
   position: absolute;
   top: 4px;
-  right: 4px;
+  right: var(--share-clear-right, 4px); /* set in Composer.tsx beside a scroll bar */
   min-width: 36px;
   min-height: 36px;
   padding: 0;

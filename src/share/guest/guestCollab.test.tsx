@@ -196,6 +196,23 @@ describe('the request box', () => {
       expect(view.transport.sendRequest).toHaveBeenCalledTimes(1);
     });
 
+    it('moves beside the scroll bar of the field, where that takes room', () => {
+      const { box, find } = setup(); // the field is 1440 px wide inside
+      const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get');
+      vi.spyOn(Element.prototype, 'clientLeft', 'get').mockReturnValue(2);
+      const right = () => find('.share-field')!.style.getPropertyValue('--share-clear-right');
+      width.mockReturnValue(1440 + 2 * 2);
+      type(box()!, 'short');
+      expect(right()).toBe('');
+      width.mockReturnValue(1440 + 2 * 2 + 15);
+      type(box()!, 'long');
+      // Past the border and the bar, with the part around it that can be pressed, too.
+      expect(right()).toBe('22px');
+      width.mockReturnValue(1440 + 2 * 2);
+      type(box()!, 'short');
+      expect(right()).toBe('');
+    });
+
     it('is away while the field is locked, and the text stays', () => {
       const view = setup();
       type(view.box()!, 'mine');

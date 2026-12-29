@@ -49,6 +49,12 @@ export function Composer({
     if (!field) return;
     field.style.height = 'auto';
     if (field.scrollHeight > 0) field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+    // A scroll bar that takes room gets its place: a press meant for it must not clear the text.
+    // The text needs no more padding, it already ends before the bar. (1 px or 2 are rounded borders.)
+    const bar = field.offsetWidth - field.clientWidth - 2 * field.clientLeft;
+    const place = field.parentElement!.style;
+    if (bar > 2) place.setProperty('--share-clear-right', `${bar + field.clientLeft + 5}px`);
+    else place.removeProperty('--share-clear-right');
   }, [text, clearable, fieldRef]);
 
   const send = () => { if (ready) onSend(); };
