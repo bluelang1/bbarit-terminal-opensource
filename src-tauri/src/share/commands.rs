@@ -294,7 +294,7 @@ pub fn share_request_ack(
     Ok(host.answer_request(&id(request_id, "requestId")?, refused))
 }
 
-/// The guest learns how it ended from the history the window publishes.
+/// The guest is told how it ended. The history that the window publishes may have no row of it.
 #[tauri::command(async)]
 pub fn share_request_done(
     host: Host<'_>,
@@ -307,8 +307,8 @@ pub fn share_request_done(
         "refused" => false,
         _ => return Err(invalid("status is not sent or refused")),
     };
-    refusal(sent, reason)?;
-    host.request_done(&id(request_id, "requestId")?);
+    let refused = refusal(sent, reason)?;
+    host.request_done(&id(request_id, "requestId")?, refused);
     Ok(())
 }
 

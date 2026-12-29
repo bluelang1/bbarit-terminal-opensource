@@ -567,7 +567,8 @@ of them are paused start them again. This was not tried with this app either.
   has cancelled 5 own requests within 60 seconds can send a new one only when the first of these is 60 seconds ago.
 - The request history keeps the last 200 of a tab, fewer if they are very long. What still waits is not counted.
   A request that has waited while 200 newer rows came keeps its row only until it is sent or refused. A guest's
-  request that the tab refuses at once (no agent is there, or it cannot be typed into) gets no row; the guest is told.
+  request that the tab refuses at once (no agent is there, or it cannot be typed into) gets no row; the guest page
+  shows it as refused, with the reason.
 - The internet address is a temporary Cloudflare one. It changes with every new tunnel.
 - The tokens you see in the dialog are gone after a restart of the app; the ones your guests
   have still work.

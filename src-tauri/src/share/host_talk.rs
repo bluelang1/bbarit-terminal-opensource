@@ -169,8 +169,8 @@ impl ShareHost {
     }
 
     /// It was typed or given up: the guest may ask for the next one.
-    pub fn request_done(&self, request_id: &str) {
-        self.registry.request_done(request_id);
+    pub fn request_done(&self, request_id: &str, refused: Option<RefusedReason>) {
+        self.registry.request_done(request_id, refused);
     }
 
     /// The window's answer to a guest who wanted to cancel or send. False: too late.

@@ -117,6 +117,51 @@ it('shows nothing more of a request that this guest has cancelled, and does not 
   nothing();
 });
 
+/** Sends this many, and the host's app takes them. The history has no row of them, or has lost it. */
+function askFor(count: number) {
+  const page = setup(hello, []);
+  const field = () => page.view.container.querySelector<HTMLTextAreaElement>('.share-ask textarea')!;
+  const send = () => [...page.view.container.querySelectorAll('.share-ask button')].find(button => button.textContent === ko.send) as HTMLButtonElement;
+  const ids = Array.from({ length: count }, (_, i) => {
+    fireEvent.change(field(), { target: { value: `mine ${i}` } });
+    fireEvent.click(send());
+    const { id } = page.sent.at(-1) as { id: string };
+    page.result(id, { ok: true, ref: `rq${i}` });
+    return id;
+  });
+  const states = () => page.own().map(row => row.querySelector('.share-state')!.textContent);
+  return { ...page, ids, states, isFull: () => page.view.container.textContent!.includes(ko.waitingFull(3)) };
+}
+
+it('hears of a refusal that the history has no row of: nothing waits any more, and the box is not full', () => {
+  const { ids, states, isFull, result, own, spoken } = askFor(3);
+  expect([states(), isFull()]).toEqual([Array(3).fill(ko.requestState.queued), true]);
+  ids.forEach(id => result(id, { ok: false, reason: 'no-agent' }));
+  expect([states(), isFull()]).toEqual([Array(3).fill(ko.requestState.refused), false]);
+  expect(own()[0].textContent).toContain(ko.refused['no-agent']);
+  expect(spoken()).toContain(ko.refused['no-agent']);
+  fireEvent.click(own()[0].querySelector(`button[aria-label="${ko.dismiss}"]`)!);
+  expect(own().length).toBe(2);
+});
+
+it('shows a refused one once, also while the history still says that it waits', () => {
+  const { ids, states, result, message } = askFor(1);
+  message({ t: 'history', items: [waiting('rq0', 'mine 0', 'p1')] });
+  result(ids[0], { ok: false, reason: 'no-agent' });
+  expect(states()).toEqual([ko.requestState.refused]);
+});
+
+it('says nothing of the end of one that this guest has cancelled, which comes before the answer to that', () => {
+  const { ids, rows, own, spoken, queue, buttons, result } = askFor(1);
+  queue(['rq0']);
+  fireEvent.click(buttons(0)[0]);
+  result(ids[0], { ok: false, reason: 'cancelled' });
+  queue([]);
+  expect([rows().length, own().length, spoken()]).toEqual([0, 0, '']);
+  result('rq0', { ok: true, ref: 'rq0' });
+  expect([rows().length, own().length, spoken()]).toEqual([0, 0, '']);
+});
+
 it('sends the own first one when the host says that it can go, and never one of somebody else', () => {
   const { queue, labels, buttons, sent, result } = setup();
   queue(['rq2', 'rq1'], true);

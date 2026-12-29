@@ -248,10 +248,11 @@ mod tests {
 
         assert!(desk.registry.answer_order(&orders[0].order_id, Some(RefusedReason::NotNow)));
         // The app says first that a cancelled request is over.
-        desk.registry.request_done(&id);
+        desk.registry.request_done(&id, Some(RefusedReason::Cancelled));
         assert!(desk.registry.answer_order(&orders[1].order_id, None));
         assert!(!desk.registry.answer_order(&orders[1].order_id, None), "once");
-        assert_eq!(results(&mut mina), [(id.clone(), Some(RefusedReason::NotNow)), (id, None)]);
+        let over = ("c1".to_string(), Some(RefusedReason::Cancelled));
+        assert_eq!(results(&mut mina), [(id.clone(), Some(RefusedReason::NotNow)), over, (id, None)]);
         assert!(results(&mut juno).is_empty());
     }
 
@@ -270,7 +271,8 @@ mod tests {
         // Nor one that the app has not taken, or that is over.
         let asked = desk.ask(&mut juno, false);
         desk.order(&juno, Cancel, &asked, 20);
-        desk.registry.request_done(&id);
+        desk.registry.request_done(&id, None);
+        results(&mut mina);
         desk.order(&mina, Cancel, &id, 20);
         assert_eq!(results(&mut juno), [no(&asked, RefusedReason::Gone)]);
         assert_eq!(results(&mut mina), [no(&id, RefusedReason::Gone)]);
@@ -321,7 +323,8 @@ mod tests {
         assert_eq!(results(&mut mina), []);
         assert_eq!(desk.orders().into_iter().map(|o| o.request_id).collect::<Vec<_>>(), ids);
         // Nor does that count as asking: one second later there is room for one request again.
-        ids.iter().for_each(|id| desk.registry.request_done(id));
+        ids.iter().for_each(|id| desk.registry.request_done(id, Some(RefusedReason::Cancelled)));
+        results(&mut mina);
         desk.registry.request_at(mina.connection, "c2", "x", Instant::now() + Duration::from_secs(1));
         assert_eq!(results(&mut mina), [], "the app is asked");
     }
@@ -341,7 +344,7 @@ mod tests {
             assert!(desk.registry.answer_request(&id, None));
             desk.order(guest, what, &id, s);
             let order = desk.orders().remove(0);
-            desk.registry.request_done(&id);
+            desk.registry.request_done(&id, None);
             assert!(desk.registry.answer_order_at(&order.order_id, refused, at(desk, s)));
         };
         // What was sent, or could not be cancelled, does not count.

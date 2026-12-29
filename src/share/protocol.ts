@@ -87,7 +87,8 @@ export type ServerMsg =
   /** Who else writes a request now. */
   | { t: 'typing'; ids: string[] }
   /**
-   * The answer to one `request` or `chat` of this guest. `ref`: its id in `history` or in the chat. Or to a
+   * The answer to one `request` or `chat` of this guest. `ref`: its id in `history` or in the chat. A request
+   * that was taken gets a second one when it is refused later: `history` may have no row of it. Or to a
    * `cancel` or `send`: then `id` is the `ref` of that, and only then the reason can be a LineReason.
    */
   | { t: 'result'; id: string; ok: boolean; reason?: RefusedReason | LineReason; ref?: string }

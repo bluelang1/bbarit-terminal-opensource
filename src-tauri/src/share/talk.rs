@@ -917,17 +917,22 @@ impl Registry {
         false
     }
 
-    /// It was typed or refused: the guest may ask for something else. Nothing happens when that
-    /// is known already.
-    pub fn request_done(&self, request_id: &str) {
+    /// It was typed or refused: the guest may ask for something else, and hears why it was refused.
+    /// Nothing happens when that is known already.
+    pub fn request_done(&self, request_id: &str, refused: Option<RefusedReason>) {
         let mut inner = self.lock();
-        for entry in inner.shares.values_mut() {
-            let before = entry.room.waiting.len();
-            entry.room.waiting.retain(|w| w.id != request_id || !w.taken);
-            if entry.room.waiting.len() < before {
-                self.emit(ShareEvent::Changed);
-                return;
+        let Inner { shares, live, .. } = &mut *inner;
+        for entry in shares.values_mut() {
+            let waiting = &mut entry.room.waiting;
+            let Some(at) = waiting.iter().position(|w| w.id == request_id && w.taken) else {
+                continue;
+            };
+            let request = waiting.remove(at);
+            if let Some(reason) = refused {
+                post(live, request.connection, refusal(request.asked_as, reason));
             }
+            self.emit(ShareEvent::Changed);
+            return;
         }
     }
 

@@ -1,5 +1,6 @@
-// What became of the requests of this guest. The server answers each one once (`result`); what
-// happens after that is in the history, where the request has the id the answer called `ref`. And the
+// What became of the requests of this guest. The server answers each one (`result`), and once more when
+// one that was taken is refused later. What waits is in the history, too, where the request has the id
+// the answer called `ref`; one that is refused at once has no row there. And the
 // line of everybody's requests that wait (`queue`), with what this guest wants with the own ones.
 
 import {
@@ -13,7 +14,7 @@ export interface SentRequest {
   text: string;
   /** Requests of this guest that were in the history before: this one is not among them. */
   seen: readonly string[];
-  answer?: { ok: true; ref?: string } | { ok: false; reason?: RefusedReason };
+  answer?: { ok: true; ref?: string } | { ok: false; ref?: string; reason?: RefusedReason };
   /** The connection it was sent over is gone. */
   before?: true;
 }
@@ -52,10 +53,10 @@ export const withAnswer = (sent: SentRequest[], msg: Result): SentRequest[] =>
   sent.map(request => {
     if (request.id !== msg.id) return request;
     const reason = refusedReason(msg.reason);
-    const answer = msg.ok
-      ? { ok: true as const, ...(msg.ref === undefined ? {} : { ref: msg.ref }) }
-      : { ok: false as const, ...(reason === undefined ? {} : { reason }) };
-    return { ...request, answer };
+    // The host's app can refuse one later that it has taken. The history may still have it as waiting.
+    const ref = msg.ref ?? request.answer?.ref;
+    const known = ref === undefined ? {} : { ref };
+    return { ...request, answer: msg.ok ? { ok: true, ...known } : { ok: false, ...known, ...(reason === undefined ? {} : { reason }) } };
   });
 
 export function withOrderAnswer(orders: Orders, { id, ok, reason }: Result): Orders {
@@ -82,7 +83,7 @@ const sameText = (text: string, item: HistoryItem): boolean => {
 /** Oldest first. Also those that wait since before this page was opened. */
 export function ownRequests(sent: readonly SentRequest[], history: readonly HistoryItem[], you: string | null): OwnRequest[] {
   const mine = you === null ? [] : history.filter(item => item.from === you);
-  const taken = new Set(sent.flatMap(({ answer }) => (answer?.ok && answer.ref !== undefined ? [answer.ref] : [])));
+  const taken = new Set(sent.flatMap(({ answer }) => (answer?.ref !== undefined ? [answer.ref] : [])));
   /** The history can be faster than the answer, and the answer can be lost: then the text tells. */
   const byText = ({ text, seen }: SentRequest) => {
     const found = [...mine].reverse().find(item =>!taken.has(item.id) && !seen.includes(item.id) && sameText(text, item));
@@ -91,7 +92,9 @@ export function ownRequests(sent: readonly SentRequest[], history: readonly Hist
   };
   const rows = sent.flatMap((request): OwnRequest[] => {
     const { id: key, text, answer, before } = request;
-    if (answer?.ok === false) return [{ key, text, state: 'refused', ...(answer.reason ? { reason: answer.reason } : {}) }];
+    if (answer?.ok === false) {
+      return [{ key, ...(answer.ref === undefined ? {} : { ref: answer.ref }), text, state: 'refused', ...(answer.reason ? { reason: answer.reason } : {}) }];
+    }
     const item = answer?.ref !== undefined ? mine.find(({ id }) => id === answer.ref) : byText(request);
     if (item) return [{ key, ref: item.id, text, state: item.status ?? 'queued', ...(item.reason ? { reason: item.reason } : {}) }];
     if (!answer) return [{ key, text, state: before ? 'lost' : 'sending' }];

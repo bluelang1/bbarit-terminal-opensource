@@ -164,9 +164,11 @@ fn a_request_goes_to_the_app_and_the_guest_hears_what_it_said() {
     assert!(desk.registry.answer_request(&asked[1].request_id, Some(RefusedReason::NoAgent)));
     assert_eq!(answers(&mut juno), [no("c2", RefusedReason::NoAgent)]);
     assert_eq!((desk.waiting(&mina), desk.waiting(&juno)), (1, 0));
-    desk.registry.request_done(&asked[0].request_id);
-    desk.registry.request_done(&asked[0].request_id);
-    assert_eq!(desk.waiting(&mina), 0);
+    desk.registry.request_done(&asked[0].request_id, Some(RefusedReason::Typing));
+    desk.registry.request_done(&asked[0].request_id, Some(RefusedReason::Blocked));
+    // The history may have no row of it, so the guest hears it here, and once.
+    assert_eq!(answers(&mut mina), [no("c2", RefusedReason::Typing)]);
+    assert_eq!((desk.waiting(&mina), answers(&mut juno)), (0, vec![]));
     assert!(!desk.registry.answer_request("no-such-request", None));
 }
 
@@ -356,7 +358,8 @@ fn three_may_wait_and_one_a_second_may_be_asked() {
     assert!(desk.registry.answer_request(&first.request_id, None));
     ask(&mina, "c6", "x", 2_000);
     assert_eq!(answers(&mut mina), [yes("c1"), no("c6", RefusedReason::QueueFull)]);
-    desk.registry.request_done(&first.request_id);
+    desk.registry.request_done(&first.request_id, None);
+    letters(&mut mina);
     ask(&mina, "c7", "x", 3_000);
     assert!(answers(&mut mina).is_empty() && requests(&mut events).len() == 1, "there is room again");
 
@@ -633,7 +636,7 @@ fn chat_can_be_switched_off_and_a_guest_muted() {
     assert!(answers(&mut nari).is_empty());
     ask(&nari, "r6");
     assert_eq!(answers(&mut nari), [no("r6", RefusedReason::QueueFull)]);
-    desk.registry.request_done(&asked[2]);
+    desk.registry.request_done(&asked[2], None);
     ask(&full, "r2");
     ask(&nari, "r7");
     assert_eq!(answers(&mut full), [no("r2", RefusedReason::QueueFull)]);

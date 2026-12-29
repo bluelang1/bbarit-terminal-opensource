@@ -1,6 +1,7 @@
 //! Requests, chat and the common token, from the socket of a guest to what the window is told.
 
 use super::super::super::talk::{GateReason, RequestsFrom};
+use super::super::super::RefusedReason;
 use super::super::host_talk::{program, CommonInvitation, Gate};
 use super::*;
 
@@ -116,7 +117,9 @@ async fn a_request_goes_to_the_window_and_its_answer_back() {
     assert_eq!(answer(&mut one, "c3").await, json!({ "t": "result", "id": "c3", "ok": true, "ref": id }));
     assert!(!rig.host.answer_request(&id, None), "only the first answer counts");
     assert_eq!(rig.share().participants[0].waiting, 1);
-    rig.host.request_done(&id);
+    // Refused by the tab: what the page gets, also when the history never has a row of it.
+    rig.host.request_done(&id, Some(RefusedReason::NoAgent));
+    assert_eq!(answer(&mut one, "c3").await, json!({ "t": "result", "id": "c3", "ok": false, "reason": "no-agent" }));
     assert_eq!(rig.share().participants[0].waiting, 0);
 
     // Nobody answers: the guest is told, and after that nobody may type it.

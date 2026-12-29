@@ -105,8 +105,11 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
   const you = hello?.you ?? null;
   // What this guest has cancelled is gone at once: the line and the history come later. A row that the
   // history keeps of it would only say that it was refused.
-  const cancelled = Object.keys(orders).filter(ref => orders[ref].state === 'done').join(' ');
-  const isCancelled = ({ answer }: SentRequest) => answer?.ok === true && answer.ref !== undefined && cancelled.split(' ').includes(answer.ref);
+  // The app says first that it is over, and then that the cancel is done.
+  const isEnding = (ref: string) => orders[ref].what === 'cancel' && orders[ref].state === 'asked'
+    && sent.some(({ answer }) => answer?.ok === false && answer.ref === ref && answer.reason === 'cancelled');
+  const cancelled = Object.keys(orders).filter(ref => orders[ref].state === 'done' || isEnding(ref)).join(' ');
+  const isCancelled = ({ answer }: SentRequest) => answer?.ref !== undefined && Object.hasOwn(orders, answer.ref) && orders[answer.ref].state === 'done';
   if (sent.some(isCancelled)) setSent(sent.filter(request => !isCancelled(request)));
   const rows = useMemo(
     () => ownRequests(sent, history, you).filter(({ ref }) => ref === undefined || !cancelled.split(' ').includes(ref)),
