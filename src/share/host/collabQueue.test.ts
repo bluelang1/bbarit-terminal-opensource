@@ -1257,7 +1257,7 @@ describe('a request that its author sends now', () => {
       api: { requestAck: async () => true, requestDone: async () => {}, requestGate: async () => ({ ok: true }), ownGate: async () => ({ ok: true }) },
       presence: () => 'running', isClaudeTab: () => true, agentState: () => (state.working ? 'working' : 'idle'), isHumanTyping: () => false,
       boxMayHoldText: () => state.box, confirmBoxEmpty, boxTurnOver: (_id, isUnused) => { state.box ||= isUnused; }, manualOnly: () => false,
-      hasLeftover: () => false, takesPastes: () => true, atShellPrompt: async () => false, hasUnsent: () => false, cancelUnsent: () => false,
+      hasLeftover: () => false, hasOwnLeftover: () => false, takesPastes: () => true, atShellPrompt: async () => false, hasUnsent: () => false, cancelUnsent: () => false,
       looksLikeShell: async () => false, guestWord: () => '손님', prepare: async () => {}, canSubmit: () => true,
       type: async (_id, text, _author, questions, isHostSent) => {
         if (!questions.stillWanted()) return { ok: false, reason: 'cancelled' };

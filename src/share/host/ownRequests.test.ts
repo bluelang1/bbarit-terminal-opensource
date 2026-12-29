@@ -17,7 +17,8 @@ import { dropLastCommand } from '../../terminal/lastCommand';
 import { agentProgramRunning, rollupAgentState } from '../../terminal/programStatus';
 import { agentInputState, dropStaleProgramStatus, handleProgramStatusOsc, type ProgramStatusHost } from '../../terminal/programStatusHandler';
 import { dropRequestHistory, requestHistoryOf } from '../../terminal/requestHistory';
-import { MAX_OWN_WAITING, MAX_WAITING_PER_TAB } from './collabQueue';
+import { collabHoldOf } from './collabHold';
+import { MAX_OWN_WAITING,MAX_WAITING_PER_TAB } from './collabQueue';
 import { addOwnRequest, cancelRequest, requestRowsOf, sendRequestNow, startCollabQueue } from './collabQueueHost';
 import { REQUEST_TEXT_MAX } from './collabText';
 import { createFakeShareApi, fakeParticipant, fakeShare } from './fakeShareApi';
@@ -287,7 +288,7 @@ describe('a text of the host never gets into a shell', () => {
     add('two');
     ask('three');
     await settle(LONG_MS);
-    expect([sent, leftoverOf('t1'), lineOf()]).toEqual([[], undefined, [['two', 'waiting', 'box'], ['three', 'waiting']]]);
+    expect([sent, leftoverOf('t1'), lineOf()]).toEqual([[], undefined, [['two', 'waiting', 'ownLeftover'],['three', 'waiting']]]);
     // The host sends it himself.
     type('\r');
     await settle(20_000);
@@ -308,7 +309,7 @@ describe('a text of the host that is in the box without its Enter', () => {
     ask('b');
     report('state=idle');
     await settle(60_000);
-    expect([sent, lineOf(), inputBoxMayHoldText('t1')]).toEqual([[], [['b', 'waiting', 'box']], true]);
+    expect([sent, lineOf(), inputBoxMayHoldText('t1')]).toEqual([[], [['b', 'waiting', 'ownLeftover']], true]);
     report('state=clear');
     await settle(60_000);
     expect([plain(box), sent]).toEqual(['mine', []]);
@@ -336,7 +337,7 @@ describe('a text of the host that is in the box without its Enter', () => {
     away = false;
     ask('b');
     await settle(60_000);
-    expect([sent, history(), lineOf()]).toEqual([[], [['b', 'queued'], ['mine', 'refused', 'no-agent']], [['b', 'waiting', 'box']]]);
+    expect([sent, history(), lineOf()]).toEqual([[], [['b', 'queued'], ['mine', 'refused', 'no-agent']], [['b', 'waiting', 'ownLeftover']]]);
   });
 });
 
@@ -359,6 +360,29 @@ it('cannot be cancelled by a guest', async () => {
   await settle();
   expect(api.orderAnswers).toEqual([{ orderId, ok: false, reason: 'gone' }]);
   expect([lineOf(), history()]).toEqual([[['mine', 'waiting', 'working']], [['mine', 'queued']]]);
+});
+
+describe('in a Claude tab, a text of the host that got no Enter', () => {
+  it.each<[string, () => void, string[]]>([
+    ['the host sends it, and Claude reports it', () => type('\r'), ['deploy', '[손님 민수] b [/손님]']],
+    ['the host says that the box is empty', () => { box = ''; confirmInputBoxEmpty('t1'); }, ['[손님 민수] b [/손님]']],
+  ])('holds the next one, whoever clicks Send, until %s', async (_, end, prompts) => {
+    const { api, ask } = await setup();
+    onWrite = () => { onWrite = () => {}; vi.spyOn(api, 'ownGate').mockReturnValueOnce(new Promise(() => {})); };
+    add('deploy');
+    const id = ask('b');
+    await settle(10_000);
+    expect([plain(box), lineOf(), requestRowsOf('t1')[0].canSend]).toEqual(['deploy', [['b', 'waiting', 'ownLeftover']], false]);
+    expect(sendRequestNow('t1', id)).toBe('notNow');
+    const orderId = api.order('send', id);
+    await settle(LONG_MS);
+    expect(api.orderAnswers).toEqual([{ orderId, ok: false, reason: 'notNow' }]);
+    expect([plain(box), sent]).toEqual(['deploy', []]);
+    end();
+    // The host has pressed a key, so the gate is quiet for a while.
+    await settle(20_000);
+    expect([sent, lineOf()]).toEqual([prompts, []]);
+  });
 });
 
 describe('in a tab whose agent does not report its state, a text of the host', () => {
@@ -414,7 +438,7 @@ describe('in a tab whose agent does not report its state, a text of the host', (
     ['the host has pressed Ctrl+C', () => type('\x03')],
   ])('holds the one of a guest behind it when it got no Enter because %s', async (_, act) => {
     await leftBehind('ls', act);
-    expect([inputBoxMayHoldText('t1'), lineOf()]).toEqual([true, [['b', 'waiting', 'box']]]);
+    expect([inputBoxMayHoldText('t1'), lineOf()]).toEqual([true, [['b', 'waiting', 'ownLeftover']]]);
     await settle(LONG_MS);
     expect([sent, written]).toEqual([[], expect.not.stringContaining('손님')]);
     tail = '';
@@ -426,13 +450,43 @@ describe('in a tab whose agent does not report its state, a text of the host', (
   it.each<[string, string, string]>([
     ['in one row', 'ls', 'Bye\nuser@host ~ % ls'],
     ['in several', 'echo one two three', 'Bye\nuser@host ~ % echo one\n two three'],
-  ])('that is left behind a shell prompt stops the Send of the next one, too: %s', async (_, text, screen) => {
+  ])('that is left behind a shell prompt stops the Send of the next one, too, also when the host says that the box is empty: %s', async (_, text, screen) => {
     await leftBehind(text, () => { tail = screen; });
+    confirmInputBoxEmpty('t1');
+    type('\x1b[A');
+    await settle(5_000);
     const before = written;
     expect(sendRequestNow('t1', requestRowsOf('t1')[0].id)).toBe('sending');
     await settle();
     expect([written, lineOf(), inputBoxMayHoldText('t1')]).toEqual([before, [['b', 'waiting', 'shellPrompt']], true]);
   });
+
+  it.each<[string, string]>([['', ''], [', nor when he has typed behind it', 'x'], [', nor when he has pressed Ctrl+C', '\x03']])(
+    'that got no Enter is not sent along by the Send of the next one, of a guest or his own%s', async (_, more) => {
+      await leftBehind('deploy', (api) => { vi.spyOn(api, 'ownGate').mockReturnValueOnce(new Promise(() => {})); });
+      add('mine');
+      if (more) type(more);
+      await settle();
+      const before = written;
+      const [{ id, canSend, why }] = requestRowsOf('t1');
+      expect([canSend, why, collabHoldOf('t1')?.kind]).toEqual([false, 'ownLeftover', 'box']);
+      expect(sendRequestNow('t1', id)).toBe('notNow');
+      await settle(10_000);
+      expect([written, sent]).toEqual([before, []]);
+
+      // The host has deleted it and pressed the button.
+      box = '';
+      confirmInputBoxEmpty('t1');
+      await settle();
+      expect([requestRowsOf('t1')[0].canSend, sendRequestNow('t1', id)]).toEqual([true, 'sending']);
+      await settle();
+      expect(sent).toEqual(['[손님 민수] b [/손님]']);
+      // A draft of the host is his to judge, as before.
+      type('\x1b[A');
+      await settle(5_000);
+      expect(requestRowsOf('t1')[0]).toMatchObject({ canSend: true, why: 'box' });
+    },
+  );
 
   it('gets no Enter when an agent starts to report between the text and Enter', async () => {
     codex();

@@ -6,7 +6,7 @@ import { isMainWindow } from '../../mainWindow';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
 import { agentPresenceHere } from '../../terminal/agentPresence';
 import { looksLikePlainShellPrompt, looksLikeShellScreen } from '../../terminal/agentReadiness';
-import { inputBoxMayHoldText, leftoverOf, setGuestsMayType } from '../../terminal/inputBox';
+import { holdsAppText, inputBoxMayHoldText, leftoverOf, setGuestsMayType } from '../../terminal/inputBox';
 import {
   cancelPendingUnsent, giveBoxToRequest, isBlocked, isBracketedPasteOn, isClaudeTab, isHumanTyping, pendingUnsentText, queueAutoInput,
   submitKeyFor, takeBoxBack,
@@ -80,6 +80,7 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     boxTurnOver: takeBoxBack,
     manualOnly: isManualTab,
     hasLeftover: (id) => leftoverOf(id) !== undefined,
+    hasOwnLeftover: holdsAppText,
     atShellPrompt: async (id) => looksLikePlainShellPrompt(await typing().readTail(id)),
     // Enough rows for what tmux leaves empty above its own row, and for a long text in a narrow terminal.
     looksLikeShell: async (id, typed = '') => looksLikeShellScreen(await typing().readTail(id, 100 + Math.ceil(typed.length / 15)), typed),

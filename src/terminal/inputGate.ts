@@ -5,7 +5,7 @@
 import {
   type BoxContent, boxContentOf, putBackBoxContent,
   automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, automaticWriteComes, automaticWriteOver, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, confirmInputBoxEmpty, dropInputBox, feedInputBox,
-  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, markInputBox, markLeftover, noteEnter, noteEnterAfterStash,
+  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, lineTextStays, markInputBox, markLeftover, noteEnter, noteEnterAfterStash,
   noteMouseReport, noteStashKey, resetInputBoxes, setTerminalIsHere, wasPoppedOut,
 } from './inputBox';
 import { agentPresenceHere } from './agentPresence';
@@ -866,7 +866,9 @@ async function runAutoInput(
  * tab does, whatever the tab is: the next request would go out behind it, as one prompt.
  */
 function textStays(terminalId: string, source: AutoInputSource): void {
-  if (source === 'collab' || isReportNeeded(terminalId)) automaticTextStays(terminalId); else automaticTextGone(terminalId);
+  if (source === 'collab') lineTextStays(terminalId);
+  else if (isReportNeeded(terminalId)) automaticTextStays(terminalId);
+  else automaticTextGone(terminalId);
 }
 
 /**

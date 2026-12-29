@@ -351,11 +351,13 @@ describe('the mark of the box in such a tab', () => {
     await settle();
     expect(sendRequestNow('t1', requestRowsOf('t1')[0].id)).toBe('sending');
     await settle(10_000);
-    expect([bare(written), inputBoxMayHoldText('t1'), lineOf()]).toEqual(['ls', true, [['b', 'waiting', 'box']]]);
+    expect([bare(written), inputBoxMayHoldText('t1'), lineOf()]).toEqual(['ls', true, [['b', 'waiting', 'ownLeftover']]]);
     if (more) { type(more); await settle(1_000); }
+    // Whatever was typed behind it, Send would send it along.
+    expect([lineOf(), canSend()]).toEqual([[['b', 'waiting', 'ownLeftover']], [false]]);
     type('\r');
     await settle(10_000);
-    expect([inputBoxMayHoldText('t1'), lineOf()]).toEqual([stays, [['b', 'waiting', stays ? 'box' : 'manual']]]);
+    expect([inputBoxMayHoldText('t1'), lineOf(), canSend()]).toEqual([stays, [['b', 'waiting', stays ? 'ownLeftover' : 'manual']], [!stays]]);
   });
 
   it('ends with the Enter of the host behind text that was on the screen', async () => {

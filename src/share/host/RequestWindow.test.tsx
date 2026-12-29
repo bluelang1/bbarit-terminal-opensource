@@ -101,6 +101,7 @@ describe('RequestWindow', () => {
     ['noSubmitKey', '전송 키를 확인해 주세요'], ['notRunning', '에이전트가 돌고 있지 않습니다'],
     ['unknown', '에이전트 상태를 알 수 없습니다. 알려 오면 이어집니다'], ['manual', '화면을 확인하고 [보내기]를 눌러 주세요'],
     ['shellPrompt', '셸 프롬프트로 보입니다. 에이전트가 돌고 있는지 확인해 주세요'],
+    ['ownLeftover', '줄에서 넣은 내 글이 입력창에 남아 있습니다. 보내거나 지운 뒤 [입력창이 비어 있음]을 눌러 주세요'],
   ])('says why the first one waits: %s', async (why, text) => {
     const { items } = await setup([row('r1', minsu, { why }), row('r2', jiyoung)]);
     expect(items().map((li) => li.querySelector('.request-window-why')?.textContent)).toEqual([text, undefined]);

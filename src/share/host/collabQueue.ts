@@ -45,10 +45,11 @@ export const SHELL_OVERRIDE_MS = 10_000;
 /**
  * Why the first request of the line has not gone yet, for the host to read. notRunning: no agent is there.
  * unknown: nobody knows whether one is. manual: it goes when the host sends it, and never by itself.
- * shellPrompt: the host has sent it, and the screen looks like a shell.
+ * shellPrompt: the host has sent it, and the screen looks like a shell. leftover: text of a guest is in the
+ * box. ownLeftover: text of the host that the app has typed is. Send does not end these two.
  */
 export type WaitReason = 'working' | 'dialog' | 'box' | 'leftover' | 'typing' | 'noReaction' | 'noSubmitKey' | 'notRunning' | 'unknown'
-  | 'manual' | 'shellPrompt';
+  | 'manual' | 'shellPrompt' | 'ownLeftover';
 /** A request of the line as the host sees it. */
 export interface QueueRow {
   /** The id of the server. */
@@ -94,6 +95,8 @@ export interface CollabQueueDeps {
   manualOnly(terminalId: string): boolean;
   /** Text of a guest is in the input box and will not be sent. Kept by the input gate. */
   hasLeftover(terminalId: string): boolean;
+  /** The same of a text of the host that the app has typed. The box may hold text then, too, until the host says no. */
+  hasOwnLeftover(terminalId: string): boolean;
   /** Without it a paste is read as keys, and each line break as Enter. */
   takesPastes(terminalId: string): boolean;
   /** The last rows look like a shell prompt: the same check that keeps relay notes out of shells. */
@@ -294,7 +297,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       && isThere(terminalId) && state !== 'blocked' && state !== 'working'
       // Only the host has seen that the agent did not react.
       && (!line.inAgent || (by === 'host' && didNotReact(line))) && !deps.hasUnsent(terminalId) && !deps.hasLeftover(terminalId)
-      && !deps.isHumanTyping(terminalId)
+      && !deps.hasOwnLeftover(terminalId) && !deps.isHumanTyping(terminalId)
       // With text in the box, no look has asked for the key that sends yet. The one for the click does.
       && (deps.boxMayHoldText(terminalId) ? by === 'host' : deps.canSubmit(terminalId));
   };
@@ -421,7 +424,9 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     // The bar shows what is left of a guest by itself.
     if (deps.hasLeftover(terminalId)) return wait('leftover');
     if (deps.boxMayHoldText(terminalId)) {
+      // The button for it is in the bar.
       line.hold = 'box';
+      if (deps.hasOwnLeftover(terminalId)) return wait('ownLeftover');
       return wait(isManual && sawShell(item) ? 'shellPrompt' : item.hasNoKey && !deps.canSubmit(terminalId) ? 'noSubmitKey' : 'box');
     }
     const { press } = item;
@@ -493,7 +498,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
           asksScreen && deps.looksLikeShell(terminalId, typed),
         ]);
         // The text is in there, so it cannot wait for a second click. The gate marks the box,
-        // and the next one waits behind that: `leftover` for text of a guest, `box` for the host's.
+        // and the next one waits behind that: `leftover` for text of a guest, `ownLeftover` for the host's.
         stoppedBy = !last.ok ? refused(GATE_REASON[last.reason ?? 'unknown']) : isShell ? refused('no-agent') : notHere(item);
         return !stoppedBy;
       },
