@@ -574,7 +574,7 @@
 .share-menu-title { margin: 0; font-weight: 800; }
 .share-detail { font-size: 13px; font-weight: 500; }
 .share-choices { display: flex; gap: 8px; }
-.share-choices button { flex: 1; padding: 0 6px; }
+.share-choices button { flex: 1 0 auto; padding: 0 6px; } /* from the width of the words: one can be long */
 .share-keys { margin: 0; }
 .share-keys div {
   display: flex;
