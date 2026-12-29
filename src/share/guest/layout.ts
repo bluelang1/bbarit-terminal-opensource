@@ -41,6 +41,10 @@ export type StyleChoice = 'calm' | 'comic';
 export const STYLE_CHOICES: readonly StyleChoice[] = ['calm', 'comic'];
 export const DEFAULT_STYLE: StyleChoice = 'calm';
 
+/** Colours of the terminal itself. `match`: light or dark like the page around it. */
+export type TerminalChoice = 'match' | 'dark' | 'light';
+export const TERMINAL_CHOICES: readonly TerminalChoice[] = ['match', 'dark', 'light'];
+
 export interface GuestPrefs {
   zoom: Zoom;
   /** Requests open in the `wide` layout; not set = by width. */
@@ -52,6 +56,8 @@ export interface GuestPrefs {
   theme?: ThemeChoice;
   /** Not set = DEFAULT_STYLE. */
   style?: StyleChoice;
+  /** Not set = `match`. */
+  terminal?: TerminalChoice;
   /** Keep the screen of the device on. */
   awake?: boolean;
 }
@@ -61,7 +67,7 @@ const PREFS_KEY = 'bbarit-share-view';
 export function loadPrefs(): GuestPrefs {
   try {
     const stored = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}');
-    const { zoom, theme, style } = stored;
+    const { zoom, theme, style, terminal } = stored;
     const known = zoom === 'whole' || (typeof zoom === 'number' && zoom >= SMALLEST_FONT && zoom <= LARGEST_FONT);
     const flag = (value: unknown) => (typeof value === 'boolean' ? value : undefined);
     return {
@@ -71,6 +77,7 @@ export function loadPrefs(): GuestPrefs {
       oldestFirst: flag(stored.oldestFirst),
       theme: THEME_CHOICES.includes(theme) ? theme : undefined,
       style: STYLE_CHOICES.includes(style) ? style : undefined,
+      terminal: TERMINAL_CHOICES.includes(terminal) ? terminal : undefined,
       awake: flag(stored.awake),
     };
   } catch {

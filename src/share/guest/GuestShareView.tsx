@@ -3,7 +3,7 @@
 // that needs Tauri.
 
 import {
-  useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
+  useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type ComponentProps, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
 } from 'react';
 import 'xterm/css/xterm.css';
@@ -16,7 +16,9 @@ import { unreadIn } from './chat';
 import { ChatPanel } from './ChatPanel';
 import { NO_DRAFT, putIn, type Draft } from './draft';
 import { LARGEST_FONT, minFontFor, SMALLEST_FONT, stepFont, type Zoom } from './fit';
-import { createGuestTerminal, type GuestTerminal, type GuestTerminalLook, type GuestTerminalView } from './guestTerminal';
+import {
+  createGuestTerminal, type GuestTerminal, type GuestTerminalLook, type GuestTerminalTheme, type GuestTerminalView,
+} from './guestTerminal';
 import { historyTime } from './historyList';
 import { HistoryPanel, type PanelTab } from './HistoryPanel';
 import { guestKey } from './keys';
@@ -38,9 +40,9 @@ export interface GuestShareViewProps {
   /** Opened when the view mounts, closed when it goes away. */
   transport: ShareTransport;
   strings: GuestStrings;
-  /** Look of the terminal itself. It stays the same in the light theme: programs on the host
-   *  choose their colours for the background they have there. */
-  theme: GuestTerminalLook;
+  /** Look of the terminal itself. The guest chooses between its dark and its light colours; those a
+   *  program on the host writes out itself stay as they are. */
+  theme: GuestTerminalTheme;
   /** The colours of everything around it, as chosen here or by the system. */
   onColorTheme?(theme: 'light' | 'dark', style: StyleChoice): void;
 }
@@ -127,8 +129,6 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const chatRef = useRef<HTMLTextAreaElement>(null);
   const chatTabRef = useRef<HTMLButtonElement>(null);
   const terminalRef = useRef<GuestTerminal | null>(null);
-  const themeRef = useRef(theme);
-  themeRef.current = theme;
   const [state, setState] = useState<ShareState>({ phase: 'connecting' });
   const [hello, setHello] = useState<Hello | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
@@ -169,6 +169,15 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
 
   const style = prefs.style ?? DEFAULT_STYLE;
   useLayoutEffect(() => { onColorTheme?.(colorTheme, style); }, [colorTheme, style, onColorTheme]);
+
+  const terminal = prefs.terminal ?? 'match';
+  const terminalTheme = terminal === 'match' ? colorTheme : terminal;
+  const look = useMemo(
+    (): GuestTerminalLook => ({ ...theme, colors: terminalTheme === 'light' ? theme.lightColors : theme.colors }),
+    [theme, terminalTheme],
+  );
+  const lookRef = useRef(look);
+  lookRef.current = look;
 
   // The view's own size, not the window's: in the app it is only a part of the window.
   useLayoutEffect(() => {
@@ -214,7 +223,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
       terminalRef.current?.dispose();
       setView(LIVE_VIEW);
       setSelection('none');
-      terminalRef.current = createGuestTerminal(area, mount, themeRef.current, {
+      terminalRef.current = createGuestTerminal(area, mount, lookRef.current, {
         zoom: zoomRef.current,
         frame: frameRef.current,
         onView: setView,
@@ -270,7 +279,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
     };
   }, [transport, choose, receive, phaseChanged]);
 
-  useEffect(() => { terminalRef.current?.setLook(theme); }, [theme]);
+  useEffect(() => { terminalRef.current?.setLook(look); }, [look]);
 
   const changeZoom = (next: Zoom) => {
     zoomRef.current = next;
@@ -447,12 +456,13 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
       ref={rootRef}
       data-theme={colorTheme}
       data-style={style}
+      data-terminal={terminalTheme}
       data-phase={state.phase}
       data-layout={layout}
       data-open={historyOpen || undefined}
       style={{
-        '--share-screen-bg': theme.colors.background,
-        '--share-screen-fg': theme.colors.foreground,
+        '--share-screen-bg': look.colors.background,
+        '--share-screen-fg': look.colors.foreground,
         '--share-side': historyOpen ? `${panelWidth}px` : '0px',
         '--share-height': size.height ? `${size.height}px` : '100vh',
       } as CSSProperties}
@@ -566,6 +576,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
                   strings={strings} layout={layout} fullscreen={fullscreen}
                   theme={prefs.theme ?? 'system'} onTheme={next => choose({ theme: next })}
                   style={style} onStyle={next => choose({ style: next })}
+                  terminal={terminal} onTerminal={next => choose({ terminal: next })}
                   awake={prefs.awake === true} onAwake={awake => choose({ awake })}
                 />
               </Menu>

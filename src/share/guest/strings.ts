@@ -50,6 +50,10 @@ export interface GuestStrings {
   style: string;
   styleCalm: string;
   styleComic: string;
+  terminalColors: string;
+  terminalMatch: string;
+  terminalDark: string;
+  terminalLight: string;
   fullscreen: string;
   fullscreenOff: string;
   awake: string;
@@ -264,6 +268,10 @@ const ko: GuestStrings = {
   style: '화면 스타일',
   styleCalm: '차분',
   styleComic: '만화',
+  terminalColors: '터미널 색',
+  terminalMatch: '화면 색에 맞춤',
+  terminalDark: '어둡게',
+  terminalLight: '밝게',
   fullscreen: '전체 화면',
   fullscreenOff: '전체 화면 끝내기',
   awake: '화면 꺼지지 않게',
@@ -440,6 +448,10 @@ const en: GuestStrings = {
   style: 'Style',
   styleCalm: 'Calm',
   styleComic: 'Comic',
+  terminalColors: 'Terminal colours',
+  terminalMatch: 'Match the theme',
+  terminalDark: 'Dark',
+  terminalLight: 'Light',
   fullscreen: 'Full screen',
   fullscreenOff: 'Leave full screen',
   awake: 'Keep the screen on',
