@@ -112,7 +112,7 @@ describe('agent readiness detection', () => {
   it.each([
     'user@host % ls', 'user@host dir % ls -la', 'user@host:~/dir2$ rm x', '(venv) user@host:~$ ls', '[user@host dir]$ ls', 'root@host:/# ls',
     '➜  dir ls', '➜  dir git:(main) ✗ ls', 'PS C:\\Users\\me> ls', 'C:\\Users\\me>dir', 'bash-5.2$ ls', 'sh-3.2# ls', 'host% ls', '$ ls', '# ls',
-    '~/dir $ ls', '~/dir main ❯ ls', '❯ ls', '╰─❯ ls', '╰─$ ls',
+    'user@host % 7z x a.7z', 'user@host % python3', 'user@host ~/dir> claude', '~/dir $ gemini -m gemini-3-pro', '~/dir $ ls', '~/dir main ❯ ls', '❯ ls', '╰─❯ ls', '╰─$ ls',
   ])('sees a shell also with some other text behind the prompt: %s', (row) => {
     expect(looksLikeShellScreen(`Bye!\n${row}`)).toBe(true);
     // Ours is glued to it.
@@ -120,7 +120,8 @@ describe('agent readiness detection', () => {
   });
   it.each([
     '› what is $ in bash', '> say # twice', '│ > user@host % ls │', '  gpt-5.5 high · 57% left · ~/dir', '~/dir · 57% left', '  context 42 % used',
-    'It costs 5 $ or more', '- see issue # 12', 'Total: $ 0.12', `${RULE}\n❯ ls\n${RULE}`, 'a > b', 'press ❯ to go on',
+    '~/dir main $ 0.12', '~/dir $ 1,204.50 · 57% left', 'me@host ~/dir > gpt-5', 'me@host ~/dir > gpt-5.5 high', '~/dir main ❯ gemini-3-pro',
+    'It costs 5 $ or more','- see issue # 12', 'Total: $ 0.12', `${RULE}\n❯ ls\n${RULE}`, 'a > b', 'press ❯ to go on',
   ])('sees none in a row of an agent that has such a character in it: %s', (row) => {
     expect(looksLikeShellScreen(`Hello\n${row}`)).toBe(false);
   });
@@ -155,6 +156,9 @@ describe('agent readiness detection', () => {
     expect(looksLikeShellScreen(`Bye\nuser@host % ${shown}`, typed)).toBe(true);
     // The agent has read it and has quit.
     expect(looksLikeShellScreen(`› ${shown}\nBye\nuser@host %`, typed)).toBe(true);
+  });
+  it.each(['42', 'gpt-5'])('takes a prompt with %s behind it for a shell all the same when the text was typed there', (draft) => {
+    expect(looksLikeShellScreen(`Bye\nuser@host % ${draft} ${TYPED}`, TYPED)).toBe(true);
   });
   it('sees a prompt that has the text in its folder', () => {
     expect(looksLikeShellScreen('Bye\nuser@host ~/tools %', 'tools')).toBe(true);

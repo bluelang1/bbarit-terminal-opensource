@@ -120,15 +120,17 @@ const PROMPT_HEADS = [
   /^(?:[\w.-]+[$%]|\w*sh(?:-[\d.]+)?#)$/,
   /(?:^|\s)git:\([^)]+\)(?:\s*✗)?$/,
 ];
-/** This row is a shell prompt, with or without a text behind it. */
-function isShellRow(raw: string, isFramed: boolean): boolean {
+/** What agents show at the end of their last row, and nobody runs: a price or a count, the name of a model with its number. */
+const FOOTER_VALUE_RE = /^\s+(?:[\d.,]+|(?:gpt|claude|gemini|sonnet|opus|haiku|qwen|kimi|grok)-[\w.-]*\d[\w.-]*)(?:\s|$)/i;
+/** This row is a shell prompt, with or without a text behind it. `isInput`: a text was typed in it, so it is no footer. */
+function isShellRow(raw: string, isFramed: boolean, isInput = false): boolean {
   if (isShellPromptRow(raw, isFramed)) return true;
   const row = raw.trim();
   if (/^[>›▌│┃]/.test(row) || (isFramed && row.startsWith('❯'))) return false;
   if (/^(?:➜\s+\S|[A-Z]:\\[^>]*>|PS\s+\S[^>]*>\s)/i.test(row)) return true;
   return [...row.matchAll(/[$%#>❯✗)](?=\s)/g)].some(({ index }) => {
     const head = row.slice(0, index + 1);
-    return !/\d%$/.test(head) && PROMPT_HEADS.some((prompt) => prompt.test(head));
+    return !/\d%$/.test(head) && (isInput || !FOOTER_VALUE_RE.test(row.slice(index + 1))) && PROMPT_HEADS.some((prompt) => prompt.test(head));
   });
 }
 
@@ -159,7 +161,7 @@ export function looksLikeShellScreen(text: string, typed?: string): boolean {
   while (starts[at] > from) at -= 1;
   let col = 0;
   for (let left = from - starts[at]; left > 0; col += 1) if (/\S/.test(rows[at][col])) left -= 1;
-  return isShellRow(rows[at].slice(0, col), isFramed(at));
+  return isShellRow(rows[at].slice(0, col), isFramed(at), true);
 }
 
 export function looksLikePlainShellPrompt(text: string): boolean {
