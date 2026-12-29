@@ -158,7 +158,7 @@
 /* A long name leaves room for the text and the buttons. */
 .share-line .share-person { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .share-guest .share-line button:disabled { opacity: 0.5; cursor: default; }
-.share-guest :is(.share-own, .share-chats) button {
+.share-guest :is(.share-own, .share-chats, .share-field) button {
   padding: 0 8px;
   border-color: transparent;
   background: transparent;
@@ -168,8 +168,21 @@
   text-decoration: underline 2px;
   text-underline-offset: 3px;
 }
-.share-guest :is(.share-own, .share-chats) button:hover { border-color: #111; background: var(--share-yellow); color: #111; }
-.share-guest :is(.share-own, .share-chats) .share-dismiss { font-size: 18px; text-decoration: none; }
+.share-guest :is(.share-own, .share-chats, .share-field) button:hover { border-color: #111; background: var(--share-yellow); color: #111; }
+.share-guest :is(.share-own, .share-chats, .share-field) .share-dismiss { font-size: 18px; text-decoration: none; }
+/* Clears the field, in its corner at the top right: there also when the field has more rows. */
+.share-field { display: grid; position: relative; min-width: 0; }
+.share-field[data-clearable] textarea { padding-right: 44px; }
+.share-guest .share-field .share-clear {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+}
+/* 44 px for a finger, like every button. */
+.share-clear::after { content: ""; position: absolute; inset: -6px; }
 
 [data-layout="tall"] .share-ask {
   margin: 0;

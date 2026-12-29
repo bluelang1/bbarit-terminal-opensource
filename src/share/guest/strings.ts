@@ -124,6 +124,8 @@ export interface GuestStrings {
   /** Also for the chat: there is no connection now. */
   notConnected: string;
   send: string;
+  /** The button in the field, for the requests and the chat. */
+  clearText: string;
   sendAs(name: string): string;
   sendKeys: string;
   charsLeft(count: number): string;
@@ -331,6 +333,7 @@ const ko: GuestStrings = {
   requestLocked: '보기 전용입니다. 주인이 아직 요청을 허용하지 않았습니다.',
   notConnected: '연결되면 보낼 수 있습니다.',
   send: '보내기',
+  clearText: '입력한 글 지우기',
   sendAs: name => `${name} 이름으로 보냅니다`,
   sendKeys: 'Enter 보내기 · Shift+Enter 줄 바꿈',
   charsLeft: count => `${count}자 남음`,
@@ -506,6 +509,7 @@ const en: GuestStrings = {
   requestLocked: 'View only: the host has not allowed requests.',
   notConnected: 'You can send again once this page is connected.',
   send: 'Send',
+  clearText: 'Clear what you typed',
   sendAs: name => `Sent as ${name}`,
   sendKeys: 'Enter sends · Shift+Enter new line',
   charsLeft: count => (count === 1 ? '1 character left' : `${count} characters left`),

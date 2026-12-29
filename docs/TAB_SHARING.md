@@ -113,6 +113,7 @@ The switch goes off by itself, and you have to turn it on again, when
 
 ### What happens to a request
 
+- The guest writes it in the box under the terminal; ✕ at the right end of the field clears what is typed there.
 - It has at most 4,000 characters. Line breaks are typed as " / ", so it is always one line. `@file` does
   not work: a space is put after the `@`. Characters that nobody can see are taken out.
 - It is typed with a label around it, `[guest Minsu] fix the login test [/guest]`, so the agent and you

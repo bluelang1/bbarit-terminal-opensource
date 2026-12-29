@@ -68,7 +68,7 @@
   font-weight: 400;
   animation: none;
 }
-.share-guest[data-style="calm"] :is(.share-request, .share-own, .share-chats) button {
+.share-guest[data-style="calm"] :is(.share-request, .share-own, .share-chats, .share-field) button {
   border-color: transparent;
   text-decoration-thickness: 1px;
 }

@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, type KeyboardEvent, type Ref, type RefObject } from 'react';
 import { textLength } from '../protocol';
-import { asDraft, type Draft } from './draft';
+import { asDraft, NO_DRAFT, type Draft } from './draft';
 import type { GuestStrings } from './strings';
 
 /** From here on the field says how many characters are left. */
@@ -41,16 +41,22 @@ export function Composer({
   const { text, cut } = draft;
   const left = max - textLength(text);
   const ready = !locked && !full && left >= 0 && text.trim() !== '';
+  const clearable = !locked && text !== '';
 
-  // As high as the text, up to max-height in collab.css.
+  // As high as the text, up to max-height in collab.css. The button that clears it makes the lines shorter.
   useLayoutEffect(() => {
     const field = fieldRef.current;
     if (!field) return;
     field.style.height = 'auto';
     if (field.scrollHeight > 0) field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
-  }, [text, fieldRef]);
+  }, [text, clearable, fieldRef]);
 
   const send = () => { if (ready) onSend(); };
+  const clear = () => {
+    onDraft(NO_DRAFT);
+    onWriting?.(false);
+    fieldRef.current?.focus();
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (isComposing(event)) {
       if (event.key === 'Escape') event.stopPropagation(); // nor for the sheet around it
@@ -70,27 +76,35 @@ export function Composer({
 
   return (
     <div className="share-composer">
-      <textarea
-        ref={fieldRef as Ref<HTMLTextAreaElement>}
-        rows={1}
-        aria-label={label}
-        aria-describedby={describedBy}
-        placeholder={locked ? '' : placeholder}
-        value={text}
-        readOnly={locked}
-        enterKeyHint={touchKeyboard() ? 'enter' : 'send'}
-        onChange={event => {
-          const next = event.target.value;
-          // Cutting in the middle of a composed letter would break it: that waits for its end.
-          const composing = (event.nativeEvent as InputEvent).isComposing;
-          onDraft(composing ? { text: next, cut: false } : asDraft(next, max));
-          onWriting?.(next.trim() !== '');
-        }}
-        onCompositionEnd={event => onDraft(asDraft(event.currentTarget.value, max))}
-        onBlur={() => onWriting?.(false)}
-        onKeyDown={onKeyDown}
-      />
-      {/* Keeps the focus in the field, and with it the keyboard of a phone. */}
+      <div className="share-field" data-clearable={clearable || undefined}>
+        <textarea
+          ref={fieldRef as Ref<HTMLTextAreaElement>}
+          rows={1}
+          aria-label={label}
+          aria-describedby={describedBy}
+          placeholder={locked ? '' : placeholder}
+          value={text}
+          readOnly={locked}
+          enterKeyHint={touchKeyboard() ? 'enter' : 'send'}
+          onChange={event => {
+            const next = event.target.value;
+            // Cutting in the middle of a composed letter would break it: that waits for its end.
+            const composing = (event.nativeEvent as InputEvent).isComposing;
+            onDraft(composing ? { text: next, cut: false } : asDraft(next, max));
+            onWriting?.(next.trim() !== '');
+          }}
+          onCompositionEnd={event => onDraft(asDraft(event.currentTarget.value, max))}
+          onBlur={() => onWriting?.(false)}
+          onKeyDown={onKeyDown}
+        />
+        {/* A press on either button keeps the focus in the field, and with it the keyboard of a phone. */}
+        {clearable && (
+          <button
+            type="button" className="share-dismiss share-clear" aria-label={strings.clearText} title={strings.clearText}
+            onMouseDown={event => event.preventDefault()} onClick={clear}
+          >✕</button>
+        )}
+      </div>
       <button type="button" className="share-primary share-send" disabled={!ready} onMouseDown={event => event.preventDefault()} onClick={send}>
         {strings.send}
       </button>

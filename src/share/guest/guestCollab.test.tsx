@@ -155,6 +155,60 @@ describe('the request box', () => {
     expect(document.activeElement).toBe(screen.getByRole('region', { name: ko.screen }));
     expect(view.box()!.value).toBe('mine');
   });
+
+  describe('the button that clears it', () => {
+    const clear = () => screen.queryByRole('button', { name: ko.clearText });
+
+    it('is there only while something is written', () => {
+      const { box } = setup();
+      expect(clear()).toBeNull();
+      type(box()!, 'x');
+      expect(clear()!.title).toBe(ko.clearText);
+      expect(clear()!.getAttribute('type')).toBe('button');
+      // With Tab it comes after the field and before the button that sends.
+      const after = [...box()!.closest('.share-composer')!.querySelectorAll('textarea, button')];
+      expect(after).toEqual([box(), clear(), button(ko.send)]);
+      type(box()!, '');
+      expect(clear()).toBeNull();
+    });
+
+    it('empties the field, says that nothing is written any more and gives the field the keyboard; nothing is sent', () => {
+      const { box, transport } = setup();
+      type(box()!, 'two\nlines');
+      clear()!.focus();
+      fireEvent.click(clear()!);
+      expect(box()!.value).toBe('');
+      expect(clear()).toBeNull();
+      expect(document.activeElement).toBe(box());
+      expect(transport.setTyping.mock.calls).toEqual([[true], [false]]);
+      expect((button(ko.send) as HTMLButtonElement).disabled).toBe(true);
+      enter(box()!);
+      expect(transport.sendRequest).not.toHaveBeenCalled();
+    });
+
+    it('does not take the focus from the field with a press, and leaves the requests that wait', () => {
+      const view = setup();
+      ask(view, 'waits');
+      type(view.box()!, 'next');
+      expect(fireEvent.mouseDown(clear()!)).toBe(false);
+      fireEvent.click(clear()!);
+      expect(view.own().map(([, text]) => text)).toEqual(['waits']);
+      expect(view.transport.sendRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('is away while the field is locked, and the text stays', () => {
+      const view = setup();
+      type(view.box()!, 'mine');
+      view.message({ ...perm, request: false, chat: true });
+      expect(view.box()!.readOnly).toBe(true);
+      expect(clear()).toBeNull();
+      expect(view.box()!.value).toBe('mine');
+      view.message({ ...perm, request: true, chat: true });
+      expect(clear()).toBeTruthy();
+      view.state({ phase: 'reconnecting' });
+      expect(clear()).toBeNull();
+    });
+  });
 });
 
 describe('own requests', () => {
@@ -348,6 +402,20 @@ describe('the chat', () => {
     enter(field('host')!);
     expect(transport.sendChat.mock.calls).toEqual([['all', 'hello'], ['host', 'secret']]);
     expect([transport.sendRequest, transport.setTyping].map(fn => fn.mock.calls.length)).toEqual([0, 0]);
+  });
+
+  it('has the button that clears the field, for the room in view only', () => {
+    const view = open();
+    fireEvent.click(view.tab);
+    type(view.field()!, 'to all');
+    view.room('host');
+    expect(screen.queryByRole('button', { name: ko.clearText })).toBeNull();
+    type(view.field('host')!, 'to the host');
+    fireEvent.click(button(ko.clearText));
+    expect([view.field('host')!.value, document.activeElement]).toEqual(['', view.field('host')]);
+    view.room('all');
+    expect(view.field()!.value).toBe('to all');
+    expect(view.transport.sendChat).not.toHaveBeenCalled();
   });
 
   it('marks who wrote it: the host, a self-chosen name, oneself', () => {
