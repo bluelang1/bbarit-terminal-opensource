@@ -10,7 +10,7 @@
   min-height: 44px;
   max-height: 150px;
   padding: 8px 10px;
-  border: 2.5px solid var(--share-ink);
+  border: 2.5px solid var(--share-edge);
   border-radius: var(--share-round-2);
   background: var(--share-paper);
   color: inherit;
@@ -55,7 +55,7 @@
 }
 .share-people li {
   padding: 7px 2px;
-  border-bottom: 2px dotted var(--share-ink);
+  border-bottom: 2px dotted var(--share-edge);
   font-weight: 600;
 }
 .share-people li:last-child { border-bottom: 0; }
@@ -85,7 +85,7 @@
   min-width: 0;
   margin-top: 14px;
   padding: 10px 12px 8px;
-  border: 3px solid var(--share-ink);
+  border: 3px solid var(--share-edge);
   border-radius: var(--share-round);
   background: var(--share-card);
   box-shadow: 6px 6px 0 var(--share-shadow);
@@ -215,7 +215,7 @@
 }
 .share-guest .share-history-head .share-tabs button[aria-selected="true"] {
   border-color: #111;
-  background: #fffdf6;
+  background: var(--share-white, #fffdf6);
   box-shadow: 2px 2px 0 #111;
 }
 .share-guest .share-header > button > .share-count { margin-left: 4px; }
@@ -240,7 +240,7 @@
   min-width: 0;
   padding: 5px 11px 8px;
   overflow: hidden;
-  border: 2.5px solid var(--share-ink);
+  border: 2.5px solid var(--share-edge);
   border-radius: 4px 15px 13px 16px / 4px 13px 16px 14px;
   background: var(--share-paper);
 }
@@ -273,7 +273,7 @@
 .share-chat-foot {
   position: relative;
   padding: 9px 14px 9px 12px;
-  border-top: 3px dashed var(--share-ink);
+  border-top: 3px dashed var(--share-edge);
 }
 .share-guest .share-new-below {
   position: absolute;

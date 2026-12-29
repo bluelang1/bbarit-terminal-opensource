@@ -9,6 +9,7 @@
   --share-paper: #eff1f5; /* PAGE_COLORS in theme.ts */
   --share-card: #e6e9ef;
   --share-ink: #4c4f69;
+  --share-edge: var(--share-ink); /* not the one of the comic style in the dark */
   --share-muted: #5c5f77;
   --share-line: #ccd0da;
   --share-accent: #1e66f5;

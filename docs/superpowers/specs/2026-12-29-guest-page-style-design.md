@@ -13,7 +13,11 @@ The first style is **Calm**. An unknown or unreadable stored value is Calm, too.
 
 ## The two styles
 
-**Comic** is the look as it was. `guest.css` and `collab.css` are not changed.
+**Comic** is the look as it was in the light theme. In the dark theme it is softer (2026-12-30): the
+one ink colour, 17:1 on the page, was the text and every thick outline and hurt the eyes. Outlines now
+have their own variable, `--share-edge`: the ink in the light, `#a08f6f` in the dark (5.8:1 on the page,
+5.1:1 on the panels). The dark text is 12.4:1, and the yellow, pink, cyan, mint and red fills are a step
+darker, with their words still at 5.3:1 or more. Calm sets `--share-edge` to its own ink.
 
 **Calm** takes the colours of the terminal: lines of 1 px, corners of 2 px, no shadows, no pattern, no
 movement, normal weights except for titles, names and problems. The bursts and the empty speech
@@ -23,13 +27,13 @@ bubble are hidden, their words stay as plain text. The states keep their signs a
 |---|---|---|---|---|
 | page | `#1e1e2e` | `#eff1f5` | `#15131a` | `#fff6dc` |
 | panels | `#181825` | `#e6e9ef` | `#231f2c` | `#fffdf6` |
-| text | `#cdd6f4` | `#4c4f69` | `#fff6dc` | `#111` |
+| text | `#cdd6f4` | `#4c4f69` | `#ddd3ba` | `#111` |
 | muted text | `#a6adc8` | `#5c5f77` | - | - |
-| lines | `#313244` | `#ccd0da` | `#fff6dc` | `#111` |
+| lines | `#313244` | `#ccd0da` | `#a08f6f` | `#111` |
 | accent | `#89b4fa` | `#1e66f5` | several | several |
 | on the accent | `#1e1e2e` | `#ffffff` | `#111` | `#111` |
-| ok | `#a6e3a1` | `#40a02b` | `#5be39b` | `#5be39b` |
-| warning | `#f9e2af` | `#df8e1d` | `#ff5a4f` | `#ff5a4f` |
+| ok | `#a6e3a1` | `#40a02b` | `#58b083` | `#5be39b` |
+| warning | `#f9e2af` | `#df8e1d` | `#d9655a` | `#ff5a4f` |
 
 - Text is at least 4.5:1. The muted text first proposed for the light theme, `#6c6f85`, has 4.37 on the
   page and 4.06 on the panels, so it is `#5c5f77` (5.53 and 5.14).

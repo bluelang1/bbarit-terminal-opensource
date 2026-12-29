@@ -172,8 +172,80 @@ describe('the drawn parts', () => {
   });
 });
 
+const luminance = (hex: string) => {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a: string, b: string) => {
+  const [dark, light] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+  return (light + 0.05) / (dark + 0.05);
+};
+const rulesOf = (sheet: string) =>
+  [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({ selector: selector.trim(), body }));
+
+describe('the outlines', () => {
+  const COMIC = [css('guest.css'), css('collab.css')];
+  /** The colours of the view itself. Later rules win: its four rules come in the order of their weight. */
+  const colorsOf = (style: 'calm' | 'comic', theme: 'light' | 'dark') => {
+    const view = document.createElement('div');
+    view.className = 'share-guest';
+    Object.assign(view.dataset, { style, theme });
+    const own = new Map<string, string>();
+    for (const { selector, body } of rulesOf([...COMIC, CALM].join('\n'))) {
+      if (!/^\.share-guest(\[data-(style|theme)="\w+"\])*$/.test(selector) || !view.matches(selector)) continue;
+      for (const [, name, value] of body.matchAll(/--share-([\w-]+): ([^;]+);/g)) own.set(name, value);
+    }
+    const resolve = (name: string): string => {
+      const value = own.get(name)!;
+      const other = /^var\(--share-([\w-]+)\)$/.exec(value);
+      return other ? resolve(other[1]) : value.replace(/^#(\w)(\w)(\w)$/, '#$1$1$2$2$3$3');
+    };
+    return resolve;
+  };
+
+  it('are the ink in the comic style in the light, and dimmer than it in the dark', () => {
+    const light = colorsOf('comic', 'light');
+    expect([light('ink'), light('edge'), light('ring')]).toEqual(['#111111', '#111111', '#fff6dc']);
+    expect(['yellow', 'pink', 'cyan', 'mint', 'red'].map(light)).toEqual(['#ffd23f', '#ff6b9d', '#3ec6ff', '#5be39b', '#ff5a4f']);
+
+    const dark = colorsOf('comic', 'dark');
+    for (const behind of ['paper', 'card'].map(dark)) {
+      expect(contrast(dark('edge'), behind)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(dark('edge'), behind)).toBeLessThanOrEqual(6);
+      expect(contrast(dark('ink'), behind)).toBeGreaterThanOrEqual(10);
+      expect(contrast(dark('ink'), behind)).toBeLessThanOrEqual(13);
+    }
+    expect(dark('ring')).toBe(dark('edge'));
+  });
+
+  it('leave the words on the fills of the comic style readable, which are softer in the dark', () => {
+    const [light, dark] = [colorsOf('comic', 'light'), colorsOf('comic', 'dark')];
+    for (const fill of ['yellow', 'pink', 'cyan', 'mint', 'red']) {
+      expect(contrast('#111111', dark(fill)), fill).toBeGreaterThanOrEqual(4.5);
+      expect(luminance(dark(fill)), fill).toBeLessThan(luminance(light(fill)));
+    }
+    expect(contrast('#111111', dark('white'))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('have one variable, not the one of the text', () => {
+    for (const sheet of COMIC) {
+      const declarations = rulesOf(sheet).flatMap(({ body }) => body.split(';').map(one => one.trim()));
+      expect(declarations.filter(one => /^(border|outline|stroke|box-shadow)/.test(one) && one.includes('--share-ink'))).toEqual([]);
+    }
+  });
+
+  it('do not reach the calm style', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      const calm = colorsOf('calm', theme);
+      expect(calm('edge')).toBe(calm('ink'));
+      expect(calm('cyan')).toBe(calm('accent'));
+    }
+    expect(CALM).not.toContain('var(--share-edge)');
+  });
+});
+
 describe('calm.css', () => {
-  const rules = [...CALM.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({ selector: selector.trim(), body }));
+  const rules = rulesOf(CALM);
 
   it('changes nothing of the comic style', () => {
     expect(rules.length).toBeGreaterThan(20);
@@ -182,15 +254,6 @@ describe('calm.css', () => {
       for (const one of selector.split(/,(?![^(]*\))/)) expect(one.trim()).toMatch(/^\.share-guest\[data-style="calm"\]/);
     }
   });
-
-  const luminance = (hex: string) => {
-    const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const contrast = (a: string, b: string) => {
-    const [dark, light] = [luminance(a), luminance(b)].sort((x, y) => x - y);
-    return (light + 0.05) / (dark + 0.05);
-  };
 
   it.each([['light', '#eff1f5', ''], ['dark', '#1e1e2e', '[data-theme="dark"]']])('can be read in the %s theme', (_name, page, theme) => {
     const { body } = rules.find(rule => rule.selector === `.share-guest[data-style="calm"]${theme}`)!;
