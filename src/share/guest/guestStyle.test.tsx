@@ -216,6 +216,8 @@ describe('the outlines', () => {
       expect(contrast(dark('ink'), behind)).toBeLessThanOrEqual(13);
     }
     expect(dark('ring')).toBe(dark('edge'));
+    // Where the keyboard is stays bright.
+    expect([light('frame'), dark('frame')]).toEqual([light('cyan'), dark('focus')]);
   });
 
   it('leave the words on the fills of the comic style readable, which are softer in the dark', () => {
@@ -238,9 +240,10 @@ describe('the outlines', () => {
     for (const theme of ['light', 'dark'] as const) {
       const calm = colorsOf('calm', theme);
       expect(calm('edge')).toBe(calm('ink'));
-      expect(calm('cyan')).toBe(calm('accent'));
+      expect([calm('cyan'), calm('frame')]).toEqual([calm('accent'), calm('accent')]);
     }
-    expect(CALM).not.toContain('var(--share-edge)');
+    // The other colours of the comic style: no calm rule may use one.
+    expect(CALM).not.toMatch(/var\(--share-(edge|ring|white|frame|yellow|pink|mint|red)\b/);
   });
 });
 

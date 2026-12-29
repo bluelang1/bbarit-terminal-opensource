@@ -16,6 +16,7 @@
   --share-yellow: #ffd23f;
   --share-pink: #ff6b9d;
   --share-cyan: #3ec6ff;
+  --share-frame: var(--share-cyan); /* of the terminal with the focus */
   --share-mint: #5be39b;
   --share-red: #ff5a4f;
   /* Uneven, as if drawn by hand. */
@@ -45,6 +46,7 @@
   --share-yellow: #cfa53a;
   --share-pink: #d4678d;
   --share-cyan: #4a9fc4;
+  --share-frame: var(--share-focus);
   --share-mint: #58b083;
   --share-red: #d9655a;
   color-scheme: dark;
@@ -607,7 +609,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  border: 3px solid var(--share-cyan);
+  border: 3px solid var(--share-frame);
   border-radius: inherit;
   pointer-events: none;
 }
