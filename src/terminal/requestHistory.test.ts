@@ -116,6 +116,17 @@ describe('request history store', () => {
     expect(texts(T)).toEqual(['text 901', ...before.slice(0, -1)]);
   });
 
+  it('keeps a request that waits while more than the limit came after it, and nothing else that is as old', () => {
+    addRequest(entry(T, 1));
+    addRequest(entry(T, 2, { status: 'queued' }));
+    for (let i = 3; i < REQUEST_HISTORY_LIMIT + 3; i++) addRequest(entry(T, i));
+    expect(texts(T)).toHaveLength(REQUEST_HISTORY_LIMIT + 1);
+    expect(requestHistoryOf(T).at(-1)).toMatchObject({ id: 'r2', status: 'queued' });
+    // Nor does a short one get past a longer one that had no place.
+    addRequest(entry(T, 900, { text: 'x'.repeat(REQUEST_HISTORY_TOTAL_TEXT) }));
+    expect(requestHistoryOf(T).map((r) => r.id)).toEqual(['r900', 'r2']);
+  });
+
   it('keeps a text up to the limit whole and marks a longer one as cut', () => {
     recordHostPrompt(T, 'a'.repeat(MAX_PROMPT_TEXT));
     expect(requestHistoryOf(T)[0].truncated).toBeUndefined();

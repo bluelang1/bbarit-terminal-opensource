@@ -90,11 +90,14 @@ export function mergeRequests(newer: readonly SharedRequest[], older: readonly S
   const out: SharedRequest[] = [];
   let count = 0;
   let total = 0;
+  let isFull = false;
   for (const r of [...newer, ...older]) {
     if (seen.has(r.id)) continue;
     if (r.status !== 'queued') {
       total += r.text.length;
-      if (count >= REQUEST_HISTORY_LIMIT || (count > 0 && total > REQUEST_HISTORY_TOTAL_TEXT)) break;
+      isFull ||= count >= REQUEST_HISTORY_LIMIT || (count > 0 && total > REQUEST_HISTORY_TOTAL_TEXT);
+      // Not the end: one that still waits may be older than all that has a place.
+      if (isFull) continue;
       count += 1;
     }
     seen.add(r.id);
