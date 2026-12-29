@@ -1,6 +1,6 @@
 // Types the notes about child agents (done, blocked, exit, budget) into the tab of their parent, one after the
 // other and through the input gate only. App.tsx has the tabs and the links; docs/AGENT_RELAY.md
-import { agentPresence } from './agentPresence';
+import { agentPresenceHere, type AgentPresence } from './agentPresence';
 import type { AgentStatusSnapshot } from './agentRelay';
 import {
   areNotesUseless, canDeliverToParent, dropParent, enqueueNote, flushNotes, letsNotesGo, type PendingNotes,
@@ -10,7 +10,7 @@ import { gateSubmitDelayFor } from './buttonInput';
 import { queueAutoInput, waitingInputChanged, type PtyWriter } from './inputGate';
 import type { AgentTabState } from './programStatus';
 
-/** After a refusal that may be over soon. */
+/** After a refusal that may be over soon, and between two looks at a parent of which nothing is known. */
 export const NOTE_RETRY_MS = 5_000;
 
 export interface AgentNotesDeps {
@@ -29,15 +29,28 @@ export interface AgentNotesDeps {
 export function createAgentNotes(deps: AgentNotesDeps) {
   const queue: PendingNotes = new Map();
   const flushing = new Set<string>();
+  const retrying = new Set<string>();
+  /**
+   * Only what this window knows itself. While a tab that was brought back draws its saved output that is
+   * nothing, and the last word of the window that was closed says nothing about a dialog that is open now.
+   */
+  const presenceOf = (parentId: string): AgentPresence => agentPresenceHere(parentId) ?? 'unknown';
   const isNobodyThere = (parentId: string) => areNotesUseless({
-    presence: agentPresence(parentId), isPoppedOut: deps.isPoppedOut(parentId),
+    presence: presenceOf(parentId), isPoppedOut: deps.isPoppedOut(parentId),
   });
+  const retryLater = (parentId: string) => {
+    if (retrying.has(parentId)) return;
+    retrying.add(parentId);
+    setTimeout(() => { retrying.delete(parentId); if (queue.has(parentId)) void flush(parentId); }, NOTE_RETRY_MS);
+  };
 
   const flush = async (parentId: string): Promise<void> => {
     if (!deps.isTeamOn()) { dropParent(queue, parentId); return; }
     // The new one waits behind those that are being sent: the notice counts it.
     if (flushing.has(parentId)) { waitingInputChanged(); return; }
     if (isNobodyThere(parentId)) { dropParent(queue, parentId); return; }
+    // Not known: they wait. No report may come when that ends, so it looks again by itself.
+    if (presenceOf(parentId) !== 'running') { retryLater(parentId); return; }
     if (!canDeliverToParent(deps.agentState(parentId))) return;
     flushing.add(parentId);
     let again = false;
@@ -56,15 +69,14 @@ export function createAgentNotes(deps: AgentNotesDeps) {
           fallbackWrite: deps.writeTo(parentId),
           waitForBox: true,
           waitingCount: () => left + (queue.get(parentId)?.length ?? 0),
-          stillWanted: () => !isUseless(),
+          // Not known any more: `cancelled`, so it goes back into the queue and waits there.
+          stillWanted: () => !isUseless() && presenceOf(parentId) === 'running',
         });
         if (!res.ok && !res.unsent && (res.reason === 'elsewhere' || isUseless())) return { ok: false, reason: 'disposed' };
         return res;
       }));
       // A person was typing, or the terminal is not ready yet. `blocked`: the report that ends it (`onStatus`).
-      if (stoppedBy === 'typing' || stoppedBy === 'no-writer' || stoppedBy === 'cancelled') {
-        setTimeout(() => { void flush(parentId); }, NOTE_RETRY_MS);
-      }
+      if (stoppedBy === 'typing' || stoppedBy === 'no-writer' || stoppedBy === 'cancelled') retryLater(parentId);
       // What came while these were sent.
       again = !stoppedBy && queue.has(parentId);
     } finally {

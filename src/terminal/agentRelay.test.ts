@@ -352,7 +352,8 @@ describe('notes that wait for a parent', () => {
   it('are dropped unless an agent is known to run there, in this window', () => {
     expect(areNotesUseless({ presence: 'running', isPoppedOut: false })).toBe(false);
     expect(areNotesUseless({ presence: 'running', isPoppedOut: true })).toBe(true);
-    (['shell', 'left', 'unknown'] as const).forEach((presence) => expect(areNotesUseless({ presence, isPoppedOut: false })).toBe(true));
+    (['shell', 'left'] as const).forEach((presence) => expect(areNotesUseless({ presence, isPoppedOut: false })).toBe(true));
+    expect(areNotesUseless({ presence: 'unknown', isPoppedOut: false })).toBe(false);
   });
   it('are not let go by a report from saved output, by the end of the agent, or by a dialog', () => {
     expect(letsNotesGo({ state: 'done' })).toBe(true);

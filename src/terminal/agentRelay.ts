@@ -344,11 +344,12 @@ export function canDeliverToParent(parentState: AgentTabState | undefined): bool
 }
 
 /**
- * Notes for this parent are dropped, not kept: it is shown in another window, or no agent is known to run in
- * it, so that a shell would get them. Asked before a flush, and again right before each note is typed.
+ * Notes for this parent are dropped, not kept: it is shown in another window, or its agent is known to have
+ * quit, so that a shell would get them. Asked before a flush, and again right before each note is typed. With
+ * `unknown` they wait (agentNotes.ts).
  */
 export const areNotesUseless = (p: { presence: AgentPresence; isPoppedOut: boolean }): boolean => (
-  p.isPoppedOut || p.presence !== 'running'
+  p.isPoppedOut || p.presence === 'shell' || p.presence === 'left'
 );
 
 /** Does this report of a parent let its waiting notes go? Not one from saved output: that is history. */
