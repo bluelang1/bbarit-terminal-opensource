@@ -114,7 +114,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
     let isMoved = false;
     const isAway = () => { isMoved ||= deps.isPoppedOut(terminalId); return isMoved; };
     /** The tab was closed meanwhile. `fallbackWrite` would write into nothing, and that looks like typed. */
-    const isTabClosed = () => { const tabs = deps.tabs(); return tabs.length > 0 && !tabs.some((tab) => tab.id === terminalId); };
+    const isTabClosed = () => !deps.tabs().some((tab) => tab.id === terminalId);
     if (isOnce) { queued.set(job.id, waiting); noteJobTyped(job.id, false); }
     void queueAutoInput(terminalId, job.command, {
       source: 'scheduler', origin: 'own', submit: true, submitDelayMs: gateSubmitDelayFor(cliTypeOf(terminalId)),

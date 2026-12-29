@@ -517,18 +517,16 @@ describe('a tab that is closed while its jobs wait behind a draft', () => {
     expect([jobs[0].enabled, jobs[0].waiting, jobs[0].lastRun]).toEqual([isOn, undefined, undefined]);
   });
 
-  it('is no failure while the list of tabs is empty: the projects are being loaded', async () => {
+  it('gets nothing when the last project is closed: an empty list of tabs is a closed tab too', async () => {
     draft('abc');
     jobs = [once()];
     tick();
     await settle();
-    const all = tabs;
+    await closeTab();
     tabs = [];
-    await settle();
-    tabs = all;
-    confirmInputBoxEmpty(OWN);
-    await settle();
-    expect(written).toEqual({ [OWN]: 'abcdeploy\r' });
+    await settle(20_000);
+    expect([written, notices]).toEqual([{ [OWN]: 'abc' }, [`${REFUSED}: deploy — ${CLOSED}`]]);
+    expect([jobs[0].enabled, jobs[0].lastRun]).toEqual([false, undefined]);
   });
 });
 
