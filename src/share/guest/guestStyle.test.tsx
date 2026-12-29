@@ -51,7 +51,7 @@ function setup(strings = ko) {
 const button = (name: string) => screen.getByRole('button', { name });
 const pressed = (group: string) =>
   [...screen.getByRole('group', { name: group }).querySelectorAll('[aria-pressed="true"]')].map(el => el.textContent);
-/** The stylesheets as the browser has them, in the order of GuestShareView.tsx. */
+/** Only calm.css: these tests see what it says, not whether a rule of guest.css or collab.css beats it. */
 const withStyles = () => {
   const sheet = document.createElement('style');
   sheet.textContent = CALM;

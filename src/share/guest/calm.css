@@ -90,12 +90,15 @@
   background: var(--share-accent);
   color: var(--share-on-accent);
 }
+.share-guest[data-style="calm"] button:is(.share-primary, .share-new-below):hover:enabled { filter: brightness(1.08); }
 /* Not see-through, or the words cannot be read. */
 .share-guest[data-style="calm"] button:disabled {
   background: transparent;
   color: var(--share-muted);
   opacity: 1;
   text-decoration: none;
+  /* Muted words alone are too close to the ink to tell a button that is off. */
+  border-style: dashed;
 }
 .share-guest[data-style="calm"] .share-primary:disabled { border-color: var(--share-line); }
 .share-guest[data-style="calm"] button:active:not(:disabled) { transform: none; }
@@ -103,7 +106,8 @@
 .share-guest[data-style="calm"] input,
 .share-guest[data-style="calm"] .share-composer textarea {
   border-width: 1px;
-  border-color: var(--share-line);
+  /* The line colour is too close to the card: a field with no placeholder must still show where to type. */
+  border-color: var(--share-muted);
 }
 .share-guest[data-style="calm"] :is(input, .share-composer textarea)::placeholder { color: var(--share-muted); opacity: 1; }
 .share-guest[data-style="calm"] .share-composer textarea:read-only { color: var(--share-muted); opacity: 1; }
