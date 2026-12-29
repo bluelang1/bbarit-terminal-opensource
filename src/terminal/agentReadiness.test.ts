@@ -138,6 +138,9 @@ describe('agent readiness detection', () => {
     ['Claude, cut off below the input', `${RULE}\n❯ {}`],
     ['a lone >', '> {}'],
     ['a cost', 'done\n> {}\n  0.12$'],
+    ['a share right behind a sign', '› {}\n\n  gpt-5.5 ctx=42%'],
+    ['a share behind a bar', '› {}\n\n  ▓▓░42%'],
+    ['a share behind an address', '› {}\n\n  me@example.com ctx=42%'],
     ['a draft that ends like a prompt', '› {} what is $'],
     ['nothing', '{}'],
   ];

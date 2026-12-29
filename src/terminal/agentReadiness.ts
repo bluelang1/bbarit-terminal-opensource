@@ -101,8 +101,8 @@ function isShellPromptRow(raw: string, isFramed: boolean): boolean {
   const row = raw.trim();
   // The input line of an agent, with or without a text that ends like a prompt. Claude's own mark is `❯`.
   if (/^[>›▌│┃]/.test(row) || (isFramed && row.startsWith('❯'))) return false;
-  // A share or a price: `42%`, `0.12$`.
-  if (/(?:^|[\s:(~])[\d.,]+[%$]$/.test(row)) return false;
+  // A share or a price: `42%`, `ctx=42%`, `0.12$`. No prompt has its `%` right behind a digit.
+  if (/\d%$|(?:^|[\s:(~])[\d.,]+\$$/.test(row)) return false;
   if (/^(?:[╭╰┌└]─+\s*)?(?:\([^)]*\)\s*)*\[?[\w.-]+@[\w.-]+.*[$%#>❯]$/.test(row)) return true;
   if (/(?:^|\s)[\d.,]+\s+[%$]$/.test(row)) return false;
   return /[$#%❯]$/.test(row)
