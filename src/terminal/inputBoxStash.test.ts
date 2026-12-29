@@ -165,6 +165,17 @@ describe('after a Ctrl+S in an agent tab', () => {
     expect([inputBoxMayHoldText(T), knownTextOf(T)]).toEqual([true, null]);
   });
 
+  it.each<[string, () => Promise<void>]>([
+    ['here, by the app into a dialog', async () => { state = 'blocked'; await app(STASH, { submit: false, force: true }); state = 'idle'; }],
+    ['in another window', async () => { localStorage.setItem(FLAG, '1'); }],
+  ])('the report of a prompt that was sent just before does not end the mark: %s', async (_where, stash) => {
+    human('h', 'i', '\r');
+    await stash();
+    promptReported(T, { text: 'hi' });
+    expect(inputBoxMayHoldText(T)).toBe(true);
+    await guestIsHeld();
+  });
+
   it('is remembered when the app is started again', async () => {
     human('d', STASH);
     confirmInputBoxEmpty(T);
