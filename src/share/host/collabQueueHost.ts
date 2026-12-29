@@ -6,7 +6,9 @@ import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/
 import { agentPresenceHere } from '../../terminal/agentPresence';
 import { looksLikePlainShellPrompt } from '../../terminal/agentReadiness';
 import { inputBoxMayHoldText, leftoverOf, setGuestsMayType } from '../../terminal/inputBox';
-import { cancelPendingUnsent, isBracketedPasteOn, isHumanTyping, pendingUnsentText, queueAutoInput, submitKeyFor } from '../../terminal/inputGate';
+import {
+  cancelPendingUnsent, isBracketedPasteOn, isClaudeTab, isHumanTyping, pendingUnsentText, queueAutoInput, submitKeyFor,
+} from '../../terminal/inputGate';
 import type { AgentTabState } from '../../terminal/programStatus';
 import { addRequest, noteGuestLine, updateRequest } from '../../terminal/requestHistory';
 import { setCollabHold } from './collabHold';
@@ -31,6 +33,7 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     subscribe: store.subscribe,
     api: store.api,
     presence: agentPresenceHere,
+    isClaudeTab,
     agentState: (id) => typing().agentState(id),
     isHumanTyping,
     boxMayHoldText: inputBoxMayHoldText,

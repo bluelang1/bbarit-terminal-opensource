@@ -45,6 +45,8 @@ export interface CollabQueueDeps {
   api: Pick<ShareApi, 'requestAck' | 'requestDone' | 'requestGate'>;
   /** undefined: the terminal is not in this window, or its saved output is being written again. */
   presence(terminalId: string): AgentPresence | undefined;
+  /** It is a Claude tab. In any other the input gate refuses the text of a guest. */
+  isClaudeTab(terminalId: string): boolean;
   /** The last report of the agent. blocked: it waits for an approval or an answer. */
   agentState(terminalId: string): AgentTabState | undefined;
   isHumanTyping(terminalId: string): boolean;
@@ -197,6 +199,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     const { terminalId, shareId, requestId } = request;
     const stop = notNow(request);
     if (stop) return refused(stop);
+    // At once: nothing that the host does in such a tab lets it be typed later.
+    if (!deps.isClaudeTab(terminalId)) return refused('no-agent');
     const isLate = deps.now() - (item.lookedAt ?? deps.now()) >= LATE_LOOK_MS;
     // The gate still owes an Enter: whatever is typed now would go out together with that text.
     if (deps.hasUnsent(terminalId)) return null;
@@ -298,6 +302,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       return deps.hasUnsent(terminalId) && deps.agentState(terminalId) !== 'blocked' ? null : refused('blocked');
     }
     if (result.reason === 'cancelled') return stoppedBy ?? refused('cancelled');
+    // Claude Code has quit since the look above.
+    if (result.reason === 'not-claude') return refused('no-agent');
     return refused('no-writer');
   };
 

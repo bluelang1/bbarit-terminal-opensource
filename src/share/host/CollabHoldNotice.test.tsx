@@ -111,7 +111,7 @@ it.each([
 
 it('sends to Bring Back, and shows no button, while input waits for a tab that is in another window', async () => {
   setInputGateHost({ getWriter: () => null });
-  setInputGateSubmitKeyResolver(() => ({ key: '\r', uncertain: true, needsReport: true, isNotSending: true }));
+  setInputGateSubmitKeyResolver(() => ({ key: '\r', uncertain: true, needsReport: true, isClaudeTab: true, isNotSending: true }));
   await setup(false);
   void queueAutoInput('t1', 'note', { source: 'agent', waitForBox: true, fallbackWrite: (data) => { written += data; } });
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
@@ -136,7 +136,7 @@ describe('a tab that is not shared', () => {
   });
 
   it.each([false, true])('says how much automatic input waits behind the host’s text, and the button lets it go (shared: %s)', async (shared) => {
-    setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true }));
+    setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true, isClaudeTab: true }));
     const { bar } = await setup(shared);
     const text = (key: 'waiting' | 'isEmpty', locale: Locale = 'ko') => getTranslation(locale, `terminal.inputHold.${key}`);
     const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });

@@ -24,7 +24,7 @@ describe('the history', () => {
   const typed = async (text: string) => {
     setInputGateHost({ getWriter: () => () => {} });
     setInputGateClock({ sleep: async () => {} });
-    await queueAutoInput(T, text, { source: 'scheduler' });
+    await queueAutoInput(T, text, { source: 'scheduler', origin: 'own' });
   };
   afterEach(() => { resetInputGate(); dropRequestHistory(T); });
 

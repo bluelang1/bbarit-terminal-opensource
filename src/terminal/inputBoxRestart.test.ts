@@ -22,6 +22,7 @@ async function restart() {
   recovery = await import('./ptyRecovery');
   written = '';
   gate.setInputGateHost({ getWriter: () => write, getAgentState: () => state, isBracketedPaste: () => false, isAgentRunning: () => true });
+  gate.setInputGateSubmitKeyResolver(() => ({ key: '\r', isClaudeTab: true }));
 }
 const recovered = () => window.dispatchEvent(new CustomEvent('octo-pty-recovered', { detail: { terminalId: T } }));
 const guest = (beforeSubmit: () => boolean | Promise<boolean> = () => false) =>
@@ -283,7 +284,7 @@ describe('the mark in two windows', () => {
       return result;
     };
     beforeEach(() => {
-      gate.setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true }));
+      gate.setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true, isClaudeTab: true }));
       box.confirmInputBoxEmpty(T);
     });
 
@@ -361,7 +362,7 @@ describe('the mark in two windows', () => {
       expect([...here(), localStorage.getItem(TEXT)]).toEqual([true, 'mixed', '1']);
       // Also after a restart, until the host sends it or changes it.
       await restart();
-      gate.setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true }));
+      gate.setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true, isClaudeTab: true }));
       recovered();
       expect(await own()).toEqual(TYPING);
       human('\r');

@@ -27,7 +27,10 @@ const human = (...keys: string[]) => keys.forEach((data) => writeHumanInput(T, d
 const settle = (ms = 5_000) => vi.advanceTimersByTimeAsync(ms);
 const mayHold = () => inputBoxMayHoldText(T);
 const report = (prompt: string, truncated = false) => recordReportedPrompt({ terminalId: T, prompt, truncated }, () => true);
-const auto = (text: string, opts: Partial<AutoInputOptions> = {}) => queueAutoInput(T, text, { source: 'agent', ...opts });
+const auto = (text: string, opts: Partial<AutoInputOptions> = {}) => (
+  // In another tab than Claude's a text without a label is refused (inputGateForeign.test.ts).
+  queueAutoInput(T, text, { source: 'agent', ...(cliType === 'claude' ? {} : { origin: 'own' as const }), ...opts })
+);
 const guest = (more: Partial<AutoInputOptions> = {}) =>
   auto('hello', { source: 'collab', guestName: 'Bob', submitDelayMs: 200, maxWaitMs: 0, ...more });
 const refuse = async () => { await settle(); void guest({ beforeSubmit: () => false }); await settle(500); expect(leftoverOf(T)?.name).toBe('Bob'); };

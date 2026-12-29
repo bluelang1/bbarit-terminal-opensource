@@ -12,9 +12,9 @@ import {
   dropQueuedAutoInput,
   noteHumanInput,
   setInputGateSubmitKeyResolver,
+  queueAutoInput as queueInput,
   submitKeyFor,
   SUBMIT_REPEAT_GAP_MS,
-  queueAutoInput,
   resetInputGate,
   setInputGateFallbackWriter,
   setInputGateHost,
@@ -37,6 +37,9 @@ import { BRACKETED_PASTE_END, BRACKETED_PASTE_START } from './pasteChunks';
 const T = 'term-1';
 
 interface Write { data: string; at: number }
+
+/** All here is the app's own unless a test says otherwise. What a guest may not: inputGateForeign.test.ts. */
+const queueAutoInput: typeof queueInput = (id, text, opts) => queueInput(id, text, { origin: 'own', ...opts });
 
 function fakeTerminal(opts: { bracketed?: boolean; state?: AgentTabState } = {}) {
   const writes: Write[] = [];

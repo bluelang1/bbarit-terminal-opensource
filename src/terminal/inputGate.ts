@@ -7,6 +7,7 @@ import {
   guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, markInputBox, markLeftover, noteEnter, noteEnterAfterStash,
   noteMouseReport, noteStashKey, resetInputBoxes, setTerminalIsHere, wasPoppedOut,
 } from './inputBox';
+import { agentPresenceHere } from './agentPresence';
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
 import { terminalSubmitDelayMs } from './terminalSubmit';
@@ -31,7 +32,8 @@ export type PtyWriter = (data: string) => void;
 export interface AutoInputOptions {
   /**
    * Whose text it is, which decides when it waits for the input box of an agent tab (`isBoxHeld`).
-   * `foreign`, also when left out: a guest of a shared tab wrote it. It waits whenever text may be there.
+   * `foreign`, also when left out: a guest of a shared tab wrote it. It waits whenever text may be there, and
+   * is refused at once (`not-claude`) in every tab that is not a Claude tab.
    * `own`: the app, the host's agents and jobs, and the host's chats (whoever may send commands there runs
    * things in the tab anyway). It waits only behind text that the app knows of, or nothing but a click at
    * this computer would let a team of agents, or the host on the phone, go on after an Esc.
@@ -95,8 +97,11 @@ export type AutoInputResult =
   | { ok: true; waitedMs: number }
   | {
       ok: false;
-      /** `elsewhere`: the tab is open in another window, and its key that sends is not known here. */
-      reason: 'blocked' | 'typing' | 'no-writer' | 'disposed' | 'cancelled' | 'not-blocked' | 'elsewhere';
+      /**
+       * `elsewhere`: the tab is open in another window, and its key that sends is not known here.
+       * `not-claude`: text of a guest, for a tab without Claude Code.
+       */
+      reason: 'blocked' | 'typing' | 'no-writer' | 'disposed' | 'cancelled' | 'not-blocked' | 'elsewhere' | 'not-claude';
       /**
        * With any reason: the text was written, or part of it, and its Enter was not pressed (or not as often
        * as needed). Never send the same text again: it may still be in the input box. Not set: nothing was
@@ -207,7 +212,11 @@ let tailReader: TailReader | null = null;
  * may not send there. `needsReport`: only Claude's report of the prompt proves that the input box is
  * empty, not the key (claudeSubmitKey.ts).
  */
-export interface SubmitSpec { key: string; presses?: number; uncertain?: true; needsReport?: true; isNotSending?: true }
+export interface SubmitSpec {
+  key: string; presses?: number; uncertain?: true; needsReport?: true; isNotSending?: true;
+  /** The kind of tab, whatever runs there now. Not set: no text of a guest is typed there. */
+  isClaudeTab?: true;
+}
 type SubmitKeyResolver = (terminalId: string, text: string) => string | SubmitSpec | null | undefined;
 let submitKeyResolver: SubmitKeyResolver | null = null;
 /** Gap between two submit presses (Claude Code redraws after closing its autocomplete menu). */
@@ -259,6 +268,7 @@ function toSpec(value: string | SubmitSpec | null | undefined): SubmitSpec {
     ...(value.uncertain ? { uncertain: true } : {}),
     ...(value.needsReport ? { needsReport: true } : {}),
     ...(value.isNotSending ? { isNotSending: true } : {}),
+    ...(value.isClaudeTab ? { isClaudeTab: true } : {}),
   };
 }
 
@@ -552,6 +562,18 @@ function noteOwnEnter(terminalId: string, isUncertain = false): void {
   automaticTextGone(terminalId);
 }
 
+/** Only there may a guest's text be typed: in no other tab does the app know enough of the input box. */
+export const isClaudeTab = (terminalId: string): boolean => !!submitKeyFor(terminalId).isClaudeTab;
+/** A click has no `origin` and is the host's. Any other sender that names none counts as a guest. */
+const isForeign = ({ origin, force, guestName }: AutoInputOptions): boolean => (
+  guestName !== undefined || (origin ?? (force ? 'own' : 'foreign')) === 'foreign'
+);
+/** Text of a guest for a tab that is not a Claude tab, or in which Claude Code is known to have quit: a shell would run it. */
+const isForeignRefused = (terminalId: string, opts: AutoInputOptions): boolean => (
+  isForeign(opts) && (!isClaudeTab(terminalId) || ['shell', 'left'].includes(agentPresenceHere(terminalId) ?? 'unknown'))
+);
+const NOT_CLAUDE = { ok: false, reason: 'not-claude' } as const satisfies AutoInputResult;
+
 /**
  * Text is in the input box, or may be, that this input would be glued to and sent with. Text of a guest
  * that was not sent holds everything. For other text that counts in an agent tab only: at a shell the app
@@ -689,6 +711,7 @@ async function runAutoInput(
   const quietStart = clock.now();
   const mayWait = !opts.force && !opts.closeLimitDialog;
   for (;;) {
+    if (isForeignRefused(terminalId, opts)) return { ...NOT_CLAUDE };
     if (opts.force && isElsewhere(terminalId, opts)) return { ok: false, reason: 'elsewhere' };
     if (mayWait && (isHeldBack(terminalId, text, opts) || (!isFromLane && pg.lane.some(({ isHeld }) => !isHeld())))) return 'held';
     if (!isHumanTyping(terminalId, quietMs) && !leftoverOf(terminalId) && !pg.clearing) break;
@@ -777,6 +800,7 @@ async function runAutoInput(
         if (leftoverOf(terminalId)) return { ok: false, reason: 'typing' };
         // It went into another window since the text was written. The text stays, with the mark.
         if (isElsewhere(terminalId, opts)) return { ok: false, reason: 'elsewhere' };
+        if (isForeignRefused(terminalId, opts)) return { ...NOT_CLAUDE };
         const enter = resolveWriter(terminalId, opts);
         if (!enter) return { ok: false, reason: 'disposed' };
         noteAutomaticInput(terminalId, text, opts.source);
@@ -957,6 +981,7 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
  * in that line: the click on Clear, and what waits for the input box (`GateState.lane`).
  */
 export async function queueAutoInput(terminalId: string, text: string, opts: AutoInputOptions): Promise<AutoInputResult> {
+  if (isForeignRefused(terminalId, opts)) return { ...NOT_CLAUDE };
   const g = gateFor(terminalId);
   const epoch = g.epoch;
   if (opts.source === 'button' && opts.submit === false && text === '\x15' && leftoverOf(terminalId)) {
@@ -1005,6 +1030,7 @@ export async function queueAutoInput(terminalId: string, text: string, opts: Aut
   try {
     for (;;) {
       if (g.epoch !== epoch) return { ok: false, reason: 'cancelled' };
+      if (isForeignRefused(terminalId, opts)) return { ...NOT_CLAUDE };
       // What is known of the box can change without a change of the mark.
       if (me.isHeld() !== wasHeld) { wasHeld = !wasHeld; waitingInputChanged(); }
       // The first of those that may go on: one that waits for the host's word does not hold up the others.
@@ -1031,6 +1057,7 @@ export function autoInputRefusalMessage(reason: Extract<AutoInputResult, { ok: f
     case 'cancelled': return '사용자가 Ctrl-C 로 멈춰 Enter 를 보내지 않았습니다';
     case 'not-blocked': return '안내 창이 이미 닫혀 보내지 않았습니다';
     case 'elsewhere': return '탭이 다른 창에 열려 있어 보내지 않았습니다. 탭을 메인 창으로 되돌린 뒤 다시 보내세요';
+    case 'not-claude': return '게스트의 글은 Claude 가 실행 중인 Claude 탭에만 보낼 수 있어 보내지 않았습니다';
     default: return '보내지 않았습니다';
   }
 }

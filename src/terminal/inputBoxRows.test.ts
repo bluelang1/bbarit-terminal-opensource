@@ -45,7 +45,7 @@ beforeEach(() => {
   resetInputGate();
   columns = COLUMNS; state = 'idle'; box = ''; sent = []; presses = 0; onPress = () => {};
   setInputGateHost({ getWriter: () => write, getAgentState: () => state, isBracketedPaste: () => false, isAgentRunning: () => true, getColumns: () => columns });
-  setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true }));
+  setInputGateSubmitKeyResolver(() => ({ key: '\r', needsReport: true, isClaudeTab: true }));
 });
 afterEach(() => { resetInputGate(); vi.useRealTimers(); });
 
@@ -149,7 +149,7 @@ describe('what is kept for the comparison with a report', () => {
   });
 
   it('is nothing about keys while no agent reports: they may be for a program that asks for a password', () => {
-    setInputGateSubmitKeyResolver(() => ({ key: '\r', uncertain: true, needsReport: true }));
+    setInputGateSubmitKeyResolver(() => ({ key: '\r', uncertain: true, needsReport: true, isClaudeTab: true }));
     human('abc');
     expect(kept().typed).toBeNull();
     human('\r');
@@ -157,7 +157,7 @@ describe('what is kept for the comparison with a report', () => {
   });
 
   it('recognizes composed letters, a line break where Enter is one, and what was typed after the answer to a dialog', () => {
-    setInputGateSubmitKeyResolver(() => ({ key: '\x1b[13;2u', needsReport: true }));
+    setInputGateSubmitKeyResolver(() => ({ key: '\x1b[13;2u', needsReport: true, isClaudeTab: true }));
     const isEnded = (text: string) => { promptReported(T, { text }); return !inputBoxMayHoldText(T); };
     human('한글', '\r', 'two', '\x1b[13;2u');
     expect(isEnded(`${'한글'.normalize('NFD')}\ntwo`)).toBe(true);

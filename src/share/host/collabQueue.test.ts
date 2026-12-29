@@ -89,7 +89,10 @@ beforeEach(() => {
     isBracketedPaste: () => pastes,
     isAgentRunning: () => presence === 'running',
   });
+  cliType = 'claude';
+  setInputGateSubmitKeyResolver(() => ({ key: '\r', ...(cliType === 'claude' ? { isClaudeTab: true } : {}) }));
 });
+let cliType = 'claude';
 afterEach(() => {
   stop();
   resetInputGate();
@@ -97,6 +100,25 @@ afterEach(() => {
   dropLastCommand('t1');
   setAgentPresenceHost(() => undefined);
   vi.useRealTimers();
+});
+
+describe('a tab that is not a Claude tab', () => {
+  it.each(['codex', 'shell'])('refuses a request at once and tells the guest, also behind a draft and when an agent reports there: %s', async (kind) => {
+    const { api, ask } = await setup();
+    cliType = kind;
+    type('my draft');
+    const done = vi.spyOn(api, 'requestDone');
+    const requestIds = [ask(MINSU, 'a'), ask(CHULSU, 'b')];
+    // Less than the time to the next look.
+    await settle(RETRY_MS - 100);
+    expect(done.mock.calls.map(([answer]) => answer)).toEqual(requestIds.map((requestId) => ({ requestId, status: 'refused', reason: 'no-agent' })));
+    expect(history().map(([, status]) => status)).toEqual(['refused', 'refused']);
+    expect(collabHoldOf('t1')).toBeUndefined();
+    // And nothing comes later, whatever the host does there.
+    confirmInputBoxEmpty('t1');
+    await settle(TYPING_LIMIT_MS);
+    expect(written).toBe('my draft');
+  });
 });
 
 /** R10: tags, Arabic letter mark, zero width, blank letters, variation selectors, directions, notes. */

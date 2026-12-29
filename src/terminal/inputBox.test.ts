@@ -25,6 +25,7 @@ beforeEach(() => {
   resetInputGate();
   written = ''; state = 'idle'; running = true;
   setInputGateHost({ getWriter: () => write, getAgentState: () => state, isBracketedPaste: () => false, isAgentRunning: () => running, getColumns: () => 100 });
+  setInputGateSubmitKeyResolver(() => ({ key: '\r', isClaudeTab: true }));
 });
 afterEach(() => { resetInputGate(); vi.useRealTimers(); });
 

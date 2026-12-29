@@ -266,8 +266,8 @@ describe('last command: which writes count', () => {
     await button;
     expect(lastCommandOf(T)).toBe('npm run build');
 
-    const relay = queueAutoInput(T, '<bbarit from=child state=done>', { source: 'agent', submit: true, quietMs: 0, submitDelayMs: 0 });
-    const sched = queueAutoInput(T, 'make nightly', { source: 'scheduler', submit: true, quietMs: 0, submitDelayMs: 0 });
+    const relay = queueAutoInput(T, '<bbarit from=child state=done>', { source: 'agent', origin: 'own', submit: true, quietMs: 0, submitDelayMs: 0 });
+    const sched = queueAutoInput(T, 'make nightly', { source: 'scheduler', origin: 'own', submit: true, quietMs: 0, submitDelayMs: 0 });
     await vi.runAllTimersAsync();
     await Promise.all([relay, sched]);
     expect(writes.join('')).toContain('make nightly');

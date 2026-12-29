@@ -24,6 +24,8 @@ export interface SubmitSpec {
   needsReport?: true;
   /** `key` is a plain Enter, because no agent is known to run there, and Enter does not send in this Claude Code. */
   isNotSending?: true;
+  /** A tab of the kind `claude`, whatever runs there now. Only there may the text of a guest be typed (inputGate.ts). */
+  isClaudeTab?: true;
 }
 
 export const CLAUDE_SUBMIT_BYTES = { enter: '\r', 'shift+enter': '\x1b[13;2u', 'cmd+enter': '\x1b[13;9u' } as const;
@@ -152,10 +154,11 @@ export function claudeSubmitSpec(text = ''): SubmitSpec {
 export function submitKeyForTerminal(t: { cliType?: string; state?: AgentTabState; agentRunning?: boolean; text?: string }): SubmitSpec {
   const enter: SubmitSpec = { key: CLAUDE_SUBMIT_BYTES.enter, presses: 1 };
   if (t.cliType === 'claude') {
+    const claudeTab = { needsReport: true, isClaudeTab: true } as const;
     if (!t.agentRunning || t.state === 'blocked') {
-      return { ...enter, uncertain: true, needsReport: true, ...(current.via === 'enter' ? {} : { isNotSending: true }) };
+      return { ...enter, uncertain: true, ...claudeTab, ...(current.via === 'enter' ? {} : { isNotSending: true }) };
     }
-    return { ...claudeSubmitSpec(t.text || ''), ...(isLoaded ? {} : { uncertain: true }), needsReport: true };
+    return { ...claudeSubmitSpec(t.text || ''), ...(isLoaded ? {} : { uncertain: true }), ...claudeTab };
   }
   if (!t.agentRunning) return enter;
   // An agent that reports its state in another tab may be Claude Code as well, started by hand. That

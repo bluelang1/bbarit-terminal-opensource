@@ -28,7 +28,7 @@ const app = async (text: string, opts: Partial<AutoInputOptions> = {}) => {
 };
 const start = () => {
   setInputGateHost({ getWriter: () => write, getAgentState: () => state, isAgentRunning: () => true, isBracketedPaste: () => false });
-  setInputGateSubmitKeyResolver(() => ({ key: '\r', presses: 1, ...(isAgentTab ? { needsReport: true } : {}) }));
+  setInputGateSubmitKeyResolver(() => ({ key: '\r', presses: 1, isClaudeTab: true, ...(isAgentTab ? { needsReport: true } : {}) }));
 };
 /** The app is started again. The terminal goes on, and is not attached yet. */
 const restart = () => { resetInputGate(); start(); };
