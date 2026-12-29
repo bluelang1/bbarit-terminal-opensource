@@ -5,6 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../hooks/useKV', () => ({
   kvGet: async () => null, kvSet: async () => {}, kvDelete: async () => {}, kvKeyDegraded: () => false,
 }));
+/** The real gate; only the calls of this one are counted. */
+vi.mock('../../terminal/inputGate', async (load) => {
+  const real = await load<typeof import('../../terminal/inputGate')>();
+  return { ...real, cancelPendingUnsent: vi.fn(real.cancelPendingUnsent) };
+});
 
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
 import { setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
@@ -310,6 +315,24 @@ describe('a dialog of the agent', () => {
     expect([written, lineOf()[0]]).toEqual(['', ['a', 'waiting', 'working']]);
     report('done');
     await settle(10_000);
+    expect(prompts()).toEqual(['a', 'b']);
+  });
+  it('is the reason also when it opens in the turn of the request before', async () => {
+    reacts = false;
+    const { ask } = await setup();
+    ask(MINSU, 'a');
+    ask(JIYOUNG, 'b');
+    await settle();
+    report('working');
+    await settle(1_000);
+    report('blocked');
+    await settle(REACT_LIMIT_MS);
+    expect([prompts(), lineOf()]).toEqual([['a'], [['b', 'waiting', 'dialog']]]);
+    report('working');
+    await settle(1_000);
+    expect(lineOf()).toEqual([['b', 'waiting', 'working']]);
+    report('done');
+    await settle();
     expect(prompts()).toEqual(['a', 'b']);
   });
   it('is waited for when it opens after the last look', async () => {
@@ -992,7 +1015,9 @@ describe('a request that the host cancels', () => {
     const id = ask(MINSU, 'a');
     ask(JIYOUNG, 'b');
     await settle(5_000);
+    vi.mocked(cancelPendingUnsent).mockClear();
     expect(cancelRequest('t1', id)).toBe('cancelled');
+    expect(vi.mocked(cancelPendingUnsent).mock.calls).toEqual([['t1', 'collab']]);
     expect(pendingUnsentText('t1')).toBeNull();
     expect(leftoverOf('t1')?.name).toBe('민수');
     expect(shown()).toEqual(['b']);
@@ -1013,6 +1038,19 @@ describe('a request that the host cancels', () => {
     expect(during).toBe('tooLate');
     expect(cancelRequest('t1', id)).toBe('tooLate');
     expect([prompts(), history()]).toEqual([['a'], [['a', 'sent']]]);
+  });
+
+  it('is not taken out of the line of another terminal', async () => {
+    agent = 'working';
+    const { api, ask } = await setup();
+    const id = ask(MINSU, 'a');
+    await settle(0);
+    expect(cancelRequest('t2', id)).toBe('gone');
+    expect([shown(), history()]).toEqual([['a'], [['a', 'queued']]]);
+    expect(api.answers.some((x) => x.status)).toBe(false);
+    report('done');
+    await settle();
+    expect(prompts()).toEqual(['a']);
   });
 
   it('is not known when it never was, or when nothing runs', async () => {

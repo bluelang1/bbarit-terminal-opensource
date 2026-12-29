@@ -1,11 +1,12 @@
 // What the host sees of the line of requests. What the line itself does: collabQueue.test.ts.
+import { readFileSync } from 'node:fs';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTranslation } from '../../i18n';
 import { CollabBar } from './CollabBar';
 import type { QueueRow, WaitReason } from './collabQueue';
 import { createFakeShareApi, fakeParticipant, fakeShare } from './fakeShareApi';
-import { RequestWindow } from './RequestWindow';
+import { RequestWindow, TOO_LATE_MS } from './RequestWindow';
 import type { SharedTab } from './shareApi';
 import { createShareStore } from './shareStore';
 
@@ -38,11 +39,54 @@ beforeEach(() => { nextTab += 1; tab = `tab-${nextTab}`; });
 afterEach(() => { cleanup(); queue.cancel.mockClear(); });
 
 describe('RequestWindow', () => {
-  it('lists the requests in their order, with who wrote them and the whole text in the title', async () => {
+  it('is as high for any number of requests, so that the terminal keeps its size', async () => {
+    const shapes: string[] = [];
+    for (const count of [0, 1, 3, 20]) {
+      const rows = Array.from({ length: count }, (_, i) => row(`r${i}`, minsu, i === 0 ? { why: 'typing' } : {}));
+      const { root, items, unmount } = await setup(rows);
+      expect(items()).toHaveLength(count);
+      expect(root()!.textContent!.includes('대기 중인 요청이 없습니다')).toBe(count === 0);
+      shapes.push(`${root()!.className}|${root()!.getAttribute('style')}|${root()!.childElementCount}`);
+      unmount();
+    }
+    expect(new Set(shapes).size).toBe(1);
+    const css = readFileSync('src/share/host/share-host.css', 'utf8');
+    for (const selector of ['.request-window', '.request-window.is-folded', '.request-window-body']) {
+      const rule = css.split(`\n${selector} {`)[1]?.split('}')[0];
+      expect(rule, selector).toMatch(/\sheight: \d+px;/);
+    }
+  });
+
+  it('says for a moment that a request went in already, also when its row is gone', async () => {
+    vi.useFakeTimers();
+    try {
+      queue.cancel.mockReturnValueOnce('tooLate');
+      const rows = [row('r1', minsu), row('r2', jiyoung)];
+      const { items, store, rerender } = await setup(rows);
+      fireEvent.click(screen.getAllByRole('button', { name: '취소' })[0]);
+      expect(items().map((li) => li.textContent!.includes('이미 들어갔습니다'))).toEqual([true, false]);
+      queue.rows = rows.slice(1);
+      rerender(<RequestWindow terminalId={tab} store={store} />);
+      expect(items().map((li) => li.textContent!.includes('이미 들어갔습니다'))).toEqual([true, false]);
+      expect(items().map((li) => li.querySelector('.request-window-place')!.textContent)).toEqual(['', '▶']);
+      expect(items()[0].querySelector('button')).toBeNull();
+      act(() => { vi.advanceTimersByTime(TOO_LATE_MS); });
+      expect(items().map((li) => li.querySelector('.request-window-text')!.textContent)).toEqual(['text of r2']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('has only the start of a long text in the title', async () => {
+    const { items } = await setup([row('r1', minsu, { text: `${'😀'.repeat(300)}\ntwo` })]);
+    expect(items()[0].querySelector('.request-window-text')!.getAttribute('title')).toBe('😀'.repeat(200));
+  });
+
+  it('lists the requests in their order, with who wrote them and the first line in the title', async () => {
     const { items } = await setup([row('r1', minsu, { text: 'one\ntwo' }), row('r2', jiyoung)]);
     expect(items().map((li) => li.querySelector('.request-window-place')!.textContent)).toEqual(['▶', '2']);
     expect(items().map((li) => li.querySelector('.request-window-author')!.textContent)).toEqual(['민수', expect.stringMatching(/^지영 \(.+\)$/)]);
-    expect(items()[0].querySelector('.request-window-text')!.getAttribute('title')).toBe('one\ntwo');
+    expect(items()[0].querySelector('.request-window-text')!.getAttribute('title')).toBe('one');
   });
 
   it.each<[WaitReason, string]>([

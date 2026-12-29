@@ -278,12 +278,13 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     }
     for (const other of line.items) other.sawAgent = true;
     const state = deps.agentState(terminalId);
+    // First: also in the turn of the request before, it is the host who has to answer.
+    if (state === 'blocked') return wait('dialog');
     if (line.inAgent) {
       if (line.inAgent.worked || deps.now() - line.inAgent.at < REACT_LIMIT_MS) return wait('working');
       line.hold = 'noReaction';
       return wait('noReaction');
     }
-    if (state === 'blocked') return wait('dialog');
     if (state === 'working') return wait('working');
 
     // The bar shows what is left of a guest by itself.
