@@ -167,6 +167,8 @@ interface Item {
   shellSeenAt?: number;
   /** A click found no key that sends. */
   hasNoKey?: boolean;
+  /** Its row, until the history has it. */
+  newRow?: SharedRequest;
 }
 
 interface Line {
@@ -355,6 +357,14 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     end.status === 'refused' && (end.reason === 'no-agent' || end.reason === 'no-writer')
     && !isOwn(item.request) && item.state === 'waiting' && !hasWaited.has(item));
 
+  /** Into the history, unless it is there. */
+  const addRow = (item: Item, change: Partial<SharedRequest> = {}) => {
+    if (item.newRow) deps.record({ ...item.newRow, ...change });
+    item.newRow = undefined;
+  };
+  /** Of the whole line, so that the rows come in its order. */
+  const addRows = (line: Line) => { line.items.forEach((item) => addRow(item)); };
+
   const finish = (item: Item, end: End) => {
     if (item.over) return;
     item.over = true;
@@ -364,8 +374,11 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     if (line) line.items = line.items.filter((other) => other !== item);
     if (end.status === 'sent') remember(requestId, true);
     const reason = end.status === 'refused' ? end.reason : undefined;
-    if ((end.status === 'refused' && end.isTakenBack) || isRefusedAtOnce(item, end)) deps.remove(terminalId, requestId);
-    else deps.update(terminalId, requestId, { status: end.status, ...(reason ? { refusedReason: reason } : {}) });
+    const change = { status: end.status, ...(reason ? { refusedReason: reason } : {}) };
+    if ((end.status === 'refused' && end.isTakenBack) || isRefusedAtOnce(item, end)) {
+      if (!item.newRow) deps.remove(terminalId, requestId);
+    } else if (item.newRow) addRow(item, change);
+    else deps.update(terminalId, requestId, change);
     if (!isOwn(item.request)) {
       deps.api.requestDone({ requestId, status: end.status, ...(reason ? { reason } : {}) })
         .catch(() => { console.error('[Share] share_request_done failed'); });
@@ -515,6 +528,8 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       },
     };
     deps.setHold(terminalId, null);
+    // It may still wait long for other automatic input.
+    addRows(line);
     const result = await deps.type(terminalId, typed, own ? null : request.author, questions, isManual && item.press?.by === 'host');
     if (lookAgain) return wait();
     if (result.ok) { entered(line, terminalId); return SENT; }
@@ -567,7 +582,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       // One that came during this look gets a look of its own.
       if (press && item.press === press) endPress(item);
       if (end) finish(item, end); else showRows(terminalId);
-      if (!end || !isRefusedAtOnce(item, end)) line.items.forEach((other) => hasWaited.add(other));
+      if (!end || !isRefusedAtOnce(item, end)) { line.items.forEach((other) => hasWaited.add(other)); addRows(line); }
       // That one is about a request that is over, and stays for the host to read.
       const isNews = line.hold === 'noSubmitKey';
       deps.setHold(terminalId, item.over && !isNews ? null : line.hold);
@@ -626,7 +641,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
         // Too late: the guest was told no. Nothing is typed and nothing is kept.
         if (!taken) return false;
         item.asked = true;
-        deps.record({
+        item.newRow = {
           id: requestId,
           terminalId,
           at: request.at,
@@ -635,14 +650,21 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
           via: request.via,
           text: checked.text,
           status: 'queued',
-        });
+        };
         const changed = notNow(request);
         const presence = presenceOf(terminalId);
         item.sawAgent ||= presence === 'running';
         // At once, not when its turn comes: those before it may wait for the agent to be seen again.
         const isNoAgent = !item.sawAgent && presence !== undefined && !isThere(terminalId);
         const end = item.endedEarly ?? (changed ? refused(changed) : isNoAgent ? refused('no-agent') : null);
-        if (end) finish(item, end); else showRows(terminalId);
+        if (end) finish(item, end);
+        else {
+          // The first of the line gets its row after its first look, because it may be refused at once, and
+          // those behind it not before it.
+          const at = line.items.indexOf(item);
+          if (at > 0 && !line.items.slice(0, at).some((other) => other.newRow)) addRow(item);
+          showRows(terminalId);
+        }
         return true;
       });
       void run(terminalId, line);
@@ -663,6 +685,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
         sawAgent: presence === 'running',
       });
       lines.set(terminalId, line);
+      addRows(line);
       deps.record({
         id: requestId, terminalId, at, kind: 'prompt', author: { id: HOST.id, name: HOST.name, kind: 'host' }, via: 'app', text: checked.text,
         status: 'queued',

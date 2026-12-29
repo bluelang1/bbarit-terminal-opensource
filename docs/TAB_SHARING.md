@@ -99,8 +99,8 @@ To switch it on:
    also people with the common invite.
 4. Press **Let these people use the agent on this computer**. The app asks this every time.
 
-Turn the switch off to stop. Requests that still wait are not typed then. **A request the agent already
-took goes on**: stop it in the agent.
+Turn the switch off to stop. Requests that still wait are not typed then, and their guests read that
+they were cancelled, as in the history. **A request the agent already took goes on**: stop it in the agent.
 
 The switch goes off by itself, and you have to turn it on again, when
 

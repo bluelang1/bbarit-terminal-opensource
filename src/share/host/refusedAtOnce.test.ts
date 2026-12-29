@@ -9,7 +9,7 @@ vi.mock('../../hooks/useKV', () => ({
 import { setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
 import { resetInputGate, setInputGateHost, setInputGateSubmitKeyResolver } from '../../terminal/inputGate';
 import type { AgentTabState } from '../../terminal/programStatus';
-import { dropRequestHistory, recordHostPrompt, REQUEST_HISTORY_LIMIT, requestHistoryOf } from '../../terminal/requestHistory';
+import { dropRequestHistory, recordHostPrompt, REQUEST_HISTORY_LIMIT, requestHistoryOf, subscribeRequestHistory } from '../../terminal/requestHistory';
 import { cancelRequest, startCollabQueue } from './collabQueueHost';
 import { createFakeShareApi, fakeParticipant, fakeShare } from './fakeShareApi';
 import { createShareStore } from './shareStore';
@@ -56,9 +56,14 @@ it.each<[string, string, (api: Awaited<ReturnType<typeof setup>>['api']) => void
   for (let i = 0; i < REQUEST_HISTORY_LIMIT; i += 1) recordHostPrompt('t1', `mine ${i}`);
   const before = requestHistoryOf('t1').map((r) => r.id);
   act(api);
+  const changed = vi.fn();
+  const unsubscribe = subscribeRequestHistory(changed);
   const ids: string[] = [];
   for (let i = 0; i < 20; i += 1) { ids.push(ask(`x${i}`)); await settle(1_000); }
+  unsubscribe();
   expect(requestHistoryOf('t1').map((r) => r.id)).toEqual(before);
+  // Each change writes the whole history.
+  expect(changed).not.toHaveBeenCalled();
   expect(done.mock.calls.map(([end]) => end)).toEqual(ids.map((requestId) => ({ requestId, status: 'refused', reason })));
 });
 
