@@ -122,12 +122,16 @@ The switch goes off by itself, and you have to turn it on again, when
 - The app does not react to the phrase that makes an agent the lead of a team
   ([AGENT_RELAY.md](AGENT_RELAY.md), "Lead mode") when it is in a request. The agent still reads it, and
   a guest can ask it to start other agents like anything else.
-- It waits while you type, and while text of yours may be in the input box. If that takes 2 minutes, it
-  is refused. If it was not typed within 10 minutes of arriving for any reason, it is dropped.
+- It waits while you type, while text of yours may be in the input box, and while the agent waits for an
+  approval or an answer. A guest's text never answers such a question: you do, and then the line goes on. It
+  also waits when the agent has not reported for so long that the app does not know its state any more. A
+  request that was not typed within 2 hours of arriving is cancelled.
+- The **Requests** window below the terminal shows the line, and why the first request has not gone in yet.
+  **Send** on the first one sends it now. When text of yours may be in the input box, you say with it that the
+  box is empty, for this one time; your own automatic input that waits goes in after it. **Send** is off while
+  the agent works or waits for an answer, while you type, and while a guest's text is left in the box.
 - While the window of the app is hidden, the system slows its timers down, and requests can be typed later
   than otherwise. A look that comes late checks the tab once more before it refuses a request.
-- If the agent is waiting for an approval, it is refused at once. A guest's text never answers such a
-  question.
 - The guest sees whether a request waits, was sent or was refused, and why. Everybody in the share sees
   it in the request history.
 

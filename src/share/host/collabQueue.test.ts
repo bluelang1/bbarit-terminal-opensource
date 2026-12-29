@@ -361,7 +361,7 @@ describe('an agent whose last report got too old', () => {
     await settle(1_000);
     dropReport();
     await settle(LONG_MS);
-    expect([written, lineOf()]).toEqual(['', [['a', 'waiting', 'notRunning'], ['b', 'waiting']]]);
+    expect([written, lineOf()]).toEqual(['', [['a', 'waiting', 'unknown'], ['b', 'waiting']]]);
     const requestId = ask(CHULSU, 'c');
     await settle(RETRY_MS);
     expect(api.answers.at(-1)).toEqual({ requestId, status: 'refused', reason: 'no-agent' });
@@ -380,7 +380,7 @@ describe('an agent whose last report got too old', () => {
     prepare.mockImplementationOnce(async () => dropReport());
     ask(MINSU, 'a');
     await settle(10_000);
-    expect([written, lineOf()]).toEqual(['', [['a', 'waiting', 'notRunning']]]);
+    expect([written, lineOf()]).toEqual(['', [['a', 'waiting', 'unknown']]]);
     presence = 'running';
     report('idle');
     await settle();
@@ -408,7 +408,7 @@ describe('an agent whose last report got too old', () => {
     await settle(5_000);
     expect(history()).toEqual([['b', 'queued'], ['a', 'refused', 'cancelled']]);
     expect(leftoverOf('t1')?.name).toBe('민수');
-    expect(lineOf()).toEqual([['b', 'waiting', 'notRunning']]);
+    expect(lineOf()).toEqual([['b', 'waiting', 'unknown']]);
     presence = 'running';
     report('done');
     await settle(10_000);
@@ -1384,7 +1384,7 @@ describe('Claude Code with a key for sending that the app cannot press', () => {
 
   it.each([
     ['dialog', () => { agent = 'blocked'; }],
-    ['notRunning', () => { agent = undefined; presence = 'unknown'; }],
+    ['unknown', () => { agent = undefined; presence = 'unknown'; }],
   ] as [string, () => void][])('does not blame the key when no key is known for another reason: %s', async (why, act) => {
     const { ask, prepare } = await setup();
     prepare.mockImplementation(async () => act());

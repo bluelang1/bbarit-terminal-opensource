@@ -62,7 +62,8 @@ function Line({ share: { terminalId, participants } }: { share: SharedTab }) {
         <Fold size={12} aria-hidden="true" /> {isFolded ? fill(t('share.queue.waiting'), { n: rows.length }) : t('share.queue.title')}
       </button>
       {!isFolded && (
-        <div className="request-window-body">
+        // It scrolls, so the keyboard has to get there.
+        <div className="request-window-body" role="region" aria-label={t('share.queue.title')} tabIndex={0}>
           {shown.length === 0 ? <p className="request-window-empty">{t('share.queue.empty')}</p> : (
             <ol className="request-window-rows">
               {shown.map((row, i) => (

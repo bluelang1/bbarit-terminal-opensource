@@ -33,8 +33,11 @@ export const LOOK_LIMIT_MS = 1_500;
 /** After Enter: how long the agent gets to report that it works. */
 export const REACT_LIMIT_MS = 10_000;
 
-/** Why the first request of the line has not gone yet, for the host to read. */
-export type WaitReason = 'working' | 'dialog' | 'box' | 'leftover' | 'typing' | 'noReaction' | 'noSubmitKey' | 'notRunning';
+/**
+ * Why the first request of the line has not gone yet, for the host to read. notRunning: no agent is there.
+ * unknown: nobody knows whether one is.
+ */
+export type WaitReason = 'working' | 'dialog' | 'box' | 'leftover' | 'typing' | 'noReaction' | 'noSubmitKey' | 'notRunning' | 'unknown';
 /** A request of the line as the host sees it. */
 export interface QueueRow {
   /** The id of the server. */
@@ -332,7 +335,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     item.awayAgain = false;
     if (presence !== 'running') {
       line.inAgent = null;
-      return lostSight(item) ? wait('notRunning') : refused('no-agent');
+      return lostSight(item) ? wait('unknown') : refused('no-agent');
     }
     for (const other of line.items) other.sawAgent = true;
     const state = deps.agentState(terminalId);
@@ -359,7 +362,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     if (!deps.canSubmit(terminalId)) {
       // Nor is a key known while a dialog is open or without an agent, which may be so since the look above.
       if (deps.agentState(terminalId) === 'blocked') return wait('dialog');
-      if (lostSight(item)) return wait('notRunning');
+      if (lostSight(item)) return wait('unknown');
       if (presenceOf(terminalId) !== 'running') return refused('no-agent');
       // Without the click it would still wait for the box, and it does again.
       if (item.press?.isBoxGiven) { item.hasNoKey = true; line.hold = 'box'; return wait('noSubmitKey'); }

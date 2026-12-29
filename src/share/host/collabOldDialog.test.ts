@@ -177,6 +177,6 @@ describe('a dialog that is open for longer than the last report is kept', () => 
     await settle(1_000);
     reportGetsOld();
     await settle(LONG_MS);
-    expect([agentInputState(tab), written, lineOf()]).toEqual([undefined, '', [['a', 'waiting', 'notRunning']]]);
+    expect([agentInputState(tab), written, lineOf()]).toEqual([undefined, '', [['a', 'waiting', 'unknown']]]);
   });
 });
