@@ -301,7 +301,8 @@
   font: inherit;
   cursor: pointer;
 }
-.request-window button:hover { border-color: var(--accent-color); }
+.request-window button:hover:enabled { border-color: var(--accent-color); }
+.request-window button:disabled { opacity: 0.4; cursor: default; }
 /* Its title alone: 20px, with the padding and the border. */
 .request-window.is-folded { height: 25px; }
 /* Three rows of 20px and one line of 16px for the reason. More of them scroll. */

@@ -46,6 +46,7 @@ export const shareEn = {
   // The line of requests below the bar (RequestWindow).
   'share.queue.title': 'Requests',
   'share.queue.waiting': '{n} waiting',
+  'share.queue.send': 'Send',
   'share.queue.cancel': 'Cancel',
   'share.queue.empty': 'No requests waiting',
   'share.queue.tooLate': 'Already sent',
@@ -382,6 +383,7 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.reasonNoWriter': '탭에 입력할 수 없었음',
   'share.queue.title': '요청',
   'share.queue.waiting': '대기 {n}',
+  'share.queue.send': '보내기',
   'share.queue.cancel': '취소',
   'share.queue.empty': '대기 중인 요청이 없습니다',
   'share.queue.tooLate': '이미 들어갔습니다',

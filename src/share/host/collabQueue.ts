@@ -47,6 +47,8 @@ export interface QueueRow {
   state: 'waiting' | 'writing' | 'owed';
   /** Only for the first of the line, and only when there is a reason to name. */
   why?: WaitReason;
+  /** `sendNow` of the host would take it, as of the last look. Only ever for the first of the line. */
+  canSend: boolean;
 }
 const NO_ROWS: readonly QueueRow[] = [];
 
@@ -70,6 +72,12 @@ export interface CollabQueueDeps {
   isHumanTyping(terminalId: string): boolean;
   /** Text of the host may be in the input box. Ours would go out behind it, as one prompt. */
   boxMayHoldText(terminalId: string): boolean;
+  /** The host says that the box is empty. It ends the mark of a guest's text, too. */
+  confirmBoxEmpty(terminalId: string): void;
+  /** Text may be in the box after all. */
+  markBox(terminalId: string): void;
+  /** The app does not learn there what the agent does, so only the host can tell when to send. */
+  manualOnly(terminalId: string): boolean;
   /** Text of a guest is in the input box and will not be sent. Kept by the input gate. */
   hasLeftover(terminalId: string): boolean;
   /** Without it a paste is read as keys, and each line break as Enter. */
@@ -122,6 +130,8 @@ interface Item {
   awayAgain?: boolean;
   /** When the last look ended. */
   lookedAt?: number;
+  /** Somebody pressed Send, until the look for it is over. `boxHeld`: that ended the mark of the box. */
+  press?: { boxHeld: boolean };
 }
 
 interface Line {
@@ -160,6 +170,14 @@ export interface CollabQueue {
    * went in, or is going in now. gone: it is not in the line.
    */
   cancel(terminalId: string, requestId: string): 'cancelled' | 'tooLate' | 'gone';
+  /**
+   * Somebody wants the first request typed now, not when the line gets to it. It goes the way of all others,
+   * with the same questions, and may still not be typed (sending: it is tried once). From the host it also
+   * says that the box is empty, for this one time. notNow: something is in the way that a click does not end.
+   */
+  sendNow(terminalId: string, requestId: string, by: 'host' | 'author'): 'sending' | 'notHead' | 'notNow' | 'gone';
+  /** Nothing goes by itself there, and only the host sends. */
+  manualOnly(terminalId: string): boolean;
   stop(): void;
 }
 
@@ -200,18 +218,46 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     if (idle && lines.get(terminalId) === line) lines.delete(terminalId);
   };
 
+  /** The last one was sent, and the agent has not said a word since, for longer than it may take. */
+  const didNotReact = ({ inAgent }: Line) => !!inAgent && !inAgent.worked && deps.now() - inAgent.at >= REACT_LIMIT_MS;
+  /** A click would get this typed now. The same questions as in `attempt`, without the ones that take time. */
+  const canSendNow = (line: Line, item: Item, by: 'host' | 'author'): boolean => {
+    const { terminalId, author } = item.request;
+    const state = deps.agentState(terminalId);
+    return item === line.items[0] && item.asked && item.state === 'waiting' && !item.press && !tooOld(item)
+      && !notNow(item.request) && !deps.shareForTerminal(terminalId)?.participants.find((p) => p.id === author.id)?.chatMuted
+      && deps.isClaudeTab(terminalId) && deps.presence(terminalId) === 'running' && state !== 'blocked' && state !== 'working'
+      && (!line.inAgent || didNotReact(line)) && !deps.hasUnsent(terminalId) && !deps.hasLeftover(terminalId)
+      && !deps.isHumanTyping(terminalId) && deps.canSubmit(terminalId)
+      && (by === 'host' || (!deps.boxMayHoldText(terminalId) && !deps.manualOnly(terminalId)));
+  };
+  /** The look for a click is over. What the host said about the box counted for that alone. */
+  const endPress = (item: Item) => {
+    const { press } = item;
+    item.press = undefined;
+    if (press?.boxHeld) deps.markBox(item.request.terminalId);
+  };
+  /** Nobody waits for the agent's answer to the last one any more. */
+  const stopWaitingForAgent = (terminalId: string, line: Line) => {
+    line.inAgent = null;
+    deps.setHold(terminalId, null);
+  };
+
   /** Tells about the rows, unless they are as they were. */
   const showRows = (terminalId: string) => {
     const before = shown.get(terminalId) ?? NO_ROWS;
+    const line = lines.get(terminalId);
     // Not before the server has taken our yes: until then the guest may be told no.
-    const items = (lines.get(terminalId)?.items ?? []).filter((item) => item.asked);
+    const items = (line?.items ?? []).filter((item) => item.asked);
+    const canSend = !!line && items.length > 0 && canSendNow(line, items[0], 'host');
     const isSame = items.length === before.length && items.every(({ request, state, why }, i) => (
-      request.requestId === before[i].id && state === before[i].state && why === before[i].why));
+      request.requestId === before[i].id && state === before[i].state && why === before[i].why && (i > 0 || canSend === before[i].canSend)));
     if (isSame) return;
     if (items.length === 0) shown.delete(terminalId);
     else {
-      shown.set(terminalId, items.map(({ request: { requestId, author }, text, cameAt, state, why }) => ({
+      shown.set(terminalId, items.map(({ request: { requestId, author }, text, cameAt, state, why }, i) => ({
         id: requestId, author: { id: author.id, name: author.name, kind: 'guest' }, text, cameAt, state, ...(why && { why }),
+        canSend: i === 0 && canSend,
       })));
     }
     rowListeners.forEach((fn) => fn());
@@ -220,6 +266,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
   const finish = (item: Item, end: End) => {
     if (item.over) return;
     item.over = true;
+    endPress(item);
     const { terminalId, requestId } = item.request;
     const line = lines.get(terminalId);
     if (line) line.items = line.items.filter((other) => other !== item);
@@ -281,7 +328,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     // First: also in the turn of the request before, it is the host who has to answer.
     if (state === 'blocked') return wait('dialog');
     if (line.inAgent) {
-      if (line.inAgent.worked || deps.now() - line.inAgent.at < REACT_LIMIT_MS) return wait('working');
+      if (!didNotReact(line)) return wait('working');
       line.hold = 'noReaction';
       return wait('noReaction');
     }
@@ -323,7 +370,13 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
         if (!lookAgain) deps.noteLine(terminalId, typed);
         return !lookAgain;
       },
-      onWriting() { item.state = 'writing'; item.why = undefined; showRows(terminalId); },
+      onWriting() {
+        item.state = 'writing';
+        item.why = undefined;
+        // From here on the gate says what is in the box.
+        if (item.press) item.press.boxHeld = false;
+        showRows(terminalId);
+      },
       // More than a second after the text: if the agent went away meanwhile, the shell that came
       // back has read the text, and our Enter would run it.
       async beforeSubmit() {
@@ -379,18 +432,21 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       if (item.over) continue;
       line.hold = null;
       line.isFreed = false;
+      const { press } = item;
       let end: End | null;
       try {
         end = await attempt(line, item);
       } catch {
         end = refused('no-writer');
       }
+      // One that came during this look gets a look of its own.
+      if (press && item.press === press) endPress(item);
       if (end) finish(item, end); else showRows(terminalId);
       // That one is about a request that is over, and stays for the host to read.
       const isNews = line.hold === 'noSubmitKey';
       deps.setHold(terminalId, item.over && !isNews ? null : line.hold);
       item.lookedAt = deps.now();
-      if (!item.over && !line.isFreed) await Promise.race([deps.sleep(RETRY_MS), new Promise<void>((done) => { line.wake = done; })]);
+      if (!item.over && !line.isFreed && !item.press) await Promise.race([deps.sleep(RETRY_MS), new Promise<void>((done) => { line.wake = done; })]);
     }
     line.running = false;
     if (line.hold !== 'noSubmitKey') deps.setHold(terminalId, null);
@@ -484,9 +540,7 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
     },
     goOn(terminalId) {
       const line = lines.get(terminalId);
-      if (!line) return;
-      line.inAgent = null;
-      deps.setHold(terminalId, null);
+      if (line) stopWaitingForAgent(terminalId, line);
     },
     rows: (terminalId) => shown.get(terminalId) ?? NO_ROWS,
     subscribeRows(fn) {
@@ -507,6 +561,22 @@ export function createCollabQueue(deps: CollabQueueDeps): CollabQueue {
       line.wake?.();
       return 'cancelled';
     },
+    sendNow(terminalId, requestId, by) {
+      const line = lines.get(terminalId);
+      const item = line?.items.find(({ request }) => request.requestId === requestId);
+      if (!line || !item) return 'gone';
+      if (item !== line.items[0]) return 'notHead';
+      if (!canSendNow(line, item, by)) return 'notNow';
+      // Now, not at the look: what the host types from here on is in the box again.
+      const boxHeld = by === 'host' && deps.boxMayHoldText(terminalId);
+      item.press = { boxHeld };
+      if (boxHeld) deps.confirmBoxEmpty(terminalId);
+      stopWaitingForAgent(terminalId, line);
+      showRows(terminalId);
+      line.wake?.();
+      return 'sending';
+    },
+    manualOnly: deps.manualOnly,
     stop() {
       stopped = true;
       unsubscribe();

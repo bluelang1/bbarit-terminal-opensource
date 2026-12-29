@@ -46,6 +46,7 @@ it('shows what is in the line, and takes out what the host cancels', async () =>
   await settle();
   expect(texts()).toEqual(['one', 'two']);
   expect(container.querySelector('.request-window-why')!.textContent).toBe('작업이 끝나면 들어갑니다');
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '보내기' }).disabled).toBe(true);
 
   fireEvent.click(screen.getAllByRole('button', { name: '취소' })[0]);
   await settle();

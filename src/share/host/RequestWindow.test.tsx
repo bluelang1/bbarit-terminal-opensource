@@ -11,13 +11,13 @@ import type { SharedTab } from './shareApi';
 import { createShareStore } from './shareStore';
 
 vi.mock('../../config/ConfigContext', () => ({ useConfig: () => ({ config: { language: 'ko' } }) }));
-const queue = vi.hoisted(() => ({ rows: [] as unknown[], cancel: vi.fn(() => 'cancelled') }));
-vi.mock('./collabQueueHost', () => ({ useRequestRows: () => queue.rows, cancelRequest: queue.cancel }));
+const queue = vi.hoisted(() => ({ rows: [] as unknown[], cancel: vi.fn(() => 'cancelled'), send: vi.fn(() => 'notNow') }));
+vi.mock('./collabQueueHost', () => ({ useRequestRows: () => queue.rows, cancelRequest: queue.cancel, sendRequestNow: queue.send }));
 
 const minsu = fakeParticipant('민수');
 const jiyoung = fakeParticipant('지영', { invite: 'common' });
 const row = (id: string, { name, id: who }: { name: string; id: string }, rest: Partial<QueueRow> = {}): QueueRow => ({
-  id, author: { id: who, name, kind: 'guest' }, text: `text of ${id}`, cameAt: 1, state: 'waiting', ...rest,
+  id, author: { id: who, name, kind: 'guest' }, text: `text of ${id}`, cameAt: 1, state: 'waiting', canSend: false, ...rest,
 });
 
 let nextTab = 0;
@@ -36,7 +36,7 @@ async function setup(rows: QueueRow[], share: Partial<SharedTab> = {}) {
 
 // What is folded is kept for each terminal.
 beforeEach(() => { nextTab += 1; tab = `tab-${nextTab}`; });
-afterEach(() => { cleanup(); queue.cancel.mockClear(); });
+afterEach(() => { cleanup(); queue.cancel.mockClear(); queue.send.mockClear(); });
 
 describe('RequestWindow', () => {
   it('is as high for any number of requests, so that the terminal keeps its size', async () => {
@@ -101,9 +101,42 @@ describe('RequestWindow', () => {
 
   it('cancels the one that was clicked, and offers that for none that is being typed', async () => {
     const { items } = await setup([row('r1', minsu, { state: 'writing' }), row('r2', jiyoung), row('r3', minsu, { state: 'owed' })]);
-    expect(items().map((li) => li.querySelectorAll('button').length)).toEqual([0, 1, 1]);
+    expect(items().map((li) => li.querySelectorAll('[aria-label="취소"]').length)).toEqual([0, 1, 1]);
     fireEvent.click(screen.getAllByRole('button', { name: '취소' })[0]);
     expect(queue.cancel.mock.calls).toEqual([[tab, 'r2']]);
+  });
+
+  it('has the button that sends now in the first row alone, and sends that one', async () => {
+    const { items } = await setup([row('r1', minsu, { canSend: true, why: 'box' }), row('r2', jiyoung)]);
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: '보내기' });
+    expect(items()[0].contains(button)).toBe(true);
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    expect(queue.send.mock.calls).toEqual([[tab, 'r1']]);
+    // Whatever the answer is, the row itself says what goes on.
+    expect(items().map((li) => li.querySelector('.request-window-why')?.textContent)).toEqual(['터미널에 치던 글이 있습니다', undefined]);
+    expect(getTranslation('en', 'share.queue.send')).toBe('Send');
+  });
+
+  it.each<[string, Partial<QueueRow>]>([
+    ['the agent works', { why: 'working' }], ['it is being typed', { state: 'writing' }], ['its Enter is owed', { state: 'owed', why: 'dialog' }],
+  ])('keeps that button, switched off, while %s', async (_, rest) => {
+    await setup([row('r1', minsu, rest), row('r2', jiyoung)]);
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: '보내기' });
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(queue.send).not.toHaveBeenCalled();
+  });
+
+  it('does not offer to send a request that is only shown because it went in already', async () => {
+    queue.cancel.mockReturnValueOnce('tooLate');
+    const rows = [row('r1', minsu), row('r2', jiyoung, { canSend: true })];
+    const { items, store, rerender } = await setup(rows);
+    fireEvent.click(screen.getAllByRole('button', { name: '취소' })[0]);
+    queue.rows = rows.slice(1);
+    rerender(<RequestWindow terminalId={tab} store={store} />);
+    expect(items()).toHaveLength(2);
+    expect(items()[1].contains(screen.getByRole('button', { name: '보내기' }))).toBe(true);
   });
 
   it('shows only how many wait when it is folded, and stays so for this terminal', async () => {

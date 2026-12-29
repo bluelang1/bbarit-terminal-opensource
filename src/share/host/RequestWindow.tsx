@@ -1,13 +1,14 @@
 // The requests that wait for their turn in a shared terminal, below its bar: in their order, why the first
-// one has not gone yet, and a button that takes one out. The line itself is in collabQueue.ts. What the
-// host can do about text in the input box is in the bar right above (CollabHoldNotice).
+// one has not gone yet, a button that sends that one now, and one that takes a request out. The line itself
+// is in collabQueue.ts. What else the host can do about text in the input box is in the bar right above
+// (CollabHoldNotice).
 // Its height is the same for any number of requests (share-host.css): another height would resize the
 // terminal, maybe between the text of a request and its Enter.
 import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import type { QueueRow } from './collabQueue';
-import { cancelRequest, useRequestRows } from './collabQueueHost';
+import { cancelRequest, sendRequestNow, useRequestRows } from './collabQueueHost';
 import type { SharedTab } from './shareApi';
 import { shareStore, useShareForTerminal, type ShareStore } from './shareStore';
 import { fill, shownName, useShareStrings } from './strings';
@@ -69,6 +70,12 @@ function Line({ share: { terminalId, participants } }: { share: SharedTab }) {
                   <span className="request-window-place">{placeOf(isGone ? i - 1 : i)}</span>
                   <span className="request-window-author">{nameOf(row.author.id, row.author.name)}</span>
                   <span className="request-window-text" title={titleOf(row.text)}>{row.text}</span>
+                  {/* Whatever comes of the click: the row says by itself what goes on. */}
+                  {row.id === rows[0]?.id && (
+                    <button type="button" disabled={!row.canSend} onClick={() => { sendRequestNow(terminalId, row.id); }}>
+                      {t('share.queue.send')}
+                    </button>
+                  )}
                   {row.id === late?.id ? <span className="request-window-late" role="status">{t('share.queue.tooLate')}</span> : row.state !== 'writing' && (
                     <button
                       type="button"

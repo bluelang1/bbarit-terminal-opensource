@@ -6,7 +6,7 @@ import { isMainWindow } from '../../mainWindow';
 import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
 import { agentPresenceHere } from '../../terminal/agentPresence';
 import { looksLikePlainShellPrompt } from '../../terminal/agentReadiness';
-import { inputBoxMayHoldText, leftoverOf, setGuestsMayType } from '../../terminal/inputBox';
+import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markInputBox, setGuestsMayType } from '../../terminal/inputBox';
 import {
   cancelPendingUnsent, isBracketedPasteOn, isClaudeTab, isHumanTyping, pendingUnsentText, queueAutoInput, submitKeyFor,
 } from '../../terminal/inputGate';
@@ -43,6 +43,8 @@ export const useRequestRows = (terminalId: string): readonly QueueRow[] => useSy
 /** What the answers mean: CollabQueue. */
 export const cancelRequest = (terminalId: string, requestId: string): ReturnType<CollabQueue['cancel']> => (
   running?.cancel(terminalId, requestId) ?? 'gone');
+export const sendRequestNow = (terminalId: string, requestId: string): ReturnType<CollabQueue['sendNow']> => (
+  running?.sendNow(terminalId, requestId, 'host') ?? 'gone');
 
 /** Returns the function that stops it; what still waits is refused then. */
 export function startCollabQueue(store: ShareStore, typing: () => CollabTyping & { guestWord: string }, inMain = isMainWindow): () => void {
@@ -57,6 +59,10 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
     agentState: (id) => typing().agentState(id),
     isHumanTyping,
     boxMayHoldText: inputBoxMayHoldText,
+    confirmBoxEmpty: confirmInputBoxEmpty,
+    markBox: markInputBox,
+    // Only tabs whose agent reports its state are shared so far.
+    manualOnly: () => false,
     hasLeftover: (id) => leftoverOf(id) !== undefined,
     atShellPrompt: async (id) => looksLikePlainShellPrompt(await typing().readTail(id)),
     hasUnsent: (id) => pendingUnsentText(id) !== null,

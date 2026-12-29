@@ -14,7 +14,7 @@ vi.mock('../../terminal/inputGate', async (load) => {
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
 import { setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from '../../terminal/claudeSubmitKey';
-import { confirmInputBoxEmpty, leftoverOf, markLeftover } from '../../terminal/inputBox';
+import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markLeftover } from '../../terminal/inputBox';
 import {
   BEFORE_SUBMIT_LIMIT_MS, cancelPendingUnsent, noteHumanInput, pendingUnsentText, queueAutoInput, resetInputGate, setInputGateHost,
   setInputGateSubmitKeyResolver, writeHumanInput,
@@ -23,8 +23,10 @@ import { dropLastCommand } from '../../terminal/lastCommand';
 import type { AgentTabState } from '../../terminal/programStatus';
 import { dropRequestHistory, GUEST_LINE_MS, recordHostPrompt, requestHistoryOf } from '../../terminal/requestHistory';
 import { collabHoldOf, setCollabHold } from './collabHold';
-import { AWAY_LIMIT_MS, MAX_LINE_AGE_MS, MAX_WAITING_PER_TAB, REACT_LIMIT_MS, RETRY_MS } from './collabQueue';
-import { cancelRequest, requestRowsOf, startCollabQueue, subscribeRequestRows } from './collabQueueHost';
+import {
+  AWAY_LIMIT_MS, createCollabQueue, MAX_LINE_AGE_MS, MAX_WAITING_PER_TAB, REACT_LIMIT_MS, RETRY_MS, type CollabQueueDeps,
+} from './collabQueue';
+import { cancelRequest, requestRowsOf, sendRequestNow, startCollabQueue, subscribeRequestRows } from './collabQueueHost';
 import { checkCollabText, REQUEST_TEXT_MAX, typedLine } from './collabText';
 import { createFakeShareApi, fakeParticipant, fakeShare, type FakeOptions } from './fakeShareApi';
 import type { SharedTab } from './shareApi';
@@ -886,8 +888,8 @@ describe('the line as the host sees it', () => {
     const ids = [ask(MINSU, 'a'), ask(JIYOUNG, 'b\nc')];
     await settle(0);
     expect(rows()).toEqual([
-      { id: ids[0], author: { id: MINSU, name: '민수', kind: 'guest' }, text: 'a', cameAt: expect.any(Number), state: 'waiting', why: 'working' },
-      { id: ids[1], author: { id: JIYOUNG, name: '지영', kind: 'guest' }, text: 'b\nc', cameAt: expect.any(Number), state: 'waiting' },
+      { id: ids[0], author: { id: MINSU, name: '민수', kind: 'guest' }, text: 'a', cameAt: expect.any(Number), state: 'waiting', why: 'working', canSend: false },
+      { id: ids[1], author: { id: JIYOUNG, name: '지영', kind: 'guest' }, text: 'b\nc', cameAt: expect.any(Number), state: 'waiting', canSend: false },
     ]);
     expect(requestRowsOf('t2')).toEqual([]);
     report('done');
@@ -1058,6 +1060,253 @@ describe('a request that the host cancels', () => {
     expect(cancelRequest('t1', 'rq-other')).toBe('gone');
     stop();
     expect(cancelRequest('t1', 'rq-other')).toBe('gone');
+  });
+});
+
+describe('a request that the host sends now', () => {
+  /** A key that says nothing about what is in the box since: the mark stays until somebody ends it. */
+  const markBox = () => type('\x1b[A');
+  const canSend = () => requestRowsOf('t1').map((r) => r.canSend);
+  /** The first request waits for the box, and the host does not type any more. */
+  async function behindBox(...texts: string[]) {
+    const all = await setup();
+    markBox();
+    const ids = texts.map((text, i) => all.ask(people[i].id, text));
+    await settle(5_000);
+    expect(lineOf()[0]).toEqual([texts[0], 'waiting', 'box']);
+    written = '';
+    return { ...all, ids };
+  }
+
+  it('goes in although the box may hold text: the host says with it that the box is empty', async () => {
+    const { ids } = await behindBox('a', 'b');
+    expect(canSend()).toEqual([true, false]);
+    expect(sendRequestNow('t1', ids[0])).toBe('sending');
+    expect(canSend()).toEqual([false, false]);
+    // Its Enter comes more than a second after the text.
+    await settle(1_500);
+    expect(prompts()).toEqual(['a']);
+    expect(history().at(-1)).toEqual(['a', 'sent']);
+  });
+
+  it('is typed once when the button is pressed again, before and while it is typed', async () => {
+    const { ids } = await behindBox('a');
+    const answers: string[] = [sendRequestNow('t1', ids[0]), sendRequestNow('t1', ids[0])];
+    onWrite = () => { answers.push(sendRequestNow('t1', ids[0])); onWrite = () => {}; };
+    await settle(20_000);
+    answers.push(sendRequestNow('t1', ids[0]));
+    expect(answers).toEqual(['sending', 'notNow', 'notNow', 'gone']);
+    expect(prompts()).toEqual(['a']);
+  });
+
+  it('is typed once when it was about to go by itself', async () => {
+    const { ask, prepare } = await setup();
+    let id = '';
+    const answers: string[] = [];
+    prepare.mockImplementationOnce(async () => { answers.push(sendRequestNow('t1', id), sendRequestNow('t1', id)); });
+    id = ask(MINSU, 'a');
+    await settle(20_000);
+    expect([answers, prompts()]).toEqual([['sending', 'notNow'], ['a']]);
+  });
+
+  it('is only ever the first of its own line', async () => {
+    const { ids } = await behindBox('a', 'b');
+    expect(sendRequestNow('t1', ids[1])).toBe('notHead');
+    expect(sendRequestNow('t2', ids[0])).toBe('gone');
+    expect(sendRequestNow('t1', 'rq-other')).toBe('gone');
+    cancelRequest('t1', ids[0]);
+    expect(sendRequestNow('t1', ids[0])).toBe('gone');
+    await settle(60_000);
+    expect([written, inputBoxMayHoldText('t1')]).toEqual(['', true]);
+    expect(sendRequestNow('t1', ids[1])).toBe('sending');
+    await settle();
+    expect(prompts()).toEqual(['b']);
+    stop();
+    expect(sendRequestNow('t1', ids[1])).toBe('gone');
+  });
+
+  it('does not wait any more for an agent that did not react, but does until that is known', async () => {
+    reacts = false;
+    const { ask } = await setup();
+    ask(MINSU, 'a');
+    const id = ask(JIYOUNG, 'b');
+    await settle(3_000);
+    expect([sendRequestNow('t1', id), canSend()]).toEqual(['notNow', [false]]);
+    await settle(REACT_LIMIT_MS);
+    expect([lineOf(), canSend()]).toEqual([[['b', 'waiting', 'noReaction']], [true]]);
+    expect(sendRequestNow('t1', id)).toBe('sending');
+    await settle();
+    expect(prompts()).toEqual(['a', 'b']);
+    expect(collabHoldOf('t1')).toBeUndefined();
+  });
+
+  it.each([
+    ['a dialog is open', () => { agent = 'blocked'; }],
+    ['the saved output is written again', () => { presence = undefined; }],
+    ['the agent works', () => { agent = 'working'; }],
+    ['the last report is too old', () => { agent = undefined; presence = 'unknown'; }],
+    ['no key is known that sends', () => { setInputGateSubmitKeyResolver(() => ({ key: '\r', uncertain: true, isClaudeTab: true })); }],
+    ['text of a guest is left in the box', () => markLeftover('t1', '철수', Date.now())],
+    ['the host types', () => noteHumanInput('t1')],
+  ] as [string, () => void][])('is not typed, and stays in line, when %s', async (_, act) => {
+    const { ids } = await behindBox('a');
+    act();
+    const left = leftoverOf('t1');
+    expect(sendRequestNow('t1', ids[0])).toBe('notNow');
+    await settle(RETRY_MS);
+    expect(canSend()).toEqual([false]);
+    expect([written, history()]).toEqual(['', [['a', 'queued']]]);
+    // Nor does it say anything about the box.
+    expect([inputBoxMayHoldText('t1'), leftoverOf('t1')]).toEqual([true, left]);
+  });
+
+  it('is not sent a second time while its Enter is owed', async () => {
+    const { ids } = await behindBox('a');
+    onWrite = () => { agent = 'blocked'; onWrite = () => {}; };
+    expect(sendRequestNow('t1', ids[0])).toBe('sending');
+    await settle(5_000);
+    expect([lineOf(), canSend()]).toEqual([[['a', 'owed', 'dialog']], [false]]);
+    expect(sendRequestNow('t1', ids[0])).toBe('notNow');
+    report('working');
+    await settle(10_000);
+    expect(prompts()).toEqual(['a']);
+  });
+
+  const allow = (api: Api) => api.allowRequests({ shareId: S, on: true });
+  const pauses: [string, (api: Api) => Promise<unknown>, (api: Api) => Promise<unknown>][] = [
+    ['the share is paused', (api) => api.pause({ shareId: S }), async (api) => {
+      await api.resume({ shareId: S, tabName: 'Claude', cliType: 'claude', reach: 'local' });
+      await allow(api);
+    }],
+    ['requests are switched off', (api) => api.allowRequests({ shareId: S, on: false }), allow],
+    ['the guest is removed', (api) => api.participantKick({ shareId: S, participantId: MINSU }), allow],
+  ];
+  it.each(pauses)('is not there any more, and is not typed later, when %s', async (_, act, undo) => {
+    const { api, ids } = await behindBox('a');
+    await act(api);
+    expect(sendRequestNow('t1', ids[0])).toBe('gone');
+    await undo(api);
+    confirmInputBoxEmpty('t1');
+    await settle(60_000);
+    expect([written, history().map(([, status]) => status)]).toEqual(['', ['refused']]);
+  });
+  it.each(pauses)('is not typed, then or later, when right after the click %s', async (_, act, undo) => {
+    const { api, ids, prepare } = await behindBox('a');
+    prepare.mockImplementationOnce(async () => { await act(api); });
+    expect(sendRequestNow('t1', ids[0])).toBe('sending');
+    await settle(1_000);
+    expect(inputBoxMayHoldText('t1')).toBe(true);
+    await undo(api);
+    confirmInputBoxEmpty('t1');
+    await settle(60_000);
+    expect([written, history().map(([, status]) => status)]).toEqual(['', ['refused']]);
+  });
+
+  it('is not typed for a guest whose input is blocked', async () => {
+    const { api, ids, withdraw } = await behindBox('a');
+    await api.participantMute({ shareId: S, participantId: MINSU, muted: true });
+    expect(sendRequestNow('t1', ids[0])).toBe('notNow');
+    withdraw(ids[0]);
+    expect(sendRequestNow('t1', ids[0])).toBe('gone');
+    await api.participantMute({ shareId: S, participantId: MINSU, muted: false });
+    await settle(60_000);
+    expect(written).toBe('');
+  });
+
+  it.each(['a dialog opens', 'the host cancels it', 'the gate of the server says no', 'the host types'])('leaves the box as it was when nothing was typed after all: %s', async (what) => {
+    const { api, ids, prepare } = await behindBox('a', 'b');
+    if (what === 'the gate of the server says no') vi.spyOn(api, 'requestGate').mockResolvedValueOnce({ ok: false, reason: 'changed' });
+    else {
+      prepare.mockImplementationOnce(async () => {
+        if (what === 'a dialog opens') agent = 'blocked';
+        else if (what === 'the host types') type('m');
+        else cancelRequest('t1', ids[0]);
+      });
+    }
+    expect(sendRequestNow('t1', ids[0])).toBe('sending');
+    await settle(1_000);
+    report('done');
+    await settle(60_000);
+    // What the host said was for that one time.
+    expect(written).toBe(what === 'the host types' ? 'm' : '');
+    expect(inputBoxMayHoldText('t1')).toBe(true);
+    expect(lineOf()[0].slice(1)).toEqual(['waiting', 'box']);
+  });
+
+  it('says nothing about the box for the next one', async () => {
+    const { ids } = await behindBox('a', 'b');
+    sendRequestNow('t1', ids[0]);
+    await settle(300);
+    markBox();
+    await settle(60_000);
+    expect(prompts()).toEqual(['a']);
+    expect(lineOf()).toEqual([['b', 'waiting', 'box']]);
+    expect(canSend()).toEqual([true]);
+  });
+});
+
+describe('a request that its author sends now', () => {
+  /** The line alone: the app has no way to it yet. */
+  async function line(more: Partial<CollabQueueDeps> = {}) {
+    const share = fakeShare({ allowRequests: true, participants: people });
+    const typed: string[] = [];
+    const state = { box: true, working: false };
+    const confirmBoxEmpty = vi.fn(() => { state.box = false; });
+    const queue = createCollabQueue({
+      shareForTerminal: () => share, subscribe: () => () => {},
+      api: { requestAck: async () => true, requestDone: async () => {}, requestGate: async () => ({ ok: true }) },
+      presence: () => 'running', isClaudeTab: () => true, agentState: () => (state.working ? 'working' : 'idle'), isHumanTyping: () => false,
+      boxMayHoldText: () => state.box, confirmBoxEmpty, markBox: () => { state.box = true; }, manualOnly: () => false,
+      hasLeftover: () => false, takesPastes: () => true, atShellPrompt: async () => false, hasUnsent: () => false, cancelUnsent: () => false,
+      guestWord: () => '손님', prepare: async () => {}, canSubmit: () => true,
+      type: async (_id, text, _author, questions) => {
+        if (!questions.stillWanted()) return { ok: false, reason: 'cancelled' };
+        questions.onWriting();
+        typed.push(bare(text));
+        return { ok: true, waitedMs: 0 };
+      },
+      noteLine: () => {}, record: () => {}, update: () => {}, setHold: () => {},
+      now: () => Date.now(), sleep: (ms) => new Promise((done) => { setTimeout(done, ms); }),
+      ...more,
+    });
+    stop = queue.stop;
+    const ask = (requestId: string) => queue.onRequest({
+      requestId, shareId: S, terminalId: 't1', author: { id: MINSU, name: '민수', invite: 'personal' }, text: requestId, at: 1, via: 'web',
+    });
+    ask('a');
+    ask('b');
+    await settle(1_000);
+    return { queue, typed, state, confirmBoxEmpty };
+  }
+
+  it('needs an empty box, and never says that it is', async () => {
+    const { queue, typed, state, confirmBoxEmpty } = await line();
+    expect(queue.sendNow('t1', 'a', 'author')).toBe('notNow');
+    await settle(10_000);
+    expect(typed).toEqual([]);
+    state.box = false;
+    expect(queue.sendNow('t1', 'b', 'author')).toBe('notHead');
+    expect(queue.sendNow('t1', 'a', 'author')).toBe('sending');
+    await settle(1_000);
+    expect(typed).toEqual(['a']);
+    // The agent does not react to it: then the next one can be sent like by the host.
+    expect(queue.sendNow('t1', 'b', 'author')).toBe('notNow');
+    await settle(REACT_LIMIT_MS);
+    expect(queue.sendNow('t1', 'b', 'author')).toBe('sending');
+    await settle(1_000);
+    expect(typed).toEqual(['a', 'b']);
+    expect(confirmBoxEmpty).not.toHaveBeenCalled();
+  });
+
+  it('is for the host alone where requests are only sent by hand', async () => {
+    const { queue, typed, state } = await line({ manualOnly: (id) => id === 't1' });
+    expect([queue.manualOnly('t1'), queue.manualOnly('t2')]).toEqual([true, false]);
+    state.box = false;
+    expect(queue.sendNow('t1', 'a', 'author')).toBe('notNow');
+    state.box = true;
+    expect(queue.sendNow('t1', 'a', 'host')).toBe('sending');
+    await settle(100);
+    expect(typed).toEqual(['a']);
   });
 });
 
