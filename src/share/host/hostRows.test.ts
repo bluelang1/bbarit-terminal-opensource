@@ -36,12 +36,21 @@ describe('the row of a request that the host has put into the line', () => {
     expect(requestHistoryOf('t1')[0].automatic).toBeUndefined();
   });
 
-  it('says sent when the host has pressed the Enter that the app did not', () => {
+  it.each(['typing', 'cancelled'] as const)('stays as it is when that was refused, and the same text by hand is a row of its own: %s', (refusedReason) => {
     addRequest(mine('m1', 'a'));
     noteOwnLine('t1', 'a', 'm1');
-    updateRequest('t1', 'm1', { status: 'refused', refusedReason: 'typing' });
+    updateRequest('t1', 'm1', { status: 'refused', refusedReason });
     recordHostPrompt('t1', 'a');
-    expect(history()).toEqual([['m1', 'sent']]);
+    expect(history()).toEqual([[expect.not.stringMatching(/^m1$/), 'sent'], ['m1', 'refused', refusedReason]]);
+  });
+
+  it('is that of the one that was typed, when the same text was refused before', () => {
+    for (const id of ['m1', 'm2']) { addRequest(mine(id, 'a')); noteOwnLine('t1', 'a', id); }
+    updateRequest('t1', 'm1', { status: 'refused', refusedReason: 'typing' });
+    // The app has pressed its Enter, and Claude reports it a moment later.
+    updateRequest('t1', 'm2', { status: 'sent' });
+    recordHostPrompt('t1', 'a');
+    expect(history()).toEqual([['m2', 'sent'], ['m1', 'refused', 'typing']]);
   });
 
   it('stands for one report: the same text by hand later is another row, and so is any other text', () => {

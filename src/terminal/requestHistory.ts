@@ -287,9 +287,13 @@ const reportedText = (text: string): string => {
   return pastedText(whole) ?? whole;
 };
 const isGuestLine = (h: TerminalHistory, reported: string): boolean => h.guestLines.some((l) => l.text === reported && isStillKnown(l));
-/** The row that this text of the host has already. Asked once: the next report is another prompt. */
+/**
+ * The row that this text of the host has already. Asked once: the next report is another prompt. Never that of
+ * a refused one: whoever sends its text later, from the box or typed again, has sent something new.
+ */
 function takeOwnLine(h: TerminalHistory, reported: string): string | undefined {
-  const line = h.ownLines?.find((l) => l.text === reported && isStillKnown(l) && h.entries.some((r) => r.id === l.id));
+  const line = h.ownLines?.find((l) => (
+    l.text === reported && isStillKnown(l) && h.entries.some((r) => r.id === l.id && r.status !== 'refused')));
   if (line) h.ownLines = h.ownLines?.filter((l) => l !== line);
   return line?.id;
 }
@@ -308,8 +312,7 @@ export function recordHostPrompt(
   // after it was typed and more than once, and it must never turn up as the host's own.
   if (isGuestLine(h, reported)) return;
   const ownRow = takeOwnLine(h, reported);
-  // Also when the app did not press its Enter: then the host has.
-  if (ownRow !== undefined) { updateRequest(terminalId, ownRow, { status: 'sent', refusedReason: undefined }); return; }
+  if (ownRow !== undefined) { updateRequest(terminalId, ownRow, { status: 'sent' }); return; }
   const at = opts.at ?? Date.now();
   const points = trimmed.length > MAX_PROMPT_TEXT ? Array.from(trimmed) : null;
   const tooLong = !!points && points.length > MAX_PROMPT_TEXT;

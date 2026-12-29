@@ -292,7 +292,8 @@ describe('a text of the host never gets into a shell', () => {
     type('\r');
     await settle(20_000);
     expect(sent).toEqual(['one', 'two', '[손님 민수] three [/손님]']);
-    expect(history()).toEqual([['three', 'sent'], ['two', 'sent'], ['one', 'sent']]);
+    // What he sent is a prompt of its own. The row of the line keeps what became of it there.
+    expect(history()).toEqual([['one', 'sent'], ['three', 'sent'], ['two', 'sent'], ['one', 'refused', 'no-agent']]);
   });
 });
 
