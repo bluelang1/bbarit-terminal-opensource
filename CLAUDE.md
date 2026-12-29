@@ -214,6 +214,12 @@ Build/test gotchas:
 - Gate reason `not-claude`: a guest's text is typed only into tabs of cliType `claude` whose agent has not quit. One exception,
   `hostSent: true`: the host's Send in a tab of another agent that does not report (`isManualTab`, src/terminal/manualTab.ts);
   set in collabQueueHost.ts only. `queueAutoInput` without `origin` and `force` counts as a guest's, so label the app's own input `origin: 'own'`.
+- Request window of a shared tab: the line in src/share/host/collabQueue.ts is the only path that types requests, the host's own too (`addOwn`);
+  a new feature adds to the line and never calls the gate for it. In manual tabs nothing goes by itself, and `hostSent` comes only from the
+  host's press. Text of the line that stays without its Enter must mark the box, a guest's (`markLeftover`) and the host's (`textStays`) alike, or
+  the next one goes out behind it. `looksLikeShellScreen` runs before the text and before Enter. Guests' `cancel` / `send` go through
+  src-tauri/src/share/orders.rs (author checked by connection, a bucket of their own). Design:
+  docs/superpowers/specs/2026-12-29-shared-request-window-design.md, for users docs/TAB_SHARING.md.
 - One ctl request is cut at 5 s by the mcp-bridge (vendored `execute_js.rs`), whatever
   timeout ctl passes: an app handler must reply at once, and anything slower is polled from
   ctl (`agent send` polls `agent.status` for the submit watch, src/terminal/submitWatch.ts).
