@@ -148,6 +148,17 @@ describe('agent readiness detection', () => {
     expect(looksLikeShellScreen(screen.replace('{}', ''))).toBe(false);
     expect(looksLikeShellScreen(screen.replace('{}', TYPED), TYPED)).toBe(false);
   });
+  it.each([
+    ['fix this\n# Title', 'fix this\n  # Title'], ['run it\n$ npm test', 'run it\n  $ npm test'], ['try\nps aux > out.txt', 'try\n  ps aux > out.txt'],
+  ])('asks what is before the text, not what is in its last row: %j', (typed, shown) => {
+    expect(looksLikeShellScreen(`OpenAI Codex\n\n› ${shown}`, typed)).toBe(false);
+    expect(looksLikeShellScreen(`Bye\nuser@host % ${shown}`, typed)).toBe(true);
+    // The agent has read it and has quit.
+    expect(looksLikeShellScreen(`› ${shown}\nBye\nuser@host %`, typed)).toBe(true);
+  });
+  it('sees a prompt that has the text in its folder', () => {
+    expect(looksLikeShellScreen('Bye\nuser@host ~/tools %', 'tools')).toBe(true);
+  });
   it('looks at the last time the text is there, not at an older one', () => {
     expect(looksLikeShellScreen(`user@host % ${TYPED}\n› ${TYPED}`, TYPED)).toBe(false);
     expect(looksLikeShellScreen(`› ${TYPED}\nBye\nuser@host % ${TYPED}`, TYPED)).toBe(true);

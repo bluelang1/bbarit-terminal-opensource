@@ -146,14 +146,14 @@ export function looksLikeShellScreen(text: string, typed?: string): boolean {
   if (rows.length === 0) return false;
   const isFramed = (at: number) => rows.some((row, i) => (i === at - 1 || i > at) && FRAME_ROW_RE.test(row));
   const last = rows.length - 1;
-  if (looksLikePlainShellPrompt(rows.join('\n')) || isShellRow(rows[last], isFramed(last))) return true;
-
   // Without the blanks: where a row ends the terminal has none of those that were typed.
   const wanted = (typed ?? '').normalize('NFC').replace(/\s+/g, '');
-  if (!wanted) return false;
   let seen = '';
   const starts = rows.map((row) => { const at = seen.length; seen += row.replace(/\s+/g, ''); return at; });
-  const from = seen.lastIndexOf(wanted);
+  const from = wanted ? seen.lastIndexOf(wanted) : -1;
+  // When the screen ends with the text, its last row is no prompt, whatever it looks like: `$ npm test`.
+  const isTextLast = from >= 0 && from + wanted.length === seen.length;
+  if (!isTextLast && (looksLikePlainShellPrompt(rows.join('\n')) || isShellRow(rows[last], isFramed(last)))) return true;
   if (from < 0) return false;
   let at = last;
   while (starts[at] > from) at -= 1;
