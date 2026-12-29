@@ -53,6 +53,8 @@ can:
   from the bottom that can take half or all of the height.
 - **Full screen** (`f`, where the browser allows it), **light / dark / system theme**, **keep the
   screen on**, and **copy the selected text** of the terminal.
+- **Style**, under the theme in the settings menu: **Calm** (the first one, in the colours of the
+  terminal) or **Comic** (heavy lines and drawn parts), each with every theme.
 - `?` lists the keys (on wide screens).
 
 These choices are saved in the guest's browser only. The invite token is kept there only until the
