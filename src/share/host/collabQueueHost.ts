@@ -120,7 +120,9 @@ export function startCollabQueue(store: ShareStore, typing: () => CollabTyping &
   const onOrder = ({ orderId, terminalId, requestId, what }: GuestOrder) => {
     const done = what === 'cancel' ? queue.cancel(terminalId, requestId, 'author') : queue.sendNow(terminalId, requestId, 'author');
     const isOk = done === 'cancelled' || done === 'sending';
-    api.orderAnswer({ orderId, ...(isOk ? { ok: true } : { ok: false, reason: done }) })
+    // The guest reads `notNow` as "it stays in the line", and this one is going in.
+    const isGoingIn = done === 'notNow' && requestRowsOf(terminalId).some((row) => row.id === requestId && row.state === 'writing');
+    api.orderAnswer({ orderId, ...(isOk ? { ok: true } : { ok: false, reason: isGoingIn ? 'tooLate' : done }) })
       .catch(() => { console.error('[Share] share_order_answer failed'); });
   };
   const listening = [api.onRequest(queue.onRequest), api.onWithdrawn(queue.onWithdrawn), api.onOrder(onOrder)];

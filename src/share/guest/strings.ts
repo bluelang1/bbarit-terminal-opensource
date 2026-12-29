@@ -337,7 +337,8 @@ const ko: GuestStrings = {
   cancelOwn: '이 요청 취소',
   sendOwn: '이 요청 지금 보내기',
   orderRefused: {
-    tooLate: '이미 입력되기 시작해서 취소할 수 없습니다.',
+    // For a cancel and for a send.
+    tooLate: '이미 들어가고 있습니다.',
     notHead: '앞에 다른 요청이 있어 아직 보낼 수 없습니다.',
     notNow: '지금은 보낼 수 없습니다. 요청은 줄에 그대로 있습니다.',
     gone: '이 요청은 이미 줄에 없습니다.',
@@ -508,7 +509,7 @@ const en: GuestStrings = {
   cancelOwn: 'Cancel this request',
   sendOwn: 'Send this request now',
   orderRefused: {
-    tooLate: 'It has started to go in, so it cannot be cancelled.',
+    tooLate: 'It is already going in.',
     notHead: 'Another request is before it, so it cannot be sent yet.',
     notNow: 'It cannot be sent right now. It stays in the line.',
     gone: 'This request is not in the line any more.',

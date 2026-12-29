@@ -119,6 +119,10 @@ describe('what the author wants', () => {
     const orderId = api.order('cancel', a);
     await settle(0);
     expect(api.orderAnswers).toEqual([{ orderId, ok: false, reason: 'tooLate' }]);
+    // Nor does it stay in the line, as `notNow` would say.
+    const send = api.order('send', a);
+    await settle(0);
+    expect(api.orderAnswers.at(-1)).toEqual({ orderId: send, ok: false, reason: 'tooLate' });
     await settle(5_000);
     expect(enters()).toBe(1);
     expect(requestHistoryOf('t1')[0].status).toBe('sent');
