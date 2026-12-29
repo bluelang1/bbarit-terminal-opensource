@@ -562,10 +562,10 @@ async fn the_gate_for_the_hosts_own_text_looks_at_the_share_and_at_what_runs_the
     assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::NotAllowed));
     rig.allow(share, true).unwrap();
     assert_eq!(rig.host.own_gate(share).await.reason, None);
-    // The shell is in front. Which of the looks says so first does not matter here: the answer is no.
+    // The shell is in front. It is another process group than the agent that requests were allowed for,
+    // so this is `Changed`, which also turns them off, and comes before `Shell`.
     rig.front.say(&[Some(true)]);
-    let shell = rig.host.own_gate(share).await;
-    assert!(!shell.ok && shell.reason.is_some(), "{shell:?}");
+    assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::Changed));
     let _ = rig.host.pause(share).await;
     assert_eq!(rig.host.own_gate(share).await, SHUT(GateReason::Paused));
 }
