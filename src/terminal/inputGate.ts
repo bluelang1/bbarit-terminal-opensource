@@ -3,7 +3,7 @@
 // 때까지 대기, bracketed paste, Enter 는 따로, OSC 7501 blocked 면 거부.
 // 설계: docs/AGENT_INPUT_GATE.md
 import {
-  automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, dropInputBox, feedInputBox,
+  automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, automaticWriteComes, automaticWriteOver, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, dropInputBox, feedInputBox,
   guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, markInputBox, markLeftover, noteEnter, noteEnterAfterStash,
   noteMouseReport, noteStashKey, resetInputBoxes, setTerminalIsHere, wasPoppedOut,
 } from './inputBox';
@@ -756,7 +756,7 @@ async function runAutoInput(
       const raw = submit ? null : submitKeyFor(terminalId);
       const endsWithEnter = !!raw && text.endsWith(raw.key) && !text.endsWith(`\x1b${raw.key}`);
       if (isReportNeeded(terminalId)) noteStashKey(terminalId, text);
-      if (!intoDialog) automaticTextComes(terminalId, endsWithEnter ? text.slice(0, -raw.key.length) : text);
+      if (!intoDialog) automaticWriteComes(terminalId, endsWithEnter ? text.slice(0, -raw.key.length) : text);
       if (!submit || isKeyInput(text) || isCommandToken(text)) {
         write(text);
       } else {
@@ -820,6 +820,7 @@ async function runAutoInput(
     // Not while its Enter is owed: the record of that tells when it is over.
     else if (opts.guestName !== undefined && !g.pending) guestTextGone(terminalId);
     else if (isTextLeft && !intoDialog) textStays(terminalId);
+    if (!g.pending) automaticWriteOver(terminalId);
     // 6. 보류한 사람 키를 순서대로(쓰기 함수가 던져도)
     g.writing = false;
     g.cancelled = false;
@@ -883,6 +884,8 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
         if (stays) markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon); else guestTextGone(terminalId);
       } else if (stays) textStays(terminalId);
       if (!stays) automaticTextGone(terminalId);
+      // While something is written, the end of that says it.
+      if (!g.writing) automaticWriteOver(terminalId);
       settle(o);
     },
   };
@@ -970,6 +973,7 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
   } finally {
     g.writing = false;
     g.cancelled = false;
+    if (!g.pending) automaticWriteOver(terminalId);
     // Dropped, by the last question or from outside, while the text is still in the box.
     const why = g.pending !== rec && rec.presses > 0 ? await rec.outcome.then((o) => (o.outcome === 'dropped' ? o.why : null)) : null;
     flushHeld(terminalId, why === 'cancelled' || why === 'unknown' || why === 'human');

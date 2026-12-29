@@ -16,6 +16,8 @@ let recovery: typeof import('./ptyRecovery');
 const write = (data: string) => { written += data; };
 const settle = (ms = 5_000) => vi.advanceTimersByTimeAsync(ms);
 async function restart() {
+  // The page that went away still hears the events of the window here. It must not know anything any more.
+  box?.resetInputBoxes();
   vi.resetModules();
   box = await import('./inputBox');
   gate = await import('./inputGate');
@@ -227,6 +229,62 @@ describe('the mark for text of the host after a restart', () => {
   ])('is set when %s', async (_when, act) => {
     await act();
     expect(await restarted()).toBe(true);
+  });
+
+  describe('when the host says that the box is empty while the app writes there', () => {
+    const EMPTY = `octo-input-box-empty:${T}`;
+    /** The button here, and in the window that shows the tab. */
+    const BUTTONS: [string, () => void][] = [
+      ['this window', () => box.confirmInputBoxEmpty(T)],
+      ['another window', () => {
+        [`octo-guest-text-left:${T}`, `octo-input-box-text:${T}`].forEach((key) => localStorage.removeItem(key));
+        localStorage.setItem(EMPTY, '1');
+        window.dispatchEvent(new StorageEvent('storage', { key: EMPTY, newValue: '1' }));
+      }],
+    ];
+    const own = async () => { await created(); void gate.queueAutoInput(T, 'note', { source: 'agent', origin: 'own' }); await settle(100); };
+
+    describe.each(BUTTONS)('in %s', (_where, press) => {
+      it('is set: the text of the app is there', async () => {
+        await own();
+        press();
+        expect(written).toBe('note');
+        expect(await restarted()).toBe(true);
+      });
+
+      it('is set while the Enter of that text is owed, and not any more when it was pressed', async () => {
+        await own();
+        state = 'blocked';
+        await settle();
+        press();
+        expect([written, localStorage.getItem(EMPTY)]).toEqual(['note', null]);
+        state = 'idle';
+        await settle();
+        expect([written, localStorage.getItem(EMPTY)]).toEqual(['note\r', '1']);
+        // The next word of the host counts again.
+        human('d');
+        press();
+        expect(await restarted()).toBe(false);
+      });
+
+      it('is not set when that text was sent', async () => {
+        await own();
+        press();
+        await settle();
+        expect(written).toBe('note\r');
+        expect(await restarted()).toBe(false);
+      });
+
+      it('still counts the text of a guest as one', async () => {
+        await created();
+        void guest(() => true);
+        await settle(100);
+        press();
+        expect(written).toBe('secret words');
+        expect(await restarted()).toBe(true);
+        expect(box.leftoverOf(T)?.name).toBe('Bob');
+      });
+    });
   });
 });
 

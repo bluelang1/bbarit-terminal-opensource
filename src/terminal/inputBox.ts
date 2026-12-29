@@ -300,8 +300,32 @@ export function markInputBox(terminalId: string): void {
   setMayHold(terminalId, true);
 }
 
+/**
+ * Text that the app is writing now, or whose Enter it owes. `guest`: what is saved about the guest who wrote it
+ * (`guestTextComes`).
+ */
+const inFlight = new Map<string, { text: string; guest: string | null }>();
+/** The app writes this text now, until `automaticWriteOver`. */
+export function automaticWriteComes(terminalId: string, text: string): void {
+  inFlight.set(terminalId, { text, guest: leftovers.has(terminalId) ? null : saved(leftoverKey(terminalId)) });
+  automaticTextComes(terminalId, text);
+}
+/** It was sent, or it stays: what is known of the box says so by now. */
+export function automaticWriteOver(terminalId: string): void { inFlight.delete(terminalId); }
+
+/**
+ * The host, here or in another window, says that the box is empty. That is about what he sees, not about the
+ * text that the app is writing just then: it comes into the empty box, and is there after a restart.
+ */
+function hostEmptied(terminalId: string): void {
+  setEmpty(terminalId);
+  const write = inFlight.get(terminalId);
+  if (!write) return;
+  if (write.guest !== null) save(leftoverKey(terminalId), write.guest);
+  automaticTextComes(terminalId, write.text);
+}
 /** The host, who sees the box, says that it is empty. */
-export const confirmInputBoxEmpty = (terminalId: string): void => { setEmpty(terminalId); };
+export const confirmInputBoxEmpty = hostEmptied;
 
 /** Automatic input comes into the box. */
 export function automaticTextComes(terminalId: string, text: string): void {
@@ -525,7 +549,7 @@ export function notePoppedOut(terminalId: string): void {
  */
 function takeOverSaved(terminalId: string, isNews = false): void {
   const isText = isTextSaved(terminalId);
-  if (isSavedEmpty(terminalId) && !isText && saved(leftoverKey(terminalId)) === null) { setEmpty(terminalId); return; }
+  if (isSavedEmpty(terminalId) && !isText && saved(leftoverKey(terminalId)) === null) { hostEmptied(terminalId); return; }
   const box = boxOf(terminalId);
   if (isNews && isHere(terminalId) && box.typed) {
     if (box.sent) box.sent.touched = true;
@@ -585,6 +609,7 @@ export function followOtherWindows(): () => void {
 /** The terminal was closed, or a new shell has its id (`isNewShell`): then the box is known to be empty. */
 export function dropInputBox(terminalId: string, isNewShell = false): void {
   setEmpty(terminalId);
+  inFlight.delete(terminalId);
   boxes.delete(terminalId);
   save(OUTSIDE_KEY + terminalId, null);
   stashUsed.clear(terminalId);
@@ -601,6 +626,7 @@ export const inputBoxForTests = (terminalId: string): Readonly<Box> => boxOf(ter
 export function resetInputBoxes(): void {
   boxes.clear();
   leftovers.clear();
+  inFlight.clear();
   poppedOut.reset();
   stashUsed.reset();
   away.clear();
