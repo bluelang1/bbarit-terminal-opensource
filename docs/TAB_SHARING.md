@@ -133,7 +133,20 @@ The switch goes off by itself, and you have to turn it on again, when
 - While the window of the app is hidden, the system slows its timers down, and requests can be typed later
   than otherwise. A look that comes late checks the tab once more before it refuses a request.
 - The guest sees whether a request waits, was sent or was refused, and why. Everybody in the share sees
-  it in the request history.
+  it in the request history, and the whole line in its order above the request box.
+
+Who may do what with a request that waits:
+
+| | You | The guest who wrote it | Other guests |
+|---|---|---|---|
+| Cancel it (✕) | any | yes | no |
+| **Send** the first one now | yes | only when nothing is in the way; never in a tab where you send by hand | no |
+
+The app checks who wrote a request by the guest's connection, not by what the page shows. A guest whose input
+you blocked can do neither. A request that has started to go in cannot be cancelled ("It has started to go
+in"); one whose text is in the box behind an open approval can, and its text stays in the box. A guest cannot
+say that your input box is empty, so while text of yours may be in it only you can send. As the app sends the
+first request by itself as soon as nothing is in the way, guests see **Send** only for a moment, if at all.
 
 By itself the app types requests only into a tab opened for Claude Code, whose status it knows. In a tab
 opened for **another agent that does not report its status** (Codex, Gemini and others) you send each one by
@@ -500,7 +513,7 @@ of them are paused start them again. This was not tried with this app either.
 - One connection per personal invite, and one per browser with the common invite. When the same one
   connects from another place, the earlier connection is closed.
 - One guest can send 3 requests at once, then one a second, and 5 chat messages at once, then one a
-  second. All guests of a tab together can send 20 chat messages at once, then 600 a minute.
+  second. Cancelling and sending what waits has a limit of its own: 5 at once, then one a second. All guests of a tab together can send 20 chat messages at once, then 600 a minute.
 - The internet address is a temporary Cloudflare one. It changes with every new tunnel.
 - The tokens you see in the dialog are gone after a restart of the app; the ones your guests
   have still work.
@@ -555,4 +568,14 @@ Events: `share-request` and `share-request-withdrawn` (main window only), `share
 Messages between the server and the guest page (version 2, `src/share/protocol.ts` and `mod.rs`): a guest
 sends `auth` first and once, then `request`, `chat` and `typing`. The server adds `perm` (what this guest
 may send now), `people`, `typing`, `result` (the answer to one request or message), `chats` and `chat`.
+
+The line of requests, still version 2: a `hello` with `queue: true` says that the server takes `cancel` and
+`send` (`ref`: the id of the request in `history`); a page must not send them to a server without it. `queue`
+has the ids that wait in their order, and in `head` whether the author of the first could send it now. It
+comes at most once in 250 ms, and not after a `hello` while nothing waits. An older page ignores it. The server
+(`orders.rs`) checks who asks and passes the rest on to the main window as `share-request-order`, which
+answers with `share_order_answer`; the guest gets a `result` whose `id` is that `ref`, with `tooLate`,
+`notHead`, `notNow` or `gone` when the window said no. Without an answer within 3 seconds it is `no-writer`.
+The window publishes the line with `share_queue_publish` (`queuePublisher.ts`).
+
 Anything else from a guest closes the connection.
