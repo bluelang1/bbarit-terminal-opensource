@@ -67,7 +67,7 @@ const open = async (cliType: 'claude' | 'codex' | 'shell', isViewed = true) => {
     root.render(
       <>
         <div onClick={chip.click} onMouseDown={chip.mouseDown}>
-          <AutoApproveTabButton terminalId={id} cliType={cliType} isActive={isViewed} />
+          <AutoApproveTabButton terminalId={id} cliType={cliType} isInView={isViewed} />
         </div>
         <XTerminal terminalId={id} workDir="/tmp" isActive cliType={cliType} />
         <AutoApproveGlobalSwitch />

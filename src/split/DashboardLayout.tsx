@@ -10,6 +10,7 @@
  */
 
 import React, { useMemo, useCallback, useRef, useState } from 'react';
+import { isAutoApproveShield } from '../components/autoApproveShield';
 
 export interface DashboardItem {
   id: string;
@@ -220,7 +221,7 @@ export function DashboardLayout({
             onDragLeave={handleDragLeave}
             onDrop={(e) => handleDrop(e, item.id)}
             onDragEnd={handleDragEnd}
-            onClickCapture={() => onActivate(item.id)}
+            onClickCapture={(e) => { if (!isAutoApproveShield(e.target)) onActivate(item.id); }}
             onMouseEnter={() => setHoverId(item.id)}
             onMouseLeave={() => setHoverId(null)}
             style={{

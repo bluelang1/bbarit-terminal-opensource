@@ -12433,7 +12433,7 @@ textarea,
   color: #f59e0b;
 }
 
-/* ── Automatic approval: the shield in a tab's label (components/AutoApproveControls.tsx) ──
+/* ── Automatic approval: the shield in a tab's label or a pane's header (components/AutoApproveControls.tsx) ──
    Filled = this tab's own "on", hollow = inherited, green = approving now, red slash = off here.
    Mixed toward the text colour so that it reads in both themes. */
 .tab-auto-approve {
@@ -12454,7 +12454,7 @@ textarea,
   cursor: pointer;
 }
 /* Without this the light theme paints every icon in the text colour (`.light-theme svg`). */
-.terminal-tab .tab-auto-approve svg {
+.tab-auto-approve[data-look] svg {
   stroke: currentColor;
 }
 .tab-auto-approve[data-look="followOff"] {

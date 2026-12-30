@@ -116,21 +116,22 @@ const TAB_LOOKS = {
 };
 
 /**
- * In the label of a tab. Each click goes to the next of the three choices. A refused tab can be
+ * Before the name of a terminal: in the label of its tab, or in the header of its pane in the layouts
+ * without the tab row. Each click goes to the next of the three choices. A refused tab can be
  * switched off, and back to following the switch for all tabs. Nothing in a plain shell or a
  * popped-out window, and in a tab that is not the viewed one only while it is on.
  */
-export function AutoApproveTabButton({ terminalId, cliType, isActive }: {
+export function AutoApproveTabButton({ terminalId, cliType, isInView }: {
   terminalId: string;
   cliType: string | undefined;
-  /** The tab the user looks at. */
-  isActive: boolean;
+  /** The user sees the terminal: the viewed tab, and every pane. */
+  isInView: boolean;
 }) {
   const { t } = useTranslation();
   const { choice, applies, refusal, isOnlyMarked, count, globalOn } = useAutoApproveTab(terminalId);
   // In a shell tab, only while an agent that was started by hand reports.
   if (!isMainWindow() || (!isInteractiveAgentTerminal(cliType) && refusal === 'noReport')) return null;
-  if (!isActive && !applies && choice !== 'on') return null;
+  if (!isInView && !applies && choice !== 'on') return null;
 
   /** What the user can allow again. */
   const reason = isOnlyMarked && refusal && refusal !== 'noReport' && refusal !== 'starting' ? refusal : null;
@@ -154,8 +155,11 @@ export function AutoApproveTabButton({ terminalId, cliType, isActive }: {
       data-hint="off"
       title={title}
       aria-label={title.replace(/\n/g, '. ')}
-      // The tab must not start a drag, and the terminal keeps the keyboard focus.
+      // The tab or pane must not start a drag, and the terminal keeps the keyboard focus. What listens
+      // in the capture phase asks `isAutoApproveShield`.
       onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+      // Two quick clicks are two choices; a double click on a pane's header maximises the pane.
+      onDoubleClick={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
