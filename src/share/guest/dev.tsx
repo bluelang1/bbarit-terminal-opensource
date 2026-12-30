@@ -16,7 +16,7 @@
 // ?name=민수 (2)      this guest's name, self-chosen
 // ?chats=40|sample   number of messages (0 = none), or one of each kind   ?unread=3  more that come after them
 // ?say=sent,failed,sending   messages this guest writes, and what becomes of them (with ?panel=chat)
-// ?panel=chat|history|closed   ?room=host   what is open at first
+// ?panel=chat|history|closed   ?room=host   what is open at first   ?emoji=open  its panel (with ?panel=chat)
 // ?theme=system|light|dark   ?style=calm|comic   ?terminal=match|dark|light   stored like a choice of the guest
 // ?menu=settings
 
@@ -196,6 +196,7 @@ async function operate() {
     find('.share-chat-foot .share-send')?.click();
     await pause();
   }
+  if (params.get('emoji') === 'open') find('.share-emoji-toggle')?.click();
   const draft = numberParam('draft');
   if (draft) write('가나다 '.repeat(draft).slice(0, draft));
 }

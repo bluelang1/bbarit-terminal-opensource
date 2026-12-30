@@ -100,7 +100,7 @@ export function ChatPanel({
               <div className={starts && !mine ? 'share-chat-head' : 'share-spoken'}>
                 <PersonName {...item.from} you={mine} strings={strings} /> <time className="share-spoken">{historyTime(item.at)}</time>
               </div>
-              <div className="share-chat-text" title={new Date(item.at).toLocaleString()}>{item.text}</div>
+              <div className="share-chat-text" title={new Date(item.at).toLocaleString()}><div className="share-chat-words">{item.text}</div></div>
             </li>
           ))}
           {outgoing.map((message, i) => {
@@ -109,7 +109,7 @@ export function ChatPanel({
             return (
               <li key={message.id} className="share-chat" data-own data-starts={i === 0 || undefined} data-failed={failed ? true : undefined}>
                 <div className="share-spoken"><PersonName name={me?.name ?? ''} common={me?.common} you strings={strings} /></div>
-                <div className="share-chat-text">{message.text}</div>
+                <div className="share-chat-text"><div className="share-chat-words">{message.text}</div></div>
                 <div className="share-chat-state">
                   <strong>{failed ? (failed === 'lost' ? strings.lost : strings.chatFailed) : strings.chatSending}</strong>
                   {failed && (
@@ -137,6 +137,7 @@ export function ChatPanel({
           <Composer
             label={strings.chatLabel[room]} placeholder={strings.chatLabel[room]} max={MAX_CHAT_CHARS} describedBy={noteId}
             draft={draft} onDraft={onDraft} locked={!open} onSend={onSend} onLeave={onLeave} fieldRef={fieldRef} strings={strings}
+            emojiFor={room}
           />
         )}
         {!open && <p className="share-chat-locked" aria-live="polite">{live ? strings.chatLocked : strings.notConnected}</p>}

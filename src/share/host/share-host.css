@@ -431,6 +431,15 @@
 .share-chat .share-host-check input { color-scheme: dark; }
 .share-chat select { color-scheme: dark; padding: 4px 6px; }
 .share-chat textarea { flex: none; resize: vertical; min-height: 54px; }
+.share-chat-write { display: flex; align-items: flex-end; gap: 6px; }
+.share-chat-write textarea { flex: 1 1 0; min-width: 0; }
+.share-chat-write .share-emoji-toggle { flex: none; width: 32px; padding: 0; font-size: 16px; }
+/* The buttons of the light theme are white, and the words in here are, too. */
+.light-theme .share-chat .ui-button:not(.ui-button-primary):not(.ui-button-danger) {
+  border-color: color-mix(in srgb, var(--text-color) 45%, var(--bg-color));
+  background: color-mix(in srgb, var(--text-color) 14%, var(--bg-color));
+  color: var(--text-color);
+}
 /* Only the list gives way in a low window. */
 .share-chat-list { display: flex; flex: 1 1 0; flex-direction: column; min-height: 80px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 /* The host's own at the right, those of guests at the left; a group stands close (layoutChat). Relative:
@@ -459,9 +468,7 @@
 .share-chat-text {
   box-sizing: border-box;
   max-width: 78%;
-  max-height: 180px;
   padding: 6px 11px;
-  overflow-y: auto;
   border: 1px solid transparent;
   border-radius: 14px 14px 14px 4px;
   background: color-mix(in srgb, var(--text-color) 17%, var(--bg-color));
@@ -470,6 +477,9 @@
   unicode-bidi: isolate;
   user-select: text;
 }
+/* A very long text moves inside its bubble. Whole lines, and the padding is not in here: no line is
+   cut in two. (18px: a line, for a WebView without lh.) */
+.share-chat-words { max-height: calc(16 * 18px); max-height: 16lh; overflow-x: hidden; overflow-y: auto; }
 /* Less than half of the accent: white words can be read on it whatever the theme's accent is. */
 .share-chat-item[data-own='true'] .share-chat-text {
   border-color: color-mix(in srgb, var(--accent-color) 70%, transparent);

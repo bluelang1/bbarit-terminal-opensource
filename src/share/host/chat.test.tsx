@@ -211,6 +211,58 @@ describe('ChatPanel', () => {
     expect(rows().map((r) => r.querySelector('.share-chat-text')!.textContent)).toEqual(['to all']);
   });
 
+  describe('the button for emoji', () => {
+    const toggle = () => screen.getByRole<HTMLButtonElement>('button', { name: s.emojiTitle });
+    const emoji = (name: string) => fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${name} `, 'u') }));
+    const isOpen = () => screen.queryByRole('dialog', { name: s.emojiTitle }) !== null;
+
+    it('puts several where the caret is, into the draft of the room, and closes with the room', async () => {
+      const { api, chat } = await open();
+      const send = vi.spyOn(api, 'chatSend');
+      write('ab');
+      field().setSelectionRange(1, 1);
+      fireEvent.click(toggle());
+      emoji('😂');
+      emoji('😎');
+      expect(field().value).toBe('a😂😎b');
+      expect(chat.drafts.get(`${S} all`)).toBe('a😂😎b');
+      await pick(directRoom(minsu.id));
+      expect([isOpen(), field().value]).toEqual([false, '']);
+      await pick('all');
+      await enter();
+      expect(send.mock.calls).toEqual([[{ shareId: S, room: 'all', text: 'a😂😎b' }]]);
+    });
+
+    it('puts in no more than fits, and nothing while a message is on its way', async () => {
+      const { api } = await open();
+      write('가'.repeat(1_999));
+      fireEvent.click(toggle());
+      emoji('😂');
+      emoji('😂');
+      expect(Array.from(field().value)).toHaveLength(2_000);
+      let done = () => {};
+      vi.spyOn(api, 'chatSend').mockReturnValue(new Promise((ok) => { done = () => ok(old('sent')); }) as ReturnType<typeof api.chatSend>);
+      write('x');
+      await enter();
+      emoji('😂');
+      expect(field().value).toBe('x');
+      await act(async () => { done(); });
+      expect(field().value).toBe('');
+    });
+
+    it('is off, and its panel closed, while the field is', async () => {
+      const { api } = await open();
+      expect(toggle().disabled).toBe(false);
+      fireEvent.click(toggle());
+      await act(async () => { await api.allowChat({ shareId: S, on: false }); });
+      expect([toggle().disabled, field().disabled, isOpen()]).toEqual([true, true, false]);
+      await act(async () => { await api.allowChat({ shareId: S, on: true }); });
+      expect([toggle().disabled, field().disabled, isOpen()]).toEqual([false, false, false]);
+      await act(async () => { await api.pause({ shareId: S }); });
+      expect([toggle().disabled, field().disabled]).toEqual([true, true]);
+    });
+  });
+
   it('keeps the text when it could not be sent, and does not send one that is too long', async () => {
     const { api } = await open();
     const send = vi.spyOn(api, 'chatSend').mockRejectedValue({ code: 'textInvalid', message: '' });

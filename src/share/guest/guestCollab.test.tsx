@@ -481,6 +481,66 @@ describe('the chat', () => {
     expect(view.transport.sendChat).not.toHaveBeenCalled();
   });
 
+  describe('the button for emoji', () => {
+    const toggle = () => screen.queryByRole('button', { name: ko.emoji.title }) as HTMLButtonElement | null;
+    const pick = (emoji: string) => fireEvent.click(button(new RegExp(`^${emoji} `, 'u')));
+
+    it('is beside the field of the chat, and not at the request box', () => {
+      const view = open();
+      expect(view.box()).toBeTruthy();
+      expect(toggle()).toBeNull();
+      fireEvent.click(view.tab);
+      expect(view.find('.share-chat-foot .share-field + .share-emoji-toggle + .share-send')).toBeTruthy();
+      expect(view.find('.share-ask .share-emoji-toggle')).toBeNull();
+    });
+
+    it('puts several where the caret is, into what is written for this room', () => {
+      const view = open();
+      fireEvent.click(view.tab);
+      type(view.field()!, 'ab');
+      view.field()!.setSelectionRange(1, 1);
+      fireEvent.click(toggle()!);
+      pick('😂');
+      pick('😎');
+      expect(view.field()!.value).toBe('a😂😎b');
+      view.room('host');
+      expect(screen.queryByRole('dialog', { name: ko.emoji.title })).toBeNull();
+      expect(view.field('host')!.value).toBe('');
+      fireEvent.click(toggle()!);
+      pick('😂');
+      expect(view.field('host')!.value).toBe('😂');
+      view.room('all');
+      expect(view.field()!.value).toBe('a😂😎b');
+      enter(view.field()!);
+      expect(view.transport.sendChat.mock.calls).toEqual([['all', 'a😂😎b']]);
+      expect(view.transport.setTyping).not.toHaveBeenCalled();
+    });
+
+    it('puts in no more than fits, counted like the rest', () => {
+      const view = open();
+      fireEvent.click(view.tab);
+      type(view.field()!, 'x'.repeat(1_999));
+      fireEvent.click(toggle()!);
+      pick('😂');
+      pick('😂');
+      expect(Array.from(view.field()!.value)).toHaveLength(2_000);
+      expect(view.find('.share-chat-foot .share-left')!.textContent).toBe(ko.charsLeft(0));
+    });
+
+    it('is off, and its panel closed, while the field is locked or there is no connection', () => {
+      const view = open();
+      fireEvent.click(view.tab);
+      fireEvent.click(toggle()!);
+      view.message({ ...perm, chat: false });
+      expect([toggle()!.disabled, view.field()!.readOnly]).toEqual([true, true]);
+      expect(screen.queryByRole('dialog', { name: ko.emoji.title })).toBeNull();
+      view.message(perm);
+      expect([toggle()!.disabled, view.field()!.readOnly]).toEqual([false, false]);
+      view.state({ phase: 'reconnecting' });
+      expect([toggle()!.disabled, view.field()!.readOnly]).toEqual([true, true]);
+    });
+  });
+
   it('marks who wrote it: the host, a self-chosen name, oneself', () => {
     const { tab, message, container, room } = open();
     message(chat);

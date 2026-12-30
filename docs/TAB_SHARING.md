@@ -306,6 +306,8 @@ everyone or to one person. Guests can write to everyone or to you alone, not to 
 - Your own messages are at the right, those of others at the left. The name is shown once above messages
   that somebody writes within 5 minutes of each other. The time is shown after a pause of more than 10
   minutes and on a new day; point at a message to see its exact time.
+- The 😀 button beside the field, in the app and on the guest page, opens a panel with emoji and puts the
+  ones you pick where the caret is. The request field has none.
 - A message has at most 2,000 characters and is shown as plain text. Links in it cannot be clicked.
 - The last 200 messages are kept for everyone's chat and for each private one, fewer if they are very
   long. They are in memory only: they stay when you pause, and are gone when the share ends or the app

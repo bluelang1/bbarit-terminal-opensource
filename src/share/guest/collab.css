@@ -114,6 +114,9 @@
   align-items: end;
   gap: 0 12px;
 }
+.share-composer.share-emoji-place { grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 8px; }
+.share-guest .share-emoji-toggle { width: 44px; padding: 0; font-size: 20px; line-height: 1; }
+.share-guest:not([data-style="calm"]) .share-emoji { border-width: 2.5px; }
 .share-left { grid-column: 1 / -1; font-weight: 700; }
 .share-left:not(:empty) { margin-top: 5px; }
 .share-guest .share-send { padding: 0 16px; }
@@ -275,14 +278,11 @@
   background: var(--share-cyan);
   color: #111;
 }
-/* The bubble. A long message moves inside its own: it cannot push the others out of the list. */
+/* The bubble. */
 .share-chat-text {
   box-sizing: border-box;
   max-width: 78%;
-  max-height: 180px;
   padding: 6px 12px 7px;
-  overflow-x: hidden;
-  overflow-y: auto;
   border: 2.5px solid var(--share-edge);
   border-radius: 15px 13px 16px 4px / 13px 16px 14px 4px;
   background: var(--share-paper);
@@ -296,6 +296,22 @@
   color: #111;
 }
 .share-chat[data-failed] .share-chat-text { border-style: dashed; background: var(--share-red); }
+/* A long message moves inside its own bubble: it cannot push the others out of the list. Whole lines,
+   and the padding is not in here: no line is cut in two. (The px are for a browser without lh.) */
+.share-chat-words {
+  max-height: 320px;
+  max-height: 14lh;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+/* Always in sight, not only while it moves: it says that there is more. */
+.share-chat-words::-webkit-scrollbar { width: 6px; }
+.share-chat-words::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: currentColor;
+  background: color-mix(in srgb, currentColor 45%, transparent);
+}
+[data-layout="short"] .share-chat-words { max-height: 140px; max-height: 6lh; }
 /* What became of a message that has not arrived. */
 .share-chat-state {
   max-width: 88%;

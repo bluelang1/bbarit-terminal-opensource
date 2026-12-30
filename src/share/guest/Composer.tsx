@@ -1,6 +1,7 @@
 // A field with a send button: for requests under the terminal, for messages in the chat.
 
 import { useLayoutEffect, useRef, type KeyboardEvent, type Ref, type RefObject } from 'react';
+import { EmojiButton } from '../emoji/EmojiButton';
 import { textLength } from '../protocol';
 import { asDraft, NO_DRAFT, type Draft } from './draft';
 import type { GuestStrings } from './strings';
@@ -33,10 +34,13 @@ export interface ComposerProps {
   onWriting?(on: boolean): void;
   fieldRef: RefObject<HTMLTextAreaElement | null>;
   strings: GuestStrings;
+  /** With a button for emoji, whose panel closes when this changes: who the text is for. Only where
+   *  people read it, a request loses the characters that hold an emoji together. */
+  emojiFor?: string;
 }
 
 export function Composer({
-  label, placeholder, draft, onDraft, max, locked, full = false, describedBy, onSend, onLeave, onWriting, fieldRef, strings,
+  label, placeholder, draft, onDraft, max, locked, full = false, describedBy, onSend, onLeave, onWriting, fieldRef, strings, emojiFor,
 }: ComposerProps) {
   const { text, cut } = draft;
   const left = max - textLength(text);
@@ -88,7 +92,7 @@ export function Composer({
   };
 
   return (
-    <div className="share-composer">
+    <div className={emojiFor === undefined ? 'share-composer' : 'share-composer share-emoji-place'}>
       <div className="share-field" data-clearable={clearable || undefined}>
         <textarea
           ref={fieldRef as Ref<HTMLTextAreaElement>}
@@ -123,6 +127,12 @@ export function Composer({
           >✕</button>
         )}
       </div>
+      {emojiFor !== undefined && (
+        <EmojiButton
+          key={emojiFor} strings={strings.emoji} value={text} max={max} onText={next => onDraft(asDraft(next, max))}
+          fieldRef={fieldRef} disabled={locked}
+        />
+      )}
       <button type="button" className="share-primary share-send" disabled={!ready} onMouseDown={event => event.preventDefault()} onClick={send}>
         {strings.send}
       </button>

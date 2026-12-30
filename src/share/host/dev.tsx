@@ -3,7 +3,7 @@
 // look at it:
 //   npx vite --config vite.share.config.ts   then http://127.0.0.1:5176/share-host-dev.html
 // ?state=<a key of STATES>  ?dialog=1 opens the dialog  ?chat=1 opens the chat  ?lang=ko|en
-// ?theme=dark|light  ?warning=1
+// ?theme=dark|light  ?warning=1  ?emoji=open opens the emoji panel of the chat
 import { useEffect, useState, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../index.css';
@@ -243,6 +243,9 @@ function Preview() {
   ];
 
   useEffect(() => { document.body.style.margin = '0'; }, []);
+  useEffect(() => {
+    if (params.get('emoji') === 'open') setTimeout(() => document.querySelector<HTMLElement>('.share-emoji-toggle')?.click(), 1_500);
+  }, []);
   useEffect(() => {
     // Not at once: the earlier messages count as read, and are to be there first.
     const timer = setTimeout(() => STATES[state]?.after?.(api), 500);

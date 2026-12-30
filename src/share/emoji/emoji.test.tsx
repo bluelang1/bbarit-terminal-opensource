@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanChat } from '../emojiText';
@@ -120,7 +120,7 @@ describe('EmojiPicker', () => {
     expect(onClose).not.toHaveBeenCalled();
     press('Escape');
     fireEvent.pointerDown(document.body);
-    expect(onClose.mock.calls).toEqual([['escape'], ['outside']]);
+    expect(onClose.mock.calls).toEqual([['escape'], ['outside', expect.any(Event)]]);
     expect(onKey).not.toHaveBeenCalled();
   });
 
@@ -194,8 +194,18 @@ function Field({ start = '', max = 20, disabled = false }: { start?: string; max
     <div className="share-emoji-place">
       <textarea ref={fieldRef} value={text} onChange={event => setText(event.target.value)} />
       <EmojiButton strings={strings} value={text} max={max} onText={setText} fieldRef={fieldRef} disabled={disabled} recentKey={KEY} />
+      <button type="button">Send</button>
     </div>
   );
+}
+
+/** A press as a browser does it: what is pressed gets the focus if it can have it. */
+async function pressOn(target: HTMLElement, { pointerType = 'mouse', keepsFocus = false } = {}) {
+  const event = (type: string) => Object.assign(new Event(type, { bubbles: true }), { pointerType });
+  fireEvent(target, event('pointerdown'));
+  if (!keepsFocus) target.focus();
+  fireEvent(target, event('pointerup'));
+  await act(async () => { await new Promise(resolve => { setTimeout(resolve); }); });
 }
 
 describe('EmojiButton', () => {
@@ -223,16 +233,64 @@ describe('EmojiButton', () => {
     expect(field().value).toBe('😎a😂😎b');
   });
 
-  it('closes with the button itself, and leaves the focus alone after a press elsewhere', () => {
+  it('closes with the button itself', () => {
     render(<Field />);
     fireEvent.click(toggle());
     fireEvent.pointerDown(toggle());
     expect(isOpen()).toBe(true);
     fireEvent.click(toggle());
     expect([isOpen(), document.activeElement === field()]).toEqual([false, true]);
+  });
+
+  describe('after a press elsewhere', () => {
+    const show = () => {
+      render(<><Field start="ab" /><p>words</p><select aria-label="other" /><button type="button">Elsewhere</button></>);
+      field().focus();
+      field().setSelectionRange(1, 1);
+      fireEvent.click(toggle());
+      fireEvent.click(item('😂'));
+    };
+
+    it('leaves the focus with what was pressed', async () => {
+      show();
+      const other = screen.getByLabelText('other');
+      await pressOn(other);
+      expect([isOpen(), document.activeElement === other]).toEqual([false, true]);
+    });
+
+    it('gives it back to the field, behind the emoji, when nothing took it', async () => {
+      show();
+      await pressOn(screen.getByText('words'));
+      expect([isOpen(), document.activeElement === field(), field().selectionStart]).toEqual([false, true, 3]);
+      // The button that sends leaves the focus where it is; Safari does so with every button.
+      fireEvent.click(toggle());
+      await pressOn(screen.getByRole('button', { name: 'Send' }), { keepsFocus: true });
+      expect([isOpen(), document.activeElement === field()]).toEqual([false, true]);
+      fireEvent.click(toggle());
+      await pressOn(screen.getByRole('button', { name: 'Elsewhere' }), { keepsFocus: true });
+      expect([isOpen(), document.activeElement === field()]).toEqual([false, false]);
+    });
+
+    it('gives it to the button when the field would bring up a keyboard or undo a selection', async () => {
+      show();
+      await pressOn(screen.getByText('words'), { pointerType: 'touch' });
+      expect(document.activeElement).toBe(toggle());
+      fireEvent.click(toggle());
+      document.getSelection()!.selectAllChildren(screen.getByText('words'));
+      await pressOn(screen.getByText('words'));
+      expect(document.activeElement).toBe(toggle());
+      document.getSelection()!.removeAllRanges();
+    });
+  });
+
+  it('closes when the Tab key leads out of it, but not on the way to its button', () => {
+    render(<Field />);
     fireEvent.click(toggle());
-    fireEvent.pointerDown(document.body);
-    expect([isOpen(), document.activeElement === field()]).toEqual([false, false]);
+    act(() => toggle().focus());
+    expect(isOpen()).toBe(true);
+    act(() => screen.getAllByRole('tab')[0].focus());
+    act(() => screen.getByRole('button', { name: 'Send' }).focus());
+    expect([isOpen(), document.activeElement?.textContent]).toEqual([false, 'Send']);
   });
 
   it('does nothing when the text is full or a letter is being put together', () => {
@@ -251,6 +309,9 @@ describe('EmojiButton', () => {
     const { rerender } = render(<Field />);
     fireEvent.click(toggle());
     rerender(<Field disabled />);
+    expect([isOpen(), document.activeElement === field()]).toEqual([false, true]);
+    // And does not come back by itself.
+    rerender(<Field />);
     expect(isOpen()).toBe(false);
   });
 });

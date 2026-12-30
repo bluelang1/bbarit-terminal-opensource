@@ -14,8 +14,9 @@ type Tab = 'recent' | EmojiCategory;
 
 export interface EmojiPickerProps {
   onPick(emoji: string): void;
-  /** `escape`: the focus was in here and has to go somewhere. `outside`: a press took it already. */
-  onClose(why: 'escape' | 'outside'): void;
+  /** `escape`: the focus was in here and has to go somewhere. `outside`: it is meant to be elsewhere, by
+   *  that press or, without one, by the Tab key. */
+  onClose(why: 'escape' | 'outside', press?: PointerEvent): void;
   strings: EmojiStrings;
   /** Where the last picked ones are kept in localStorage. Without it there are none. */
   recentKey?: string;
@@ -60,7 +61,7 @@ export function EmojiPicker({ onPick, onClose, strings, recentKey, anchorRef }: 
   useEffect(() => {
     const onPress = (event: PointerEvent) => {
       const pressed = event.target as Node;
-      if (!panelRef.current?.contains(pressed) && !anchorRef?.current?.contains(pressed)) onCloseRef.current('outside');
+      if (!panelRef.current?.contains(pressed) && !anchorRef?.current?.contains(pressed)) onCloseRef.current('outside', event);
     };
     document.addEventListener('pointerdown', onPress, true);
     return () => document.removeEventListener('pointerdown', onPress, true);
@@ -102,7 +103,12 @@ export function EmojiPicker({ onPick, onClose, strings, recentKey, anchorRef }: 
   };
 
   return (
-    <div ref={panelRef} className="share-emoji" role="dialog" aria-label={strings.title} tabIndex={-1} onKeyDown={onKeyDown}>
+    <div
+      ref={panelRef} className="share-emoji" role="dialog" aria-label={strings.title} tabIndex={-1} onKeyDown={onKeyDown}
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (relatedTarget && !currentTarget.contains(relatedTarget) && !anchorRef?.current?.contains(relatedTarget)) onClose('outside');
+      }}
+    >
       <div ref={tabsRef} className="share-emoji-tabs" role="tablist" aria-label={strings.title} onKeyDown={onTabKey}>
         {tabs.map(name => (
           <button
