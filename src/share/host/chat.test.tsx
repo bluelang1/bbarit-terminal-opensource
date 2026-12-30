@@ -174,8 +174,20 @@ describe('ChatPanel', () => {
     expect(rows()[0].querySelector('.share-chat-text')!.textContent).toBe(text);
     expect(container.querySelector('.share-chat a, .share-chat b')).toBeNull();
     expect(rows()[0].textContent).not.toContain(s.chosenName);
-    expect(rows()[1].querySelector('.share-chat-head')!.textContent).toContain(`지영${s.chosenName}`);
+    expect(rows()[1].querySelector('.share-chat-head')!.textContent).toContain(`지영 ${s.chosenName}`);
     expect(rows()[2].querySelector('.share-chat-head')!.textContent).toContain(s.chatMe);
+  });
+
+  it('shows a name once for a group and never for the host, and reads out who wrote each message and when', async () => {
+    const at = new Date(2026, 4, 12, 14, 0).getTime();
+    const line = (id: string, minutes: number, from?: HostChatItem['from']) => old(id, { at: at + minutes * 60_000, ...(from ? { from } : {}) });
+    await open({}, { chats: [line('a', 0), line('b', 1), line('c', 20), line('d', 21, { id: 'host', name: '희성', host: true })] });
+    const heads = rows().map((row) => row.querySelector('.share-chat-head')!);
+    expect(heads.map((head) => head.classList.contains('sr-only'))).toEqual([false, true, false, true]);
+    expect(heads.map((head) => head.textContent!.replace(/\s+/g, ' '))).toEqual(['민수 오후 2:00', '민수 오후 2:01', '민수 오후 2:20', `${s.chatMe} 오후 2:21`]);
+    expect(rows().map((row) => row.dataset.own)).toEqual(['false', 'false', 'false', 'true']);
+    expect(rows().map((row) => row.querySelector('.share-chat-when')?.textContent.endsWith('오후 2:20') ?? null)).toEqual([false, null, true, null]);
+    expect(rows()[1].querySelector('.share-chat-text')!.getAttribute('title')).toContain('2026-05-12 14:01:00');
   });
 
   it('sends with Enter to the room that is chosen, and keeps a draft for each', async () => {

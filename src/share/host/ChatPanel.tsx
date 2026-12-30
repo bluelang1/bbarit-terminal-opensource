@@ -1,8 +1,9 @@
 // The Chat tab of the prompt panel: the host and the guests of the shared tab in view, all together
 // or one to one. Text for people only; nothing here ever reaches a terminal. What others write is
-// shown as plain text, without links, each message in a bordered block of its own.
+// shown as plain text, without links, each message in a bubble of its own.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { requestStamp } from '../../components/RequestHistoryList';
+import { layoutChat, timeLineText, type ChatRow } from '../chatLayout';
 import { chatStoreFor, directRoom, roomOf, unreadOf, useShareChat, type ChatRoom } from './chatStore';
 import type { ChatSendArgs, HostChatItem, SharedTab, ShareParticipant } from './shareApi';
 import type { ShareStore } from './shareStore';
@@ -145,7 +146,7 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
         className="share-chat-list"
         onScroll={({ currentTarget: at }) => { isAtEnd.current = at.scrollHeight - at.scrollTop - at.clientHeight < AT_END; }}
       >
-        {shown.map((item) => <Message key={item.id} item={item} language={language} s={s} />)}
+        {layoutChat(shown, (item) => !!item.from.host).map((row) => <Message key={row.item.id} row={row} language={language} s={s} />)}
       </ul>
       {shown.length === 0 && !failed && <p className="share-host-note">{s.chatEmpty}</p>}
       {hint && <p className="share-host-note share-host-warn" role="status">{hint}</p>}
@@ -179,15 +180,19 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
   );
 }
 
-function Message({ item: { at, from, text }, language, s }: { item: HostChatItem; language: string; s: ShareStrings }) {
+function Message({ row: { item: { at, from, text }, mine, starts, when }, language, s }: {
+  row: ChatRow<HostChatItem>; language: string; s: ShareStrings;
+}) {
   return (
-    <li className="share-chat-item" data-own={!!from.host}>
-      <div className="share-chat-head">
-        <strong>{from.host ? s.chatMe : from.name || s.guestFallback}</strong>
-        {from.common && <span className="share-host-badge" title={s.commonHint}>{s.chosenName}</span>}
-        <time title={requestStamp(at)}>{new Date(at).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' })}</time>
+    <li className="share-chat-item" data-own={mine} data-starts={starts}>
+      {when && <time className="share-chat-when">{timeLineText(at, when, language)}</time>}
+      {/* Seen once for a group and never for the host's own, but read out with every message. */}
+      <div className={starts && !mine ? 'share-chat-head' : 'share-chat-head sr-only'}>
+        <strong>{mine ? s.chatMe : from.name || s.guestFallback}</strong>{' '}
+        {from.common && <span className="share-host-badge" title={s.commonHint}>{s.chosenName}</span>}{' '}
+        <time className="sr-only">{timeLineText(at, 'time', language)}</time>
       </div>
-      <div className="share-chat-text">{text}</div>
+      <div className="share-chat-text" title={requestStamp(at)}>{text}</div>
     </li>
   );
 }

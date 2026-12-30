@@ -432,29 +432,47 @@
 .share-chat select { color-scheme: dark; padding: 4px 6px; }
 .share-chat textarea { flex: none; resize: vertical; min-height: 54px; }
 /* Only the list gives way in a low window. */
-.share-chat-list { display: flex; flex: 1 1 0; flex-direction: column; gap: 6px; min-height: 80px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
-/* One block for each message: whatever the text looks like, it cannot pass for another one. */
-.share-chat-item { flex: none; border: 1px solid color-mix(in srgb, var(--text-color) 30%, transparent); }
-.share-chat-item[data-own='true'] { border-color: color-mix(in srgb, var(--accent-color) 70%, transparent); }
+.share-chat-list { display: flex; flex: 1 1 0; flex-direction: column; min-height: 80px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+/* The host's own at the right, those of guests at the left; a group stands close (layoutChat). Relative:
+   holds the words that are only read out. */
+.share-chat-item { display: flex; flex: none; flex-direction: column; align-items: flex-start; position: relative; margin-top: 2px; }
+.share-chat-item[data-starts='true'] { margin-top: 10px; }
+.share-chat-item:first-child { margin-top: 0; }
+.share-chat-item[data-own='true'] { align-items: flex-end; }
+/* Its margin of -1px would let the list scroll sideways. */
+.share-chat-item .sr-only { margin: 0; }
+.share-chat-when { align-self: center; margin: 4px 0 6px; font-size: 11px; opacity: 0.75; }
 /* Wraps: in a narrow panel the mark of a self-chosen name goes below the name, and neither is cut. */
-.share-chat-head {
+.share-chat-head:not(.sr-only) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 6px;
-  padding: 2px 8px;
-  background: color-mix(in srgb, var(--text-color) 12%, transparent);
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0 4px 3px;
   font-size: 11px;
   white-space: nowrap;
 }
 .share-chat-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
-.share-chat-head time { margin-left: auto; opacity: 0.7; }
+/* One bubble for each message: whatever the text looks like, it cannot pass for another one. */
 .share-chat-text {
+  box-sizing: border-box;
+  max-width: 78%;
   max-height: 180px;
-  padding: 6px 8px;
+  padding: 6px 11px;
   overflow-y: auto;
+  border: 1px solid transparent;
+  border-radius: 14px 14px 14px 4px;
+  background: color-mix(in srgb, var(--text-color) 17%, var(--bg-color));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   unicode-bidi: isolate;
   user-select: text;
+}
+/* Less than half of the accent: white words can be read on it whatever the theme's accent is. */
+.share-chat-item[data-own='true'] .share-chat-text {
+  border-color: color-mix(in srgb, var(--accent-color) 70%, transparent);
+  border-radius: 14px 14px 4px 14px;
+  background: color-mix(in srgb, var(--accent-color) 45%, var(--bg-color));
 }

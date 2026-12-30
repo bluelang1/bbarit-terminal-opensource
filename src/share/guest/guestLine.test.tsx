@@ -51,7 +51,7 @@ function setup(greeting: object = hello, items: HistoryItem[] = LINE) {
     buttons: (at: number) => [...rows()[at].querySelectorAll('button')],
     labels: () => rows().map(row => [...row.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))),
     own: () => [...view.container.querySelectorAll('.share-own:not(.share-line) li')],
-    spoken: () => view.container.querySelector('.share-spoken')!.textContent,
+    spoken: () => view.container.querySelector('.share-spoken[aria-live]')!.textContent,
   };
 }
 

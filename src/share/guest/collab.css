@@ -240,49 +240,71 @@
 /* ---------- chat ---------- */
 .share-rooms { padding: 12px 14px 10px 12px; }
 .share-guest .share-rooms button { overflow: hidden; text-overflow: ellipsis; }
+/* Mine at the right, those of others at the left. What belongs together stands close (layoutChat). */
 .share-chats {
   display: flex;
   flex-direction: column;
-  gap: 10px;
 }
 .share-chat {
   flex-shrink: 0;
-  box-sizing: border-box;
-  align-self: flex-start;
-  max-width: 88%;
-  min-width: 0;
-  padding: 5px 11px 8px;
-  overflow: hidden;
-  border: 2.5px solid var(--share-edge);
-  border-radius: 4px 15px 13px 16px / 4px 13px 16px 14px;
-  background: var(--share-paper);
-}
-.share-chat[data-host] { background: var(--share-cyan); color: #111; --share-focus: #111; }
-.share-chat[data-own] {
-  align-self: flex-end;
-  border-radius: 15px 4px 16px 13px / 13px 4px 14px 16px;
-  background: var(--share-mint);
-  color: #111;
-  --share-focus: #111;
-}
-.share-chat[data-failed] { border-style: dashed; background: var(--share-red); }
-.share-chat-head {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  position: relative; /* holds the words that are only read out */
+  margin-top: 2px;
+}
+.share-chat[data-starts] { margin-top: 10px; }
+.share-chat:first-child { margin-top: 0; }
+.share-chat[data-own] { align-items: flex-end; }
+.share-chat-when {
+  align-self: center;
+  margin: 6px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.share-chat-head {
+  max-width: 100%;
+  margin: 0 4px 3px;
   font-size: 12px;
   font-weight: 700;
 }
-.share-chat-head time { font-weight: 500; }
-/* A long message moves inside its own block: it cannot push the others out of the list. */
+/* A colour that nobody can write into a name. */
+.share-chat-head .share-host-mark {
+  padding: 0 4px;
+  border-radius: 5px 7px 4px 6px;
+  background: var(--share-cyan);
+  color: #111;
+}
+/* The bubble. A long message moves inside its own: it cannot push the others out of the list. */
 .share-chat-text {
+  box-sizing: border-box;
+  max-width: 78%;
   max-height: 180px;
+  padding: 6px 12px 7px;
   overflow-x: hidden;
   overflow-y: auto;
+  border: 2.5px solid var(--share-edge);
+  border-radius: 15px 13px 16px 4px / 13px 16px 14px 4px;
+  background: var(--share-paper);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   unicode-bidi: isolate;
 }
+.share-chat[data-own] .share-chat-text {
+  border-radius: 13px 15px 4px 16px / 16px 13px 4px 14px;
+  background: var(--share-mint);
+  color: #111;
+}
+.share-chat[data-failed] .share-chat-text { border-style: dashed; background: var(--share-red); }
+/* What became of a message that has not arrived. */
+.share-chat-state {
+  max-width: 88%;
+  margin: 2px 4px 4px;
+  font-size: 12px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.share-chat-state p { margin: 0; font-size: 13px; }
 .share-chat-foot {
   position: relative;
   padding: 9px 14px 9px 12px;

@@ -303,6 +303,9 @@ everyone or to one person. Guests can write to everyone or to you alone, not to 
 - It works at first, also while requests are off. **Allow chat** in the Chat tab turns it off for
   everybody, you included. **That is not saved**: after a restart of the app chat is on again as soon as
   you start the share again.
+- Your own messages are at the right, those of others at the left. The name is shown once above messages
+  that somebody writes within 5 minutes of each other. The time is shown after a pause of more than 10
+  minutes and on a new day; point at a message to see its exact time.
 - A message has at most 2,000 characters and is shown as plain text. Links in it cannot be clicked.
 - The last 200 messages are kept for everyone's chat and for each private one, fewer if they are very
   long. They are in memory only: they stay when you pause, and are gone when the share ends or the app

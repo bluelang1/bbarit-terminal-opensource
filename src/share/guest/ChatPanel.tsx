@@ -1,8 +1,9 @@
 // Chat between the people of a share: with everyone, or with the host alone. It never goes to the
 // agent; the box for that is under the terminal (RequestBox.tsx). What others write is plain text in
-// a bordered block of its own, also a web address: nothing in it can be clicked.
+// a bubble of its own, also a web address: nothing in it can be clicked.
 
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { layoutChat, timeLineText } from '../chatLayout';
 import { MAX_CHAT_CHARS, type ChatRoom } from '../protocol';
 import { unreadIn, type ChatLog, type OutgoingChat } from './chat';
 import { Composer } from './Composer';
@@ -92,29 +93,33 @@ export function ChatPanel({
             if (atEnd.current) setBelow(false);
           }}
         >
-          {items.map(item => (
-            <li key={item.id} className="share-chat" data-own={item.from.id === you || undefined} data-host={item.from.host}>
-              <div className="share-chat-head">
-                <PersonName {...item.from} you={item.from.id === you} strings={strings} />
-                <time title={new Date(item.at).toLocaleString()}>{historyTime(item.at)}</time>
+          {layoutChat(items, item => item.from.id === you).map(({ item, mine, starts, when }) => (
+            <li key={item.id} className="share-chat" data-own={mine || undefined} data-starts={starts || undefined}>
+              {when && <time className="share-chat-when">{timeLineText(item.at, when)}</time>}
+              {/* Seen once for a group and never for one's own, but read out with every message. */}
+              <div className={starts && !mine ? 'share-chat-head' : 'share-spoken'}>
+                <PersonName {...item.from} you={mine} strings={strings} /> <time className="share-spoken">{historyTime(item.at)}</time>
               </div>
-              <div className="share-chat-text">{item.text}</div>
+              <div className="share-chat-text" title={new Date(item.at).toLocaleString()}>{item.text}</div>
             </li>
           ))}
-          {outgoing.map(message => {
+          {outgoing.map((message, i) => {
             const { failed } = message;
             const reason = failed && failed !== 'lost' ? (failed.reason ? strings.chatRefused[failed.reason] : strings.refusedUnknown) : strings.lostHint;
             return (
-              <li key={message.id} className="share-chat" data-own data-failed={failed ? true : undefined}>
-                <div className="share-chat-head">{failed ? (failed === 'lost' ? strings.lost : strings.chatFailed) : strings.chatSending}</div>
+              <li key={message.id} className="share-chat" data-own data-starts={i === 0 || undefined} data-failed={failed ? true : undefined}>
+                <div className="share-spoken"><PersonName name={me?.name ?? ''} common={me?.common} you strings={strings} /></div>
                 <div className="share-chat-text">{message.text}</div>
-                {failed && (
-                  <>
-                    <p className="share-request-note">{reason}</p>
-                    <button type="button" onClick={() => onPutBack(message)}>{strings.putBack}</button>
-                    <button type="button" className="share-dismiss" aria-label={strings.dismiss} title={strings.dismiss} onClick={() => onDismiss(message)}>×</button>
-                  </>
-                )}
+                <div className="share-chat-state">
+                  <strong>{failed ? (failed === 'lost' ? strings.lost : strings.chatFailed) : strings.chatSending}</strong>
+                  {failed && (
+                    <>
+                      <p>{reason}</p>
+                      <button type="button" onClick={() => onPutBack(message)}>{strings.putBack}</button>
+                      <button type="button" className="share-dismiss" aria-label={strings.dismiss} title={strings.dismiss} onClick={() => onDismiss(message)}>×</button>
+                    </>
+                  )}
+                </div>
               </li>
             );
           })}

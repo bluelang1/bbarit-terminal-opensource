@@ -14,7 +14,8 @@
 // ?draft=3990        that many characters in the request box
 // ?typing=1|2|3      others who write a request    ?people=12  guests who are here
 // ?name=민수 (2)      this guest's name, self-chosen
-// ?chats=40          number of messages (0 = none)   ?unread=3  more that come after them
+// ?chats=40|sample   number of messages (0 = none), or one of each kind   ?unread=3  more that come after them
+// ?say=sent,failed,sending   messages this guest writes, and what becomes of them (with ?panel=chat)
 // ?panel=chat|history|closed   ?room=host   what is open at first
 // ?theme=system|light|dark   ?style=calm|comic   ?terminal=match|dark|light   stored like a choice of the guest
 // ?menu=settings
@@ -123,6 +124,26 @@ function messages(count: number) {
   });
 }
 
+/** Two others and this guest: a group of three, a pause, another day, a long message, a long word. */
+function sampleMessages() {
+  const host = { id: 'host', name: params.get('host') ?? '희성', host: true };
+  const jiyoung = { id: 'p2', name: '지영', common: true };
+  const me = { id: 'p1', name: params.get('name') ?? '민수' };
+  const lines: [minutesAgo: number, from: object, text: string][] = [
+    [1_500, host, '내일 이 탭에서 로그인 API 를 같이 봅시다'],
+    [42, host, '잠시 뒤에 시작합니다'],
+    [41, me, '네, 보고 있어요'],
+    [40, jiyoung, '안녕하세요'],
+    [39, jiyoung, '문서는 여기 있습니다: https://docs.example.com/guide?page=2 (3장부터 보세요)'],
+    [38, jiyoung, '먼저 읽고 있을게요'],
+    [12, me, '로그인 테스트가 두 번 실패했는데 원인은 만료된 토큰이었습니다.\n다음 요청에서 같이 고칠게요.'],
+    [11, me, 'ok'],
+    [9, host, '좋아요. 토큰 만료 시간을 테스트에서 고정하고, 비밀번호가 틀렸을 때의 응답 본문도 같이 확인해 주세요. 스냅샷은 쓰지 말고 값으로 비교하는 편이 나중에 읽기 쉽습니다.'],
+    [8, jiyoung, `긴단어${'가나다라'.repeat(12)}`],
+  ];
+  return lines.map(([minutesAgo, from, text], i) => ({ id: `s${i}`, at: Date.now() - minutesAgo * 60_000, room: 'all', from, text }));
+}
+
 /** What a server would send about requests, chat and people. */
 function collabMessages(): unknown[] {
   if (!params.has('requests') && !params.has('chat')) return [];
@@ -139,7 +160,7 @@ function collabMessages(): unknown[] {
     { t: 'perm', request: params.get('requests') === 'on', chat: params.get('chat') !== 'off' },
     { ...people, list: [name ? { id: 'p1', name, common: true } : people.list[0], ...others] },
     { ...typing, ids: others.slice(0, writers).map(({ id }) => id) },
-    count === undefined ? chats : { t: 'chats', items: messages(count) },
+    params.get('chats') === 'sample' ? { t: 'chats', items: sampleMessages() } : count === undefined ? chats :{ t: 'chats', items: messages(count) },
   ];
 }
 
@@ -147,8 +168,8 @@ function collabMessages(): unknown[] {
 async function operate() {
   const pause = () => new Promise(resolve => { setTimeout(resolve, 60); });
   const find = (selector: string) => document.querySelector<HTMLElement>(selector);
-  const write = (text: string) => {
-    const box = find('.share-ask textarea');
+  const write = (text: string, field = '.share-ask textarea') => {
+    const box = find(field);
     if (!(box instanceof HTMLTextAreaElement)) return;
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, text);
     box.dispatchEvent(new Event('input', { bubbles: true }));
@@ -169,6 +190,12 @@ async function operate() {
     find('.share-ask .share-send')?.click();
     await pause();
   }
+  for (const [i] of (params.get('say')?.split(',') ?? []).entries()) {
+    write(['이 글은 가지 못했습니다', '이건 가는 중입니다', '하나 더'][i % 3], '.share-chat-foot textarea');
+    await pause();
+    find('.share-chat-foot .share-send')?.click();
+    await pause();
+  }
   const draft = numberParam('draft');
   if (draft) write('가나다 '.repeat(draft).slice(0, draft));
 }
@@ -179,6 +206,7 @@ function fakeTransport(): ShareTransport {
   let items: ({ id: string } & Record<string, unknown>)[] = [];
   let sent = 0;
   const outcomes = params.get('mine')?.split(',') ?? [];
+  const fates = params.get('say')?.split(',') ?? [];
   const send =(value: unknown) => {
     const msg = parseServerMsg(JSON.stringify(value));
     if (msg && msg.t !== 'end') listener?.onMessage(msg);
@@ -261,7 +289,13 @@ function fakeTransport(): ShareTransport {
     },
     sendChat(room, text) {
       const id = `c${++sent}`;
+      const fate = fates.shift();
+      if (fate === 'sending') return id;
       setTimeout(() => {
+        if (fate === 'failed') {
+          send({ t: 'result', id, ok: false, reason: 'rate' });
+          return;
+        }
         send({ t: 'result', id, ok: true, ref: `own-${id}` });
         send({ t: 'chat', item: { id: `own-${id}`, at: Date.now(), room, text, from: { id: 'p1', name: params.get('name') ?? '민수' } } });
       }, 400);

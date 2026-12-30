@@ -58,7 +58,7 @@ function setup({ width = 1440, height = 900, allow = { request: true, chat: true
     box: () => screen.queryByRole('textbox', { name: ko.requestLabel }) as HTMLTextAreaElement | null,
     own: () => [...view.container.querySelectorAll('.share-own li')].map(el => [el.querySelector('.share-state')?.textContent, el.querySelector('.share-own-text')?.textContent]),
     note: () => find('.share-ask-note')!.textContent,
-    spoken: () => find('.share-spoken')!.textContent,
+    spoken: () => find('.share-spoken[aria-live]')!.textContent,
   };
 }
 type View = ReturnType<typeof setup>;
@@ -490,6 +490,25 @@ describe('the chat', () => {
     room('host');
     expect(heads()).toEqual(['민수 (나)']);
     expect(container.querySelectorAll('.share-chat[data-own]')).toHaveLength(1);
+  });
+
+  it('shows a name once for a group and never for oneself, and reads out who wrote each message and when', () => {
+    const { tab, message, container } = open();
+    fireEvent.click(tab);
+    const at = new Date(2026, 4, 12, 14, 0).getTime();
+    const [host, jiyoung, me] = [{ id: 'host', name: '희성', host: true }, { id: 'p2', name: '지영', common: true }, { id: 'p1', name: '민수' }];
+    message({ t: 'chats', items: ([[0, host], [1, jiyoung], [2, jiyoung], [20, jiyoung], [21, me]] as const).map(([minutes, from], i) => (
+      { id: `g${i}`, at: at + minutes * 60_000, room: 'all', from, text: `text ${i}` })) });
+    const rows = [...container.querySelectorAll('.share-chat')];
+    const seen = (selector: string) => rows.map(row => row.querySelector(selector)?.textContent?.trim() ?? null);
+    expect(rows.map(row => row.querySelector('.share-chat-head .share-person')?.textContent ?? null))
+      .toEqual(['희성 (주인)', `지영 ${ko.commonMark}`, null, `지영 ${ko.commonMark}`, null]);
+    expect(seen('.share-chat-when').map(text => text !== null)).toEqual([true, false, false, true, false]);
+    expect(rows.map(row => row.hasAttribute('data-own'))).toEqual([false, false, false, false, true]);
+    expect(rows.map(row => row.hasAttribute('data-starts'))).toEqual([true, true, false, true, true]);
+    expect(rows[2].textContent).toMatch(new RegExp(`^지영 ${ko.commonMark.replace(/[()]/g, '\\$&')} .*14:02text 2$`));
+    expect(rows[4].textContent).toMatch(/^민수 \(나\) .*14:21text 4$/);
+    expect(rows[2].querySelector('.share-chat-text')!.getAttribute('title')).toBe(new Date(at + 120_000).toLocaleString());
   });
 
   it('shows a message on its way, then the delivered one, or why it did not go', () => {
