@@ -23140,7 +23140,8 @@ Office project scaffold created by BBARIT Terminal.
                         )}
                         <CliIcon cliType={terminal.cliType || 'shell'} />
                         <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} compact />
-                        <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView={terminal.id === activeProject.activeTerminalId} />
+                        {/* A popped-out terminal reports in its own window: nothing to show for it here. */}
+                        {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView={terminal.id === activeProject.activeTerminalId} />}
                         <span className="terminal-tab-name">{terminal.name}</span>
                         <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} />
                         {terminalSettings.showTelegramControls === true && (
@@ -23273,7 +23274,7 @@ Office project scaffold created by BBARIT Terminal.
 			                            >
 			                              <span className={`pty-status-dot ${terminalStatusClass(terminal.id)}`} />
 			                              <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
-			                              <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />
+			                              {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
 			                              <CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} />
 			                              <TerminalLastCmd terminalId={terminal.id} />
 			                            </span>
@@ -23661,7 +23662,7 @@ Office project scaffold created by BBARIT Terminal.
 	                            <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 	                            <span style={{ marginRight: '6px' }}>{proj.icon}</span>
 	                            <span style={{ opacity: 0.7, fontSize: '11px' }}>{proj.displayName}</span>
-	                            <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />
+	                            {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
 	                            <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 	                            	                          </span>
 	                          <div className="terminal-panel-actions">
@@ -24024,7 +24025,7 @@ Office project scaffold created by BBARIT Terminal.
                                     <span>{proj.icon}</span>
                                     <span style={{ fontWeight: 600, color: projectStyle.accent }}>{proj.displayName}</span>
                                     <span style={{ opacity: 0.4 }}>·</span>
-                                    <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />
+                                    {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
                                     <span>{terminal.name}</span>
                                     <ShareMark terminalId={terminal.id} language={locale} />
                                     <span style={{ opacity: 0.3, fontSize: 9 }}>{terminal.cliType || 'shell'}</span>
@@ -24232,7 +24233,7 @@ Office project scaffold created by BBARIT Terminal.
 				                              <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 				                              <span style={{ marginRight: '6px' }}>{activeProject.icon}</span>
 				                              <span style={{ opacity: 0.7, fontSize: '11px' }}>{activeProject.displayName}</span>
-				                              <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />
+				                              {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
 				                              <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 				                              				                            </span>
 			                            <div className="terminal-panel-actions">
@@ -24581,7 +24582,7 @@ Office project scaffold created by BBARIT Terminal.
 		                                  <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 		                                  <span style={{ marginRight: '6px' }}>{activeProject.icon}</span>
 		                                  <span style={{ opacity: 0.7, fontSize: '11px' }}>{activeProject.displayName}</span>
-		                                  <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />
+		                                  {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
 		                                  <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 		                                  		                                </span>
 		                                <div className="terminal-panel-actions">
@@ -24914,7 +24915,7 @@ Office project scaffold created by BBARIT Terminal.
 	                            <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 	                            <span style={{ marginRight: '6px' }}>{activeProject.icon}</span>
 	                            <span style={{ opacity: 0.7, fontSize: '11px' }}>{activeProject.displayName}</span>
-	                            <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />
+	                            {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
 	                            <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 	                            	                          </span>
 	                          <div className="terminal-panel-actions">
