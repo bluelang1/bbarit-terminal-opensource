@@ -16,6 +16,11 @@ export interface GuestTerminalLook {
   colors: ITheme;
 }
 
+/** `colors` are the dark ones. */
+export interface GuestTerminalTheme extends GuestTerminalLook {
+  lightColors: ITheme;
+}
+
 export type ScreenMsg = Extract<ServerMsg, { t: 'snapshot' | 'out' | 'size' }>;
 
 export interface GuestTerminalView {
@@ -82,7 +87,8 @@ export function createGuestTerminal(
     fontFamily: look.fontFamily,
     fontSize: look.fontSize,
     theme: look.colors,
-    // Same readability rule as the host's terminal (XTerminal.tsx).
+    // Same readability rule as the host's terminal (XTerminal.tsx). With light colours it also darkens
+    // the text of programs that chose a light one for a dark terminal.
     minimumContrastRatio: 4.5,
     cursorInactiveStyle: 'block',
     // Programs that take the mouse switch selection off: Shift (Option on a Mac) still selects.

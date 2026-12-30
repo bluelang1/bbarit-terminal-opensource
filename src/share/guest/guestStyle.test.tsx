@@ -1,8 +1,9 @@
 // The two styles of the guest page: calm (first) and comic. The colours of calm.css are checked too.
 
 import { readFileSync } from 'node:fs';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Terminal } from 'xterm';
 import type { ServerMsg } from '../protocol';
 import fixture from '../protocolFixture.json';
 import { GuestShareView } from './GuestShareView';
@@ -51,6 +52,8 @@ function setup(strings = ko) {
 const button = (name: string) => screen.getByRole('button', { name });
 const pressed = (group: string) =>
   [...screen.getByRole('group', { name: group }).querySelectorAll('[aria-pressed="true"]')].map(el => el.textContent);
+/** Theme and terminal have choices of the same name. */
+const pick = (group: string, name: string) => fireEvent.click(within(screen.getByRole('group', { name: group })).getByRole('button', { name }));
 /** Only calm.css: these tests see what it says, not whether a rule of guest.css or collab.css beats it. */
 const withStyles = () => {
   const sheet = document.createElement('style');
@@ -103,11 +106,11 @@ describe('the choice', () => {
     const now = () => [root.dataset.style, root.dataset.theme];
     expect(now()).toEqual(['calm', 'light']);
     fireEvent.click(button(ko.settings));
-    fireEvent.click(button(ko.themeDark));
+    pick(ko.theme, ko.themeDark);
     expect(now()).toEqual(['calm', 'dark']);
     fireEvent.click(button(ko.styleComic));
     expect(now()).toEqual(['comic', 'dark']);
-    fireEvent.click(button(ko.themeLight));
+    pick(ko.theme, ko.themeLight);
     expect(now()).toEqual(['comic', 'light']);
     expect(onColorTheme.mock.calls).toEqual([['light', 'calm'], ['dark', 'calm'], ['dark', 'comic'], ['light', 'comic']]);
     await waitFor(() => expect(loadPrefs()).toMatchObject({ theme: 'light', style: 'comic' }));
@@ -122,6 +125,154 @@ describe('the choice', () => {
       unmount();
     }
     expect([ko.style, ko.styleCalm, ko.styleComic]).toEqual(['화면 스타일', '차분', '만화']);
+  });
+});
+
+describe('the colours of the terminal', () => {
+  /** The view, the colours its xterm has, and the colour below the rows. */
+  function setupTerminal() {
+    const open = vi.spyOn(Terminal.prototype, 'open');
+    const view = setup();
+    const term = open.mock.contexts.at(-1) as Terminal;
+    return {
+      ...view, term,
+      now: () => [view.root.dataset.terminal, term.options.theme?.background, view.root.style.getPropertyValue('--share-screen-bg')],
+    };
+  }
+  const [dark, light] = [WEB_GUEST_THEME.colors, WEB_GUEST_THEME.lightColors];
+  const DARK = ['dark', dark.background, dark.background];
+  const LIGHT = ['light', light.background, light.background];
+
+  it('match the theme until the guest chooses, with every theme and style', () => {
+    const { root, now } = setupTerminal();
+    fireEvent.click(button(ko.settings));
+    expect(pressed(ko.terminalColors)).toEqual([ko.terminalMatch]);
+    for (const style of [ko.styleCalm, ko.styleComic]) {
+      pick(ko.style, style);
+      pick(ko.theme, ko.themeLight);
+      expect([root.dataset.theme, ...now()]).toEqual(['light', ...LIGHT]);
+      pick(ko.theme, ko.themeDark);
+      expect([root.dataset.theme, ...now()]).toEqual(['dark', ...DARK]);
+    }
+  });
+
+  it('follow the system while it is on', () => {
+    let systemDark = false;
+    const changed = new Set<() => void>();
+    property(window, 'matchMedia', (media: string) => ({
+      get matches() { return systemDark; }, media, addListener() {}, removeListener() {},
+      addEventListener: (_: string, listener: () => void) => changed.add(listener),
+      removeEventListener: (_: string, listener: () => void) => changed.delete(listener),
+    }));
+    const system = (next: boolean) => act(() => { systemDark = next; changed.forEach(listener => listener()); });
+    const { now } = setupTerminal();
+    expect(now()).toEqual(LIGHT);
+    system(true);
+    expect(now()).toEqual(DARK);
+    system(false);
+    expect(now()).toEqual(LIGHT);
+    fireEvent.click(button(ko.settings));
+    pick(ko.terminalColors, ko.terminalDark);
+    expect(now()).toEqual(DARK);
+    system(true);
+    system(false);
+    expect(now()).toEqual(DARK);
+  });
+
+  it('stay as chosen with every theme and style, and change neither', () => {
+    const { root, now, onColorTheme } = setupTerminal();
+    fireEvent.click(button(ko.settings));
+    for (const [name, colors] of [[ko.terminalDark, DARK], [ko.terminalLight, LIGHT]] as const) {
+      const before = [root.dataset.theme, root.dataset.style];
+      onColorTheme.mockClear();
+      pick(ko.terminalColors, name);
+      expect(pressed(ko.terminalColors)).toEqual([name]);
+      expect([root.dataset.theme, root.dataset.style]).toEqual(before);
+      expect(onColorTheme).not.toHaveBeenCalled();
+      for (const theme of [ko.themeLight, ko.themeDark]) {
+        for (const style of [ko.styleCalm, ko.styleComic]) {
+          pick(ko.theme, theme);
+          pick(ko.style, style);
+          expect(now()).toEqual(colors);
+        }
+      }
+    }
+  });
+
+  it('are kept in this browser and there from the start the next time', async () => {
+    const first = setupTerminal();
+    fireEvent.click(button(ko.settings));
+    pick(ko.terminalColors, ko.terminalDark);
+    await waitFor(() => expect(loadPrefs().terminal).toBe('dark'));
+    first.unmount();
+    // Before anything is changed: what the terminal was made with, not a second look.
+    const made: unknown[] = [];
+    vi.spyOn(Terminal.prototype, 'open').mockImplementationOnce(function open(this: Terminal) {
+      made.push(this.options.theme?.background);
+      throw new Error('seen enough');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(() => setup()).toThrow('seen enough');
+    expect(made).toEqual([dark.background]);
+    cleanup();
+    expect(setupTerminal().now()).toEqual(DARK);
+  });
+
+  it('match the theme for a stored value nobody knows', () => {
+    for (const stored of ['{"terminal":"sepia"}', '{"terminal":1}', '{"terminal":null}', 'null', 'not json']) {
+      localStorage.setItem('bbarit-share-view', stored);
+      expect(loadPrefs().terminal).toBeUndefined();
+      const { now, unmount } = setupTerminal();
+      expect(now()).toEqual(LIGHT);
+      fireEvent.click(button(ko.settings));
+      expect(pressed(ko.terminalColors)).toEqual([ko.terminalMatch]);
+      unmount();
+    }
+  });
+
+  it('are the third choice, in both languages', () => {
+    const { en } = GUEST_STRINGS;
+    for (const strings of [ko, en]) {
+      const { container, unmount } = setup(strings);
+      fireEvent.click(button(strings.settings));
+      const titles = [...container.querySelectorAll('.share-menu-title')].map(el => el.textContent);
+      expect(titles.slice(0, 3)).toEqual([strings.theme, strings.style, strings.terminalColors]);
+      const names = [...screen.getByRole('group', { name: strings.terminalColors }).querySelectorAll('button')].map(el => el.textContent);
+      expect(names).toEqual([strings.terminalMatch, strings.terminalDark, strings.terminalLight]);
+      unmount();
+    }
+    expect([ko.terminalColors, ko.terminalMatch, ko.terminalDark, ko.terminalLight]).toEqual(['터미널 색', '화면 색에 맞춤', '어둡게', '밝게']);
+    expect([en.terminalColors, en.terminalMatch, en.terminalDark, en.terminalLight]).toEqual(['Terminal colours', 'Match the theme', 'Dark', 'Light']);
+  });
+
+  it('are the old ones in the dark', () => {
+    expect(dark).toEqual({
+      background: '#1e1e2e', foreground: '#cdd6f4', cursor: '#cdd6f4', cursorAccent: '#1e1e2e', selectionBackground: '#585b7080',
+      black: '#45475a', red: '#f38ba8', green: '#a6e3a1', yellow: '#f9e2af', blue: '#89b4fa', magenta: '#f5c2e7', cyan: '#94e2d5', white: '#bac2de',
+      brightBlack: '#585b70', brightRed: '#f38ba8', brightGreen: '#a6e3a1', brightYellow: '#f9e2af', brightBlue: '#89b4fa',
+      brightMagenta: '#f5c2e7', brightCyan: '#94e2d5', brightWhite: '#ffffff',
+    });
+  });
+
+  it('can be read in the light, and do not glare next to the page', () => {
+    expect(Object.keys(light).sort()).toEqual(Object.keys(dark).sort());
+    const { background, cursorAccent, selectionBackground, ...drawn } = light as Record<string, string>;
+    expect([cursorAccent, selectionBackground]).toEqual([background, expect.stringMatching(/^#\w{8}$/)]);
+    for (const [name, color] of Object.entries(drawn)) {
+      expect(contrast(color, background), name).toBeGreaterThanOrEqual(/white/i.test(name) ? 3 : 4.5);
+    }
+    // Lighter than the panels of Calm, darker than white.
+    expect(luminance(background)).toBeGreaterThan(luminance('#e4e3df'));
+    expect(luminance(background)).toBeLessThan(0.85);
+  });
+
+  it('leave the text of programs that choose their own colours readable', () => {
+    const { term } = setupTerminal();
+    fireEvent.click(button(ko.settings));
+    for (const name of [ko.terminalLight, ko.terminalDark]) {
+      pick(ko.terminalColors, name);
+      expect(term.options.minimumContrastRatio).toBe(4.5);
+    }
   });
 });
 
@@ -186,13 +337,13 @@ const rulesOf = (sheet: string) =>
 describe('the outlines', () => {
   const COMIC = [css('guest.css'), css('collab.css')];
   /** The colours of the view itself. Later rules win: its four rules come in the order of their weight. */
-  const colorsOf = (style: 'calm' | 'comic', theme: 'light' | 'dark') => {
+  const colorsOf = (style: 'calm' | 'comic', theme: 'light' | 'dark', terminal: 'light' | 'dark' = 'dark') => {
     const view = document.createElement('div');
     view.className = 'share-guest';
-    Object.assign(view.dataset, { style, theme });
+    Object.assign(view.dataset, { style, theme, terminal });
     const own = new Map<string, string>();
     for (const { selector, body } of rulesOf([...COMIC, CALM].join('\n'))) {
-      if (!/^\.share-guest(\[data-(style|theme)="\w+"\])*$/.test(selector) || !view.matches(selector)) continue;
+      if (!/^\.share-guest(\[data-(style|theme|terminal)="\w+"\])*$/.test(selector) || !view.matches(selector)) continue;
       for (const [, name, value] of body.matchAll(/--share-([\w-]+): ([^;]+);/g)) own.set(name, value);
     }
     const resolve = (name: string): string => {
@@ -218,6 +369,21 @@ describe('the outlines', () => {
     expect(dark('ring')).toBe(dark('edge'));
     // Where the keyboard is stays bright.
     expect([light('frame'), dark('frame')]).toEqual([light('cyan'), dark('focus')]);
+  });
+
+  it('show on the terminal in its own colours where the keyboard is', () => {
+    for (const style of ['calm', 'comic'] as const) {
+      for (const theme of ['light', 'dark'] as const) {
+        for (const [terminal, { background }] of [['dark', WEB_GUEST_THEME.colors], ['light', WEB_GUEST_THEME.lightColors]] as const) {
+          expect(contrast(colorsOf(style, theme, terminal)('frame'), background!), `${style} ${theme}, terminal ${terminal}`).toBeGreaterThanOrEqual(3);
+        }
+      }
+    }
+    const scrollBars = rulesOf(COMIC[0]).filter(({ selector }) => selector.endsWith('.share-screen')).flatMap(({ selector, body }) => {
+      const scheme = /color-scheme: (\w+)/.exec(body);
+      return scheme ? [[selector, scheme[1]]] : [];
+    });
+    expect(scrollBars).toEqual([['.share-screen', 'dark'], ['[data-terminal="light"] .share-screen', 'light']]);
   });
 
   it('leave the words on the fills of the comic style readable, which are softer in the dark', () => {

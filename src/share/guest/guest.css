@@ -51,6 +51,8 @@
   --share-red: #d9655a;
   color-scheme: dark;
 }
+/* The bright frame cannot be seen on a light terminal. */
+.share-guest[data-terminal="light"] { --share-frame: #0b57d0; }
 
 /* ---------- movement ---------- */
 @keyframes share-pop {
@@ -571,8 +573,8 @@
 }
 .share-menu-title { margin: 0; font-weight: 800; }
 .share-detail { font-size: 13px; font-weight: 500; }
-.share-choices { display: flex; gap: 8px; }
-.share-choices button { flex: 1; padding: 0 6px; }
+.share-choices { display: flex; flex-wrap: wrap; gap: 8px; } /* wraps: three long words do not fit a narrow phone */
+.share-choices button { flex: 1 0 auto; padding: 0 6px; } /* from the width of the words: one can be long */
 .share-keys { margin: 0; }
 .share-keys div {
   display: flex;
@@ -604,6 +606,7 @@
   outline: none;
   touch-action: none; /* touchPan.ts moves and zooms it */
 }
+[data-terminal="light"] .share-screen { color-scheme: light; }
 /* On top of the picture, which would cover an outline of the area itself. */
 .share-main:has(> .share-screen:focus-visible)::after {
   content: "";
@@ -641,7 +644,7 @@
   max-width: calc(100% - 32px);
 }
 [data-layout="short"] .share-floating { bottom: calc(18px + env(safe-area-inset-bottom)); }
-/* Over the dark terminal in both themes. */
+/* Over the terminal, which can be dark or light in both themes. */
 .share-guest .share-floating button {
   border-color: #111;
   box-shadow: 0 0 0 2px var(--share-ring), 5px 5px 0 #111;

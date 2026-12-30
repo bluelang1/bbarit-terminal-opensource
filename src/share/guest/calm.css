@@ -6,7 +6,7 @@
 
 /* ---------- colours and shapes ---------- */
 .share-guest[data-style="calm"] {
-  /* Light, but no glare around the dark terminal; nothing is white. */
+  /* Light, but no glare, also around a terminal the guest keeps dark; nothing is white. */
   --share-paper: #dcdbd7; /* PAGE_COLORS in theme.ts */
   --share-card: #e4e3df;
   --share-ink: #24273a;
@@ -43,6 +43,8 @@
   --share-ok: #a6e3a1;
   --share-warning: #f9e2af;
 }
+/* On a light terminal the accent of the dark theme cannot be seen. */
+.share-guest[data-style="calm"][data-terminal="light"] { --share-frame: #1e66f5; }
 /* The same sides as in guest.css and collab.css. */
 .share-guest[data-style="calm"][data-layout="tall"] {
   --share-main-lines: 1px 0;

@@ -1,6 +1,6 @@
 // The controls around the terminal: requests, text size, full screen, colours, keys.
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Terminal } from 'xterm';
 import type { HistoryItem, ServerMsg } from '../protocol';
@@ -502,7 +502,7 @@ describe('settings', () => {
     act(() => systemChanged());
     expect(root.dataset.theme).toBe('dark');
     press('?');
-    fireEvent.click(button(ko.themeLight));
+    fireEvent.click(within(screen.getByRole('group', { name: ko.theme })).getByRole('button', { name: ko.themeLight }));
     expect(root.dataset.theme).toBe('light');
     expect(onColorTheme.mock.calls.map(([theme]) => theme)).toEqual(['light', 'dark', 'light']);
     await waitFor(() => expect(loadPrefs().theme).toBe('light'));

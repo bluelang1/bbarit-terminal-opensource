@@ -16,7 +16,8 @@
 // ?name=민수 (2)      this guest's name, self-chosen
 // ?chats=40          number of messages (0 = none)   ?unread=3  more that come after them
 // ?panel=chat|history|closed   ?room=host   what is open at first
-// ?theme=system|light|dark   ?style=calm|comic   stored like a choice of the guest   ?menu=settings
+// ?theme=system|light|dark   ?style=calm|comic   ?terminal=match|dark|light   stored like a choice of the guest
+// ?menu=settings
 
 import { createRoot } from 'react-dom/client';
 import './page.css';
@@ -275,7 +276,7 @@ const [width, height] = [numberParam('w'), numberParam('h')];
 if (width) root.style.width = `${width}px`;
 if (height) root.style.height = `${height}px`;
 // loadPrefs() leaves out what it does not know.
-const chosen = Object.fromEntries(['theme', 'style'].filter(name => params.has(name)).map(name => [name, params.get(name)]));
+const chosen = Object.fromEntries(['theme', 'style', 'terminal'].filter(name => params.has(name)).map(name => [name, params.get(name)]));
 savePrefs({ ...loadPrefs(), ...(chosen as Partial<GuestPrefs>) });
 if (params.get('menu') === 'settings') setTimeout(() => document.querySelector<HTMLElement>('.share-settings')?.click(), 500);
 
