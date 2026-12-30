@@ -52,7 +52,7 @@ What it does not do:
 - **A removal from the common invite is about a browser, not a person.** Whoever still has the token can come in from another browser once the host presses "Let new people in again", which keeps the token. He can then watch and chat, but not send requests before the host allows everyone again. "New token" keeps him out.
 - **State events are not put together.** When many guests come and go at once, each change is sent to the app's windows on its own. The limit on new people makes that rarer, but it can slow the app down.
 
-Chat never reaches a terminal. It is shown as plain text without links, is kept in memory only, and is limited to 2,000 characters a message, 5 messages at once and then one a second for each guest, and 600 a minute for all guests of a tab.
+Chat never reaches a terminal. It is shown as plain text in which only `http://` and `https://` addresses are links, so a guest can offer you a link. The app fetches nothing from it and opens it only after your click, in the default browser of this computer and never in the app. The first link to a site (host and port) asks first, with the full address and who sent it; links to a site you opened once open at once, whoever sends them. Chat is kept in memory only, and is limited to 2,000 characters a message, 5 messages at once and then one a second for each guest, and 600 a minute for all guests of a tab.
 
 ### Watching
 

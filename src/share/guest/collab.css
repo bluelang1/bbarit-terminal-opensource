@@ -304,6 +304,9 @@
   overflow-x: hidden;
   overflow-y: auto;
 }
+/* The color of the words around it, which can be read on every bubble. */
+.share-chat-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.share-chat-link:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 /* Always in sight, not only while it moves: it says that there is more. */
 .share-chat-words::-webkit-scrollbar { width: 6px; }
 .share-chat-words::-webkit-scrollbar-thumb {

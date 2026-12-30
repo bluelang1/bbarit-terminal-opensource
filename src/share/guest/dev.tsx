@@ -137,7 +137,8 @@ function sampleMessages() {
     [39, jiyoung, '문서는 여기 있습니다: https://docs.example.com/guide?page=2 (3장부터 보세요)'],
     [38, jiyoung, '먼저 읽고 있을게요'],
     [12, me, '로그인 테스트가 두 번 실패했는데 원인은 만료된 토큰이었습니다.\n다음 요청에서 같이 고칠게요.'],
-    [11, me, 'ok'],
+    [11, me, '이 두 개요: https://a.example.com/login?case=expired, https://en.example.org/wiki/Rust_(language)'],
+    [10, jiyoung, `https://한국.example/reports/${'2026-12-login-api/'.repeat(5)}index.html?tab=summary&sort=desc#top`],
     [9, host, '좋아요. 토큰 만료 시간을 테스트에서 고정하고, 비밀번호가 틀렸을 때의 응답 본문도 같이 확인해 주세요. 스냅샷은 쓰지 말고 값으로 비교하는 편이 나중에 읽기 쉽습니다.'],
     [8, jiyoung, `긴단어${'가나다라'.repeat(12)}`],
   ];

@@ -308,7 +308,10 @@ everyone or to one person. Guests can write to everyone or to you alone, not to 
   minutes and on a new day; point at a message to see its exact time.
 - The 😀 button beside the field, in the app and on the guest page, opens a panel with emoji and puts the
   ones you pick where the caret is. The request field has none.
-- A message has at most 2,000 characters and is shown as plain text. Links in it cannot be clicked.
+- A message has at most 2,000 characters and is shown as plain text. Only addresses
+  that start with `http://` or `https://` can be clicked. In the app they open in the default browser of
+  this computer, never in the app, and the first link to a site asks first: it shows the full address, the
+  real (`xn--`) form of a host with other letters, and who sent it. On the guest page they open in a new tab.
 - The last 200 messages are kept for everyone's chat and for each private one, fewer if they are very
   long. They are in memory only: they stay when you pause, and are gone when the share ends or the app
   quits. Somebody who comes in later sees the earlier messages to everyone.

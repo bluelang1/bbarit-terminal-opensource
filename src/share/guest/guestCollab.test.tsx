@@ -642,15 +642,26 @@ describe('the chat', () => {
     expect(find('.share-chat-note')!.textContent).toBe(`${ko.chatNote} ${ko.sendAs('민수')} ${ko.commonMark}`);
   });
 
-  it('shows markup and addresses as plain text: nothing in a message can be clicked', () => {
-    const { tab, from, container, texts } = open();
+  it('shows markup as plain text, and only a plain web address can be clicked', () => {
+    const { tab, from, container, texts, field } = open();
     fireEvent.click(tab);
-    const html = '<img src=x onerror="alert(1)"><a href="https://x.example/">y</a>';
+    const html = '<img src=x onerror="alert(1)"><a href="javascript:alert(1)">y</a>';
     const address = '보세요 https://x.example@evil.example/a. javascript:alert(1)';
     from('m5', html);
     from('m6', address);
     expect(texts().slice(1)).toEqual([html, address]);
     expect(container.querySelector('.share-chats :is(img, a, button)')).toBeNull();
+
+    from('m7', '문서: https://X.example/가 (3장)');
+    // On its way, or not delivered: the same.
+    fireEvent.change(field()!, { target: { value: 'https://y.example/a.' } });
+    fireEvent.keyDown(field()!, { key: 'Enter' });
+    const links = [...container.querySelectorAll<HTMLAnchorElement>('.share-chats a')];
+    expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+      ['https://X.example/가', 'https://x.example/%EA%B0%80'], ['https://y.example/a', 'https://y.example/a'],
+    ]);
+    expect(links.map(({ target, rel }) => `${target} ${rel}`)).toEqual(Array(2).fill('_blank noopener noreferrer nofollow'));
+    expect(texts()[3]).toBe('문서: https://X.example/가 (3장)');
   });
 
   it('takes the place of the request box on a phone', () => {

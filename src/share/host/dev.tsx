@@ -246,6 +246,16 @@ function Preview() {
   useEffect(() => {
     if (params.get('emoji') === 'open') setTimeout(() => document.querySelector<HTMLElement>('.share-emoji-toggle')?.click(), 1_500);
   }, []);
+  // ?links=1 (with ?chat=1): messages with links come in. ?links=ask: one is pressed, too.
+  useEffect(() => {
+    if (!params.has('links')) return;
+    const timer = setTimeout(() => {
+      api.chat('share-t1', minsu.id, '둘 다 봐 주세요: https://docs.example.com/guide?page=2 그리고 (https://en.example.org/wiki/Rust_(language)).');
+      api.chat('share-t1', jiyoung.id, `https://한국.example/reports/${'2026-12-login-api/'.repeat(5)}index.html?tab=summary&sort=desc#top`);
+      if (params.get('links') === 'ask') setTimeout(() => [...document.querySelectorAll<HTMLElement>('.share-chat-link')].at(-1)?.click(), 700);
+    }, 1_500);
+    return () => clearTimeout(timer);
+  }, [api]);
   useEffect(() => {
     // Not at once: the earlier messages count as read, and are to be there first.
     const timer = setTimeout(() => STATES[state]?.after?.(api), 500);

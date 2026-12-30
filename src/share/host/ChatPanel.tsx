@@ -1,10 +1,11 @@
 // The Chat tab of the prompt panel: the host and the guests of the shared tab in view, all together
 // or one to one. Text for people only; nothing here ever reaches a terminal. What others write is
-// shown as plain text, without links, each message in a bubble of its own.
+// shown as plain text, each message in a bubble of its own; only a web address can be clicked (ChatText).
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { requestStamp } from '../../components/RequestHistoryList';
 import { layoutChat, timeLineText, type ChatRow } from '../chatLayout';
 import { EmojiButton } from '../emoji/EmojiButton';
+import { ChatText } from './ChatText';
 import { chatStoreFor, directRoom, roomOf, unreadOf, useShareChat, type ChatRoom } from './chatStore';
 import type { ChatSendArgs, HostChatItem, SharedTab, ShareParticipant } from './shareApi';
 import type { ShareStore } from './shareStore';
@@ -201,7 +202,9 @@ function Message({ row: { item: { at, from, text }, mine, starts, when }, langua
         {from.common && <span className="share-host-badge" title={s.commonHint}>{s.chosenName}</span>}{' '}
         <time className="sr-only">{timeLineText(at, 'time', language)}</time>
       </div>
-      <div className="share-chat-text" title={requestStamp(at)}><div className="share-chat-words">{text}</div></div>
+      <div className="share-chat-text" title={requestStamp(at)}>
+        <ChatText text={text} sender={mine ? s.chatMe : shownName(from.name, from.common, s)} s={s} />
+      </div>
     </li>
   );
 }

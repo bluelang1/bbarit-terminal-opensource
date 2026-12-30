@@ -1,11 +1,12 @@
 // Chat between the people of a share: with everyone, or with the host alone. It never goes to the
 // agent; the box for that is under the terminal (RequestBox.tsx). What others write is plain text in
-// a bubble of its own, also a web address: nothing in it can be clicked.
+// a bubble of its own; only a web address in it can be clicked (ChatText.tsx).
 
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { layoutChat, timeLineText } from '../chatLayout';
 import { MAX_CHAT_CHARS, type ChatRoom } from '../protocol';
 import { unreadIn, type ChatLog, type OutgoingChat } from './chat';
+import { ChatText } from './ChatText';
 import { Composer } from './Composer';
 import type { Draft } from './draft';
 import { historyTime } from './historyList';
@@ -100,7 +101,7 @@ export function ChatPanel({
               <div className={starts && !mine ? 'share-chat-head' : 'share-spoken'}>
                 <PersonName {...item.from} you={mine} strings={strings} /> <time className="share-spoken">{historyTime(item.at)}</time>
               </div>
-              <div className="share-chat-text" title={new Date(item.at).toLocaleString()}><div className="share-chat-words">{item.text}</div></div>
+              <div className="share-chat-text" title={new Date(item.at).toLocaleString()}><ChatText text={item.text} /></div>
             </li>
           ))}
           {outgoing.map((message, i) => {
@@ -109,7 +110,7 @@ export function ChatPanel({
             return (
               <li key={message.id} className="share-chat" data-own data-starts={i === 0 || undefined} data-failed={failed ? true : undefined}>
                 <div className="share-spoken"><PersonName name={me?.name ?? ''} common={me?.common} you strings={strings} /></div>
-                <div className="share-chat-text"><div className="share-chat-words">{message.text}</div></div>
+                <div className="share-chat-text"><ChatText text={message.text} /></div>
                 <div className="share-chat-state">
                   <strong>{failed ? (failed === 'lost' ? strings.lost : strings.chatFailed) : strings.chatSending}</strong>
                   {failed && (

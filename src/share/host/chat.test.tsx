@@ -172,7 +172,8 @@ describe('ChatPanel', () => {
     ] }), container: document.body };
     expect(rows()).toHaveLength(3);
     expect(rows()[0].querySelector('.share-chat-text')!.textContent).toBe(text);
-    expect(container.querySelector('.share-chat a, .share-chat b')).toBeNull();
+    expect(container.querySelector('.share-chat b, .share-chat [href]')).toBeNull();
+    expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual(['https://example.test/x']);
     expect(rows()[0].textContent).not.toContain(s.chosenName);
     expect(rows()[1].querySelector('.share-chat-head')!.textContent).toContain(`지영 ${s.chosenName}`);
     expect(rows()[2].querySelector('.share-chat-head')!.textContent).toContain(s.chatMe);

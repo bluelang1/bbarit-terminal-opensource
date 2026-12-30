@@ -482,6 +482,12 @@
 /* A very long text moves inside its bubble. Whole lines, and the padding is not in here: no line is
    cut in two. (18px: a line, for a WebView without lh.) */
 .share-chat-words { max-height: calc(16 * 18px); max-height: 16lh; overflow-x: hidden; overflow-y: auto; }
+/* The color of the words around it, which can be read on every bubble. */
+.share-chat-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.share-chat-link:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+/* In the question before the first link to a site. */
+.share-link-address { max-height: 30vh; margin: 10px 0 0; overflow-y: auto; color: color-mix(in srgb, var(--text-color) 72%, var(--bg-color)); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
+.share-link-address strong { color: var(--text-color); }
 /* For a WebView without relative colors: less than half of the accent, so that white words can be read
    on it whatever the theme's accent is. */
 .share-chat-item[data-own='true'] .share-chat-text {
