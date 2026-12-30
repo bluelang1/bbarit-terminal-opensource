@@ -210,27 +210,30 @@ describe('automatic approval in the app', () => {
     await status('state=blocked:kind=permission');
     await until(() => expect(tauri.typed).toEqual(['\r']));
     await until(() => expect(tabButton()!.textContent).toBe('1'));
-    expect(tabButton()!.title).toBe('Auto-approve on (this tab only) · 1 approved\nClick: off for this tab only');
+    expect(tabButton()!.title).toBe('Auto-approve: on for this tab only · 1 approved');
+    expect(tabButton()!.getAttribute('aria-label')).toBe(tabButton()!.title);
   });
 
-  it('shows five states with their own icon, look and short text', async () => {
+  it('shows five states with their own icon, look and one short line', async () => {
     const shown = () => [
-      tabButton()!.dataset.look, /lucide-(shield\S*)/.exec(tabButton()!.querySelector('svg')!.getAttribute('class')!)![1], ...tabButton()!.title.split('\n'),
+      tabButton()!.dataset.look, /lucide-(shield\S*)/.exec(tabButton()!.querySelector('svg')!.getAttribute('class')!)![1], tabButton()!.title,
     ];
     await open('claude');
     await status('state=idle');
-    expect(shown()).toEqual(['followOff', 'shield', 'Auto-approve off (all-tabs setting)', 'Click: on for this tab only']);
+    expect(shown()).toEqual(['followOff', 'shield', 'Auto-approve: follows all tabs · off']);
     await click(tabButton());
-    expect(shown()).toEqual(['on', 'shield-check', 'Auto-approve on (this tab only)', 'Click: off for this tab only']);
+    expect(shown()).toEqual(['on', 'shield-check', 'Auto-approve: on for this tab only']);
     await click(tabButton());
-    expect(shown()).toEqual(['off', 'shield-off', 'Auto-approve off (this tab only)', 'Click: follow the all-tabs setting']);
+    expect(shown()).toEqual(['off', 'shield-off', 'Auto-approve: off for this tab only']);
     await click(tabButton());
     await switchAllOn();
-    expect(shown()).toEqual(['followOn', 'shield-check', 'Auto-approve on (all-tabs setting)', 'Click: off for this tab only']);
+    expect(shown()).toEqual(['followOn', 'shield-check', 'Auto-approve: follows all tabs · on']);
+    const refused = ['refused', 'shield-alert', 'Auto-approve: unavailable · this tab takes commands from a chat'];
     await act(async () => { setChatDrivenTabs([id]); });
-    expect(shown().slice(0, 3)).toEqual(['refused', 'shield-alert', 'Auto-approve unavailable: this tab takes commands from a chat']);
+    expect(shown()).toEqual(refused);
+    // Only marked now: a click asks whether to allow it again, and the text stays the same.
     await act(async () => { setChatDrivenTabs([]); });
-    expect(shown()[3]).toBe('Click: asks whether to allow it again');
+    expect(shown()).toEqual(refused);
   });
 
   it('is in a tab that is not the viewed one only while it is on there', async () => {
@@ -293,8 +296,8 @@ describe('automatic approval in the app', () => {
 
   it('cannot be switched on without reports, and says why', async () => {
     await open('codex');
-    expect(tabButton()!.title).toMatch(/^Auto-approve unavailable: this program does not report its state\n/);
-    expect(tabButton()!.getAttribute('aria-label')).toContain('does not report its state');
+    expect(tabButton()!.title).toBe('Auto-approve: unavailable · this program does not report its state');
+    expect(tabButton()!.getAttribute('aria-label')).toBe(tabButton()!.title);
     // It can only be switched off.
     await click(tabButton());
     expect(tabButton()!.dataset.autoApprove).toBe('refused');

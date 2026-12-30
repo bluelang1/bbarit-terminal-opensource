@@ -141,10 +141,7 @@ export function AutoApproveTabButton({ terminalId, cliType, isInView }: {
   const state = refusal
     ? t('autoApprove.tab.refused').replace('{reason}', t(`autoApprove.why.${refusal}`))
     : t(`autoApprove.tab.${look}`);
-  const title = [
-    shownCount > 0 ? `${state} · ${t('autoApprove.tab.count').replace('{count}', String(shownCount))}` : state,
-    t(reason ? 'autoApprove.next.ask' : `autoApprove.next.${next}`),
-  ].join('\n');
+  const title = shownCount > 0 ? `${state} · ${t('autoApprove.tab.count').replace('{count}', String(shownCount))}` : state;
   const Icon = TAB_LOOKS[look];
   return (
     <button
@@ -154,7 +151,7 @@ export function AutoApproveTabButton({ terminalId, cliType, isInView }: {
       data-look={look}
       data-hint="off"
       title={title}
-      aria-label={title.replace(/\n/g, '. ')}
+      aria-label={title}
       // The tab or pane must not start a drag, and the terminal keeps the keyboard focus. What listens
       // in the capture phase asks `isAutoApproveShield`.
       onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
