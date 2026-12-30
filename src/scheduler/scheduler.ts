@@ -28,6 +28,10 @@ export interface ScheduledJob {
   terminalId?: string;
   /** Only `once`: its time came, and it is not typed yet, because a draft is in the input box. */
   waiting?: JobWaiting;
+  /** The remote secretary made this job, switched it on or started it (secretaryJobs.ts). */
+  bySecretary?: boolean;
+  /** The same, by a tab that somebody else gave work (terminal/foreignWork.ts). */
+  fromMarked?: boolean;
 }
 
 /** The tab it waits for. `forAgent`: an agent was to get it, not a shell. */

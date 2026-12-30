@@ -7,8 +7,9 @@ import {
 } from './agentRelay';
 import { teamGatedNoteSend } from './agentTeamSwitch';
 import { gateSubmitDelayFor } from './buttonInput';
-import { queueAutoInput, waitingInputChanged, type PtyWriter } from './inputGate';
+import { waitingInputChanged, type PtyWriter } from './inputGate';
 import type { AgentTabState } from './programStatus';
+import { enqueueChildNote, sendChildNote } from './relayWork';
 
 /** After a refusal that may be over soon, and between two looks at a parent of which nothing is known. */
 export const NOTE_RETRY_MS = 5_000;
@@ -61,7 +62,7 @@ export function createAgentNotes(deps: AgentNotesDeps) {
         if (!parent || deps.isStopped(parentId)) return { ok: false, reason: 'disposed' };
         // It may wait for hours behind a draft. If the agent has quit meanwhile, a shell would run it.
         const isUseless = () => !deps.isTeamOn() || deps.isStopped(parentId) || isNobodyThere(parentId);
-        const res = await queueAutoInput(parentId, note, {
+        const res = await sendChildNote(parentId, note, {
           source: 'agent',
           origin: 'own',
           submit: true,
@@ -86,7 +87,11 @@ export function createAgentNotes(deps: AgentNotesDeps) {
   };
 
   return {
-    add: (parentId: string, note: string): Promise<void> => { enqueueNote(queue, parentId, note); return flush(parentId); },
+    /** `from`: the child it is about, for automatic approval (relayWork.ts). */
+    add: (parentId: string, note: string, from?: { childId: string; wasForeign?: boolean }): Promise<void> => {
+      if (from) enqueueChildNote(queue, { childId: from.childId, parentId }, note, from.wasForeign); else enqueueNote(queue, parentId, note);
+      return flush(parentId);
+    },
     /** A tab has reported: if it is a parent, its notes may go now. */
     onStatus: (terminalId: string, report: Pick<AgentStatusSnapshot, 'state' | 'cleared' | 'replaying'>): void => {
       if (letsNotesGo(report) && queue.has(terminalId)) void flush(terminalId);

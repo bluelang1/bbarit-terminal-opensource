@@ -13,6 +13,7 @@ vi.mock('../../terminal/inputGate', async (load) => {
 
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
 import { setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
+import { dropAutoApproveTab, isOnlyMarked } from '../../terminal/autoApproveHost';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from '../../terminal/claudeSubmitKey';
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markLeftover } from '../../terminal/inputBox';
 import {
@@ -131,6 +132,17 @@ describe('a tab that is not a Claude tab', () => {
     await settle(LONG_MS);
     expect(written).toBe('my draft');
   });
+});
+
+it('marks the tab for automatic approval with the write itself', async () => {
+  const { ask } = await setup();
+  // The app follows another list of shares here, so nothing but the write can have told.
+  expect(isOnlyMarked('t1')).toBe(false);
+  ask(MINSU, 'run the tests');
+  await settle();
+  expect(prompts()).toEqual(['run the tests']);
+  expect(isOnlyMarked('t1')).toBe(true);
+  dropAutoApproveTab('t1');
 });
 
 /** R10: tags, Arabic letter mark, zero width, blank letters, variation selectors, directions, notes. */

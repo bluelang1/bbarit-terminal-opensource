@@ -1,7 +1,8 @@
 // `term write` and `agent send` of bbarit-ctl. The bridge cuts one request after 5 seconds (mcp-bridge,
 // execute_js.rs), whatever time ctl allows, and whoever got no answer sends the text again. So the answer
 // comes before that, and text that was called "not sent" is not typed later. docs/AGENT_INPUT_GATE.md
-import { hasInputWriter, isHeldByInputBox, isSubmitKeyElsewhere, queueAutoInput, type AutoInputOptions, type AutoInputResult } from './inputGate';
+import { queueAutoInput } from './appInput';
+import { hasInputWriter, isHeldByInputBox, isSubmitKeyElsewhere, type AutoInputOptions, type AutoInputResult } from './inputGate';
 
 /** From the start of the request. Longer than the 3 seconds in which nobody may have typed. */
 export const CTL_REPLY_MS = 4_000;

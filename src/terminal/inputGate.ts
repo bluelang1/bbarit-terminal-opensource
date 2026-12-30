@@ -426,8 +426,16 @@ export function isCommandToken(text: string): boolean {
   return COMMAND_TOKEN.test(text);
 }
 
+const humanInputCounts = new Map<string, number>();
+
 export function noteHumanInput(terminalId: string, at: number = clock.now()): void {
   gateFor(terminalId).lastHumanAt = at;
+  humanInputCounts.set(terminalId, humanInputCount(terminalId) + 1);
+}
+
+/** How often the user typed in this terminal. Only grows, whatever the clock does. */
+export function humanInputCount(terminalId: string): number {
+  return humanInputCounts.get(terminalId) ?? 0;
 }
 
 export function lastHumanInputAt(terminalId: string): number {

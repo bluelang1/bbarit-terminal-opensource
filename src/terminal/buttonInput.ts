@@ -4,6 +4,7 @@
 // Enter 분리·사람 키 보류는 자동 입력 게이트를 그대로 탄다. 설계: docs/TERMINAL_SCOPE_SWEEP.md
 import { invoke } from '@tauri-apps/api/core';
 import { MIN_SUBMIT_DELAY_MS, queueAutoInput, type AutoInputResult } from './inputGate';
+import { noteAnswer } from './recentAnswer';
 import { isInteractiveAgentTerminal } from './terminalSubmit';
 
 // Plain shells need no TUI paste-settle delay before Enter; agent TUIs keep the gate default.
@@ -29,6 +30,8 @@ export async function queueButtonInput(
   text: string,
   opts: ButtonInputOptions,
 ): Promise<AutoInputResult> {
+  // It may answer an open dialog, so automatic approval must not press as well.
+  noteAnswer(terminalId);
   const direct: Promise<unknown>[] = [];
   let rejected = false;
   const result = await queueAutoInput(terminalId, text, {
