@@ -43,7 +43,7 @@ import type { Terminal } from 'xterm';
 import { getTranslation } from '../i18n';
 import { autoApprove, dropAutoApproveTab, noteForeignWork, setChatDrivenTabs, setRelayParents, startAutoApprove } from '../terminal/autoApproveHost';
 import { ApprovalRequestList } from './ApprovalRequestList';
-import { AutoApproveGlobalSwitch } from './AutoApproveControls';
+import { AutoApproveGlobalSwitch, AutoApproveTabButton } from './AutoApproveControls';
 
 const until = (check: () => void) => act(async () => { await vi.waitFor(check, { interval: 5, timeout: 5000 }); });
 const later = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
@@ -59,10 +59,16 @@ let n = 0;
 let id = '';
 let stop: () => void;
 
-const open = async (cliType: 'claude' | 'codex' | 'shell') => {
+/** What the tab around the shield does itself: it is selected by a click, and dragged from a mousedown. */
+const chip = { click: vi.fn(), mouseDown: vi.fn() };
+
+const open = async (cliType: 'claude' | 'codex' | 'shell', isViewed = true) => {
   await act(async () => {
     root.render(
       <>
+        <div onClick={chip.click} onMouseDown={chip.mouseDown}>
+          <AutoApproveTabButton terminalId={id} cliType={cliType} isActive={isViewed} />
+        </div>
         <XTerminal terminalId={id} workDir="/tmp" isActive cliType={cliType} />
         <AutoApproveGlobalSwitch />
         <ApprovalRequestList
@@ -191,9 +197,69 @@ describe('automatic approval in the app', () => {
     await status('state=blocked:kind=permission');
     await later(600);
     expect(tauri.typed).toEqual(['\r']);
-    expect(tabButton()!.textContent).toBe('1');
-    expect(tabButton()!.title.split('\n').length).toBe(3);
+    // The count belongs to the tab's own "on".
+    expect(tabButton()!.textContent).toBe('');
     expect(host.querySelector('[data-auto-approve-totals]')!.textContent).toMatch(/1/);
+  });
+
+  it('counts next to the shield of a tab that is on by its own choice', async () => {
+    await open('claude');
+    await status('state=working');
+    await click(tabButton());
+    await output(DIALOG);
+    await status('state=blocked:kind=permission');
+    await until(() => expect(tauri.typed).toEqual(['\r']));
+    await until(() => expect(tabButton()!.textContent).toBe('1'));
+    expect(tabButton()!.title).toBe('Auto-approve on (this tab only) · 1 approved\nClick: off for this tab only');
+  });
+
+  it('shows five states with their own icon, look and short text', async () => {
+    const shown = () => [
+      tabButton()!.dataset.look, /lucide-(shield\S*)/.exec(tabButton()!.querySelector('svg')!.getAttribute('class')!)![1], ...tabButton()!.title.split('\n'),
+    ];
+    await open('claude');
+    await status('state=idle');
+    expect(shown()).toEqual(['followOff', 'shield', 'Auto-approve off (all-tabs setting)', 'Click: on for this tab only']);
+    await click(tabButton());
+    expect(shown()).toEqual(['on', 'shield-check', 'Auto-approve on (this tab only)', 'Click: off for this tab only']);
+    await click(tabButton());
+    expect(shown()).toEqual(['off', 'shield-off', 'Auto-approve off (this tab only)', 'Click: follow the all-tabs setting']);
+    await click(tabButton());
+    await switchAllOn();
+    expect(shown()).toEqual(['followOn', 'shield-check', 'Auto-approve on (all-tabs setting)', 'Click: off for this tab only']);
+    await act(async () => { setChatDrivenTabs([id]); });
+    expect(shown().slice(0, 3)).toEqual(['refused', 'shield-alert', 'Auto-approve unavailable: this tab takes commands from a chat']);
+    await act(async () => { setChatDrivenTabs([]); });
+    expect(shown()[3]).toBe('Click: asks whether to allow it again');
+  });
+
+  it('is in a tab that is not the viewed one only while it is on there', async () => {
+    await open('claude', false);
+    await status('state=idle');
+    expect(tabButton()).toBeNull();
+    await switchAllOn();
+    expect(tabButton()!.dataset.look).toBe('followOn');
+    await click(tabButton());
+    expect(autoApprove.tab(id).choice).toBe('off');
+    expect(tabButton()).toBeNull();
+    await act(async () => { autoApprove.setGlobal(false); autoApprove.setChoice(id, 'on'); });
+    expect(tabButton()!.dataset.look).toBe('on');
+  });
+
+  it('keeps its clicks from the tab, and the keyboard focus where it is', async () => {
+    await open('claude');
+    await status('state=idle');
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 });
+    await act(async () => { tabButton()!.querySelector('svg')!.dispatchEvent(down); });
+    await click(tabButton());
+    expect(autoApprove.tab(id).choice).toBe('on');
+    // Also one that is not taken.
+    tauri.trusted = false;
+    await click(tabButton());
+    expect(autoApprove.tab(id).choice).toBe('on');
+    expect(down.defaultPrevented).toBe(true);
+    expect(chip.mouseDown).not.toHaveBeenCalled();
+    expect(chip.click).not.toHaveBeenCalled();
   });
 
   it.each(['kind=question', 'kind=auth', 'app=claude'])('never answers %s, even with that dialog on the screen', async (kind) => {
@@ -227,8 +293,8 @@ describe('automatic approval in the app', () => {
 
   it('cannot be switched on without reports, and says why', async () => {
     await open('codex');
-    expect(tabButton()!.title).toContain('2.1.295');
-    expect(tabButton()!.getAttribute('aria-label')).toContain('2.1.295');
+    expect(tabButton()!.title).toMatch(/^Auto-approve unavailable: this program does not report its state\n/);
+    expect(tabButton()!.getAttribute('aria-label')).toContain('does not report its state');
     // It can only be switched off.
     await click(tabButton());
     expect(tabButton()!.dataset.autoApprove).toBe('refused');
@@ -329,7 +395,7 @@ describe('automatic approval in the app', () => {
     setRelayParents(() => 'parent');
     await act(async () => { noteForeignWork('parent', 'guests'); });
     expect(tabButton()!.dataset.autoApprove).toBe('refused');
-    expect(tabButton()!.title).toMatch(/started this/i);
+    expect(tabButton()!.title).toMatch(/started by a tab/i);
     await click(tabButton());
     expect(tauri.ask).not.toHaveBeenCalled();
     expect(autoApprove.tab(id).choice).toBe('off');

@@ -83,7 +83,6 @@ import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
 import { dropAutoApproveTab, noteAutoApproveStatus, setAutoApproveTerminals } from './terminal/autoApproveHost';
 import { liveAgentStatus, reportsClaude } from './terminal/autoApproveTerminal';
 import { noteAnswer } from './terminal/recentAnswer';
-import { AutoApproveTabButton } from './components/AutoApproveControls';
 import { quickCommandColumn, quickCommandDisplayName } from './terminal/quickCommandColumn';
 import { FIT_SCROLLBAR_LANE, fitAddonCols, terminalAreaWidth } from './terminal/terminalStripLayout';
 import { useConfig } from './config/ConfigContext';
@@ -7497,7 +7496,6 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           >
             <Eraser size={10} />
           </button>
-          <AutoApproveTabButton terminalId={terminalId} cliType={cliType} style={columnButtonStyle} onMouseDown={keepTerminalFocus} />
           {columnQuickCommands.custom.length > 0 && (
             <>
               <div

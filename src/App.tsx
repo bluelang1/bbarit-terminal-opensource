@@ -261,6 +261,7 @@ import { isTabNotStarted } from './terminal/tabNotStarted';
 import { resendPrompt } from './terminal/historyResend';
 import { useAutoApproveHost } from './terminal/useAutoApproveHost';
 import { AutoApprovals } from './components/AutoApprovalList';
+import { AutoApproveTabButton } from './components/AutoApproveControls';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -23137,6 +23138,7 @@ Office project scaffold created by BBARIT Terminal.
                         )}
                         <CliIcon cliType={terminal.cliType || 'shell'} />
                         <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} compact />
+                        <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isActive={terminal.id === activeProject.activeTerminalId} />
                         <span className="terminal-tab-name">{terminal.name}</span>
                         <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} />
                         {terminalSettings.showTelegramControls === true && (

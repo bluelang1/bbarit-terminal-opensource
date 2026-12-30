@@ -1,8 +1,8 @@
 // The switches of automatic approval (terminal/autoApproveHost.ts): the one for all tabs in the
-// "Approval requests" tab, the one of a tab in the terminal's button strip, and the mark of a row.
-import { useState, useSyncExternalStore, type CSSProperties, type MouseEvent } from 'react';
+// "Approval requests" tab, the one of a tab in its label, and the mark of a row.
+import { useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Shield, ShieldCheck, ShieldOff } from 'lucide-react';
+import { Shield, ShieldAlert, ShieldCheck, ShieldOff } from 'lucide-react';
 import { useTranslation } from '../i18n';
 import { isMainWindow } from '../mainWindow';
 import { ShareConfirm } from '../share/host/ShareConfirm';
@@ -103,41 +103,59 @@ async function askToAllowAgain(terminalId: string, reason: ForeignReason, t: Ret
 }
 
 /**
- * Each click goes to the next of the three choices. A refused tab can be switched off, and back to
- * following the switch for all tabs. Nothing in a plain shell or a popped-out window.
+ * How the shield of a tab looks; the colours are in App.css (`.tab-auto-approve`). The rule: filled =
+ * this tab's own "on", hollow = inherited from the switch for all tabs, green = approving now, red
+ * slash = switched off here. Amber and dimmed: it cannot be used in this tab.
  */
-export function AutoApproveTabButton({ terminalId, cliType, style, onMouseDown }: {
+const TAB_LOOKS = {
+  followOff: Shield,
+  followOn: ShieldCheck,
+  on: ShieldCheck,
+  off: ShieldOff,
+  refused: ShieldAlert,
+};
+
+/**
+ * In the label of a tab. Each click goes to the next of the three choices. A refused tab can be
+ * switched off, and back to following the switch for all tabs. Nothing in a plain shell or a
+ * popped-out window, and in a tab that is not the viewed one only while it is on.
+ */
+export function AutoApproveTabButton({ terminalId, cliType, isActive }: {
   terminalId: string;
   cliType: string | undefined;
-  /** Of the other buttons in the strip. */
-  style: CSSProperties;
-  onMouseDown: (e: MouseEvent) => void;
+  /** The tab the user looks at. */
+  isActive: boolean;
 }) {
   const { t } = useTranslation();
   const { choice, applies, refusal, isOnlyMarked, count, globalOn } = useAutoApproveTab(terminalId);
   // In a shell tab, only while an agent that was started by hand reports.
   if (!isMainWindow() || (!isInteractiveAgentTerminal(cliType) && refusal === 'noReport')) return null;
+  if (!isActive && !applies && choice !== 'on') return null;
 
   /** What the user can allow again. */
   const reason = isOnlyMarked && refusal && refusal !== 'noReport' && refusal !== 'starting' ? refusal : null;
   const next = !refusal ? nextChoice(choice, globalOn) : choice === 'off' ? 'follow' : 'off';
-  const state = refusal && choice !== 'off' ? t('autoApprove.tab.refused')
-    : t(choice === 'follow' ? (globalOn ? 'autoApprove.tab.followOn' : 'autoApprove.tab.followOff') : `autoApprove.tab.${choice}`);
+  const look = refusal ? 'refused' : choice !== 'follow' ? choice : globalOn ? 'followOn' : 'followOff';
+  const shownCount = look === 'on' ? count : 0;
+  const state = refusal
+    ? t('autoApprove.tab.refused').replace('{reason}', t(`autoApprove.why.${refusal}`))
+    : t(`autoApprove.tab.${look}`);
   const title = [
-    state,
-    ...(applies && count > 0 ? [t('autoApprove.tab.count').replace('{count}', String(count))] : []),
-    ...(refusal ? [t(reason ? `autoApprove.gave.${reason}` : `autoApprove.why.${refusal}`)] : []),
+    shownCount > 0 ? `${state} · ${t('autoApprove.tab.count').replace('{count}', String(shownCount))}` : state,
     t(reason ? 'autoApprove.next.ask' : `autoApprove.next.${next}`),
   ].join('\n');
-  const Icon = applies ? ShieldCheck : choice === 'off' ? ShieldOff : Shield;
+  const Icon = TAB_LOOKS[look];
   return (
     <button
       type="button"
+      className="tab-auto-approve"
       data-auto-approve={refusal ? 'refused' : choice}
+      data-look={look}
       data-hint="off"
       title={title}
       aria-label={title.replace(/\n/g, '. ')}
-      onMouseDown={onMouseDown}
+      // The tab must not start a drag, and the terminal keeps the keyboard focus.
+      onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -146,17 +164,9 @@ export function AutoApproveTabButton({ terminalId, cliType, style, onMouseDown }
         if (reason) void askToAllowAgain(terminalId, reason, t).catch(() => {});
         else autoApprove.setChoice(terminalId, next);
       }}
-      style={{
-        ...style,
-        ...(applies ? { background: ON_COLOR, borderColor: ON_COLOR, color: '#000' } : {}),
-        // A choice of this tab's own has a ring around it.
-        ...(choice !== 'follow' ? { outline: `1px solid ${applies ? ON_COLOR : 'currentColor'}`, outlineOffset: 1 } : {}),
-        ...(refusal ? { opacity: 0.4 } : {}),
-        ...(applies && count > 0 ? { height: 30, flexDirection: 'column', gap: 1 } : {}),
-      }}
     >
-      <Icon size={10} />
-      {applies && count > 0 && <span style={{ fontSize: 8, fontWeight: 700, lineHeight: 1 }}>{count > 99 ? '99+' : count}</span>}
+      <Icon size={12} aria-hidden="true" />
+      {shownCount > 0 && <span>{shownCount > 99 ? '99+' : shownCount}</span>}
     </button>
   );
 }
