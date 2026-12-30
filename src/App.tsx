@@ -261,6 +261,8 @@ import { isTabNotStarted } from './terminal/tabNotStarted';
 import { resendPrompt } from './terminal/historyResend';
 import { useAutoApproveHost } from './terminal/useAutoApproveHost';
 import { AutoApprovals } from './components/AutoApprovalList';
+import { AutoApproveTabButton } from './components/AutoApproveControls';
+import { isAutoApproveShield } from './components/autoApproveShield';
 import { historyResendBlock, unopenedTerminalIds } from './terminal/requestHistoryRules';
 const SchedulerPanel = React.lazy(() => import('./scheduler/SchedulerPanel').then(m => ({ default: m.SchedulerPanel })));
 
@@ -3117,7 +3119,7 @@ function App() {
     const onMouseDownCapture = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
-      if (isTerminalScope(target)) return;
+      if (isTerminalScope(target) || isAutoApproveShield(target)) return;
 
       const activeEl = document.activeElement as HTMLElement | null;
       if (!activeEl) return;
@@ -12952,7 +12954,8 @@ Office project scaffold created by BBARIT Terminal.
       if (target) {
         // Restore title attribute
         const text = target.getAttribute('data-tooltip-text');
-        if (text) { target.setAttribute('title', text); target.removeAttribute('data-tooltip-text'); }
+        // A title set while the pointer was over it (a click changed the state) is the newer one.
+        if (text) { if (!target.hasAttribute('title')) target.setAttribute('title', text); target.removeAttribute('data-tooltip-text'); }
       }
       restoreParkedTitles();
       hide();
@@ -23137,6 +23140,8 @@ Office project scaffold created by BBARIT Terminal.
                         )}
                         <CliIcon cliType={terminal.cliType || 'shell'} />
                         <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} compact />
+                        {/* A popped-out terminal reports in its own window: nothing to show for it here. */}
+                        {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView={terminal.id === activeProject.activeTerminalId} />}
                         <span className="terminal-tab-name">{terminal.name}</span>
                         <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} />
                         {terminalSettings.showTelegramControls === true && (
@@ -23269,6 +23274,7 @@ Office project scaffold created by BBARIT Terminal.
 			                            >
 			                              <span className={`pty-status-dot ${terminalStatusClass(terminal.id)}`} />
 			                              <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
+			                              {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
 			                              <CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} />
 			                              <TerminalLastCmd terminalId={terminal.id} />
 			                            </span>
@@ -23594,6 +23600,7 @@ Office project scaffold created by BBARIT Terminal.
                           boxSizing: 'border-box',
                         }}
                         onMouseDownCapture={(e) => {
+                          if (isAutoApproveShield(e.target)) return;
                           setActiveProjectId(proj.id);
                           updateProject(proj.id, { activeTerminalId: terminal.id });
                           triggerTerminalClickFlash(terminal.id, e.target);
@@ -23655,6 +23662,7 @@ Office project scaffold created by BBARIT Terminal.
 	                            <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 	                            <span style={{ marginRight: '6px' }}>{proj.icon}</span>
 	                            <span style={{ opacity: 0.7, fontSize: '11px' }}>{proj.displayName}</span>
+	                            {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
 	                            <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 	                            	                          </span>
 	                          <div className="terminal-panel-actions">
@@ -24001,7 +24009,7 @@ Office project scaffold created by BBARIT Terminal.
                                 border: isActiveTerminal ? `2px solid ${projectStyle.accent}` : `1px solid ${projectStyle.text}33`,
                                 borderRadius: 'var(--brutal-radius)', boxSizing: 'border-box',
                               }}
-                              onMouseDownCapture={() => { setActiveProjectId(proj.id); updateProject(proj.id, { activeTerminalId: terminal.id }); }}
+                              onMouseDownCapture={(e) => { if (isAutoApproveShield(e.target)) return; setActiveProjectId(proj.id); updateProject(proj.id, { activeTerminalId: terminal.id }); }}
                             >
                               <div style={{ width: 4, flexShrink: 0, background: projectStyle.accent }} />
                               <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
@@ -24010,12 +24018,14 @@ Office project scaffold created by BBARIT Terminal.
                                   padding: '2px 6px', fontSize: 11, flexShrink: 0,
                                   background: `color-mix(in srgb, ${projectStyle.bg} 70%, ${projectStyle.accent} 30%)`,
                                   borderBottom: `1px solid ${projectStyle.accent}55`, color: projectStyle.text,
-                                }}>
+                                  '--text-color': projectStyle.text, // the shield mixes its colours with it
+                                } as React.CSSProperties}>
                                   <span style={{ display: 'flex', alignItems: 'center', gap: 4, overflow: 'hidden' }}>
                                     <span className={`pty-status-dot ${terminalStatusClass(terminal.id)}`} />
                                     <span>{proj.icon}</span>
                                     <span style={{ fontWeight: 600, color: projectStyle.accent }}>{proj.displayName}</span>
                                     <span style={{ opacity: 0.4 }}>·</span>
+                                    {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
                                     <span>{terminal.name}</span>
                                     <ShareMark terminalId={terminal.id} language={locale} />
                                     <span style={{ opacity: 0.3, fontSize: 9 }}>{terminal.cliType || 'shell'}</span>
@@ -24151,6 +24161,7 @@ Office project scaffold created by BBARIT Terminal.
 				                            boxSizing: 'border-box',
 				                          }}
 				                          onMouseDownCapture={(e) => {
+				                            if (isAutoApproveShield(e.target)) return;
 				                            updateActiveProject({ activeTerminalId: terminal.id });
                                   triggerTerminalClickFlash(terminal.id, e.target);
 				                          }}
@@ -24222,6 +24233,7 @@ Office project scaffold created by BBARIT Terminal.
 				                              <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 				                              <span style={{ marginRight: '6px' }}>{activeProject.icon}</span>
 				                              <span style={{ opacity: 0.7, fontSize: '11px' }}>{activeProject.displayName}</span>
+				                              {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
 				                              <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 				                              				                            </span>
 			                            <div className="terminal-panel-actions">
@@ -24548,6 +24560,7 @@ Office project scaffold created by BBARIT Terminal.
 		                                boxSizing: 'border-box',
 		                              }}
 		                              onMouseDownCapture={(e) => {
+		                                if (isAutoApproveShield(e.target)) return;
 		                                updateActiveProject({ activeTerminalId: terminal.id });
                                 triggerTerminalClickFlash(terminal.id, e.target);
 		                              }}
@@ -24569,6 +24582,7 @@ Office project scaffold created by BBARIT Terminal.
 		                                  <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 		                                  <span style={{ marginRight: '6px' }}>{activeProject.icon}</span>
 		                                  <span style={{ opacity: 0.7, fontSize: '11px' }}>{activeProject.displayName}</span>
+		                                  {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
 		                                  <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 		                                  		                                </span>
 		                                <div className="terminal-panel-actions">
@@ -24878,6 +24892,7 @@ Office project scaffold created by BBARIT Terminal.
                         boxSizing: 'border-box',
                       }}
                       onMouseDownCapture={(e) => {
+                        if (isAutoApproveShield(e.target)) return;
                         updateActiveProject({ activeTerminalId: terminal.id });
                         triggerTerminalClickFlash(terminal.id, e.target);
                       }}
@@ -24900,6 +24915,7 @@ Office project scaffold created by BBARIT Terminal.
 	                            <BbaritPersonaBadge profile={terminal.cliType === 'bbarit' ? bbaritPersonaProfile : null} />
 	                            <span style={{ marginRight: '6px' }}>{activeProject.icon}</span>
 	                            <span style={{ opacity: 0.7, fontSize: '11px' }}>{activeProject.displayName}</span>
+	                            {!detachedTerminalIds.has(terminal.id) && <AutoApproveTabButton terminalId={terminal.id} cliType={terminal.cliType} isInView />}
 	                            <span style={{ marginLeft: '6px' }}><CliIcon cliType={terminal.cliType || 'shell'} /> {terminal.name} <ShareMark terminalId={terminal.id} language={locale} ownTitle={false} /></span>
 	                            	                          </span>
 	                          <div className="terminal-panel-actions">
