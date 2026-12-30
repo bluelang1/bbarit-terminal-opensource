@@ -36,10 +36,10 @@ const PICTOGRAPH = `[${[
 /** One picture, with the mark that makes it colored and its skin color. */
 const ELEMENT = `${PICTOGRAPH}\\ufe0f?[\\u{1f3fb}-\\u{1f3ff}]?`;
 /**
- * In this order: an emoji, joined or not; a key (1️⃣) or half a flag with the mark after it; a mark or
- * a joiner that belongs to nothing.
+ * In this order: an emoji, joined or not; a whole key (1️⃣); a mark or a joiner that belongs to nothing,
+ * also one after a digit alone or after half a flag.
  */
-const EMOJI = new RegExp(`(${ELEMENT}(?:\\u200d${ELEMENT})*)|([0-9#*\\u{1f1e6}-\\u{1f1ff}]\\ufe0f)|\\ufe0f|\\u200d`, 'gu');
+const EMOJI = new RegExp(`(${ELEMENT}(?:\\u200d${ELEMENT})*)|([0-9#*]\\ufe0f\\u20e3)|\\ufe0f|\\u200d`, 'gu');
 
 /** Without the joiners that would make it longer than an emoji can be. */
 function shortened(emoji: string): string {
@@ -53,4 +53,4 @@ function shortened(emoji: string): string {
 /** What the server takes out of a chat message. */
 export const cleanChat = (text: string): string => text
   .replace(/[^\ufe0f\u200d]+/g, part => removeInvisible(part))
-  .replace(EMOJI, (_, emoji?: string, base?: string) => (emoji ? shortened(emoji) : base ?? ''));
+  .replace(EMOJI, (_, emoji?: string, key?: string) => (emoji ? shortened(emoji) : key ?? ''));

@@ -9,6 +9,8 @@ const MAX_IN_ONE_EMOJI: usize = 10;
 const JOINER: char = '\u{200d}';
 /// Makes the character before it a colored picture (variation selector 16).
 const COLORED: char = '\u{fe0f}';
+/// The frame around the character of a key.
+const KEY_CAP: char = '\u{20e3}';
 
 pub fn without_hidden_but_emoji(text: &str) -> String {
     let chars: Vec<char> = text.chars().filter(|c| matches!(*c, JOINER | COLORED) || !is_hidden(*c)).collect();
@@ -18,8 +20,9 @@ pub fn without_hidden_but_emoji(text: &str) -> String {
         let mut count = element_at(&chars, at);
         if count == 0 {
             let c = chars[at];
-            let has_base = c == COLORED && at > 0 && is_key_or_flag(chars[at - 1]);
-            if has_base || !matches!(c, JOINER | COLORED) {
+            // The mark in a whole key (1️⃣); after a digit alone nobody would see it.
+            let in_key = c == COLORED && at > 0 && is_key(chars[at - 1]) && chars.get(at + 1) == Some(&KEY_CAP);
+            if in_key || !matches!(c, JOINER | COLORED) {
                 kept.push(c);
             }
             at += 1;
@@ -60,9 +63,9 @@ fn element_at(chars: &[char], at: usize) -> usize {
     end - at
 }
 
-/// What a key (1️⃣) or a flag starts with.
-fn is_key_or_flag(c: char) -> bool {
-    matches!(c, '0'..='9' | '#' | '*' | '\u{1f1e6}'..='\u{1f1ff}')
+/// What a key (1️⃣) starts with.
+fn is_key(c: char) -> bool {
+    matches!(c, '0'..='9' | '#' | '*')
 }
 
 /// Extended_Pictographic of Unicode 17.

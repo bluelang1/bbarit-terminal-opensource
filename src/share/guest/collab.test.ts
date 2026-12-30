@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { removeInvisible, type ChatItem, type HistoryItem } from '../protocol';
+import vectors from '../emojiVectors.json';
 import { chatDisconnected, EMPTY_CHAT, markRead, unreadIn, withChat, withChatAnswer, withChats, withOutgoing } from './chat';
 import { asDraft, putIn } from './draft';
 import { afterDisconnect, ownRequests, withAnswer, type SentRequest } from './requests';
@@ -112,5 +113,15 @@ describe('characters that nobody sees', () => {
     const heart = chatDisconnected(withOutgoing(EMPTY_CHAT, 'c3', 'all', '\u200b❤\ufe0f'));
     const found = (text: string) => withChats(heart, [{ id: 'm1', at: 1, room: 'all', from: { id: 'p1', name: '민수' }, text }], 'p1').outgoing.length === 0;
     expect([found('❤\ufe0f'), found('❤')]).toEqual([true, false]);
+  });
+
+  it('are taken out of the own text only: what the server delivered is compared as it is', () => {
+    const isFound = (sent: string, text: string) => withChats(
+      chatDisconnected(withOutgoing(EMPTY_CHAT, 'c1', 'all', sent)), [{ id: 'm1', at: 1, room: 'all', from: { id: 'p1', name: '민수' }, text }], 'p1',
+    ).outgoing.length === 0;
+    expect(vectors.filter(({ in: sent, out }) => !isFound(sent, out)).map(({ name }) => name)).toEqual([]);
+    expect(isFound(' ❤\ufe0f\ufe0f \n', ' ❤\ufe0f \n')).toBe(true);
+    // Of another message: this page would take the mark out of it, the server has not.
+    expect(isFound('10', '1\ufe0f0')).toBe(false);
   });
 });

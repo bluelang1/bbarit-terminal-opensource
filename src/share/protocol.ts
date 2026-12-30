@@ -141,7 +141,10 @@ const INVISIBLE = new RegExp(`[${[
   '\\ufff9-\\ufffb\\u{110bd}\\u{110cd}\\u{13430}-\\u{1343f}\\u{1bca0}-\\u{1bca3}\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e0fff}',
 ].join('')}]`, 'gu');
 
-/** What the server takes out of names, requests and chat: it can make a text read like another one. */
+/**
+ * What the server takes out of names and requests: it can make a text read like another one. Chat keeps
+ * the ones that hold an emoji together (cleanChat in emojiText.ts).
+ */
 export const removeInvisible = (text: string): string => text.replace(INVISIBLE, '');
 
 const AGENT_STATES: readonly string[] = ['working', 'blocked', 'done', 'idle'];
