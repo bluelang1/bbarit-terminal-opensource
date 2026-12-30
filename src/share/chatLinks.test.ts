@@ -1,3 +1,5 @@
+// @vitest-environment node
+// The `URL` of jsdom is written in JavaScript: slower than the one of any browser.
 import { describe, expect, it } from 'vitest';
 import { chatParts } from './chatLinks';
 
@@ -36,7 +38,10 @@ describe('chatParts', () => {
     ['javascript:alert(1) data:text/html,x bbarit://a.example xhttps://a.example', []],
     ['https:// http://. https://... https:/a.example https://%zz', []],
     ['https://bank.example@evil.example/a https://u:p@evil.example', []],
-    ['https://a.example:99999/x', []],
+    // A port that is none: no link to the host without it.
+    ['https://a.example:99999/x https://a.example:65536', []],
+    ['https://a.example:123456/x https://a.example:123456 http://[::1]:123456/', []],
+    ['https://a.example:65535/x https://a.example: https://a.example:x', ['https://a.example:65535/x', 'https://a.example', 'https://a.example']],
   ])('%s', (text, links) => {
     expect(shown(text)).toEqual(links);
     expect(chatParts(text).map((part) => part.text).join('')).toBe(text);
@@ -59,5 +64,41 @@ describe('chatParts', () => {
     expect(shown(start + 'x'.repeat(2_001 - start.length))).toHaveLength(0);
     expect(chatParts('')).toEqual([]);
     expect(chatParts('no link')).toEqual([{ text: 'no link' }]);
+  });
+
+  it('cuts a long run of punctuation and brackets after an address', () => {
+    for (const end of ['.', '?!', '\'"', '.)', ')]}', ')!?.,']) {
+      for (const address of ['https://a.example', 'https://a.example/x_(y)']) {
+        const text = address + end.repeat(Math.floor(1_900 / end.length));
+        expect(shown(text)).toEqual([address]);
+        expect(chatParts(text).map((part) => part.text).join('')).toBe(text);
+      }
+    }
+    expect(shown(`https://a.example${'을'.repeat(1_900)}`)).toEqual(['https://a.example']);
+    // Not at the end: part of it.
+    expect(shown(`https://a.example/${'.'.repeat(1_000)}x...`)).toEqual([`https://a.example/${'.'.repeat(1_000)}x`]);
+  });
+
+  it('gives up after 40 addresses that are none', () => {
+    const none = 'http://a:99999/ ';
+    expect(shown(none.repeat(39) + 'https://a.example')).toEqual(['https://a.example']);
+    expect(chatParts(none.repeat(40) + 'https://a.example')).toEqual([{ text: none.repeat(40) + 'https://a.example' }]);
+  });
+
+  // With /[.,;:!?'"]+$/ the first took more than 50 ms a message, 200 of them more than 10 s.
+  it.each([
+    [200, 'ports that are none, then dots', 'http://a:99999/'.repeat(45) + '.'.repeat(1_324) + 'x'],
+    [50, 'hosts that are none, then dots', 'http://1.2.3.999/'.repeat(45) + '.'.repeat(1_234) + 'x'],
+    [50, 'hosts that are none, then brackets', 'http://1.2.3.999/'.repeat(45) + '('.repeat(1_235)],
+    [200, 'one long host', 'http://' + Array.from({ length: 1_993 }, (_, i) => String.fromCharCode(0xac00 + i)).join('')],
+  ])('splits %i messages made to be slow at once: %s', (messages, _, text) => {
+    expect(text).toHaveLength(2_000);
+    // The best of three: other tests run at the same time.
+    const times = [1, 2, 3].map(() => {
+      const start = performance.now();
+      for (let i = 0; i < messages; i++) chatParts(text);
+      return performance.now() - start;
+    });
+    expect(Math.min(...times)).toBeLessThan(500);
   });
 });

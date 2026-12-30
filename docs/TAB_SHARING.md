@@ -311,7 +311,10 @@ everyone or to one person. Guests can write to everyone or to you alone, not to 
 - A message has at most 2,000 characters and is shown as plain text. Only addresses
   that start with `http://` or `https://` can be clicked. In the app they open in the default browser of
   this computer, never in the app, and the first link to a site asks first: it shows the full address, the
-  real (`xn--`) form of a host with other letters, and who sent it. On the guest page they open in a new tab.
+  real (`xn--`) form of a host with other letters, and who sent it. `http://` and `https://` of one host are
+  two sites. On the guest page they open in a new tab. An address that the app cannot open, such as
+  `http://[::1]/`, is a link only on the guest page. Known limit: letters, Korean for example, written
+  directly after the path of an address without a space become part of the link.
 - The last 200 messages are kept for everyone's chat and for each private one, fewer if they are very
   long. They are in memory only: they stay when you pause, and are gone when the share ends or the app
   quits. Somebody who comes in later sees the earlier messages to everyone.

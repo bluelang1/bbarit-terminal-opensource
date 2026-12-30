@@ -6,6 +6,7 @@ vi.mock('@tauri-apps/api/core', async (original) => ({
   ...await original<typeof import('@tauri-apps/api/core')>(), invoke, isTauri: () => tauri.on,
 }));
 
+import { chatParts } from '../chatLinks';
 import { ChatText } from './ChatText';
 import { SHARE_STRINGS } from './strings';
 
@@ -51,7 +52,7 @@ describe('a link in the chat of the host', () => {
     fireEvent.click(links()[0]);
     await press(s.chatLinkOpen);
     expect(invoke.mock.calls).toEqual([['plugin:shell|open', { path: 'https://a2.example:8443/x?y=1' }]]);
-    expect(stored()).toEqual(['a2.example:8443']);
+    expect(stored()).toEqual(['https://a2.example:8443']);
     await act(async () => { fireEvent.click(links()[1]); });
     expect([dialog(), invoke.mock.calls.length]).toEqual([null, 2]);
   });
@@ -74,17 +75,51 @@ describe('a link in the chat of the host', () => {
   });
 
   it('keeps 200 sites, and works with a store that is broken or full', async () => {
-    localStorage.setItem(KEY, JSON.stringify(Array.from({ length: 200 }, (_, i) => `h${i}.example`)));
+    localStorage.setItem(KEY, JSON.stringify(Array.from({ length: 200 }, (_, i) => `https://h${i}.example`)));
     show('https://a5.example/ https://a6.example/ https://h1.example/');
     fireEvent.click(links()[0]);
     await press(s.chatLinkOpen);
-    expect([stored()!.length, stored()![0], stored()!.at(-1)]).toEqual([200, 'h1.example', 'a5.example']);
+    expect([stored()!.length, stored()![0], stored()!.at(-1)]).toEqual([200, 'https://h1.example', 'https://a5.example']);
     localStorage.setItem(KEY, '{broken');
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
     fireEvent.click(links()[1]);
     await press(s.chatLinkOpen);
     await act(async () => { fireEvent.click(links()[1]); });
     expect([dialog(), invoke.mock.calls.length]).toEqual([null, 3]);
+  });
+
+  it('asks again for http after https, and for a site that was stored without its scheme', async () => {
+    localStorage.setItem(KEY, JSON.stringify(['a8.example']));
+    show('https://a8.example/x http://a8.example/x');
+    fireEvent.click(links()[0]);
+    expect(dialog()).not.toBeNull();
+    await press(s.chatLinkOpen);
+    expect(stored()).toEqual(['a8.example', 'https://a8.example']);
+    fireEvent.click(links()[1]);
+    expect(dialog()!.textContent).toContain('http://a8.example/x');
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await press(s.chatLinkOpen);
+    await act(async () => { fireEvent.click(links()[1]); });
+    expect([dialog(), invoke.mock.calls.length]).toEqual([null, 3]);
+    expect(stored()).toEqual(['a8.example', 'https://a8.example', 'http://a8.example']);
+  });
+
+  it('makes a link only of what the shell plugin opens', async () => {
+    // Its rule when tauri.conf.json has none (open_scope in tauri-plugin-shell 2.6.0).
+    const scope = /^((mailto:\w+)|(tel:\w+)|(https?:\/\/\w+)).+/;
+    const refused = 'http://[::1]:80/x https://-a.example/x https://.a.example/';
+    const opened = ['https://a9.example', 'http://127.0.0.1:3000/x', 'https://_a9.example/', 'https://é.example', 'https://한국.example:8443', 'http://a', 'http://1'];
+    const text = `${refused} ${opened.join(' ')}`;
+    const { container } = show(text);
+    expect(container.textContent).toBe(text);
+    expect(links().map((link) => link.textContent)).toEqual(opened);
+    for (const link of links()) {
+      fireEvent.click(link);
+      await press(s.chatLinkOpen);
+    }
+    expect(invoke).toHaveBeenCalledTimes(opened.length);
+    for (const [, args] of invoke.mock.calls) expect((args as { path: string }).path).toMatch(scope);
+    expect(chatParts(refused).filter(({ href }) => href && !scope.test(href))).toHaveLength(3);
   });
 
   it('says when it could not be opened, and asks again', async () => {
