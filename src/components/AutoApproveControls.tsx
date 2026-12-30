@@ -13,7 +13,8 @@ import type { ForeignReason } from '../terminal/foreignWork';
 import { isInteractiveAgentTerminal } from '../terminal/terminalSubmit';
 import { isUserClick } from './userClick';
 
-const ON_COLOR = '#f59e0b';
+/** The green of the shield of a tab that is on (`.tab-auto-approve` in App.css). */
+const ON_COLOR = '#22c55e';
 
 /**
  * Goes on only after a question; off at once. `data-hint="off"`: a hint label clicks by script, which
