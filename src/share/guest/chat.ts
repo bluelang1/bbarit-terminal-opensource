@@ -1,6 +1,7 @@
 // The chat as this page knows it: what the server sent, what is on its way, what was not read yet.
 
-import { MAX_ROOM_CHATS, removeInvisible, type ChatItem, type ChatRoom, type RefusedReason, type ServerMsg } from '../protocol';
+import { cleanChat } from '../emojiText';
+import { MAX_ROOM_CHATS, type ChatItem, type ChatRoom, type RefusedReason, type ServerMsg } from '../protocol';
 
 export interface OutgoingChat {
   id: string;
@@ -29,7 +30,7 @@ export function withChats(log: ChatLog, items: readonly ChatItem[], you: string 
   const known = new Set(log.items.map(({ id }) => id));
   const unread = items.filter(({ id, from }) => log.unread.has(id) || (log.loaded && !known.has(id) && from.id !== you));
   const arrived = items.filter(({ from }) => from.id === you);
-  const plain = (text: string) => removeInvisible(text).trim();
+  const plain = (text: string) => cleanChat(text).trim();
   return {
     items,
     unread: new Set(unread.map(({ id }) => id)),

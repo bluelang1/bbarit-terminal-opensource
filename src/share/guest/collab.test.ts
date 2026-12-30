@@ -108,5 +108,9 @@ describe('characters that nobody sees', () => {
     expect(ownRequests(sent, [arrived], 'p1').map(({ state }) => state)).toEqual(['sent']);
     const lost = chatDisconnected(withOutgoing(EMPTY_CHAT, 'c2', 'all', 'a\ufe0fb'));
     expect(withChats(lost, [{ id: 'm1', at: 1, room: 'all', from: { id: 'p1', name: '민수' }, text: 'ab' }], 'p1').outgoing).toEqual([]);
+    // What holds an emoji together is not taken out of a message, so it is part of the text.
+    const heart = chatDisconnected(withOutgoing(EMPTY_CHAT, 'c3', 'all', '\u200b❤\ufe0f'));
+    const found = (text: string) => withChats(heart, [{ id: 'm1', at: 1, room: 'all', from: { id: 'p1', name: '민수' }, text }], 'p1').outgoing.length === 0;
+    expect([found('❤\ufe0f'), found('❤')]).toEqual([true, false]);
   });
 });

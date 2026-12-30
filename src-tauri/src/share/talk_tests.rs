@@ -671,6 +671,22 @@ fn chat_can_be_switched_off_and_a_guest_muted() {
 }
 
 #[test]
+fn an_emoji_stays_whole_in_the_chat_and_in_nothing_else() {
+    let desk = desk();
+    let mut mina = desk.invited("Mina");
+    let family = "👨\u{200d}👩\u{200d}👧 a\u{200d}b ❤\u{fe0f}\u{202e}";
+    desk.registry.chat(mina.connection, "c1", ChatRoom::All, family);
+    assert_eq!(texts(&mut mina), ["👨\u{200d}👩\u{200d}👧 ab ❤\u{fe0f}"]);
+    let own = desk.registry.host_chat(&desk.share_id, None, family).unwrap();
+    assert_eq!(own.text, "👨\u{200d}👩\u{200d}👧 ab ❤\u{fe0f}");
+
+    let mut events = desk.registry.subscribe();
+    desk.registry.allow_requests(&desk.share_id, true).unwrap();
+    desk.registry.request(mina.connection, "r1", family);
+    assert_eq!(requests(&mut events).remove(0).text, "👨👩👧 ab ❤", "typed into the terminal");
+}
+
+#[test]
 fn each_room_keeps_its_newest_messages() {
     let desk = desk();
     let mut mina = desk.invited("Mina");

@@ -1,6 +1,7 @@
 //! What a guest's text, name and ids may look like. The one place that decides it, for requests
 //! and chat alike.
 
+use super::emoji::without_hidden_but_emoji;
 use super::registry::MAX_NAME_CHARS;
 use std::time::Instant;
 use unicode_normalization::UnicodeNormalization as _;
@@ -24,7 +25,16 @@ pub enum TextFault {
 
 /// The text with `\n` as the only line end and without what nobody sees, or why it is refused.
 pub fn clean_text(text: &str, max: usize) -> Result<String, TextFault> {
-    let text = without_hidden(&text.replace("\r\n", "\n").replace('\r', "\n"));
+    checked(text, max, without_hidden)
+}
+
+/// The same for a chat message, which only people read: what holds an emoji together stays.
+pub fn clean_chat_text(text: &str, max: usize) -> Result<String, TextFault> {
+    checked(text, max, without_hidden_but_emoji)
+}
+
+fn checked(text: &str, max: usize, clean: fn(&str) -> String) -> Result<String, TextFault> {
+    let text = clean(&text.replace("\r\n", "\n").replace('\r', "\n"));
     let forbidden = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
     if text.trim().is_empty() || text.chars().any(forbidden) {
         return Err(TextFault::Invalid);
@@ -43,7 +53,7 @@ pub fn without_hidden(text: &str) -> String {
 
 /// All of Unicode's format characters (Cf), direction marks and tags among them, then the
 /// variation selectors and the letters and symbols that are blank.
-fn is_hidden(c: char) -> bool {
+pub(super) fn is_hidden(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{890}' | '\u{891}'
         | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
         | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
