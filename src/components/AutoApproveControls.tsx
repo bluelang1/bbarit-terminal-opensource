@@ -140,7 +140,8 @@ export function AutoApproveTabButton({ terminalId, cliType, isInView }: {
   const look = refusal ? 'refused' : choice !== 'follow' ? choice : globalOn ? 'followOn' : 'followOff';
   const shownCount = look === 'on' ? count : 0;
   const state = refusal
-    ? t('autoApprove.tab.refused').replace('{reason}', t(`autoApprove.why.${refusal}`))
+    ? t('autoApprove.tab.refused').replace('{reason}', // Only marked by past work: what may have happened, not what is linked now.
+      t(reason ? `autoApprove.gave.${reason}` : `autoApprove.why.${refusal}`))
     : t(`autoApprove.tab.${look}`);
   const title = shownCount > 0 ? `${state} · ${t('autoApprove.tab.count').replace('{count}', String(shownCount))}` : state;
   const Icon = TAB_LOOKS[look];

@@ -12954,7 +12954,8 @@ Office project scaffold created by BBARIT Terminal.
       if (target) {
         // Restore title attribute
         const text = target.getAttribute('data-tooltip-text');
-        if (text) { target.setAttribute('title', text); target.removeAttribute('data-tooltip-text'); }
+        // A title set while the pointer was over it (a click changed the state) is the newer one.
+        if (text) { if (!target.hasAttribute('title')) target.setAttribute('title', text); target.removeAttribute('data-tooltip-text'); }
       }
       restoreParkedTitles();
       hide();

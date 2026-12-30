@@ -231,9 +231,9 @@ describe('automatic approval in the app', () => {
     const refused = ['refused', 'shield-alert', 'Auto-approve: unavailable · this tab takes commands from a chat'];
     await act(async () => { setChatDrivenTabs([id]); });
     expect(shown()).toEqual(refused);
-    // Only marked now: a click asks whether to allow it again, and the text stays the same.
+    // Only marked now: a click asks whether to allow it again, and the text no longer speaks of a link.
     await act(async () => { setChatDrivenTabs([]); });
-    expect(shown()).toEqual(refused);
+    expect(shown()).toEqual(['refused', 'shield-alert', 'Auto-approve: unavailable · A chat may have given this tab work']);
   });
 
   it('is in a tab that is not the viewed one only while it is on there', async () => {
