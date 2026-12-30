@@ -243,3 +243,13 @@ it('starts without a line after a new greeting, which says nothing of an empty o
   queue(['rq1']);
   expect([labels(), buttons(0)[0].disabled]).toEqual([[[ko.cancelOwn]], false]);
 });
+
+it('keeps the keyboard in the request field on Tab while there is text, and lets it go from an empty one', () => {
+  const { view } = setup();
+  const field = view.container.querySelector<HTMLTextAreaElement>('.share-ask textarea')!;
+  // fireEvent answers false when the key was taken (preventDefault).
+  expect(fireEvent.keyDown(field, { key: 'Tab' })).toBe(true);
+  fireEvent.change(field, { target: { value: 'mine' } });
+  expect(fireEvent.keyDown(field, { key: 'Tab' })).toBe(false);
+  expect(fireEvent.keyDown(field, { key: 'Tab', shiftKey: true })).toBe(true);
+});

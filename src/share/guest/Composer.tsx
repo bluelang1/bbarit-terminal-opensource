@@ -85,6 +85,12 @@ export function Composer({
       onLeave();
       return;
     }
+    // Tab in the middle of writing is a habit from the terminal, not a wish to leave: the keyboard
+    // stays. Escape and Shift + Tab leave, and so does Tab from an empty field.
+    if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && text !== '') {
+      event.preventDefault();
+      return;
+    }
     if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
     if (touchKeyboard() && !event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
