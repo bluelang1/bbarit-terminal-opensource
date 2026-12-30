@@ -12446,7 +12446,8 @@ textarea,
   min-width: 16px;
   padding: 0 2px;
   border: none;
-  border-radius: 8px;
+  /* The one round control: the app's "every control is square" rule would make it a green box. */
+  border-radius: 8px !important;
   background: transparent;
   font-size: 9px;
   font-weight: 800;
