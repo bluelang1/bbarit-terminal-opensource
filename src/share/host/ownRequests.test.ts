@@ -9,6 +9,7 @@ vi.mock('../../hooks/useKV', () => ({
 
 import { AGENT_STATUS_EVENT } from '../../terminal/agentAlert';
 import { agentPresenceOf, setAgentPresenceHost } from '../../terminal/agentPresence';
+import { dropAutoApproveTab, isOnlyMarked } from '../../terminal/autoApproveHost';
 import { recordReportedPrompt } from '../../terminal/claudePromptReport';
 import { refreshClaudeSubmitKey, resetClaudeSubmitKey, submitKeyForTerminal } from '../../terminal/claudeSubmitKey';
 import { confirmInputBoxEmpty, inputBoxMayHoldText, leftoverOf, markLeftover, notePoppedOut } from '../../terminal/inputBox';
@@ -101,6 +102,7 @@ afterEach(() => {
   resetClaudeSubmitKey();
   dropRequestHistory('t1');
   dropLastCommand('t1');
+  dropAutoApproveTab('t1');
   setAgentPresenceHost(() => undefined);
   localStorage.clear();
   vi.useRealTimers();
@@ -128,6 +130,18 @@ describe('a text of the host in the line', () => {
     expect(requestHistoryOf('t1').find((r) => r.id === id)!.automatic).toBeUndefined();
     // The server knows nothing of it.
     expect(api.answers.filter((x) => x.requestId === id)).toEqual([]);
+  });
+
+  it('does not mark the tab as somebody else\'s work for automatic approval; a guest\'s does', async () => {
+    const { ask } = await setup();
+    expect(add('mine')).toBe('added');
+    await settle(20_000);
+    expect(sent).toEqual(['mine']);
+    expect(isOnlyMarked('t1')).toBe(false);
+    ask('a');
+    await settle(20_000);
+    expect(sent).toEqual(['mine', '[손님 민수] a [/손님]']);
+    expect(isOnlyMarked('t1')).toBe(true);
   });
 
   it('that ends with a backslash is sent all the same', async () => {
