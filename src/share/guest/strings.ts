@@ -3,6 +3,7 @@
 
 import type { EmojiStrings } from '../emoji/emojiData';
 import type { AgentState, ChatRoom, EndReason, LineReason, RefusedReason, RequestState } from '../protocol';
+import type { ReactionStrings } from '../reactions/reactions';
 
 /** What the page is about when the screen is not live. */
 export type GuestStamp = 'connecting' | 'waiting' | 'reconnecting' | 'token' | EndReason;
@@ -188,6 +189,12 @@ export interface GuestStrings {
   newMessages: string;
   /** Read out by a screen reader. */
   newChat(name: string, text: string): string;
+  reactions: ReactionStrings;
+  /** Why a reaction was refused, where the chat has no words for it: no more room, or the message is not kept any more. */
+  reactionRefused: Record<'queue-full' | 'gone', string>;
+  reactionFailed: string;
+  /** Read out: somebody has reacted to a message of this guest. */
+  reacted(name: string, emoji: string): string;
 
   /** In place of `requestLocked` for a guest with a self-chosen name: those are allowed separately. */
   requestLockedCommon: string;
@@ -406,6 +413,24 @@ const ko: GuestStrings = {
   unread: count => `새 글 ${count}개`,
   newMessages: '새 글',
   newChat: (name, text) => `새 대화, ${name}: ${text}`,
+  reactions: {
+    react: name => `${name} 님의 글에 반응하기`,
+    choose: '반응 고르기',
+    more: '다른 이모지',
+    full: {
+      kinds: '이 글에는 이모지 20가지가 모두 찼습니다. 이미 있는 것은 누를 수 있습니다.',
+      own: '한 글에 6가지까지 반응할 수 있습니다.',
+    },
+    pills: '반응',
+    press: { add: '누르면 나도 반응합니다', take: '누르면 내 반응을 지웁니다' },
+    andMore: count => ` 외 ${count}명`,
+    copy: '글 복사',
+    copied: '복사됨!',
+    copyFailed: '이 브라우저에서는 복사할 수 없습니다. 글자를 선택해 두었으니 직접 복사하세요.',
+  },
+  reactionRefused: { 'queue-full': '이 글에는 반응을 더 붙일 수 없습니다.', gone: '오래된 글이라 이제 반응할 수 없습니다.' },
+  reactionFailed: '반응을 바꾸지 못했습니다.',
+  reacted: (name, emoji) => `${name} 님이 내 글에 ${emoji} 반응을 남겼습니다`,
 
   requestLockedCommon: '보기 전용입니다. 여러 사람이 함께 쓰는 초대로 들어오면 주인이 따로 허용해야 요청을 보낼 수 있습니다.',
   requestAsTyped: '줄을 바꾼 곳은 " / " 로 바뀌어 전달됩니다. @파일 로 파일을 넣을 수는 없습니다.',
@@ -592,6 +617,24 @@ const en: GuestStrings = {
   unread: count => (count === 1 ? '1 new message' : `${count} new messages`),
   newMessages: 'New messages',
   newChat: (name, text) => `New message, ${name}: ${text}`,
+  reactions: {
+    react: name => `React to the message of ${name}`,
+    choose: 'Choose a reaction',
+    more: 'More emoji',
+    full: {
+      kinds: 'This message has 20 different emoji, and takes no more. You can still join those that are there.',
+      own: 'You can react to a message with 6 different emoji.',
+    },
+    pills: 'Reactions',
+    press: { add: 'Press to add yours', take: 'Press to take yours back' },
+    andMore: count => ` and ${count} more`,
+    copy: 'Copy text',
+    copied: 'Copied!',
+    copyFailed: 'This browser cannot copy here. The text is selected: copy it yourself.',
+  },
+  reactionRefused: { 'queue-full': 'This message takes no more reactions.', gone: 'This message is too old to react to.' },
+  reactionFailed: 'The reaction was not changed.',
+  reacted: (name, emoji) => `${name} reacted ${emoji} to your message`,
 
   requestLockedCommon: 'View only: with an invitation for several people you can send requests only if the host allows that too.',
   requestAsTyped: 'Line breaks are sent as " / ", and @file does not work.',

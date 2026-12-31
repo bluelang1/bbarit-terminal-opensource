@@ -1,0 +1,241 @@
+// Reactions at the messages of a chat, for the guest page and for the app.
+//
+//   const reactions = useReactions({ items, room, you, canReact, onReact, … });
+//   <ol ref={listRef} tabIndex={0}>
+//     <li>… <MessageReactions reactions={reactions} item={item} mine={mine}><div className="share-chat-text">…</div></MessageReactions></li>
+//   </ol>
+//   <ReactionPlace reactions={reactions} />        right before the field
+//
+// Not for messages that are being sent or have failed.
+
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { EmojiPicker } from '../emoji/EmojiPicker';
+import { emojiKey } from '../emojiText';
+import type { ChatAuthor, Reaction } from '../protocol';
+import { findReaction, isMine, NAMES_IN_PILL, pillLabel, QUICK_EMOJI, whyFull, type Reactable } from './reactions';
+import { byKeyboard, NAMES_AFTER_MS, type Reactions } from './useReactions';
+import './reactions.css';
+
+/** Between the bubble, the row, a pill and its names (px). */
+const GAP = 4;
+
+const touchOnly = (): boolean => window.matchMedia?.('(hover: none)').matches ?? false;
+
+export function MessageReactions<T extends Reactable>({ reactions, item, mine, children }: {
+  reactions: Reactions; item: T; mine: boolean; /** The bubble. */ children: ReactNode;
+}) {
+  const { canReact, strings, opened, names, selectable } = reactions;
+  const ref = item.id;
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  /** Pills that come later grow in, those of the first picture do not. */
+  const [drawn, setDrawn] = useState(false);
+  useEffect(() => { setDrawn(true); }, []);
+  const list = reactions.reactionsOf(ref);
+  const here = opened?.ref === ref ? opened.what : null;
+  const named = names?.ref === ref ? list.find(({ emoji }) => emojiKey(emoji) === names.key) : undefined;
+  return (
+    <div
+      className="share-react" data-ref={ref} data-own={mine || undefined} data-can={(canReact && selectable !== ref) || undefined}
+      data-picking={here === 'panel' || undefined} onKeyDown={reactions.onKeyDown}
+    >
+      <div className="share-react-line">
+        {/* The bubble, which a finger can hold. */}
+        <div className="share-react-hold" {...(canReact && selectable !== ref ? reactions.longPress(() => reactions.open(ref, true)) : {})}>{children}</div>
+        {canReact && (
+          <button
+            ref={buttonRef} type="button" className="share-react-button" data-stop aria-haspopup="true" aria-expanded={here !== null}
+            aria-label={strings.react(reactions.nameText(item.from, mine))} tabIndex={reactions.isStop(ref, null) ? 0 : -1}
+            onFocus={event => reactions.onFocusStop(event.currentTarget, ref, null)} onBlur={reactions.onBlurStop}
+            onClick={() => (here ? reactions.close(true) : reactions.open(ref, touchOnly()))}
+          >
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+              <path d="M16.5 10a7 7 0 1 1-6-6.93M7.2 8.4v.1M12 8.4v.1M6.6 11.8c1.5 2.3 4.5 2.3 6 0M15.8 1.8v5M13.3 4.3h5" />
+            </svg>
+          </button>
+        )}
+      </div>
+      {here === 'row' && <QuickRow reactions={reactions} item={item} anchor={buttonRef} />}
+      {list.length > 0 && (
+        <div className="share-pills" role="group" aria-label={strings.pills}>
+          {list.map(reaction => (
+            <Pill key={emojiKey(reaction.emoji)} reactions={reactions} messageId={ref} reaction={reaction} grows={drawn && mine} />
+          ))}
+        </div>
+      )}
+      {named && <NameList reactions={reactions} reaction={named} />}
+    </div>
+  );
+}
+
+function QuickRow<T extends Reactable>({ reactions, item, anchor }: {
+  reactions: Reactions; item: T; anchor: RefObject<HTMLElement | null>;
+}) {
+  const { strings, you, listRef, close, copied, opened } = reactions;
+  const rowRef = useRef<HTMLDivElement>(null);
+  /** Under the bubble, this far down; null = above it. */
+  const [below, setBelow] = useState<number | null>(null);
+  const list = reactions.reactionsOf(item.id);
+  const full = whyFull(list, you);
+
+  useLayoutEffect(() => {
+    const row = rowRef.current!;
+    const line = row.parentElement!.firstElementChild!.getBoundingClientRect();
+    const top = listRef.current?.getBoundingClientRect().top ?? 0;
+    if (line.top - top < row.offsetHeight + GAP) setBelow(line.height + GAP);
+    row.querySelector('button')?.focus({ preventScroll: true });
+  }, [listRef]);
+  // All of it in sight: under the last message there is no room before the list has moved.
+  useLayoutEffect(() => {
+    const frame = listRef.current;
+    if (below === null || !frame) return;
+    const hidden = rowRef.current!.getBoundingClientRect().bottom + GAP - frame.getBoundingClientRect().bottom;
+    if (hidden > 0) frame.scrollTop += hidden;
+  }, [below, listRef]);
+
+  useEffect(() => {
+    const onPress = ({ target }: PointerEvent) => {
+      if (target instanceof Node && !rowRef.current?.contains(target) && !anchor.current?.contains(target)) close(false);
+    };
+    document.addEventListener('pointerdown', onPress, true);
+    return () => document.removeEventListener('pointerdown', onPress, true);
+  }, [anchor, close]);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation(); // not for the sheet around it
+      event.preventDefault();
+      close(true);
+      return;
+    }
+    const buttons = [...event.currentTarget.querySelectorAll('button')];
+    const at = buttons.indexOf(event.target as HTMLButtonElement);
+    const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: buttons.length - 1 }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    buttons[(to + buttons.length) % buttons.length].focus();
+  };
+  const whyId = `share-react-why-${item.id}`;
+  return (
+    <div
+      ref={rowRef} className="share-react-row" role="group" aria-label={strings.choose} style={below === null ? undefined : { top: below, bottom: 'auto' }}
+      onKeyDown={onKeyDown}
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (relatedTarget && !currentTarget.contains(relatedTarget) && relatedTarget !== anchor.current) close(false);
+      }}
+    >
+      {QUICK_EMOJI.map(emoji => {
+        const there = findReaction(list, emoji);
+        const off = whyFull(list, you, emoji) !== null;
+        return (
+          <button
+            type="button" key={emoji} className="share-react-quick" aria-label={emoji} aria-pressed={!!there && isMine(there, you)}
+            aria-disabled={off || undefined} aria-describedby={off ? whyId : undefined}
+            onClick={() => { if (!off) { reactions.change(item.id, emoji, 'toggle'); close(true); } }}
+          >{emoji}</button>
+        );
+      })}
+      <button
+        type="button" className="share-react-quick share-react-more" aria-label={strings.more} aria-haspopup="dialog"
+        aria-disabled={full !== null || undefined} aria-describedby={full ? whyId : undefined}
+        onClick={() => { if (!full) reactions.openPanel(); }}
+      >+</button>
+      {opened?.copy && (
+        <button type="button" className="share-react-copy" onClick={() => reactions.copy(item.id, item.text)}>
+          <span aria-live="polite">{copied ? strings.copied : strings.copy}</span>
+        </button>
+      )}
+      {full && <p className="share-react-why" id={whyId}>{strings.full[full]}</p>}
+    </div>
+  );
+}
+
+function Pill({ reactions, messageId, reaction, grows }: {
+  reactions: Reactions; messageId: string; reaction: Reaction; grows: boolean;
+}) {
+  const { you, canReact, strings, nameText, renderName, showNames } = reactions;
+  const [isNew, setNew] = useState(grows);
+  const { emoji, by } = reaction;
+  const key = emojiKey(emoji);
+  const mine = isMine(reaction, you);
+  const place = { ref: messageId, key };
+  const { onPointerDown, onContextMenu, onClickCapture } = reactions.longPress(() => showNames(place));
+  const label = pillLabel(
+    reaction, person => nameText(person, person.id === you), strings, canReact ? (mine ? 'take' : 'add') : undefined,
+  );
+  return (
+    <button
+      type="button" className="share-pill" data-stop data-mine={mine || undefined} data-new={isNew || undefined}
+      data-pending={reactions.isPending(messageId, emoji) || undefined}
+      aria-label={label} aria-disabled={!canReact || undefined} tabIndex={reactions.isStop(messageId, key) ? 0 : -1}
+      onPointerDown={onPointerDown} onContextMenu={onContextMenu} onClickCapture={onClickCapture}
+      onClick={() => reactions.change(messageId, emoji, 'toggle')}
+      onPointerEnter={({ pointerType }) => { if (pointerType === 'mouse') showNames(place, NAMES_AFTER_MS); }}
+      onPointerLeave={({ pointerType }) => { if (pointerType === 'mouse') reactions.onLeaveNames(); }}
+      onFocus={event => {
+        reactions.onFocusStop(event.currentTarget, messageId, key);
+        if (byKeyboard(event.currentTarget)) showNames(place);
+      }}
+      onBlur={() => { reactions.onBlurStop(); showNames(null); }}
+      onAnimationEnd={() => setNew(false)}
+    >
+      <span className="share-pill-emoji">{emoji}</span>
+      {by.length > NAMES_IN_PILL ? <span className="share-pill-count">{by.length}</span> : by.map((person, i) => (
+        <span key={person.id} className="share-pill-name">{renderName(person, person.id === you)}{i < by.length - 1 && ','}</span>
+      ))}
+    </button>
+  );
+}
+
+/** Everybody with the full name. Not for screen readers: the pill says it. */
+function NameList({ reactions, reaction }: { reactions: Reactions; reaction: Reaction }) {
+  const { you, renderName, listRef, showNames, names } = reactions;
+  const boxRef = useRef<HTMLDivElement>(null);
+  const { emoji, by } = reaction;
+  const place = names && { ...names };
+  // Where there is more room, and never out of the list, which would cut it off.
+  useLayoutEffect(() => {
+    const box = boxRef.current!;
+    const line = box.parentElement!;
+    const pill = [...line.querySelectorAll<HTMLElement>('.share-pill')].find(one => one.querySelector('.share-pill-emoji')?.textContent === emoji);
+    if (!pill) return;
+    const [frame, around, at] = [(listRef.current ?? line).getBoundingClientRect(), line.getBoundingClientRect(), pill.getBoundingClientRect()];
+    box.style.maxHeight = '';
+    const above = at.top - frame.top - 2 * GAP;
+    const below = frame.bottom - at.bottom - 2 * GAP;
+    const height = box.offsetHeight;
+    const goesUp = above >= height || above >= below;
+    box.style.maxHeight = `${Math.max(48, Math.min(height, goesUp ? above : below))}px`;
+    box.style.top = `${goesUp ? at.top - around.top - box.offsetHeight - GAP : at.bottom - around.top + GAP}px`;
+    box.style.left = `${Math.max(0, Math.min(at.left - around.left, around.width - box.offsetWidth))}px`;
+  }, [listRef, emoji, by]);
+  return (
+    <div
+      ref={boxRef} className="share-react-names" aria-hidden="true" tabIndex={-1}
+      onPointerEnter={() => showNames(place)}
+      onPointerLeave={({ pointerType }) => { if (pointerType === 'mouse') reactions.onLeaveNames(); }}
+      onMouseDown={event => event.preventDefault()}
+    >
+      <span className="share-react-names-emoji">{emoji}</span>
+      <ul>
+        {by.map((person: ChatAuthor) => <li key={person.id}>{renderName(person, person.id === you)}</li>)}
+      </ul>
+    </div>
+  );
+}
+
+/** Goes right before the field: the panel opens where the field's own does, and the reason of a refusal shows. */
+export function ReactionPlace({ reactions, recentKey = 'share-emoji-recent' }: { reactions: Reactions; recentKey?: string }) {
+  const { opened, close, note, strings, emojiStrings } = reactions;
+  return (
+    <div className="share-react-place share-emoji-place">
+      <p className="share-react-note" role="status">{note}</p>
+      {opened?.what === 'panel' && (
+        <EmojiPicker
+          strings={{ ...emojiStrings, title: strings.choose }} recentKey={recentKey}
+          onPick={emoji => { reactions.change(opened.ref, emoji, 'add'); close(true); }}
+          onClose={why => close(why === 'escape')}
+        />
+      )}
+    </div>
+  );
+}

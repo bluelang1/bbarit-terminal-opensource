@@ -4,9 +4,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatRoom, HistoryItem, Person, ServerMsg } from '../protocol';
 import {
-  chatDisconnected, EMPTY_CHAT, markRead, withChat, withChatAnswer, withChats, withOutgoing, withoutOutgoing, type ChatLog,
+  chatDisconnected, EMPTY_CHAT, markRead, withChat, withChatAnswer, withChats, withOutgoing, withoutOutgoing, withoutRefusedReaction,
+  withReacting, withReactionAnswer, withReactionChange, type ChatLog,
 } from './chat';
 import { orderText } from './LineList';
+import { personText } from './Names';
 import { reasonOf, stateName } from './RequestBox';
 import {
   afterDisconnect, isWaiting, lineRows, ownRequests, withAnswer, withOrderAnswer, withoutOrders, type Orders, type OwnRequest, type SentRequest,
@@ -17,7 +19,6 @@ import type { ShareState, ShareTransport } from './transport';
 type Hello = Extract<ServerMsg, { t: 'hello' }>;
 type Queue = Extract<ServerMsg, { t: 'queue' }>;
 type Perm = { request: boolean; chat: boolean };
-/** `reaction` is not shown yet (step 2 of 2026-12-31-share-chat-reactions-design.md). */
 type CollabMsg = Extract<ServerMsg, { t: 'hello' | 'queue' | 'perm' | 'people' | 'typing' | 'result' | 'chats' | 'chat' | 'reaction' }>;
 
 const NOTHING_ALLOWED: Perm = { request: false, chat: false };
@@ -43,6 +44,10 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
   const youRef = useRef<string | null>(null);
   const stringsRef = useRef(strings);
   stringsRef.current = strings;
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
+  /** The room on the screen now. */
+  const shownRoom = useRef<ChatRoom | null>(null);
 
   const speak = useCallback((text: string) => {
     const short = text.length > SPOKEN_CHARS ? `${text.slice(0, SPOKEN_CHARS)}…` : text;
@@ -68,8 +73,18 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
       case 'result':
         setSent(old => withAnswer(old, msg));
         setOrders(old => withOrderAnswer(old, msg));
-        setChat(old => withChatAnswer(old, msg));
+        setChat(old => withReactionAnswer(withChatAnswer(old, msg), msg));
         break;
+      case 'reaction': {
+        const { ref, emoji, on, by } = msg;
+        const item = chatRef.current.items.find(({ id }) => id === ref);
+        setChat(old => withReactionChange(old, msg));
+        // Only what is on the screen, and nothing where the chat is closed: a reaction is no news.
+        if (on && item && item.room === shownRoom.current && item.from.id === youRef.current && by.id !== youRef.current) {
+          speak(stringsRef.current.reacted(personText(by, false, stringsRef.current), emoji));
+        }
+        break;
+      }
       case 'chats': setChat(old => withChats(old, msg.items, youRef.current)); break;
       case 'chat': {
         const { item } = msg;
@@ -152,12 +167,36 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
     return () => clearTimeout(timer);
   }, [refusedOrders, speak]);
 
+  // Why the last reaction was refused, above the field for a while.
+  const refusedReaction = chat.reacting.find(({ refused }) => refused !== undefined);
+  const refusedId = refusedReaction?.id;
+  useEffect(() => {
+    if (refusedId === undefined) return;
+    const timer = setTimeout(() => setChat(old => withoutRefusedReaction(old, refusedId)), ORDER_NOTE_FOR);
+    return () => clearTimeout(timer);
+  }, [refusedId]);
+  const reactionProblem = (): string | null => {
+    switch (refusedReaction?.refused) {
+      case undefined: return null;
+      case 'rate': case 'not-allowed': return strings.chatRefused[refusedReaction!.refused as 'rate'];
+      case 'queue-full': case 'gone': return strings.reactionRefused[refusedReaction!.refused as 'gone'];
+      default: return strings.reactionFailed;
+    }
+  };
+
   const self = people?.find(({ id }) => id === you);
   const hereNow = live ? people : null;
   const canRequest = live && perm?.request === true;
-  // A server without `queue` in its greeting would end the connection for these messages.
+  // A server without `queue` or `react` in its greeting would end the connection for these messages.
   const takesOrders = canRequest && hello?.queue === true && transport.order !== undefined;
+  const takesReactions = live && perm?.chat === true && hello?.react === true && transport.react !== undefined;
   return {
+    /** undefined: this guest can only see those of others. */
+    react: takesReactions ? (ref: string, emoji: string, on: boolean) => {
+      const id = transport.react?.(ref, emoji, on);
+      if (id) setChat(old => withReacting(old, { id, ref, emoji, on }));
+    } : undefined,
+    reactionProblem: reactionProblem(),
     receive, phaseChanged, perm, chat, spoken, rows, you, line, orders,
     /** Known only while connected. */
     people: hereNow,
@@ -187,6 +226,10 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
       return true;
     },
     dismissChat(id: string) { setChat(old => withoutOutgoing(old, id)); },
-    readRoom: useCallback((room: ChatRoom) => setChat(old => markRead(old, room)), []),
+    /** The room on the screen, which is read with that; null = none. */
+    readRoom: useCallback((room: ChatRoom | null) => {
+      shownRoom.current = room;
+      if (room) setChat(old => markRead(old, room));
+    }, []),
   };
 }

@@ -11,18 +11,24 @@ export interface PersonNameProps {
   common?: boolean;
   you?: boolean;
   strings: GuestStrings;
+  /** false: without the tooltip, where something else opens under the pointer. */
+  hint?: boolean;
 }
 
-export function PersonName({ name, host, common, you, strings }: PersonNameProps) {
+export function PersonName({ name, host, common, you, strings, hint = true }: PersonNameProps) {
   return (
     <span className="share-person">
       {name && <span className="share-name">{name}</span>}
       {host && <>{name && ' '}<span className="share-host-mark">{strings.hostMark}</span></>}
       {you && <> <span>{strings.youMark}</span></>}
-      {common && <> <span className="share-common" title={strings.commonHint}>{strings.commonMark}</span></>}
+      {common && <> <span className="share-common" title={hint ? strings.commonHint : undefined}>{strings.commonMark}</span></>}
     </span>
   );
 }
+
+/** The same as plain text, for a screen reader. */
+export const personText = ({ name, host, common }: Omit<Person, 'id'> & { host?: boolean }, you: boolean, strings: GuestStrings): string =>
+  [name, host && strings.hostMark, you && strings.youMark, common && `(${strings.commonMark})`].filter(Boolean).join(' ');
 
 /** As many names as fit in one line of a phone. */
 const SHOWN = 2;

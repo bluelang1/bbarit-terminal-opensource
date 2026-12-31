@@ -36,6 +36,8 @@ export interface ShareTransport {
   sendRequest(text: string): string | null;
   /** Text for people. As above. */
   sendChat(room: ChatRoom, text: string): string | null;
+  /** How this guest's reaction to a message shall be. As above. Only after a `hello` with `react`. */
+  react?(ref: string, emoji: string, on: boolean): string | null;
   /**
    * What this guest wants with an own waiting request; `ref` is its id in the history. False when there is no
    * connection. Only after a `hello` with `queue`. Without it the page has no buttons for that.

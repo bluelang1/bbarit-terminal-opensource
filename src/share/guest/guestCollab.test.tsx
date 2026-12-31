@@ -545,7 +545,7 @@ describe('the chat', () => {
     const { tab, message, container, room } = open();
     message(chat);
     fireEvent.click(tab);
-    const heads = () => [...container.querySelectorAll('.share-chat .share-person')].map(el => el.textContent);
+    const heads = () => [...container.querySelectorAll('.share-chat > div > .share-person')].map(el => el.textContent);
     expect(heads()).toEqual(['희성 (주인)', `지영 ${ko.commonMark}`]);
     room('host');
     expect(heads()).toEqual(['민수 (나)']);
@@ -650,7 +650,7 @@ describe('the chat', () => {
     from('m5', html);
     from('m6', address);
     expect(texts().slice(1)).toEqual([html, address]);
-    expect(container.querySelector('.share-chats :is(img, a, button)')).toBeNull();
+    expect(container.querySelector('.share-chat-text :is(img, a, button)')).toBeNull();
 
     from('m7', '문서: https://X.example/가 (3장)');
     // On its way, or not delivered: the same.

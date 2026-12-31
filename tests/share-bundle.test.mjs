@@ -82,7 +82,7 @@ test('it holds only the guest module and its libraries, nothing of the app or Ta
     'src/share/protocol.ts', 'src/share/emojiText.ts', 'src/share/chatLayout.ts', 'src/share/chatLinks.ts',
   ]);
   const allowed = id => id === 'share.html' || shared.has(id)
-    || (id.startsWith('src/share/emoji/') && !/\.test\.tsx?$/.test(id))
+    || (/^src\/share\/(?:emoji|reactions)\//.test(id) && !/\.test\.tsx?$/.test(id))
     || (id.startsWith('src/share/guest/') && id !== 'src/share/guest/dev.tsx');
   assert.deepEqual(own.filter(id => !allowed(id)), []);
   assert.doesNotMatch(text['share.js'], /@tauri-apps|__TAURI/);
