@@ -314,6 +314,23 @@ describe('in the guest page', () => {
       expect(view.find('.share-react-copy')).toBeNull();
     });
 
+    // What a browser makes of the finger once it is up; the row can be right under it.
+    it('chooses nothing in the row when it goes up there, and leaves the focus', () => {
+      const view = setup();
+      pointer(bubble(view), 'pointerdown');
+      wait(LONG_PRESS_MS);
+      expect(focused()).toBe(view.row());
+      pointer(view.quick('😂'), 'pointerup');
+      expect(fireEvent.mouseDown(view.quick('😂'))).toBe(false);
+      fireEvent.click(view.quick('😂'), { detail: 1 });
+      expect(view.row()).not.toBeNull();
+      expect(view.transport.react).not.toHaveBeenCalled();
+      pointer(view.quick('😂'), 'pointerdown');
+      expect(fireEvent.mouseDown(view.quick('😂'))).toBe(true);
+      fireEvent.click(view.quick('😂'), { detail: 1 });
+      expect(view.transport.react.mock.calls).toEqual([['m1', '😂', true]]);
+    });
+
     it('on a pill shows the names, and is no press', () => {
       const view = setup();
       pointer(view.pill('👍')!, 'pointerdown');

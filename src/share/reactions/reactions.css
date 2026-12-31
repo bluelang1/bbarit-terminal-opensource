@@ -77,6 +77,7 @@
   flex-wrap: wrap;
   width: max-content;
   max-width: 100%;
+  outline: none;
   padding: 1px;
   border: 1px solid var(--react-line);
   border-radius: 8px;
@@ -138,7 +139,7 @@
 .share-react.share-react.share-react.share-react button.share-pill:not([data-mine], [aria-disabled]):hover { background: var(--react-fill); }
 .share-react.share-react.share-react.share-react button.share-pill[aria-disabled] { cursor: default; }
 /* A brief moment, until the server has said yes. */
-.share-react.share-react.share-react.share-react button.share-pill[data-pending] { border-style: dashed; opacity: 0.65; }
+.share-react.share-react.share-react.share-react button.share-pill[data-pending] { border-style: dashed; opacity: 0.8; }
 .share-pill[data-new] { animation: share-pill-in 150ms ease-out; }
 @keyframes share-pill-in { from { scale: 0.4; opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .share-pill[data-new] { animation: none; } }

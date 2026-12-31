@@ -164,6 +164,14 @@ export function useReactions<T extends Reactable>({
     };
     // Before anything else that Escape would close: this one lies on top.
     const onKey = (event: globalThis.KeyboardEvent) => {
+      // The focus stays on the pill, and the arrows lead away from it: these two move a long list of names.
+      const box = listRef.current?.querySelector('.share-react-names');
+      if (box && focused.current && box.scrollHeight > box.clientHeight && (event.key === 'PageDown' || event.key === 'PageUp')) {
+        event.stopPropagation();
+        event.preventDefault();
+        box.scrollTop += (event.key === 'PageDown' ? 0.8 : -0.8) * box.clientHeight;
+        return;
+      }
       if (event.key !== 'Escape' || event.isComposing) return;
       event.stopPropagation();
       event.preventDefault();
@@ -175,10 +183,10 @@ export function useReactions<T extends Reactable>({
       document.removeEventListener('pointerdown', onPress, true);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [namesOpen]);
+  }, [namesOpen, listRef]);
 
   // ---------- a finger that stays
-  const press = useRef<{ end(): void; isLong: boolean } | null>(null);
+  const press = useRef<{ end(): void } | null>(null);
   useEffect(() => () => press.current?.end(), []);
   /** For the element that is pressed. The click after a long press is none. */
   const longPress = (action: () => void) => ({
@@ -186,13 +194,27 @@ export function useReactions<T extends Reactable>({
       press.current?.end();
       press.current = null;
       if (pointerType === 'mouse' || (target instanceof Element && target.closest('a[href]'))) return;
-      const over = new AbortController();
+      const [over, after] = [new AbortController(), new AbortController()];
       const listen = { capture: true, signal: over.signal };
       const wait = setTimeout(() => now.fire(), LONG_PRESS_MS);
       const now = {
-        isLong: false,
-        end() { clearTimeout(wait); over.abort(); },
-        fire() { now.end(); now.isLong = true; action(); },
+        end() { clearTimeout(wait); over.abort(); after.abort(); },
+        fire() {
+          clearTimeout(wait);
+          over.abort();
+          // Once the finger is up a browser makes a mouse press and a click of it, wherever it is: on what has
+          // just opened under it, too. The first would take the focus away, the second would choose something.
+          const swallow = { capture: true, signal: after.signal };
+          for (const type of ['mousedown', 'contextmenu']) document.addEventListener(type, event => event.preventDefault(), swallow);
+          document.addEventListener('click', event => {
+            if (event.detail === 0) return; // from the keyboard or a screen reader
+            event.preventDefault();
+            event.stopPropagation();
+            after.abort();
+          }, swallow);
+          document.addEventListener('pointerdown', () => after.abort(), swallow);
+          action();
+        },
       };
       press.current = now;
       const end = () => now.end();
@@ -206,14 +228,6 @@ export function useReactions<T extends Reactable>({
       document.addEventListener('pointerdown', second => { if (second.pointerId !== pointerId) end(); }, listen);
       // Android says it by itself, sooner or later than this.
       document.addEventListener('contextmenu', event => { event.preventDefault(); now.fire(); }, listen);
-    },
-    onContextMenu: (event: { preventDefault(): void }) => { if (press.current?.isLong) event.preventDefault(); },
-    onClickCapture: (event: { detail: number; preventDefault(): void; stopPropagation(): void }) => {
-      // 0: from the keyboard or a screen reader.
-      if (!press.current?.isLong || event.detail === 0) return;
-      press.current = null;
-      event.preventDefault();
-      event.stopPropagation();
     },
   });
 

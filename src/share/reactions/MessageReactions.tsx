@@ -18,6 +18,8 @@ import './reactions.css';
 
 /** Between the bubble, the row, a pill and its names (px). */
 const GAP = 4;
+/** The list of names is not made smaller than this (px), or as high as the list of messages. */
+const NAMES_MIN = 96;
 
 const touchOnly = (): boolean => window.matchMedia?.('(hover: none)').matches ?? false;
 
@@ -76,13 +78,15 @@ function QuickRow<T extends Reactable>({ reactions, item, anchor }: {
   const [below, setBelow] = useState<number | null>(null);
   const list = reactions.reactionsOf(item.id);
   const full = whyFull(list, you);
+  const byTouch = useRef(opened?.copy === true);
 
   useLayoutEffect(() => {
     const row = rowRef.current!;
     const line = row.parentElement!.firstElementChild!.getBoundingClientRect();
     const top = listRef.current?.getBoundingClientRect().top ?? 0;
     if (line.top - top < row.offsetHeight + GAP) setBelow(line.height + GAP);
-    row.querySelector('button')?.focus({ preventScroll: true });
+    // After a finger the ring on the first emoji would look like a choice.
+    (byTouch.current ? row : row.querySelector('button'))?.focus({ preventScroll: true });
   }, [listRef]);
   // All of it in sight: under the last message there is no room before the list has moved.
   useLayoutEffect(() => {
@@ -117,7 +121,7 @@ function QuickRow<T extends Reactable>({ reactions, item, anchor }: {
   const whyId = `share-react-why-${item.id}`;
   return (
     <div
-      ref={rowRef} className="share-react-row" role="group" aria-label={strings.choose} style={below === null ? undefined : { top: below, bottom: 'auto' }}
+      ref={rowRef} className="share-react-row" role="group" tabIndex={-1} aria-label={strings.choose} style={below === null ? undefined : { top: below, bottom: 'auto' }}
       onKeyDown={onKeyDown}
       onBlur={({ currentTarget, relatedTarget }) => {
         if (relatedTarget && !currentTarget.contains(relatedTarget) && relatedTarget !== anchor.current) close(false);
@@ -158,7 +162,7 @@ function Pill({ reactions, messageId, reaction, grows }: {
   const key = emojiKey(emoji);
   const mine = isMine(reaction, you);
   const place = { ref: messageId, key };
-  const { onPointerDown, onContextMenu, onClickCapture } = reactions.longPress(() => showNames(place));
+  const longPress = reactions.longPress(() => showNames(place));
   const label = pillLabel(
     reaction, person => nameText(person, person.id === you), strings, canReact ? (mine ? 'take' : 'add') : undefined,
   );
@@ -167,7 +171,7 @@ function Pill({ reactions, messageId, reaction, grows }: {
       type="button" className="share-pill" data-stop data-mine={mine || undefined} data-new={isNew || undefined}
       data-pending={reactions.isPending(messageId, emoji) || undefined}
       aria-label={label} aria-disabled={!canReact || undefined} tabIndex={reactions.isStop(messageId, key) ? 0 : -1}
-      onPointerDown={onPointerDown} onContextMenu={onContextMenu} onClickCapture={onClickCapture}
+      {...longPress}
       onClick={() => reactions.change(messageId, emoji, 'toggle')}
       onPointerEnter={({ pointerType }) => { if (pointerType === 'mouse') showNames(place, NAMES_AFTER_MS); }}
       onPointerLeave={({ pointerType }) => { if (pointerType === 'mouse') reactions.onLeaveNames(); }}
@@ -200,12 +204,23 @@ function NameList({ reactions, reaction }: { reactions: Reactions; reaction: Rea
     if (!pill) return;
     const [frame, around, at] = [(listRef.current ?? line).getBoundingClientRect(), line.getBoundingClientRect(), pill.getBoundingClientRect()];
     box.style.maxHeight = '';
-    const above = at.top - frame.top - 2 * GAP;
+    const all = box.offsetHeight;
     const below = frame.bottom - at.bottom - 2 * GAP;
-    const height = box.offsetHeight;
-    const goesUp = above >= height || above >= below;
-    box.style.maxHeight = `${Math.max(48, Math.min(height, goesUp ? above : below))}px`;
-    box.style.top = `${goesUp ? at.top - around.top - box.offsetHeight - GAP : at.bottom - around.top + GAP}px`;
+    const above = at.top - frame.top - 2 * GAP;
+    // Under the pill, or over the bubble: neither hides the message. In a small list there is no such place.
+    let height = all;
+    let top = at.bottom + GAP;
+    if (below < all) {
+      const bubble = line.firstElementChild!.getBoundingClientRect().top;
+      if (bubble - frame.top - 2 * GAP >= all) top = bubble - GAP - all;
+      else {
+        height = Math.min(all, Math.max(above, below, NAMES_MIN), frame.height - 2 * GAP);
+        if (above > below) top = at.top - GAP - height;
+        top = Math.max(frame.top + GAP, Math.min(top, frame.bottom - GAP - height));
+      }
+    }
+    box.style.maxHeight = `${height}px`;
+    box.style.top = `${top - around.top}px`;
     box.style.left = `${Math.max(0, Math.min(at.left - around.left, around.width - box.offsetWidth))}px`;
   }, [listRef, emoji, by]);
   return (
