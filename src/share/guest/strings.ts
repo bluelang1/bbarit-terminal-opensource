@@ -128,6 +128,12 @@ export interface GuestStrings {
   requestLocked: string;
   /** Also for the chat: there is no connection now. */
   notConnected: string;
+  /** While an approval or a question is open in the terminal (HostNeeded.tsx). */
+  hostNeeded: string;
+  callHost: string;
+  /** After the host was called, and when it is too early to call. */
+  called(seconds: number): string;
+  callWait(seconds: number): string;
   send: string;
   /** The button in the field, for the requests and the chat. */
   clearText: string;
@@ -343,6 +349,10 @@ const ko: GuestStrings = {
   requestPlaceholder: 'AI 에게 보낼 요청을 쓰세요',
   requestLocked: '보기 전용입니다. 주인이 아직 요청을 허용하지 않았습니다.',
   notConnected: '연결되면 보낼 수 있습니다.',
+  hostNeeded: '주인이 터미널의 질문에 답해야 진행돼요',
+  callHost: '주인 부르기',
+  called: seconds => `불렀어요 · ${seconds}초 뒤에 다시 부를 수 있어요`,
+  callWait: seconds => `${seconds}초 뒤에 부를 수 있어요`,
   send: '보내기',
   clearText: '입력한 글 지우기',
   emoji: {
@@ -530,6 +540,10 @@ const en: GuestStrings = {
   requestPlaceholder: 'Write a request for the agent',
   requestLocked: 'View only: the host has not allowed requests.',
   notConnected: 'You can send again once this page is connected.',
+  hostNeeded: 'The host has to answer a question in the terminal',
+  callHost: 'Call the host',
+  called: seconds => `Called · you can call again in ${seconds} s`,
+  callWait: seconds => `You can call in ${seconds} s`,
   send: 'Send',
   clearText: 'Clear what you typed',
   emoji: {

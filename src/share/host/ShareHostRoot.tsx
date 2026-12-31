@@ -7,7 +7,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { noteAgentPresenceElsewhere } from '../../terminal/agentPresence';
 import type { EndReason } from '../protocol';
 import type { InstallHost } from './CloudflaredInstall';
+import { isUserLooking } from '../../terminal/agentAlert';
 import { startCollabQueue, type CollabTyping } from './collabQueueHost';
+import { useGuestCalls } from './guestCalls';
 import { shareError, type ShareNotice } from './shareApi';
 import { ShareConfirm } from './ShareConfirm';
 import { ShareDialog } from './ShareDialog';
@@ -92,6 +94,12 @@ export function ShareHostRoot(props: ShareHostRootProps) {
     toast({ id: `share-chat:${shareId}`, terminalId: share.terminalId, title: texts.chatNews, text: share.tabName });
     windowIsAway().then((away) => { if (away) notify(texts.chatNews, share.tabName); }).catch(() => {});
   }), [store]);
+
+  // The window never comes forward for a guest. Whether the system says anything is up to the settings.
+  useGuestCalls(store, s, ({ shareId, terminalId, title, tabName }) => {
+    props.toast({ id: `share-nudge:${shareId}`, terminalId, title, text: tabName });
+    if (!isUserLooking(true)) props.notify(title, tabName);
+  });
 
   const shownName = hostName.trim() || s.hostFallback;
   useSharePublisher({ hostName: shownName, store });

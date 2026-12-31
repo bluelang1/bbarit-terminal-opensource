@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { useDialogFocus } from '../../a11y/dialogFocus';
 import type { ShareParticipant, SharedTab } from './shareApi';
+import { CalledMark } from './guestCalls';
 import { ShareConfirm } from './ShareConfirm';
 import { activeInvites, type ShareStore } from './shareStore';
 import { errorText, fill, useShareStrings } from './strings';
@@ -69,6 +70,7 @@ export function ParticipantsPopover({ share, store, language, anchor, onClose }:
               {p.invite === 'common' && <span className="share-host-badge" title={s.commonHint}>{s.chosenName}</span>}
               <span className="share-people-state">
                 {p.connected ? s.connected : s.notConnected}{p.waiting > 0 && ` · ${fill(s.waiting, { count: p.waiting })}`}
+                <CalledMark shareId={shareId} participantId={p.id} s={s} />
               </span>
               <button
                 type="button"

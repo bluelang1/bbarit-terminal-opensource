@@ -41,6 +41,11 @@ export interface ShareTransport {
    * connection. Only after a `hello` with `queue`. Without it the page has no buttons for that.
    */
   order?(what: 'cancel' | 'send', ref: string): boolean;
+  /**
+   * Calls the host, who has to answer the agent. False when there is no connection. Only after a `perm` with
+   * `nudge`. Without it the page has no button for that.
+   */
+  nudge?(): boolean;
   /** Call it on every key while a request is written, and with false when the guest stops. */
   setTyping(on: boolean): void;
 }

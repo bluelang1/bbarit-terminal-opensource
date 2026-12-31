@@ -216,13 +216,14 @@ describe('GuestShareView', () => {
   it('keeps the announced elements and changes only their text', () => {
     const { state, message, container } = setup();
     const regions = [...container.querySelectorAll('[role="status"]')];
-    expect(regions).toHaveLength(2);
+    expect(regions).toHaveLength(3); // the third: that the host is needed
     state({ phase: 'live' });
-    message({ t: 'status', status: { state: 'working' } });
+    message({ t: 'status', status: { state: 'blocked' } });
+    expect(regions[2].textContent).toBe(ko.hostNeeded);
     state({ phase: 'reconnecting' });
     state({ phase: 'ended', reason: 'slow' });
     expect([...container.querySelectorAll('[role="status"]')]).toEqual(regions);
-    expect(regions.map(el => el.textContent)).toEqual(['', ko.end.slow]);
+    expect(regions.map(el => el.textContent)).toEqual(['', ko.end.slow, '']);
     expect(regions.every(el => el.isConnected)).toBe(true);
   });
 

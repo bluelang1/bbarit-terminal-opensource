@@ -88,6 +88,15 @@ export function GuestRow({ share, store, language, onChat = openShareChat }: Gue
         />
         <span>{s.allowRequests}</span>
       </label>
+      <label className="share-guest-allow" title={s.allowNudgeHint}>
+        <input
+          type="checkbox"
+          checked={share.allowNudge}
+          disabled={busy}
+          onChange={(e) => { const on = e.target.checked; void run(() => store.api.allowNudge({ shareId, on })); }}
+        />
+        <span>{s.allowNudge}</span>
+      </label>
       {waiting > 0 && <span className="share-guest-waiting" title={s.waitingHint}>{fill(s.waiting, { count: waiting })}</span>}
       <span className={`share-guest-news ${problemText ? 'share-host-bad' : ''}`} aria-live="polite" title={news || undefined}>{news}</span>
       {participants.length > 0 && (

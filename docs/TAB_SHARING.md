@@ -261,6 +261,24 @@ after the restart may not be enough. Look at the box first: Enter sends what is 
 
 What Ctrl+U and Ctrl+C do to the text was measured in Claude Code 2.1.358, and in no other agent.
 
+### When a guest calls you
+
+While the agent waits for an approval or an answer, only you can go on. Every guest, also one who only
+watches, then reads "The host has to answer a question in the terminal" and can press **Call the host**.
+
+- The app shows one notice with the guest's name and the tab; click it to go there. More calls about the same
+  question, or within a minute, go into the same notice with a count. A name that the guest chose says so.
+- While you are not looking at the app window, the system shows a notification too, if your settings for
+  waiting agents allow it, with the sound you chose there. The window never comes forward by itself.
+- The list of participants says "called just now" for a minute, or until the question is answered.
+- A call types nothing and answers nothing.
+- Each guest can call once in 30 seconds, and all guests of the tab together three times a minute. The page
+  counts down. A guest whose input you blocked cannot call.
+- **Allow calls** in the row below the terminal turns it off for this share: guests still read why
+  everything stopped, without the button. It is on at first and, like **Allow chat**, **not saved**: after a
+  restart of the app calls are on again as soon as you start the share again.
+- An agent that does not report its state to the app never shows this to guests.
+
 ### Blocking and removing somebody
 
 Press **N connected** in the row below the terminal for the list of participants.
@@ -632,6 +650,7 @@ Commands of the app's windows for this part:
 | `share_participant_mute`, `share_participant_kick` | **Block input** and **Remove** |
 | `share_common_create`, `share_common_secret`, `share_common_set_max`, `share_common_open`, `share_common_off` | the common invite. `create` on one that exists makes a new token; `open` keeps the token. `create`, `off` and opening a closed one set `requestsFrom` from `all` to `personal` |
 | `share_allow_chat`, `share_chat_send`, `share_chat_list` | chat |
+| `share_allow_nudge`, event `share-nudge` | guests who call the host (limits in `nudge.rs`, notice in `guestCalls.tsx`) |
 
 Events: `share-request` and `share-request-withdrawn` (main window only), `share-typing`, and `share-chat`
 (with `reload: true` instead of a message when some were missed). `share-state` also has

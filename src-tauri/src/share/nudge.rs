@@ -216,5 +216,11 @@ mod tests {
         assert_eq!(desk.nudge(&mut mina, 0), (true, 30), "a refusal costs nothing");
         assert_eq!(desk.told(), ["Mina"]);
         assert_eq!(desk.registry.allow_nudge("gone", true), Err(TalkError::NoShare));
+
+        // Whoever is still connected while the share pauses is on the way out, and is told nothing.
+        assert!(desk.registry.pause(&desk.share_id));
+        while mina.mail.try_recv().is_ok() {}
+        desk.registry.nudge_at(mina.connection, desk.start + Duration::from_secs(60));
+        assert!(mina.mail.try_recv().is_err() && desk.told().is_empty());
     }
 }
