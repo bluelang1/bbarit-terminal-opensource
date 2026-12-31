@@ -251,6 +251,8 @@ pub struct SharedTab {
     pub allow_chat: bool,
     /// Guests may call the host while the agent waits for an answer.
     pub allow_nudge: bool,
+    /// While the agent waits for an answer: the number of that question, as in a call of a guest.
+    pub question: Option<u64>,
     /// Everybody who was here since the share exists, without those thrown out.
     pub participants: Vec<ParticipantView>,
     pub common: Option<CommonView>,
@@ -694,7 +696,7 @@ impl ShareHost {
         let mut events = self.registry.subscribe();
         loop {
             let notice = match events.recv().await {
-                Ok(ShareEvent::Changed) => None,
+                Ok(ShareEvent::Changed | ShareEvent::Asks) => None,
                 // Chat may have been among what was lost.
                 Err(RecvError::Lagged(_)) => {
                     self.tell_state();
@@ -776,6 +778,7 @@ impl ShareHost {
                 requests_from: s.requests_from,
                 allow_chat: s.allow_chat,
                 allow_nudge: s.allow_nudge,
+                question: s.question,
                 participants: s.participants,
                 common: s.common,
                 state,

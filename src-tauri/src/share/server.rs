@@ -1482,7 +1482,7 @@ mod tests {
         async fn event(&mut self) -> ShareEvent {
             loop {
                 let event = timeout(PATIENCE, self.events.recv()).await.expect("no event").unwrap();
-                if event != ShareEvent::Changed {
+                if !matches!(event, ShareEvent::Changed | ShareEvent::Asks) {
                     return event;
                 }
             }

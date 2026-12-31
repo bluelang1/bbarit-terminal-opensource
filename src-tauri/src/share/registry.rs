@@ -366,6 +366,9 @@ pub enum ShareEvent {
     Chat { share_id: String, item: HostChatItem },
     /// A guest calls the host to the tab. For the main window, which shows it.
     Nudge(super::talk::Nudge),
+    /// The agent of a share began or stopped waiting for an answer: read [`Registry::states`] again.
+    /// Nothing that is saved changed.
+    Asks,
 }
 
 /// A share as the UI and commands may see it: no tokens and no hashes.
@@ -385,6 +388,8 @@ pub struct ShareView {
     pub allow_chat: bool,
     /// Guests may call the host while the agent waits for an answer.
     pub allow_nudge: bool,
+    /// The number of the question that the agent waits with, see [`Room::question`].
+    pub question: Option<u64>,
     pub participants: Vec<ParticipantView>,
     pub common: Option<CommonView>,
 }
@@ -613,6 +618,7 @@ impl Registry {
             requests_from: e.room.requests.map(|allowed| allowed.from).unwrap_or_default(),
             allow_chat: e.room.allows_chat(),
             allow_nudge: e.room.allows_nudge(),
+            question: (!e.paused && e.waits_for_host()).then(|| e.room.question()),
             participants: e.room.views(connected),
             common: common(e),
             terminal_id: e.share.terminal_id.clone(),
@@ -1049,8 +1055,20 @@ impl Registry {
         if let Some(kind) = status.as_mut().and_then(|s| s.kind.as_mut()) {
             cut_chars(kind, MAX_WORD_CHARS);
         }
-        let inner = self.lock();
-        inner.of_terminal(terminal_id).map(|e| replace_if_new(&e.status, status)).is_some()
+        let mut inner = self.lock();
+        let Some(entry) = inner.shares.values_mut().find(|e| e.share.terminal_id == terminal_id) else {
+            return false;
+        };
+        let waited = entry.waits_for_host();
+        replace_if_new(&entry.status, status);
+        let waits = entry.waits_for_host();
+        if waits && !waited {
+            entry.room.next_question();
+        }
+        if waits != waited {
+            self.emit(ShareEvent::Asks);
+        }
+        true
     }
 
     /// The whole list each time, with the same rules as [`Registry::publish_status`]. Only the

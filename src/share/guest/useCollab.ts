@@ -75,10 +75,9 @@ export function useCollab(
         setChat(old => withChatAnswer(old, msg));
         break;
       case 'nudge': {
-        const { ok, wait } = msg;
-        setCall({ called: ok, until: Date.now() + wait * 1_000 });
-        const { called, callWait } = stringsRef.current;
-        if (wait > 0) speak(ok ? called(wait) : callWait(wait));
+        const until = Date.now() + msg.wait * 1_000;
+        // A late answer to a press about the last question says nothing about the next one.
+        setCall(old => ({ called: msg.ok && old === 'asked', until }));
         break;
       }
       case 'chats': setChat(old => withChats(old, msg.items, youRef.current)); break;
@@ -119,8 +118,15 @@ export function useCollab(
 
   // The host was not called to the next question, but the time still runs.
   useEffect(() => {
-    if (!waiting) setCall(old => (old && old !== 'asked' && old.called ? { ...old, called: false } : old));
+    if (!waiting) setCall(old => (old === 'asked' ? null : old?.called ? { ...old, called: false } : old));
   }, [waiting]);
+  // Said once, when the answer comes.
+  useEffect(() => {
+    if (!waiting || !call || call === 'asked') return;
+    const left = Math.ceil((call.until - Date.now()) / 1_000);
+    const { called, callWait } = stringsRef.current;
+    if (left > 0) speak(call.called ? called(left) : callWait(left));
+  }, [call, speak]);
 
   const you = hello?.you ?? null;
   // What this guest has cancelled is gone at once: the line and the history come later. A row that the

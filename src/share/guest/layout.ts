@@ -17,7 +17,10 @@ export function layoutFor({ width, height }: Size): GuestLayout {
 /** `short` has no bar: status and menu button float over the top of the terminal, this high from
  *  the top edge (less the terminal's own padding). See `.share-header` in guest.css. */
 const FLOATING_HEADER = 44;
-export const roomAboveFor = (layout: GuestLayout): number => (layout === 'short' ? FLOATING_HEADER : 0);
+/** With the banner of HostNeeded.tsx below it, see needed.css. */
+const FLOATING_BANNER = 108;
+export const roomAboveFor = (layout: GuestLayout, banner: boolean): number =>
+  (layout !== 'short' ? 0 : banner ? FLOATING_BANNER : FLOATING_HEADER);
 
 /** After this time (ms) only the coloured dot and the menu button are left of it. */
 export const HEADER_SHRINKS_AFTER = 4_000;

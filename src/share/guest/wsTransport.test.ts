@@ -118,11 +118,12 @@ describe('createWsTransport', () => {
     it('is what the server expects, with an id for the answer', () => {
       const { transport, goLive, sent } = setup();
       goLive();
-      const { request, chat: message, typing: mark } = fixture.client;
+      const { request, chat: message, typing: mark, nudge } = fixture.client;
       expect(transport.sendRequest(request.text)).toBe(request.id);
       expect(transport.sendChat(message.room as 'host', message.text)).toBe(message.id);
       transport.setTyping(true);
-      expect(sent()).toEqual([request, message, mark]);
+      expect(transport.nudge?.()).toBe(true);
+      expect(sent()).toEqual([request, message, mark, nudge]);
     });
 
     it('waits for the greeting, and is refused without a connection', () => {

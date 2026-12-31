@@ -266,11 +266,19 @@ What Ctrl+U and Ctrl+C do to the text was measured in Claude Code 2.1.358, and i
 While the agent waits for an approval or an answer, only you can go on. Every guest, also one who only
 watches, then reads "The host has to answer a question in the terminal" and can press **Call the host**.
 
+- They read it once the question has been open for 1.5 seconds. A dialog that the app approves by itself is
+  gone before that.
 - The app shows one notice with the guest's name and the tab; click it to go there. More calls about the same
-  question, or within a minute, go into the same notice with a count. A name that the guest chose says so.
-- While you are not looking at the app window, the system shows a notification too, if your settings for
-  waiting agents allow it, with the sound you chose there. The window never comes forward by itself.
+  question go into the same notice with a count; the next question starts a new one. A name that the guest
+  chose says so. The notice goes away when the question is answered.
+- While no window of the app has the focus, the system shows a notification too, if your settings for
+  waiting agents allow it, with the sound you chose there. It names the tab, but not the guest. No window
+  comes forward by itself.
 - The list of participants says "called just now" for a minute, or until the question is answered.
+- **A tab in a window of its own:** the notice appears in the main window only, so you may miss it while you
+  work in another window of the app; no notification of the system comes then either. A click on it leads to
+  the tab's place in the main window, where a button shows the other window. Such a tab has no list of
+  participants, so there is no "called just now" either.
 - A call types nothing and answers nothing.
 - Each guest can call once in 30 seconds, and all guests of the tab together three times a minute. The page
   counts down. A guest whose input you blocked cannot call.

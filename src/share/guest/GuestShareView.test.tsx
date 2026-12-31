@@ -219,7 +219,6 @@ describe('GuestShareView', () => {
     expect(regions).toHaveLength(3); // the third: that the host is needed
     state({ phase: 'live' });
     message({ t: 'status', status: { state: 'blocked' } });
-    expect(regions[2].textContent).toBe(ko.hostNeeded);
     state({ phase: 'reconnecting' });
     state({ phase: 'ended', reason: 'slow' });
     expect([...container.querySelectorAll('[role="status"]')]).toEqual(regions);

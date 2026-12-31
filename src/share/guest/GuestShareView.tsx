@@ -138,7 +138,15 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const [lastUpdate, setLastUpdate] = useState(0);
   const live = state.phase === 'live';
   /** An approval or a question is open in the terminal. Only the host can answer it. */
-  const needsHost = live && status?.state === 'blocked';
+  const asksHost = live && status?.state === 'blocked';
+  // Not at once: some dialogs the host's app approves by itself, and those are gone within this time.
+  const [asksLong, setAsksLong] = useState(false);
+  useEffect(() => {
+    if (!asksHost) return;
+    const timer = setTimeout(() => setAsksLong(true), 1_500);
+    return () => { clearTimeout(timer); setAsksLong(false); };
+  }, [asksHost]);
+  const needsHost = asksHost && asksLong;
   const collab = useCollab(transport, strings, hello, history, live, needsHost);
   const { receive, phaseChanged, readRoom, canRequest } = collab;
   const [drafts, setDrafts] = useState(NO_DRAFTS);
@@ -160,7 +168,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const panelWidth = historyWidth(prefs.historyWidth, size.width);
   // Not measured (yet): treated as a large view.
   const minFont = minFontFor(size.height || Infinity);
-  const roomAbove = roomAboveFor(layout);
+  const roomAbove = roomAboveFor(layout, needsHost);
   const frameRef = useRef({ minFont, roomAbove });
   frameRef.current = { minFont, roomAbove };
   const [compact, setCompact] = useState(false);

@@ -373,6 +373,9 @@ export const shareEn = {
   'share.host.allowNudgeHint': 'While the agent waits for your answer, guests can press "Call the host" and you get a notice. Nothing is typed or answered by it.',
   'share.host.nudgeOne': '{name} is waiting for your answer',
   'share.host.nudgeMany': '{name} waiting for your answer · {count} calls',
+  // For a notification of the system: without the name, like chatNews.
+  'share.host.nudgeNews': 'A guest is waiting for your answer',
+  'share.host.nudgeNewsMany': 'A guest is waiting for your answer · {count} calls',
   'share.host.calledNow': 'called just now',
 };
 
@@ -728,5 +731,7 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.allowNudgeHint': '에이전트가 내 답을 기다리는 동안 손님이 "주인 부르기"를 누를 수 있고, 나에게 알림이 옵니다. 터미널에 입력되거나 대신 답하는 것은 없습니다.',
   'share.host.nudgeOne': '{name} 님이 답을 기다리고 있어요',
   'share.host.nudgeMany': '{name} 님이 답을 기다리고 있어요 · {count}번 불렀어요',
+  'share.host.nudgeNews': '손님이 답을 기다리고 있어요',
+  'share.host.nudgeNewsMany': '손님이 답을 기다리고 있어요 · {count}번 불렀어요',
   'share.host.calledNow': '방금 불렀어요',
 };

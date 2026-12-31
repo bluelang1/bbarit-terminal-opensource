@@ -199,8 +199,8 @@ async function operate() {
     await pause();
   }
   if (params.get('emoji') === 'open') find('.share-emoji-toggle')?.click();
-  // ?call=1 (with ?status=blocked): the host is called
-  if (params.has('call')) find('.share-needed button')?.click();
+  // ?call=1 (with ?status=blocked): the host is called, once the banner is there
+  if (params.has('call')) setTimeout(() => find('.share-needed button')?.click(), 2_000);
   const draft = numberParam('draft');
   if (draft) write('가나다 '.repeat(draft).slice(0, draft));
 }

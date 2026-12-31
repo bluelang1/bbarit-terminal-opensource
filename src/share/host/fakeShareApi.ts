@@ -79,6 +79,8 @@ export interface FakeShareApi extends ShareApi {
   typing(shareId: string, ids: string[]): void;
   /** Calls the host. The real server lets only so many of them through. */
   nudge(shareId: string, participantId: string): void;
+  /** The agent waits with this question. Left out: it was answered. */
+  asks(shareId: string, question?: number): void;
   /** Another program is in front in the tab: the server turns requests off. */
   agentChanged(shareId: string): void;
   /** Returns the id of the request. Sent even when requests are off, unlike the real server. */
@@ -406,10 +408,11 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     async allowChat({ shareId, on }) { find(shareId); change(shareId, (s) => ({ ...s, allowChat: on })); },
     async allowNudge({ shareId, on }) { find(shareId); change(shareId, (s) => ({ ...s, allowNudge: on })); },
     nudge(shareId, participantId) {
-      const { terminalId, participants } = find(shareId);
+      const { terminalId, participants, question = 0 } = find(shareId);
       const { id, name, invite } = participants.find((p) => p.id === participantId)!;
-      nudges.tell({ shareId, terminalId, author: { id, name, invite } });
+      nudges.tell({ shareId, terminalId, question, author: { id, name, invite } });
     },
+    asks(shareId, question) { change(shareId, (s) => ({ ...s, question })); },
     onNudge: nudges.on,
     async commonOpen({ shareId, open }) {
       if (!find(shareId).common) throw refusal('commonOff');

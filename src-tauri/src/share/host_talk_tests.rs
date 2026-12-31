@@ -268,7 +268,7 @@ async fn what_one_guest_writes_to_the_host_no_other_guest_sees() {
         assert_eq!(answer.last(), Some(&expected));
     }
     let author = json!({ "id": two_id, "name": "mina (2)", "invite": "common" });
-    let call = json!({ "shareId": share, "terminalId": "t1", "author": author });
+    let call = json!({ "shareId": share, "terminalId": "t1", "question": 1, "author": author });
     rig.until("the call", |r| locked(&r.told).contains(&call)).await;
     assert_eq!(locked(&rig.told).iter().filter(|n| **n == call).count(), 1);
 

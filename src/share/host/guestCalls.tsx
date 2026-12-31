@@ -1,79 +1,109 @@
 // Guests who call the host, because the agent in a shared tab waits for an answer: one notice for each
-// share, however many calls there are, and a mark in the list of participants. Nothing here types or
-// answers anything.
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+// share, however many calls there are about the same question, and a mark in the list of participants.
+// Which question it is, and that it was answered, comes from the Rust side: this window does not hear the
+// reports of an agent whose tab is in a window of its own. Nothing here types or answers anything.
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
-import { AGENT_STATUS_EVENT, type AgentStatusEventDetail } from '../../terminal/agentAlert';
-import type { ShareApi } from './shareApi';
+import { getAllWindows } from '@tauri-apps/api/window';
+import { isUserLooking } from '../../terminal/agentAlert';
 import type { ShareStore } from './shareStore';
+import type { ShareToast } from './ShareHostRoot';
 import { fill, shownName, type ShareStrings } from './strings';
 
-/** Calls that belong together, and how long the list says that somebody called. */
+/** How long the list says that somebody called. */
 export const CALL_RECENT_MS = 60_000;
+/** A notice names this many people at most, the last ones. */
+const NAMES_SHOWN = 3;
 
-type Call = Parameters<Parameters<ShareApi['onNudge']>[0]>[0] & { at: number };
+interface Calls {
+  question: number;
+  count: number;
+  /** By participant; who called last comes last. */
+  by: ReadonlyMap<string, { name: string; at: number }>;
+}
 
-/** Oldest first. The same array until something changes. */
-let recent: readonly Call[] = [];
-let timer: ReturnType<typeof setTimeout> | undefined;
+/** By share: the calls about the question that is open now. */
+let calls: ReadonlyMap<string, Calls> = new Map();
 const listeners = new Set<() => void>();
-
-function keep(next: readonly Call[]) {
-  if (next.length === recent.length && next.every((call, i) => call === recent[i])) return;
-  recent = next;
-  clearTimeout(timer);
-  if (recent.length > 0) {
-    timer = setTimeout(() => keep(recent.filter(isRecent)), Math.max(0, recent[0].at + CALL_RECENT_MS - Date.now()));
-  }
+const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
+function keep(next: ReadonlyMap<string, Calls>) {
+  calls = next;
   listeners.forEach((fn) => fn());
 }
-const isRecent = (call: Call) => Date.now() - call.at < CALL_RECENT_MS;
-const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 
 /** In the list of participants. Gone once the question is answered. */
 export function CalledMark({ shareId, participantId, s }: { shareId: string; participantId: string; s: ShareStrings }) {
-  const calls = useSyncExternalStore(subscribe, () => recent);
-  const called = calls.some((call) => call.shareId === shareId && call.author.id === participantId);
-  return called ? <> · <strong>{s.calledNow}</strong></> : null;
-}
-
-export interface CallNews {
-  shareId: string;
-  terminalId: string;
-  /** Who, and how often. A name that the guest chose says so itself. */
-  title: string;
-  tabName: string;
-}
-
-/** Once, in the main window: the only one that is told of calls. */
-export function useGuestCalls(store: ShareStore, s: ShareStrings, tell: (news: CallNews) => void): void {
-  const latest = useRef({ s, tell });
-  latest.current = { s, tell };
+  const until = useSyncExternalStore(subscribe, () => (calls.get(shareId)?.by.get(participantId)?.at ?? -CALL_RECENT_MS) + CALL_RECENT_MS);
+  const [, redraw] = useState(0);
   useEffect(() => {
-    const listening = store.api.onNudge((call) => {
-      const { shareId, terminalId } = call;
-      const share = store.getSnapshot().shares.find((one) => one.shareId === shareId);
-      if (!share) return;
-      keep([...recent.filter(isRecent), { ...call, at: Date.now() }]);
-      const { s: texts, tell: show } = latest.current;
-      const calls = recent.filter((one) => one.shareId === shareId);
-      const names = new Map(calls.map(({ author }) => [author.id, shownName(author.name, author.invite === 'common', texts)]));
-      const template = calls.length > 1 ? texts.nudgeMany : texts.nudgeOne;
-      show({ shareId, terminalId, tabName: share.tabName, title: fill(template, { name: [...names.values()].join(', '), count: calls.length }) });
+    if (until <= Date.now()) return;
+    const timer = setTimeout(() => redraw((n) => n + 1), until - Date.now());
+    return () => clearTimeout(timer);
+  }, [until]);
+  return Date.now() < until ? <> · <strong>{s.calledNow}</strong></> : null;
+}
+
+/** Any window of the app, that of a popped-out terminal too. */
+async function appHasFocus(): Promise<boolean> {
+  if (isUserLooking(true)) return true;
+  if (!isTauri()) return false;
+  const focused = await Promise.all((await getAllWindows()).map((one) => one.isFocused()));
+  return focused.includes(true);
+}
+
+interface Outlets {
+  toast(toast: ShareToast): void;
+  dismissToast?(id: string): void;
+  notify(title: string, body: string): void;
+}
+
+const toastId = (shareId: string) => `share-nudge:${shareId}`;
+
+/**
+ * Once, in the main window: the only one that is told of calls. The window never comes forward for a guest.
+ * Whether the system says anything is up to the settings.
+ */
+export function useGuestCalls(store: ShareStore, s: ShareStrings, outlets: Outlets): void {
+  const latest = useRef({ s, outlets });
+  latest.current = { s, outlets };
+  useEffect(() => {
+    const shareOf = (shareId: string) => store.getSnapshot().shares.find((one) => one.shareId === shareId);
+    const listening = store.api.onNudge(({ shareId, terminalId, question, author }) => {
+      const share = shareOf(shareId);
+      // The state of a new question comes before the calls about it, so any other number means: answered by now.
+      if (!share || share.question !== question) return;
+      const { s: texts, outlets: { toast, notify } } = latest.current;
+      const before = calls.get(shareId);
+      const by = new Map(before?.by);
+      by.delete(author.id);
+      by.set(author.id, { name: shownName(author.name, author.invite === 'common', texts), at: Date.now() });
+      const count = (before?.count ?? 0) + 1;
+      keep(new Map(calls).set(shareId, { question, count, by }));
+
+      const names = [...by.values()].map(({ name }) => name);
+      const name = (names.length > NAMES_SHOWN ? '… ' : '') + names.slice(-NAMES_SHOWN).join(', ');
+      toast({ id: toastId(shareId), terminalId, title: fill(count > 1 ? texts.nudgeMany : texts.nudgeOne, { name, count }), text: share.tabName });
+      // Outside the app only fixed words: a guest must not choose what a notification of the system says.
+      const news = fill(count > 1 ? texts.nudgeNewsMany : texts.nudgeNews, { count });
+      void appHasFocus().catch(() => false).then((focused) => { if (!focused) notify(news, share.tabName); });
     }).catch(() => {
       if (isTauri()) console.error('[Share] cannot listen for guests who call');
       return () => {};
     });
-    // The next question starts with a count of its own.
-    const onStatus = (e: Event) => {
-      const { terminalId, state, cleared } = (e as CustomEvent<AgentStatusEventDetail>).detail;
-      if (state !== 'blocked' || cleared) keep(recent.filter((call) => call.terminalId !== terminalId));
-    };
-    window.addEventListener(AGENT_STATUS_EVENT, onStatus);
+    const stopWatching = store.subscribe(() => {
+      const over = [...calls].filter(([shareId, { question }]) => shareOf(shareId)?.question !== question);
+      if (over.length === 0) return;
+      const left = new Map(calls);
+      for (const [shareId] of over) {
+        left.delete(shareId);
+        latest.current.outlets.dismissToast?.(toastId(shareId));
+      }
+      keep(left);
+    });
     return () => {
-      window.removeEventListener(AGENT_STATUS_EVENT, onStatus);
+      stopWatching();
       void listening.then((stop) => stop());
-      keep([]);
+      keep(new Map());
     };
   }, [store]);
 }
