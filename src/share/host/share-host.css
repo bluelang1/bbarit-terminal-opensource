@@ -512,13 +512,24 @@
       calc(clamp(0, (0.18 - y) * 99999, 1) * 1.089));
   }
 }
-/* A row for a mouse, which fits into the narrowest panel. One class more than in reactions.css. */
-.share-chat .share-react.share-react.share-react.share-react button.share-react-quick { width: 32px; height: 32px; font-size: 18px; }
-.share-chat .share-react.share-react.share-react.share-react button.share-react-copy { height: 32px; }
+/* A row for a mouse: its seven buttons are one line in the narrowest panel (240px). One class more than in
+   reactions.css. */
+.share-chat .share-react.share-react.share-react.share-react button.share-react-quick { width: 30px; height: 30px; font-size: 18px; }
+.share-chat .share-react.share-react.share-react.share-react button.share-react-copy { height: 30px; }
+/* The words of the chat, not those of a button. Emoji keep their own font. */
+.share-chat .share-react.share-react.share-react.share-react :is(button.share-pill, button.share-react-copy, button.share-react-more) { font-family: inherit; }
+.share-chat .share-react.share-react.share-react.share-react :is(button.share-pill, button.share-react-copy) { font-size: inherit; }
+.share-chat .share-react-names { font-size: inherit; }
+/* Round like the bubbles, as on the guest page. The app makes every button square with !important (index.css). */
+.share-chat .share-react button.share-pill { border-radius: 13px !important; }
+.share-chat .share-react button.share-react-button { border-radius: 14px !important; }
+.share-chat .share-react :is(button.share-react-quick, button.share-react-copy) { border-radius: 6px !important; }
+.share-chat .share-react :is(.share-react-row, .share-react-names) { border-radius: 8px; }
 .share-react .share-name { unicode-bidi: isolate; }
 /* The edge is something that nobody can write into a name. */
 .share-mark-host { padding: 0 4px; border: 1px solid currentColor; border-radius: 5px; font-size: 11px; line-height: 14px; }
 .share-mark-chosen { font-size: 11px; font-style: italic; }
+:is(.share-mark-host, .share-mark-chosen) { white-space: nowrap; }
 /* It has no height while it is empty, and takes no gap of the form. */
 .share-chat .share-react-place { margin-bottom: -6px; }
 .share-chat .share-react-note { color: var(--share-bad); font-size: 12px; }

@@ -20,6 +20,8 @@ import './reactions.css';
 const GAP = 4;
 /** The list of names is not made smaller than this (px), or as high as the list of messages. */
 const NAMES_MIN = 96;
+/** Smaller, down to one name that scrolls, when only that keeps it off its own message. */
+const NAMES_LEAST = 36;
 
 const touchOnly = (): boolean => window.matchMedia?.('(hover: none)').matches ?? false;
 
@@ -212,8 +214,12 @@ function NameList({ reactions, reaction }: { reactions: Reactions; reaction: Rea
     let top = at.bottom + GAP;
     if (below < all) {
       const bubble = line.firstElementChild!.getBoundingClientRect().top;
-      if (bubble - frame.top - 2 * GAP >= all) top = bubble - GAP - all;
-      else {
+      const over = bubble - frame.top - 2 * GAP;
+      if (over >= all) top = bubble - GAP - all;
+      else if (Math.max(over, below) >= NAMES_LEAST) {
+        height = Math.max(over, below);
+        if (over > below) top = bubble - GAP - height;
+      } else {
         height = Math.min(all, Math.max(above, below, NAMES_MIN), frame.height - 2 * GAP);
         if (above > below) top = at.top - GAP - height;
         top = Math.max(frame.top + GAP, Math.min(top, frame.bottom - GAP - height));

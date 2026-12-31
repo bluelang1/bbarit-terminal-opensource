@@ -271,6 +271,30 @@ describe('in the guest page', () => {
     expect([view.find('.share-react-names'), view.find('.share-history')!.hidden]).toEqual([null, false]);
   });
 
+  it('makes the list of names smaller rather than put it on its own message, unless only a line would be left', () => {
+    vi.useFakeTimers();
+    const view = setup();
+    /** In a list 200 px high, with the pill near its end: [height, top in the list] of names that need 120 px. */
+    const placed = (bubbleTop: number) => {
+      const rects: Record<string, [top: number, bottom: number]> = {
+        'share-chats': [0, 200], 'share-react': [bubbleTop, 184], 'share-react-line': [bubbleTop, 150], 'share-pill': [154, 180],
+      };
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(120);
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const [top, bottom] = rects[this.classList[0]] ?? [0, 0];
+        return new DOMRect(0, top, 300, bottom - top);
+      });
+      pointer(view.pill('👍')!, 'pointerover', { pointerType: 'mouse' });
+      wait(NAMES_AFTER_MS);
+      const { maxHeight, top } = view.find('.share-react-names')!.style;
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      return [parseFloat(maxHeight), parseFloat(top) + bubbleTop];
+    };
+    expect(placed(80)).toEqual([72, 4]);
+    expect(placed(130)).toEqual([120, 6]);
+    expect(placed(20)).toEqual([120, 30]);
+  });
+
   describe('a finger that stays', () => {
     const bubble = (view: ReturnType<typeof setup>) => view.find('.share-chat-text')!;
     beforeEach(() => { vi.useFakeTimers(); });
