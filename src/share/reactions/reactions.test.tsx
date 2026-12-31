@@ -275,21 +275,26 @@ describe('in the guest page', () => {
     vi.useFakeTimers();
     const view = setup();
     /** In a list 200 px high, with the pill near its end: [height, top in the list] of names that need 120 px. */
-    const placed = (bubbleTop: number) => {
+    const placed = (bubbleTop: number, thenScrolledBy = 0) => {
       const rects: Record<string, [top: number, bottom: number]> = {
-        'share-chats': [0, 200], 'share-react': [bubbleTop, 184], 'share-react-line': [bubbleTop, 150], 'share-pill': [154, 180],
+        'share-react': [bubbleTop, 184], 'share-react-line': [bubbleTop, 150], 'share-pill': [154, 180],
       };
+      let scrolled = 0;
       vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(120);
       vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        if (this.classList.contains('share-chats')) return new DOMRect(0, 0, 300, 200);
         const [top, bottom] = rects[this.classList[0]] ?? [0, 0];
-        return new DOMRect(0, top, 300, bottom - top);
+        return new DOMRect(0, top - scrolled, 300, bottom - top);
       });
       pointer(view.pill('👍')!, 'pointerover', { pointerType: 'mouse' });
       wait(NAMES_AFTER_MS);
+      scrolled = thenScrolledBy;
+      if (scrolled) fireEvent.scroll(view.find('.share-chats')!);
       const { maxHeight, top } = view.find('.share-react-names')!.style;
       fireEvent.keyDown(document.body, { key: 'Escape' });
-      return [parseFloat(maxHeight), parseFloat(top) + bubbleTop];
+      return [parseFloat(maxHeight), parseFloat(top) + bubbleTop - scrolled];
     };
+    expect(placed(130, 100)).toEqual([112, 84]);
     expect(placed(80)).toEqual([72, 4]);
     expect(placed(130)).toEqual([120, 6]);
     expect(placed(20)).toEqual([120, 30]);
@@ -316,7 +321,35 @@ describe('in the guest page', () => {
       expect(view.row()).toBeNull();
     });
 
+    it('goes on while something else on the page scrolls, as the terminal does with every line', () => {
+      const view = setup();
+      pointer(bubble(view), 'pointerdown');
+      wait(LONG_PRESS_MS / 2);
+      const other = document.body.appendChild(document.createElement('div'));
+      fireEvent.scroll(other);
+      other.remove();
+      wait(LONG_PRESS_MS / 2);
+      expect(view.row()).not.toBeNull();
+    });
+
+    it.each(['before', 'after'])('and Copy leave the panel open that + opens %s the text is copied', async (when) => {
+      let done = () => {};
+      vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText: () => new Promise<void>(ok => { done = ok; }) } } }));
+      const view = setup();
+      pointer(bubble(view), 'pointerdown');
+      wait(LONG_PRESS_MS);
+      pointer(document.body, 'pointerup');
+      const copied = () => act(async () => { done(); });
+      fireEvent.click(view.find('.share-react-copy')!);
+      if (when === 'after') { await copied(); wait(300); }
+      fireEvent.click(view.find('.share-react-more')!);
+      if (when === 'before') await copied();
+      wait(2_000);
+      expect(view.find('.share-emoji')).not.toBeNull();
+    });
+
     it.each<[string, (view: ReturnType<typeof setup>) => void]>([
+      ['the page around the list is scrolled', () => { fireEvent.scroll(document); }],
       ['it moves', () => pointer(document.body, 'pointermove', { y: 11 })],
       ['it goes up', () => pointer(document.body, 'pointerup')],
       ['the list is scrolled', view => { fireEvent.scroll(view.find('.share-chats')!); }],

@@ -267,3 +267,17 @@ screen: the pill grows in within 150 ms (not with `prefers-reduced-motion`), and
    opens together with the row. The other way is a small button that always shows on phones.
 3. **Is section 6 enough for a reaction to one's own message?** Recommended: yes, and nothing while the chat is closed. A mark on the Chat
    button would be a second kind of unread state on both sides.
+
+## 12. As built
+
+The owner said yes to all three questions of section 11. What differs from the sections above, or was open there:
+
+- The components are in `ts/reactions/MessageReactions.tsx`, their state in `useReactions.ts` (section 5 said `Reactions.tsx`, which the Mac's
+  file system takes for `reactions.ts`).
+- The sentence of the guide is in `guide.step.share-requests.body`, which already explains the chat, not in `share-tab`.
+- Pills grow in only at one's own messages.
+- The host cannot react in the 1:1 room of a guest who was removed (`participantNotFound`), as nothing can be written there either.
+- A repeat that changes nothing still counts for the rates.
+- The app has no look for a change that is on its way. A second press before the event of the first is ignored.
+- The host's own pill in the app has the name, "(host)" and "(you)", as the guests see it, and not "Me".
+- The list of names gets smaller and scrolls before it covers its own message. Only where a message fills a very low list it still does.

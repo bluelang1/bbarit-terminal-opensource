@@ -10,6 +10,7 @@ import { PromptLibraryPanel } from '../../components/PromptLibraryPanel';
 import { setSessionPromptPanelTab } from '../../promptPanelTab';
 import { setAgentPresenceHost } from '../../terminal/agentPresence';
 import type { ReactionChange } from '../protocol';
+import { NAMES_AFTER_MS } from '../reactions/useReactions';
 import { ChatPanel } from './ChatPanel';
 import { chatStoreFor, directRoom } from './chatStore';
 import { createFakeShareApi, fakeCommon, fakeParticipant, fakeShare, type FakeOptions } from './fakeShareApi';
@@ -383,6 +384,53 @@ describe('ChatPanel', () => {
       expect([...line('a').querySelectorAll('.share-react-names li')].map((one) => one.textContent!.trim())).toEqual(['민수', `지영 ${s.markChosen}`, '서준']);
       // The app shows a title as a tooltip of its own, over the names.
       expect(line('a').querySelector('.share-pills [title], .share-react-names [title], button[title]')).toBeNull();
+    });
+
+    it('are asked for once, however often a pill is pressed before the change shows', async () => {
+      const { api } = await open({}, { chats: [old('a', { reactions: [{ emoji: '👍', by: [by] }] })] });
+      const real = api.chatReact;
+      let arrive = () => {};
+      const react = vi.spyOn(api, 'chatReact').mockImplementation(async (args) => { arrive = () => { void real(args); }; });
+      const press = () => act(async () => { fireEvent.click(pills('a')[0]); });
+      const asked = () => react.mock.calls.map(([{ on }]) => on);
+      await press();
+      await press();
+      expect(asked()).toEqual([true]);
+      await act(async () => { arrive(); });
+      await press();
+      await press();
+      expect(asked()).toEqual([true, false]);
+      await act(async () => { arrive(); });
+      // A refused one can be tried again at once.
+      react.mockRejectedValueOnce({ code: 'reactionsFull', message: '' });
+      await press();
+      await press();
+      expect(asked()).toEqual([true, false, true, true]);
+    });
+
+    it('leave Escape to the field that has the focus while the mouse rests on a pill', async () => {
+      await open({}, { chats: [old('a', { reactions: [{ emoji: '👍', by: [by] }] })] });
+      const terminal = document.body.appendChild(document.createElement('textarea'));
+      const heard = vi.fn();
+      for (const one of [terminal, document.querySelector('.share-chat')!]) one.addEventListener('keydown', heard);
+      const names = () => line('a').querySelector('.share-react-names');
+      vi.useFakeTimers();
+      try {
+        for (const [focus, times] of [[terminal, 1], [field(), 0]] as const) {
+          heard.mockClear();
+          focus.focus();
+          const over = new MouseEvent('pointerover', { bubbles: true });
+          Object.defineProperty(over, 'pointerType', { value: 'mouse' });
+          act(() => { pills('a')[0].dispatchEvent(over); });
+          act(() => { vi.advanceTimersByTime(NAMES_AFTER_MS); });
+          expect(names()).not.toBeNull();
+          expect(fireEvent.keyDown(focus, { key: 'Escape' })).toBe(times === 1);
+          expect([names(), heard.mock.calls.length]).toEqual([null, times]);
+        }
+      } finally {
+        vi.useRealTimers();
+        terminal.remove();
+      }
     });
 
     it('come from the panel, too, which leaves the field alone', async () => {

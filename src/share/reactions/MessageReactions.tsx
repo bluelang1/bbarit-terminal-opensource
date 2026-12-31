@@ -202,32 +202,39 @@ function NameList({ reactions, reaction }: { reactions: Reactions; reaction: Rea
   useLayoutEffect(() => {
     const box = boxRef.current!;
     const line = box.parentElement!;
-    const pill = [...line.querySelectorAll<HTMLElement>('.share-pill')].find(one => one.querySelector('.share-pill-emoji')?.textContent === emoji);
-    if (!pill) return;
-    const [frame, around, at] = [(listRef.current ?? line).getBoundingClientRect(), line.getBoundingClientRect(), pill.getBoundingClientRect()];
-    box.style.maxHeight = '';
-    const all = box.offsetHeight;
-    const below = frame.bottom - at.bottom - 2 * GAP;
-    const above = at.top - frame.top - 2 * GAP;
-    // Under the pill, or over the bubble: neither hides the message. In a small list there is no such place.
-    let height = all;
-    let top = at.bottom + GAP;
-    if (below < all) {
-      const bubble = line.firstElementChild!.getBoundingClientRect().top;
-      const over = bubble - frame.top - 2 * GAP;
-      if (over >= all) top = bubble - GAP - all;
-      else if (Math.max(over, below) >= NAMES_LEAST) {
-        height = Math.max(over, below);
-        if (over > below) top = bubble - GAP - height;
-      } else {
-        height = Math.min(all, Math.max(above, below, NAMES_MIN), frame.height - 2 * GAP);
-        if (above > below) top = at.top - GAP - height;
-        top = Math.max(frame.top + GAP, Math.min(top, frame.bottom - GAP - height));
+    const list = listRef.current;
+    const put = () => {
+      const pill = [...line.querySelectorAll<HTMLElement>('.share-pill')].find(one => one.querySelector('.share-pill-emoji')?.textContent === emoji);
+      if (!pill) return;
+      const [frame, around, at] = [(list ?? line).getBoundingClientRect(), line.getBoundingClientRect(), pill.getBoundingClientRect()];
+      box.style.maxHeight = '';
+      const all = box.offsetHeight;
+      const below = frame.bottom - at.bottom - 2 * GAP;
+      const above = at.top - frame.top - 2 * GAP;
+      // Under the pill, or over the bubble: neither hides the message. In a small list there is no such place.
+      let height = all;
+      let top = at.bottom + GAP;
+      if (below < all) {
+        const bubble = line.firstElementChild!.getBoundingClientRect().top;
+        const over = bubble - frame.top - 2 * GAP;
+        if (over >= all) top = bubble - GAP - all;
+        else if (Math.max(over, below) >= NAMES_LEAST) {
+          height = Math.max(over, below);
+          if (over > below) top = bubble - GAP - height;
+        } else {
+          height = Math.min(all, Math.max(above, below, NAMES_MIN), frame.height - 2 * GAP);
+          if (above > below) top = at.top - GAP - height;
+          top = Math.max(frame.top + GAP, Math.min(top, frame.bottom - GAP - height));
+        }
       }
-    }
-    box.style.maxHeight = `${height}px`;
-    box.style.top = `${top - around.top}px`;
-    box.style.left = `${Math.max(0, Math.min(at.left - around.left, around.width - box.offsetWidth))}px`;
+      box.style.maxHeight = `${height}px`;
+      box.style.top = `${top - around.top}px`;
+      box.style.left = `${Math.max(0, Math.min(at.left - around.left, around.width - box.offsetWidth))}px`;
+    };
+    put();
+    // A pill that the keyboard goes to is brought into sight after its names have opened.
+    list?.addEventListener('scroll', put, { passive: true });
+    return () => list?.removeEventListener('scroll', put);
   }, [listRef, emoji, by]);
   return (
     <div

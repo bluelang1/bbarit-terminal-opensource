@@ -1,5 +1,5 @@
 // What is open at the messages of a chat list, where its one Tab stop is, and what a press does. The
-// parts that draw it are in Reactions.tsx.
+// parts that draw it are in MessageReactions.tsx.
 
 import {
   useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode,
@@ -173,9 +173,12 @@ export function useReactions<T extends Reactable>({
         return;
       }
       if (event.key !== 'Escape' || event.isComposing) return;
+      hide();
+      // The mouse can rest on a pill while somebody types elsewhere: that Escape is for the terminal, say.
+      const { target } = event;
+      if (target instanceof Element && target !== document.body && !listRef.current?.parentElement?.contains(target)) return;
       event.stopPropagation();
       event.preventDefault();
-      hide();
     };
     document.addEventListener('pointerdown', onPress, true);
     window.addEventListener('keydown', onKey, true);
@@ -223,7 +226,10 @@ export function useReactions<T extends Reactable>({
       }, listen);
       document.addEventListener('pointerup', end, listen);
       document.addEventListener('pointercancel', end, listen);
-      document.addEventListener('scroll', end, listen);
+      // Of the list or something around it. The terminal scrolls with every line of its output.
+      document.addEventListener('scroll', ({ target: scrolled }) => {
+        if (scrolled instanceof Node && scrolled.contains(listRef.current)) end();
+      }, listen);
       // A second finger. This listener comes too late for the first one.
       document.addEventListener('pointerdown', second => { if (second.pointerId !== pointerId) end(); }, listen);
       // Android says it by itself, sooner or later than this.
@@ -256,11 +262,13 @@ export function useReactions<T extends Reactable>({
       close(false);
     });
   };
+  // Closes the row only: the panel can be open by now, also before the text was copied.
+  const rowIsOpen = opened?.what === 'row';
   useEffect(() => {
-    if (!copied) return;
+    if (!copied || !rowIsOpen) return;
     const wait = setTimeout(() => { setCopied(false); close(true); }, COPIED_FOR);
     return () => clearTimeout(wait);
-  }, [copied, close]);
+  }, [copied, rowIsOpen, close]);
   useLayoutEffect(() => {
     const line = selectable !== null && linesIn(listRef.current).find(({ dataset }) => dataset.ref === selectable);
     if (line) document.getSelection()?.selectAllChildren(line.querySelector('.share-chat-text') ?? line);
@@ -295,7 +303,7 @@ export function useReactions<T extends Reactable>({
     note: note?.text ?? problem,
     reactionsOf: (ref: string): readonly Reaction[] => shown.get(ref) ?? [],
     isPending: (ref: string, emoji: string) => pending.some(asked => asked.ref === ref && emojiKey(asked.emoji) === emojiKey(emoji)),
-    openPanel: () => setOpened(now => now && { ...now, what: 'panel' }),
+    openPanel: () => { setCopied(false); setOpened(now => now && { ...now, what: 'panel' }); },
     isStop: (ref: string, key: string | null) => stop?.ref === ref && stop.key === key,
     onFocusStop: (element: HTMLElement, ref: string, key: string | null) => {
       focused.current = { element, ref };

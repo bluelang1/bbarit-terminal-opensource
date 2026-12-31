@@ -114,7 +114,7 @@ export const shareEn = {
   'share.host.errorTextTooLong': 'The message is too long.',
   'share.host.errorChatOff': 'Chat is turned off.',
   'share.host.errorMessageGone': 'This message is too old to react to.',
-  'share.host.errorReactionsFull': 'This message takes no more reactions.',
+  'share.host.errorReactionsFull': 'No more reactions can be added: this message or this chat has reached its limit.',
   // Reactions to messages
   'share.host.reactTo': 'React to the message of {name}',
   'share.host.reactChoose': 'Choose a reaction',
@@ -494,7 +494,7 @@ export const shareKo: Record<ShareTextKey, string> = {
   'share.host.errorTextTooLong': '글이 너무 깁니다.',
   'share.host.errorChatOff': '대화가 꺼져 있습니다.',
   'share.host.errorMessageGone': '오래된 글이라 이제 반응할 수 없습니다.',
-  'share.host.errorReactionsFull': '이 글에는 반응을 더 붙일 수 없습니다.',
+  'share.host.errorReactionsFull': '반응을 더 달 수 없습니다. 이 글이나 이 대화의 한도에 닿았습니다.',
   'share.host.reactTo': '{name} 님의 글에 반응하기',
   'share.host.reactChoose': '반응 고르기',
   'share.host.reactMore': '다른 이모지',

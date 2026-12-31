@@ -5,6 +5,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { requestStamp } from '../../components/RequestHistoryList';
 import { layoutChat, timeLineText, type ChatRow } from '../chatLayout';
 import { EmojiButton } from '../emoji/EmojiButton';
+import { emojiKey } from '../emojiText';
 import type { ChatAuthor } from '../protocol';
 import { MessageReactions, ReactionPlace } from '../reactions/MessageReactions';
 import { useHeldScroll } from '../reactions/useHeldScroll';
@@ -24,6 +25,8 @@ const TEXT_MAX = 2_000;
 const AT_END = 24;
 /** How long the reason why a reaction was refused stays (ms). */
 const REFUSED_FOR = 6_000;
+/** A reaction that was accepted has its event by then (ms). */
+const EVENT_WITHIN = 1_000;
 /** The host, with the id that the Rust side gives in messages and reactions. */
 const ME: ChatAuthor = { id: 'host', name: '', host: true };
 
@@ -117,12 +120,24 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
   const shown = items.filter((item) => roomOf(item) === room);
 
   const [refused, setRefused] = useBriefly<{ room: ChatRoom; code: ShareErrorCode } | null>(REFUSED_FOR);
+  /** What the host asked for last at an emoji of a message, until it shows. */
+  const asked = useRef(new Map<string, { on: boolean }>());
   const reactions = useReactions({
     items: shown, room, me: ME, canReact: !closed, listRef,
     // Shows with the event, like everybody else's: there is no network in between.
     onReact: (messageId, emoji, on) => {
+      const key = `${messageId} ${emojiKey(emoji)}`;
+      // A second press before that event would ask for the same again.
+      if (asked.current.get(key)?.on === on) return;
+      const mine = { on };
+      asked.current.set(key, mine);
+      const forget = () => { if (asked.current.get(key) === mine) asked.current.delete(key); };
       setRefused(null);
-      store.api.chatReact({ shareId, messageId, emoji, on }).catch((error) => setRefused({ room, code: shareError(error).code }));
+      store.api.chatReact({ shareId, messageId, emoji, on }).then(
+        // The event can come a little after the answer.
+        () => { setTimeout(forget, EVENT_WITHIN); },
+        (error) => { forget(); setRefused({ room, code: shareError(error).code }); },
+      );
     },
     onCopy: copyText,
     problem: refused?.room === room ? errorText(refused.code, s) : null,

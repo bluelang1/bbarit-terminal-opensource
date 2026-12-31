@@ -36,7 +36,7 @@ impl From<TalkError> for ShareError {
             TalkError::NoEmoji => (ErrorCode::Invalid, "a reaction is one emoji"),
             TalkError::MessageGone => (ErrorCode::MessageGone, "this message is not kept any more"),
             TalkError::ReactionsFull => (ErrorCode::ReactionsFull, "there is no room for more reactions"),
-            TalkError::Random =>(ErrorCode::Internal, "the system gave no random bytes"),
+            TalkError::Random => (ErrorCode::Internal, "the system gave no random bytes"),
         };
         Self::new(code, message)
     }
@@ -247,7 +247,7 @@ impl ShareHost {
         Ok(self.registry.host_react(share_id, message, emoji, on)?)
     }
 
-    pub fn chats(&self, share_id: &str)-> Result<Vec<HostChatItem>, ShareError> {
+    pub fn chats(&self, share_id: &str) -> Result<Vec<HostChatItem>, ShareError> {
         Ok(self.registry.chats(share_id)?)
     }
 }

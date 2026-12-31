@@ -428,7 +428,7 @@ const ko: GuestStrings = {
     copied: '복사됨!',
     copyFailed: '이 브라우저에서는 복사할 수 없습니다. 글자를 선택해 두었으니 직접 복사하세요.',
   },
-  reactionRefused: { 'queue-full': '이 글에는 반응을 더 붙일 수 없습니다.', gone: '오래된 글이라 이제 반응할 수 없습니다.' },
+  reactionRefused: { 'queue-full': '반응을 더 달 수 없습니다. 이 글이나 이 대화의 한도에 닿았습니다.', gone: '오래된 글이라 이제 반응할 수 없습니다.' },
   reactionFailed: '반응을 바꾸지 못했습니다.',
   reacted: (name, emoji) => `${name} 님이 내 글에 ${emoji} 반응을 남겼습니다`,
 
@@ -632,7 +632,7 @@ const en: GuestStrings = {
     copied: 'Copied!',
     copyFailed: 'This browser cannot copy here. The text is selected: copy it yourself.',
   },
-  reactionRefused: { 'queue-full': 'This message takes no more reactions.', gone: 'This message is too old to react to.' },
+  reactionRefused: { 'queue-full': 'No more reactions can be added: this message or this chat has reached its limit.', gone: 'This message is too old to react to.' },
   reactionFailed: 'The reaction was not changed.',
   reacted: (name, emoji) => `${name} reacted ${emoji} to your message`,
 
