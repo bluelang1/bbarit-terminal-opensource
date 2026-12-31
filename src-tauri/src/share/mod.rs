@@ -248,7 +248,14 @@ pub enum ServerMsg {
     Status { status: Option<Status> },
     History { items: Vec<HistoryItem> },
     Queue(Queue),
-    Perm { request: bool, chat: bool },
+    /// `nudge`: this server takes that message, and from this guest. A page must not send it to one
+    /// that says nothing of it: an unknown message ends the connection.
+    Perm {
+        request: bool,
+        chat: bool,
+        #[serde(default)]
+        nudge: bool,
+    },
     People { list: Vec<Person> },
     Typing { ids: Vec<String> },
     Result {
@@ -261,6 +268,9 @@ pub enum ServerMsg {
         #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
         reference: Option<String>,
     },
+    /// The answer to a `nudge`. `wait`: seconds until this guest may call (again). 0 with a no:
+    /// there is nothing to answer, or the host does not want to be called.
+    Nudge { ok: bool, wait: u32 },
     Chats { items: Vec<ChatItem> },
     Chat { item: ChatItem },
     End { reason: EndReason },
@@ -283,6 +293,8 @@ pub enum ClientMsg {
     Request { id: String, text: String },
     Chat { id: String, room: ChatRoom, text: String },
     Typing { on: bool },
+    /// Calls the host, who has to answer the agent. With braces, or serde would let other fields by.
+    Nudge {},
     /// Takes the guest's own request out of the line. `ref`: our id of it.
     Cancel {
         #[serde(rename = "ref")]
@@ -320,11 +332,14 @@ mod tests {
         check::<ServerMsg>(
             &fixture["server"],
             &[
-                "chat", "chats", "end", "hello", "history", "out", "people", "perm", "queue", "result", "size",
-                "snapshot", "status", "typing",
+                "chat", "chats", "end", "hello", "history", "nudge", "out", "people", "perm", "queue", "result",
+                "size", "snapshot", "status", "typing",
             ],
         );
-        check::<ClientMsg>(&fixture["client"], &["auth", "cancel", "chat", "request", "send", "typing"]);
+        check::<ClientMsg>(&fixture["client"], &["auth", "cancel", "chat", "nudge", "request", "send", "typing"]);
+        assert!(serde_json::from_str::<ClientMsg>(r#"{"t":"nudge","text":"x"}"#).is_err());
+        let older = serde_json::from_str(r#"{"t":"perm","request":true,"chat":true}"#).unwrap();
+        assert_eq!(ServerMsg::Perm { request: true, chat: true, nudge: false }, older);
     }
 
     #[test]

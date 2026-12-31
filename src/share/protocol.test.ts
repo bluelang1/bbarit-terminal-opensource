@@ -11,9 +11,14 @@ const guestRequest = history.items[2];
 describe('parseServerMsg', () => {
   it('has a sample of every message', () => {
     expect(Object.keys(fixture.server)).toEqual([
-      'hello', 'snapshot', 'out', 'size', 'status', 'history', 'queue', 'perm', 'people', 'typing', 'result', 'chats', 'chat', 'end',
+      'hello', 'snapshot', 'out', 'size', 'status', 'history', 'queue', 'perm', 'people', 'typing', 'result', 'nudge', 'chats', 'chat', 'end',
     ]);
-    expect(Object.keys(fixture.client)).toEqual(['auth', 'request', 'chat', 'typing', 'cancel', 'send']);
+    expect(Object.keys(fixture.client)).toEqual(['nudge', 'auth', 'request', 'chat', 'typing', 'cancel', 'send']);
+    // An older server says nothing of calls, and what is no number of seconds is no answer.
+    expect(parseServerMsg('{"t":"perm","request":true,"chat":false}')).toEqual({ t: 'perm', request: true, chat: false });
+    expect(parseServerMsg('{"t":"perm","request":true,"chat":false,"nudge":false}')).toEqual({ t: 'perm', request: true, chat: false });
+    for (const wait of ['-1', '1.5', '"30"', 'null']) expect(parseServerMsg(`{"t":"nudge","ok":true,"wait":${wait}}`)).toBeNull();
+    expect(parseServerMsg('{"t":"nudge","ok":false,"wait":999999}')).toEqual({ t: 'nudge', ok: false, wait: 600 });
   });
 
   it('reads an empty line, and no line with a wrong shape', () => {

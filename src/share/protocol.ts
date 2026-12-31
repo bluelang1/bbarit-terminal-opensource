@@ -80,8 +80,16 @@ export type ServerMsg =
   | { t: 'status'; status: Status | null }
   /** The whole list, not an addition to it. */
   | { t: 'history'; items: HistoryItem[] }
-  /** What this guest may send now. */
-  | { t: 'perm'; request: boolean; chat: boolean }
+  /**
+   * What this guest may send now. `nudge`: also to call the host while the agent waits for an answer. A
+   * server that says nothing of it would end the connection for that message.
+   */
+  | { t: 'perm'; request: boolean; chat: boolean; nudge?: true }
+  /**
+   * The answer to a `nudge`. `wait`: seconds until this guest may call (again). 0 with a no: there is nothing
+   * to answer, or the host does not want to be called.
+   */
+  | { t: 'nudge'; ok: boolean; wait: number }
   /** The guests connected now, this one included, the host not. */
   | { t: 'people'; list: Person[] }
   /** Who else writes a request now. */
@@ -104,6 +112,8 @@ export type ClientMsg =
   | { t: 'request'; id: string; text: string }
   | { t: 'chat'; id: string; room: ChatRoom; text: string }
   | { t: 'typing'; on: boolean }
+  /** Calls the host, who has to answer the agent. Only after a `perm` with `nudge`. */
+  | { t: 'nudge' }
   /**
    * What the author wants with a waiting request: it goes out of the line, or is typed now. Only after a
    * `hello` with `queue`. `ref`: its id in `history` and `queue`; the `result` has it as its `id`.
@@ -159,6 +169,8 @@ export const refusedReason = (reason: RefusedReason | LineReason | undefined): R
   reason !== undefined && REFUSED_REASONS.includes(reason) ? reason as RefusedReason : undefined);
 /** A larger grid is not a real terminal, and allocating it would hang the page. */
 const MAX_GRID = 2000;
+/** More than any server asks for: a page must not count down for days. */
+const MAX_WAIT_S = 600;
 /** Largest time a Date can hold. */
 const MAX_DATE_MS = 8.64e15;
 const HOST_ID = 'host';
@@ -267,8 +279,13 @@ function parseFields(m: Fields): ServerMsg | null {
       return items && { t: 'history', items };
     }
     case 'perm':
-      if (typeof m.request !== 'boolean' || typeof m.chat !== 'boolean') return null;
-      return { t: 'perm', request: m.request, chat: m.chat };
+      if (typeof m.request !== 'boolean' || typeof m.chat !== 'boolean' || !isOptionalBoolean(m.nudge)) return null;
+      return { t: 'perm', request: m.request, chat: m.chat, ...(m.nudge ? { nudge: m.nudge } : {}) };
+    case 'nudge': {
+      const { ok, wait } = m;
+      if (typeof ok !== 'boolean' || !Number.isInteger(wait) || (wait as number) < 0) return null;
+      return { t: 'nudge', ok, wait: Math.min(wait as number, MAX_WAIT_S) };
+    }
     case 'people': {
       const list = parseList(m.list, parsePerson);
       return list && { t: 'people', list };

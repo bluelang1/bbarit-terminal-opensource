@@ -364,6 +364,8 @@ pub enum ShareEvent {
     /// The participants who are writing a request now.
     Typing { share_id: String, ids: Vec<String> },
     Chat { share_id: String, item: HostChatItem },
+    /// A guest calls the host to the tab. For the main window, which shows it.
+    Nudge(super::talk::Nudge),
 }
 
 /// A share as the UI and commands may see it: no tokens and no hashes.
@@ -381,6 +383,8 @@ pub struct ShareView {
     /// `Personal` while they are off.
     pub requests_from: super::talk::RequestsFrom,
     pub allow_chat: bool,
+    /// Guests may call the host while the agent waits for an answer.
+    pub allow_nudge: bool,
     pub participants: Vec<ParticipantView>,
     pub common: Option<CommonView>,
 }
@@ -424,6 +428,11 @@ impl Entry {
     pub fn taken_names(&self, host: String) -> Vec<String> {
         let invited = self.share.invites.iter().filter(|i| i.revoked_at.is_none()).map(|i| name_key(&i.name));
         invited.chain([host]).filter(|key| !key.is_empty()).collect()
+    }
+
+    /// The agent asks something, as the app said last. Only the host may answer it.
+    pub fn waits_for_host(&self) -> bool {
+        self.status.borrow().as_ref().is_some_and(|status| status.state == super::StatusKind::Blocked)
     }
 
     /// Nobody could get in any more.
@@ -603,6 +612,7 @@ impl Registry {
             allow_requests: e.room.requests.is_some(),
             requests_from: e.room.requests.map(|allowed| allowed.from).unwrap_or_default(),
             allow_chat: e.room.allows_chat(),
+            allow_nudge: e.room.allows_nudge(),
             participants: e.room.views(connected),
             common: common(e),
             terminal_id: e.share.terminal_id.clone(),

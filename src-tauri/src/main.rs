@@ -11419,6 +11419,7 @@ fn main() {
             share::commands::share_set_host_name,
             share::commands::share_allow_requests,
             share::commands::share_allow_chat,
+            share::commands::share_allow_nudge,
             share::commands::share_participant_mute,
             share::commands::share_participant_kick,
             share::commands::share_common_create,
