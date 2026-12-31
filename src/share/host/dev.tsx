@@ -84,7 +84,8 @@ const reactedTo: Record<string, [emoji: string, ...by: HostChatItem['from'][]][]
   'm-45': [['😂', HOST, MINSU, LONG, JIYOUNG], ['🎉', MINSU]],
   'm-30': [['😮', LONG, JIYOUNG]],
   'm-18': [['👍', MINSU, JIYOUNG, LONG]],
-  'm-3': [['👍', MINSU, JIYOUNG, LONG], ['🙏', HOST]],
+  // Twelve people on the first.
+  'm-3': [['👍', MINSU, JIYOUNG, LONG, ...Array.from({ length: 8 }, (_, i) => ({ id: `p-more${i}`, name: `손님 ${i + 1}` })), HOST], ['😂', MINSU], ['🙏', HOST]],
   'm-2': [['❤️', MINSU]],
 };
 

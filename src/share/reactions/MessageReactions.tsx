@@ -8,12 +8,12 @@
 //
 // Not for messages that are being sent or have failed.
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { EmojiPicker } from '../emoji/EmojiPicker';
 import { emojiKey } from '../emojiText';
-import type { ChatAuthor, Reaction } from '../protocol';
-import { findReaction, isMine, NAMES_IN_PILL, pillLabel, QUICK_EMOJI, whyFull, type Reactable } from './reactions';
-import { byKeyboard, NAMES_AFTER_MS, type Reactions } from './useReactions';
+import type { Reaction } from '../protocol';
+import { findReaction, isMine, peopleFor, pillLabel, QUICK_EMOJI, whyFull, type Reactable } from './reactions';
+import { ADD_KEY, byKeyboard, NAMES_AFTER_MS, type Reactions } from './useReactions';
 import './reactions.css';
 
 /** Between the bubble, the row, a pill and its names (px). */
@@ -30,13 +30,25 @@ export function MessageReactions<T extends Reactable>({ reactions, item, mine, c
 }) {
   const { canReact, strings, opened, names, selectable } = reactions;
   const ref = item.id;
-  const buttonRef = useRef<HTMLButtonElement>(null);
   /** Pills that come later grow in, those of the first picture do not. */
   const [drawn, setDrawn] = useState(false);
   useEffect(() => { setDrawn(true); }, []);
   const list = reactions.reactionsOf(ref);
   const here = opened?.ref === ref ? opened.what : null;
   const named = names?.ref === ref ? list.find(({ emoji }) => emojiKey(emoji) === names.key) : undefined;
+  /** Opens the row: beside the bubble, and after the pills. */
+  const addButton = (className: string, key: typeof ADD_KEY | null) => canReact && (
+    <button
+      type="button" className={className} data-stop data-opens aria-haspopup="true" aria-expanded={here !== null}
+      aria-label={strings.react(reactions.nameText(item.from, mine))} tabIndex={reactions.isStop(ref, key) ? 0 : -1}
+      onFocus={event => reactions.onFocusStop(event.currentTarget, ref, key)} onBlur={reactions.onBlurStop}
+      onClick={() => (here ? reactions.close(true) : reactions.open(ref, touchOnly()))}
+    >
+      <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+        <path d="M16.5 10a7 7 0 1 1-6-6.93M7.2 8.4v.1M12 8.4v.1M6.6 11.8c1.5 2.3 4.5 2.3 6 0M15.8 1.8v5M13.3 4.3h5" />
+      </svg>
+    </button>
+  );
   return (
     <div
       className="share-react" data-ref={ref} data-own={mine || undefined} data-can={(canReact && selectable !== ref) || undefined}
@@ -45,25 +57,15 @@ export function MessageReactions<T extends Reactable>({ reactions, item, mine, c
       <div className="share-react-line">
         {/* The bubble, which a finger can hold. */}
         <div className="share-react-hold" {...(canReact && selectable !== ref ? reactions.longPress(() => reactions.open(ref, true)) : {})}>{children}</div>
-        {canReact && (
-          <button
-            ref={buttonRef} type="button" className="share-react-button" data-stop aria-haspopup="true" aria-expanded={here !== null}
-            aria-label={strings.react(reactions.nameText(item.from, mine))} tabIndex={reactions.isStop(ref, null) ? 0 : -1}
-            onFocus={event => reactions.onFocusStop(event.currentTarget, ref, null)} onBlur={reactions.onBlurStop}
-            onClick={() => (here ? reactions.close(true) : reactions.open(ref, touchOnly()))}
-          >
-            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
-              <path d="M16.5 10a7 7 0 1 1-6-6.93M7.2 8.4v.1M12 8.4v.1M6.6 11.8c1.5 2.3 4.5 2.3 6 0M15.8 1.8v5M13.3 4.3h5" />
-            </svg>
-          </button>
-        )}
+        {addButton('share-react-button', null)}
       </div>
-      {here === 'row' && <QuickRow reactions={reactions} item={item} anchor={buttonRef} />}
+      {here === 'row' && <QuickRow reactions={reactions} item={item} />}
       {list.length > 0 && (
         <div className="share-pills" role="group" aria-label={strings.pills}>
           {list.map(reaction => (
             <Pill key={emojiKey(reaction.emoji)} reactions={reactions} messageId={ref} reaction={reaction} grows={drawn && mine} />
           ))}
+          {addButton('share-pill-add', ADD_KEY)}
         </div>
       )}
       {named && <NameList reactions={reactions} reaction={named} />}
@@ -71,9 +73,7 @@ export function MessageReactions<T extends Reactable>({ reactions, item, mine, c
   );
 }
 
-function QuickRow<T extends Reactable>({ reactions, item, anchor }: {
-  reactions: Reactions; item: T; anchor: RefObject<HTMLElement | null>;
-}) {
+function QuickRow<T extends Reactable>({ reactions, item }: { reactions: Reactions; item: T }) {
   const { strings, you, listRef, close, copied, opened } = reactions;
   const rowRef = useRef<HTMLDivElement>(null);
   /** Under the bubble, this far down; null = above it. */
@@ -98,13 +98,18 @@ function QuickRow<T extends Reactable>({ reactions, item, anchor }: {
     if (hidden > 0) frame.scrollTop += hidden;
   }, [below, listRef]);
 
+  /** In the row, or on a button of this message that closes it by itself. */
+  const isOwn = (target: Element) => {
+    const row = rowRef.current;
+    return !!row && (row.contains(target) || (!!target.closest('[data-opens]') && row.parentElement!.contains(target)));
+  };
   useEffect(() => {
     const onPress = ({ target }: PointerEvent) => {
-      if (target instanceof Node && !rowRef.current?.contains(target) && !anchor.current?.contains(target)) close(false);
+      if (target instanceof Element && !isOwn(target)) close(false);
     };
     document.addEventListener('pointerdown', onPress, true);
     return () => document.removeEventListener('pointerdown', onPress, true);
-  }, [anchor, close]);
+  }, [close]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key === 'Escape') {
@@ -125,9 +130,7 @@ function QuickRow<T extends Reactable>({ reactions, item, anchor }: {
     <div
       ref={rowRef} className="share-react-row" role="group" tabIndex={-1} aria-label={strings.choose} style={below === null ? undefined : { top: below, bottom: 'auto' }}
       onKeyDown={onKeyDown}
-      onBlur={({ currentTarget, relatedTarget }) => {
-        if (relatedTarget && !currentTarget.contains(relatedTarget) && relatedTarget !== anchor.current) close(false);
-      }}
+      onBlur={({ relatedTarget }) => { if (relatedTarget && !isOwn(relatedTarget)) close(false); }}
     >
       {QUICK_EMOJI.map(emoji => {
         const there = findReaction(list, emoji);
@@ -155,19 +158,18 @@ function QuickRow<T extends Reactable>({ reactions, item, anchor }: {
   );
 }
 
+/** The emoji and how many people. Who they are opens under the pointer, with the focus or a long press. */
 function Pill({ reactions, messageId, reaction, grows }: {
   reactions: Reactions; messageId: string; reaction: Reaction; grows: boolean;
 }) {
-  const { you, canReact, strings, nameText, renderName, showNames } = reactions;
+  const { you, canReact, strings, nameText, showNames } = reactions;
   const [isNew, setNew] = useState(grows);
   const { emoji, by } = reaction;
   const key = emojiKey(emoji);
   const mine = isMine(reaction, you);
   const place = { ref: messageId, key };
   const longPress = reactions.longPress(() => showNames(place));
-  const label = pillLabel(
-    reaction, person => nameText(person, person.id === you), strings, canReact ? (mine ? 'take' : 'add') : undefined,
-  );
+  const label = pillLabel(reaction, you, person => nameText(person, false), strings, canReact ? (mine ? 'take' : 'add') : undefined);
   return (
     <button
       type="button" className="share-pill" data-stop data-mine={mine || undefined} data-new={isNew || undefined}
@@ -185,16 +187,14 @@ function Pill({ reactions, messageId, reaction, grows }: {
       onAnimationEnd={() => setNew(false)}
     >
       <span className="share-pill-emoji">{emoji}</span>
-      {by.length > NAMES_IN_PILL ? <span className="share-pill-count">{by.length}</span> : by.map((person, i) => (
-        <span key={person.id} className="share-pill-name">{renderName(person, person.id === you)}{i < by.length - 1 && ','}</span>
-      ))}
+      <span className="share-pill-count">{by.length}</span>
     </button>
   );
 }
 
-/** Everybody with the full name. Not for screen readers: the pill says it. */
+/** Everybody with the full name, one after the other. Not for screen readers: the pill says it. */
 function NameList({ reactions, reaction }: { reactions: Reactions; reaction: Reaction }) {
-  const { you, renderName, listRef, showNames, names } = reactions;
+  const { you, strings, renderName, listRef, showNames, names } = reactions;
   const boxRef = useRef<HTMLDivElement>(null);
   const { emoji, by } = reaction;
   const place = names && { ...names };
@@ -245,7 +245,7 @@ function NameList({ reactions, reaction }: { reactions: Reactions; reaction: Rea
     >
       <span className="share-react-names-emoji">{emoji}</span>
       <ul>
-        {by.map((person: ChatAuthor) => <li key={person.id}>{renderName(person, person.id === you)}</li>)}
+        {peopleFor(reaction, you, strings).map(person => <li key={person.id}>{renderName(person)}</li>)}
       </ul>
     </div>
   );

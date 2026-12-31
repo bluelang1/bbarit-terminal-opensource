@@ -279,5 +279,9 @@ The owner said yes to all three questions of section 11. What differs from the s
 - The host cannot react in the 1:1 room of a guest who was removed (`participantNotFound`), as nothing can be written there either.
 - A repeat that changes nothing still counts for the rates.
 - The app has no look for a change that is on its way. A second press before the event of the first is ignored.
-- The host's own pill in the app has the name, "(host)" and "(you)", as the guests see it, and not "Me".
+- A pill has only the emoji and the number of people, never names (the owner, after seeing it in the app: names ate the narrow
+  column). This replaces "up to 2 names inline" of sections 4 and 5. A button after the last pill opens the quick row, too.
+- The list of names is running text: "You" first, then the others, each with the marks, separated by commas. Section 4 wanted one
+  name a line, so that "Minsu, Jiyoung" as one name cannot pass for two people. Instead names are bold and the commas between
+  people are not, and the marks stay elements of their own. The label of a pill has the same order and words.
 - The list of names gets smaller and scrolls before it covers its own message. Only where a message fills a very low list it still does.

@@ -67,9 +67,11 @@ describe('the limits', () => {
 
 it('the label of a pill has ten names at most, and says what a press does', () => {
   const by = Array.from({ length: 12 }, (_, i) => person(`p${i}`));
-  expect(pillLabel({ emoji: '👍', by }, ({ name }) => name, GUEST_STRINGS.en.reactions, 'add'))
-    .toBe('👍 12: p0, p1, p2, p3, p4, p5, p6, p7, p8, p9 and 2 more. Press to add yours');
-  expect(pillLabel({ emoji: '👍', by: [ann] }, ({ name }) => name, GUEST_STRINGS.en.reactions)).toBe('👍 1: ann');
+  const label = (people: ChatAuthor[], you: string, press?: 'add' | 'take') =>
+    pillLabel({ emoji: '👍', by: people }, you, ({ name }) => name, GUEST_STRINGS.en.reactions, press);
+  expect(label(by, 'ann', 'add')).toBe('👍 12: p0, p1, p2, p3, p4, p5, p6, p7, p8, p9 and 2 more. Press to add yours');
+  expect(label(by, 'p11', 'take')).toBe('👍 12: You, p0, p1, p2, p3, p4, p5, p6, p7, p8 and 2 more. Press to take yours back');
+  expect(label([ann], 'bob')).toBe('👍 1: ann');
 });
 
 describe('in the guest page', () => {
@@ -132,15 +134,41 @@ describe('in the guest page', () => {
   };
   const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 
-  it('shows who reacted: up to two names with their marks, from three on a number', () => {
+  it('has only the emoji and the number in a pill; its label says who, with the marks and oneself first', () => {
     const view = setup();
-    expect(view.pill('👍')!.textContent).toBe(`👍지영 ${ko.commonMark},희성 (주인)`);
+    expect(view.pills().map(pill => pill.textContent)).toEqual(['👍2', '❤️1']);
     expect(view.pill('👍')!.getAttribute('aria-label')).toBe(`👍 2: 지영 (${ko.commonMark}), 희성 (주인). ${words.press.add}`);
     expect(view.pill('❤️')!.dataset.mine).toBe('true');
-    expect(view.pill('❤️')!.getAttribute('aria-label')).toBe(`❤️ 1: 민수 (나). ${words.press.take}`);
+    expect(view.pill('❤️')!.getAttribute('aria-label')).toBe(`❤️ 1: 나. ${words.press.take}`);
     view.reaction('👍', true, me);
     expect(view.pill('👍')!.textContent).toBe('👍3');
+    expect(view.pill('👍')!.getAttribute('aria-label')).toBe(`👍 3: 나, 지영 (${ko.commonMark}), 희성 (주인). ${words.press.take}`);
     expect(view.pills().every(pill => !pill.title && !pill.querySelector('[title]'))).toBe(true);
+  });
+
+  it('opens the row with the button after the last pill, too, which closes it again', () => {
+    const view = setup();
+    const add = () => view.find('.share-pills')!.lastElementChild as HTMLElement;
+    expect(add().getAttribute('aria-label')).toBe(view.button().getAttribute('aria-label'));
+    for (const open of [true, false]) {
+      pointer(add(), 'pointerdown', { pointerType: 'mouse' });
+      fireEvent.click(add());
+      expect(view.row() !== null).toBe(open);
+    }
+    fireEvent.click(add());
+    fireEvent.click(view.quick('😂'));
+    expect(view.transport.react.mock.calls).toEqual([['m1', '😂', true]]);
+    view.say('m9', me);
+    expect(view.find('.share-react[data-ref="m9"] .share-pill-add')).toBeNull();
+  });
+
+  it('shows the names with the focus of the keyboard, and hides them after it', () => {
+    const view = setup();
+    vi.spyOn(view.pill('👍')!, 'matches').mockReturnValue(true); // jsdom cannot tell
+    act(() => view.pill('👍')!.focus());
+    expect(view.find('.share-react-names')!.textContent).toBe(`👍지영 ${ko.commonMark}희성 (주인)`);
+    act(() => view.pill('👍')!.blur());
+    expect(view.find('.share-react-names')).toBeNull();
   });
 
   it.each([
@@ -204,7 +232,7 @@ describe('in the guest page', () => {
     view.state({ phase: 'live' });
     view.message(hello);
     view.message({ ...chats, items: [{ ...chats.items[0], reactions: [{ emoji: '🙏', by: [host] }] }] });
-    expect(view.pills().map(pill => pill.textContent)).toEqual(['🙏희성 (주인)']);
+    expect(view.pills().map(pill => pill.textContent)).toEqual(['🙏1']);
   });
 
   it('opens the panel for more, which adds one and closes', () => {
@@ -265,7 +293,7 @@ describe('in the guest page', () => {
     expect(view.find('.share-react-names')).toBeNull();
     wait(NAMES_AFTER_MS);
     const names = view.find('.share-react-names')!;
-    expect([...names.querySelectorAll('li')].map(li => li.textContent)).toEqual([`지영 ${ko.commonMark}`, '희성 (주인)', '민수 (나)']);
+    expect([...names.querySelectorAll('li')].map(li => li.textContent)).toEqual(['나', `지영 ${ko.commonMark}`, '희성 (주인)']);
     expect(names.getAttribute('aria-hidden')).toBe('true');
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect([view.find('.share-react-names'), view.find('.share-history')!.hidden]).toEqual([null, false]);

@@ -521,7 +521,7 @@
 .share-chat .share-react.share-react.share-react.share-react :is(button.share-pill, button.share-react-copy) { font-size: inherit; }
 .share-chat .share-react-names { font-size: inherit; }
 /* Round like the bubbles, as on the guest page. The app makes every button square with !important (index.css). */
-.share-chat .share-react button.share-pill { border-radius: 13px !important; }
+.share-chat .share-react :is(button.share-pill, button.share-pill-add) { border-radius: 12px !important; }
 .share-chat .share-react button.share-react-button { border-radius: 14px !important; }
 .share-chat .share-react :is(button.share-react-quick, button.share-react-copy) { border-radius: 6px !important; }
 .share-chat .share-react :is(.share-react-row, .share-react-names) { border-radius: 8px; }

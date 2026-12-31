@@ -143,7 +143,7 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
     problem: refused?.room === room ? errorText(refused.code, s) : null,
     strings: reactionStrings(s), emojiStrings: emojiStrings(s),
     nameText: (someone, isYou) => personText(someone, isYou, s),
-    renderName: (someone, isYou) => <PersonName person={someone} isYou={isYou} s={s} />,
+    renderName: (someone) => <PersonName person={someone} s={s} />,
   });
 
   // Follows the last message, unless the host has scrolled up to read: then a reaction further up
@@ -264,13 +264,12 @@ function Message({ row: { item, mine, starts, when }, reactions, language, s }: 
  * Somebody who reacted, the host as the guests see it. A guest can write anything as a name, so the
  * marks are elements of their own. No `title`: the list of names opens under the pointer.
  */
-function PersonName({ person: { name, host, common }, isYou, s }: { person: ChatAuthor; isYou: boolean; s: ShareStrings }) {
+function PersonName({ person: { name, host, common }, s }: { person: ChatAuthor; s: ShareStrings }) {
   const shown = name || (host ? '' : s.guestFallback);
   return (
     <span>
       {shown && <span className="share-name">{shown}</span>}
       {host && <> <span className="share-mark-host">{s.markHost}</span></>}
-      {isYou && <> <span>{s.markYou}</span></>}
       {common && <> <span className="share-mark-chosen">{s.markChosen}</span></>}
     </span>
   );

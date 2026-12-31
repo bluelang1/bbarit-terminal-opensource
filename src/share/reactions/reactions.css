@@ -64,7 +64,7 @@
 .share-react.share-react.share-react.share-react:hover button.share-react-button,
 .share-react.share-react.share-react.share-react button.share-react-button:is(:focus-visible, [aria-expanded="true"]) { opacity: 1; }
 .share-react.share-react.share-react.share-react button.share-react-button:is(:hover, [aria-expanded="true"]) { background: var(--react-fill); }
-.share-react-button svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+:is(.share-react-button, .share-pill-add) svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 
 /* ---------- the row ---------- */
 .share-react-row {
@@ -113,14 +113,12 @@
 .share-react[data-own] > .share-pills { justify-content: flex-end; }
 .share-react.share-react.share-react.share-react button.share-pill {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0 4px;
-  max-width: 100%;
-  min-height: 26px;
+  gap: 4px;
+  min-height: 24px;
   padding: 2px 8px;
   border-color: var(--react-line);
-  border-radius: 13px;
+  border-radius: 12px;
   background: var(--react-back);
   font-size: 12px;
   line-height: 18px;
@@ -150,11 +148,19 @@
   font: 15px/18px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
 }
 .share-pill-count { font-weight: 600; font-variant-numeric: tabular-nums; }
-.share-pill-name { display: inline-flex; min-width: 0; max-width: 100%; }
-/* The name is cut, its marks never are. */
-.share-pill-name > * { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
-.share-pill-name .share-name { flex: 0 1 auto; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.share-pill-name > * > :not(.share-name) { flex: none; }
+/* After the last pill, as high as they are. */
+.share-react.share-react.share-react.share-react button.share-pill-add {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  min-height: 24px;
+  padding: 0;
+  border-color: var(--react-line);
+  border-radius: 12px;
+  background: var(--react-back);
+}
+.share-react.share-react.share-react.share-react button.share-pill-add:is(:hover, [aria-expanded="true"]) { background: var(--react-fill); }
+.share-pill-add svg { width: 16px; height: 16px; }
 
 /* ---------- the names ---------- */
 .share-react-names {
@@ -181,7 +187,10 @@
 }
 .share-react-names-emoji { flex: none; max-width: 2.4em; overflow: hidden; font-size: 20px; line-height: 1.2; }
 .share-react-names ul { min-width: 0; margin: 0; padding: 0; list-style: none; }
-.share-react-names li { overflow-wrap: anywhere; }
+.share-react-names li { display: inline; overflow-wrap: anywhere; }
+/* A comma that somebody wrote into a name is as bold as the name, those between two people are not. */
+.share-react-names li:not(:last-child)::after { content: ", "; font-weight: 400; }
+.share-react-names .share-name { font-weight: 600; }
 
 /* ---------- above the field ---------- */
 .share-react-note { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
@@ -199,5 +208,6 @@
     clip-path: inset(50%);
   }
   .share-react[data-can] .share-chat-text { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-  .share-react.share-react.share-react.share-react button.share-pill { min-height: 32px; border-radius: 16px; }
+  .share-react.share-react.share-react.share-react :is(button.share-pill, button.share-pill-add) { min-height: 32px; border-radius: 16px; }
+  .share-react.share-react.share-react.share-react button.share-pill-add { width: 40px; }
 }

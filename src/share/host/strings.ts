@@ -66,6 +66,7 @@ export const reactionStrings = (s: ShareStrings): ReactionStrings => ({
   full: { kinds: s.reactFullKinds, own: s.reactFullOwn },
   pills: s.reactPills,
   press: { add: s.reactAdd, take: s.reactTake },
+  you: s.reactYou,
   andMore: (count) => fill(s.reactAndMore, { count }),
   copy: s.reactCopy,
   copied: s.reactCopied,

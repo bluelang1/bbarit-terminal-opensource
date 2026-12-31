@@ -372,9 +372,9 @@ describe('ChatPanel', () => {
       expect(button('a')!.getAttribute('aria-label')).toBe('민수 님의 글에 반응하기');
       await quick('a', '👍');
       expect(react).toHaveBeenLastCalledWith({ shareId: S, messageId: 'a', emoji: '👍', on: true });
-      expect(pills('a').map((pill) => pill.textContent)).toEqual([`👍지영 ${s.markChosen},희성 ${s.markHost} ${s.markYou}`, '😂3']);
+      expect(pills('a').map((pill) => pill.textContent)).toEqual(['👍2', '😂3']);
       expect(pills('a').map((pill) => pill.hasAttribute('data-mine'))).toEqual([true, false]);
-      expect(pills('a')[0].getAttribute('aria-label')).toBe(`👍 2: 지영 (${s.markChosen}), 희성 ${s.markHost} ${s.markYou}. ${s.reactTake}`);
+      expect(pills('a')[0].getAttribute('aria-label')).toBe(`👍 2: ${s.reactYou} ${s.markHost}, 지영 (${s.markChosen}). ${s.reactTake}`);
       await act(async () => { fireEvent.click(pills('a')[0]); });
       expect(react).toHaveBeenLastCalledWith({ shareId: S, messageId: 'a', emoji: '👍', on: false });
       expect(pills('a')[0].hasAttribute('data-mine')).toBe(false);

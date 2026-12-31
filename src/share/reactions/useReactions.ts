@@ -47,7 +47,7 @@ export interface ReactionsOptions<T extends Reactable> {
   /** A person as plain text, with the marks. */
   nameText(person: ChatAuthor, you: boolean): string;
   /** The same as elements: the marks in a way that nobody can write into a name. */
-  renderName(person: ChatAuthor, you: boolean): ReactNode;
+  renderName(person: ChatAuthor): ReactNode;
 }
 
 interface Opened {
@@ -57,7 +57,9 @@ interface Opened {
   copy: boolean;
 }
 interface Place { ref: string; key: string }
-interface Stop { ref: string; /** Of the pill; null = the button. */ key: string | null }
+interface Stop { ref: string; /** Of the pill, or ADD_KEY; null = the button. */ key: string | null }
+/** The button after the pills, among their keys. No emoji. */
+export const ADD_KEY = '+';
 
 export type Reactions = ReturnType<typeof useReactions>;
 
@@ -84,7 +86,11 @@ export function useReactions<T extends Reactable>({
   const shown = new Map(items.map(item => (
     [item.id, me && pending.length > 0 ? withPending(item, pending, me) : item.reactions ?? []] as const)));
 
-  const has = (ref: string, key: string | null) => (key === null ? canReact && shown.has(ref) : !!shown.get(ref)?.some(({ emoji }) => emojiKey(emoji) === key));
+  const has = (ref: string, key: string | null) => {
+    if (key === null) return canReact && shown.has(ref);
+    const there = shown.get(ref) ?? [];
+    return key === ADD_KEY ? canReact && there.length > 0 : there.some(({ emoji }) => emojiKey(emoji) === key);
+  };
 
   // What was open for another room, or for something that is gone.
   const [lastRoom, setLastRoom] = useState(room);

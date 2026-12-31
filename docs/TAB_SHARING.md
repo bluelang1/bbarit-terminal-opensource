@@ -325,8 +325,9 @@ Point at a message and press the button beside it, or hold the message on a phon
 and **+** opens the panel with the other emoji. The reactions stand below the message. Press one to join it,
 and press your own again to take it back.
 
-- Up to 2 people are shown by name, from 3 on a number; point at it, or hold it on a phone, to see all names.
-  You are marked "(host)", and names that guests chose themselves are marked as well.
+- A reaction shows the emoji and how many people chose it. Point at it, go to it with the keyboard, or hold it
+  on a phone, to see all names, your own first as "You". The host is marked "(host)" there, and names that
+  guests chose themselves are marked as well. The button after the last reaction adds another one.
 - Everybody who can see a message sees who reacted to it, also people who come in later: all guests in
   everyone's chat, only you and the guest in a private one.
 - A reaction is not a new message: it does not count as unread, and there is no notice.

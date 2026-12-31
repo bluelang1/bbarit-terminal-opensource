@@ -9,8 +9,6 @@ export const QUICK_EMOJI: readonly string[] = ['👍', '❤️', '😂', '😮',
 /** Different emoji on a message, and of one person on it. The server has the same limits (chats.rs). */
 export const MAX_KINDS = 20;
 export const MAX_OWN = 6;
-/** With this many people or fewer a pill shows their names, with more their number. */
-export const NAMES_IN_PILL = 2;
 /** Read out with a pill. */
 const NAMES_IN_LABEL = 10;
 
@@ -43,6 +41,8 @@ export interface ReactionStrings {
   pills: string;
   /** What a press on a pill does, after the names. */
   press: Record<'add' | 'take', string>;
+  /** Instead of the own name, among those who reacted. */
+  you: string;
   /** After the names that are read out. */
   andMore(count: number): string;
   copy: string;
@@ -92,11 +92,18 @@ export function whyFull(reactions: readonly Reaction[], you: string | null, emoj
   return !there && reactions.length >= MAX_KINDS ? 'kinds' : null;
 }
 
+/** Who reacted, as `you` are told it: yourself first and by that word, with the marks that others see. */
+export function peopleFor({ by }: Reaction, you: string | null, strings: ReactionStrings): ChatAuthor[] {
+  const own = by.find(({ id }) => id === you);
+  return own ? [{ ...own, name: strings.you }, ...by.filter(person => person !== own)] : [...by];
+}
+
 /** `press`: what a press does, left out when it does nothing. */
 export function pillLabel(
-  { emoji, by }: Reaction, nameText: (person: ChatAuthor) => string, strings: ReactionStrings, press?: 'add' | 'take',
+  reaction: Reaction, you: string | null, nameText: (person: ChatAuthor) => string, strings: ReactionStrings, press?: 'add' | 'take',
 ): string {
+  const { emoji, by } = reaction;
   const more = by.length - NAMES_IN_LABEL;
-  const names = by.slice(0, NAMES_IN_LABEL).map(nameText).join(', ') + (more > 0 ? strings.andMore(more) : '');
+  const names = peopleFor(reaction, you, strings).slice(0, NAMES_IN_LABEL).map(nameText).join(', ') + (more > 0 ? strings.andMore(more) : '');
   return `${emoji} ${by.length}: ${names}${press ? `. ${strings.press[press]}` : ''}`;
 }

@@ -77,7 +77,7 @@ export function ChatPanel({
     problem: reactionProblem,
     strings: strings.reactions, emojiStrings: strings.emoji,
     nameText: (person, isYou) => personText(person, isYou, strings),
-    renderName: (person, isYou) => <PersonName {...person} you={isYou} strings={strings} hint={false} />,
+    renderName: person => <PersonName {...person} strings={strings} hint={false} />,
   });
 
   const toEnd = () => {
