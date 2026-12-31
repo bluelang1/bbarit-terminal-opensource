@@ -380,6 +380,18 @@ pub fn share_chat_send(
     host.chat(&id(share_id, "shareId")?, to.as_deref(), &text)
 }
 
+/// Answers with nothing: the change comes as `share-chat` with a `reaction`.
+#[tauri::command(async)]
+pub fn share_chat_react(
+    host: Host<'_>,
+    share_id: String,
+    message_id: String,
+    emoji: String,
+    on: bool,
+) -> Result<(), ShareError> {
+    host.react(&id(share_id, "shareId")?, &id(message_id, "messageId")?, &emoji, on)
+}
+
 #[tauri::command(async)]
 pub fn share_chat_list(host: Host<'_>, share_id: String) -> Result<Vec<HostChatItem>, ShareError> {
     host.chats(&id(share_id, "shareId")?)

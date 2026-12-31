@@ -72,11 +72,21 @@ fn assert_strict(messages: &[Value]) {
                 assert!(list.iter().all(|p| is_participant_id(&p["id"])), "{message}");
             }
             "typing" => assert!(message["ids"].as_array().unwrap().iter().all(is_participant_id), "{message}"),
-            "chat" => assert_author(&message["item"]["from"]),
-            "chats" => message["items"].as_array().unwrap().iter().for_each(|item| assert_author(&item["from"])),
+            "chat" => assert_item(&message["item"]),
+            "chats" => message["items"].as_array().unwrap().iter().for_each(assert_item),
+            "reaction" => assert_author(&message["by"]),
             _ => {}
         }
         assert!(!message.to_string().contains(":null"), "{message}");
+    }
+}
+
+fn assert_item(item: &Value) {
+    assert_author(&item["from"]);
+    for reaction in item["reactions"].as_array().into_iter().flatten() {
+        let by = reaction["by"].as_array().unwrap();
+        assert!(!by.is_empty() && reaction["emoji"].is_string(), "{item}");
+        by.iter().for_each(assert_author);
     }
 }
 
@@ -84,6 +94,72 @@ fn assert_author(from: &Value) {
     let host = from["id"] == "host";
     assert_eq!(from.get("host"), host.then_some(&json!(true)), "{from}");
     assert!(host || is_participant_id(&from["id"]), "{from}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reaction_reaches_the_guests_the_window_and_who_comes_later() {
+    let rig = rig();
+    rig.terminal("t1", PRINTS);
+    rig.host.set_host_name("Host".into());
+    let mina = rig.invite("t1", false).await.unwrap();
+    let common = rig.common("t1", None).await.unwrap();
+    let share = &mina.share_id;
+    let mut one = join(&mina.link, &mina.token).await;
+    assert_eq!(welcome(&mut one).await[0]["react"], true);
+    let mut two = join_common(&common, 2, "Juno").await;
+    let two_id = welcome(&mut two).await[0]["you"].clone();
+    let message = rig.host.chat(share, None, "hello").unwrap().id;
+
+    let react = json!({ "t": "react", "id": "c1", "ref": message, "emoji": "👍", "on": true });
+    say(&mut two, react.clone()).await;
+    let juno = json!({ "id": two_id, "name": "Juno", "common": true });
+    let change = json!({ "t": "reaction", "ref": message, "emoji": "👍", "on": true, "by": juno });
+    let mut seen = read_until(&mut two, |m| m["t"] == "result").await;
+    assert_strict(&seen);
+    seen.retain(|m| m["t"] == "reaction" || m["t"] == "result");
+    assert_eq!(seen, [change.clone(), json!({ "t": "result", "id": "c1", "ok": true, "ref": message })]);
+    assert_eq!(read_until(&mut one, |m| m["t"] == "reaction").await.last(), Some(&change));
+
+    rig.host.react(share, &message, "👍", true).unwrap();
+    let host = json!({ "id": "host", "name": "Host", "host": true });
+    let seen = read_until(&mut one, |m| m["t"] == "reaction").await;
+    assert_eq!(seen.last().unwrap()["by"], host);
+    let told = |r: &Rig| locked(&r.told).iter().filter(|news| news["reaction"].is_object()).cloned().collect::<Vec<_>>();
+    rig.until("two reactions", |r| told(r).len() == 2).await;
+    let expected = json!({ "ref": message, "emoji": "👍", "on": true, "by": juno });
+    assert_eq!(told(&rig)[0], json!({ "shareId": share, "reaction": expected }));
+
+    let pills = json!([{ "emoji": "👍", "by": [juno, host] }]);
+    let mut late = join_common(&common, 3, "Late").await;
+    assert_eq!(welcome(&mut late).await.last().unwrap()["items"][0]["reactions"], pills);
+    assert_eq!(serde_json::to_value(rig.host.chats(share).unwrap()).unwrap()[0]["reactions"], pills);
+
+    let refused = |message: &str, emoji: &str| rig.host.react(share, message, emoji, true).unwrap_err().code;
+    assert_eq!((refused(&message, "x"), refused("gone", "👍")), (ErrorCode::Invalid, ErrorCode::MessageGone));
+    for emoji in ["❤", "😂", "😮", "😢", "🙏"] {
+        rig.host.react(share, &message, emoji, true).unwrap();
+    }
+    assert_eq!(refused(&message, "🎉"), ErrorCode::ReactionsFull);
+    assert_eq!(json!([ErrorCode::MessageGone, ErrorCode::ReactionsFull]), json!(["messageGone", "reactionsFull"]));
+
+    // What no page of ours sends ends the connection, and nothing comes of it.
+    for (person, field, value) in [
+        (4, "ref", json!("a b")),
+        (5, "ref", json!("")),
+        (6, "id", json!("no id")),
+        (7, "name", json!("Host")),
+        (8, "on", json!(1)),
+    ] {
+        let mut client = join_common(&common, person, "Sora").await;
+        welcome(&mut client).await;
+        let mut wrong = react.clone();
+        wrong["emoji"] = json!("🎉");
+        wrong[field] = value;
+        say(&mut client, wrong.clone()).await;
+        let cut = async { while let Some(Ok(Frame::Text(_) | Frame::Ping(_) | Frame::Pong(_))) = client.next().await {} };
+        assert!(timeout(PATIENCE, cut).await.is_ok(), "still open after {wrong}");
+    }
+    assert_eq!(rig.host.chats(share).unwrap()[0].reactions.len(), 6);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -7,7 +7,7 @@
 // the screen or the clipboard and nowhere else: not into a store, a log, a notice or an error text.
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { EndReason, HistoryItem, LineReason, Status } from '../protocol';
+import type { ChatAuthor, EndReason, HistoryItem, LineReason, Reaction, ReactionChange, Status } from '../protocol';
 
 /** `paused`: loaded after a restart, or paused by the host. `lost`: the tunnel broke. */
 export type ShareLifeState = 'live' | 'paused' | 'lost';
@@ -224,8 +224,10 @@ export interface HostChatItem {
   /** Participant id, only with `direct`. */
   peer?: string;
   /** The host's id is "host". */
-  from: { id: string; name: string; host?: true; common?: true };
+  from: ChatAuthor;
   text: string;
+  /** In the order of their first use. Left out when there are none. */
+  reactions?: Reaction[];
 }
 
 export interface RequestGate {
@@ -349,6 +351,13 @@ export interface ShareApi {
   onTyping(fn: (typing: { shareId: string; ids: string[] }) => void): Promise<() => void>;
   /** The host's own messages too. */
   onChat(fn: (chat: { shareId: string; item: HostChatItem }) => void): Promise<() => void>;
+  /**
+   * `on` says how it should be, so the same one twice changes nothing. Answers with nothing: the change
+   * comes through onChatReaction.
+   */
+  chatReact(args: { shareId: string; messageId: string; emoji: string; on: boolean }): Promise<void>;
+  /** Somebody reacted to a message or took it back, the host too. The message may be gone here. */
+  onChatReaction(fn: (chat: { shareId: string; reaction: ReactionChange }) => void): Promise<() => void>;
 }
 
 export const EMPTY_VIEW: ShareHostView = { ready: false, tunnel: 'off', linkBase: null, unsaved: false, shares: [] };
@@ -496,19 +505,34 @@ export function toChatItem(v: unknown): HostChatItem | null {
   const direct = v.room === 'direct';
   // One whose room is not clear must not turn up in the room of everybody.
   if ((!direct && v.room !== 'all') || (direct && !text(v.peer))) return null;
+  const reactions = list(v.reactions, toReaction);
   return {
     id: text(v.id),
     at: number(v.at),
     room: direct ? 'direct' : 'all',
     ...(direct ? { peer: text(v.peer) } : {}),
-    from: {
-      id: text(v.from.id),
-      name: text(v.from.name),
-      ...(v.from.host === true ? { host: true } : {}),
-      ...(v.from.common === true ? { common: true } : {}),
-    },
+    from: toAuthor(v.from),
     text: v.text,
+    ...(reactions.length ? { reactions } : {}),
   };
+}
+
+const toAuthor = (v: Fields): ChatAuthor => ({
+  id: text(v.id),
+  name: text(v.name),
+  ...(v.host === true ? { host: true } : {}),
+  ...(v.common === true ? { common: true } : {}),
+});
+
+function toReaction(v: unknown): Reaction | null {
+  if (!isObject(v) || !text(v.emoji)) return null;
+  const by = list(v.by, (person) => (isObject(person) && text(person.id) ? toAuthor(person) : null));
+  return by.length ? { emoji: text(v.emoji), by } : null;
+}
+
+export function toReactionChange(v: unknown): ReactionChange | null {
+  if (!isObject(v) || !isObject(v.by) || !text(v.by.id) || !text(v.ref) || !text(v.emoji) || typeof v.on !== 'boolean') return null;
+  return { ref: text(v.ref), emoji: text(v.emoji), on: v.on, by: toAuthor(v.by) };
 }
 
 /** One line with both. What follows `#` is never sent to a server. */
@@ -618,5 +642,10 @@ export const tauriShareApi: ShareApi = {
   onChat: (fn) => listenTo('share-chat', (v) => {
     const item = isObject(v) && text(v.shareId) ? toChatItem(v.item) : null;
     return item ? { shareId: text((v as Fields).shareId), item } : null;
+  }, fn),
+  chatReact: (args) => invoke('share_chat_react', args),
+  onChatReaction: (fn) => listenTo('share-chat', (v) => {
+    const reaction = isObject(v) && text(v.shareId) ? toReactionChange(v.reaction) : null;
+    return reaction ? { shareId: text((v as Fields).shareId), reaction } : null;
   }, fn),
 };

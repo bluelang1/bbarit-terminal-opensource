@@ -109,10 +109,51 @@ fn is_pictograph(c: char) -> bool {
             | '\u{1fa6e}'..='\u{1faff}' | '\u{1fc00}'..='\u{1fffd}')
 }
 
+/// Whether the whole text is one emoji, as a reaction has to be. Nothing is cleaned. Flags of countries
+/// are none: where a system draws them as two letters, they can spell words.
+pub fn single_emoji(text: &str) -> bool {
+    // One more than allowed is enough to know, however long the text is.
+    let chars: Vec<char> = text.chars().take(MAX_IN_ONE_EMOJI + 1).collect();
+    if chars.len() > MAX_IN_ONE_EMOJI {
+        return false;
+    }
+    if let [key, COLORED, KEY_CAP] = chars[..] {
+        return is_key(key);
+    }
+    let mut at = element_at(&chars, 0);
+    while at > 0 && chars.get(at) == Some(&JOINER) {
+        match element_at(&chars, at + 1) {
+            0 => return false,
+            next => at += 1 + next,
+        }
+    }
+    at > 0 && at == chars.len()
+}
+
+/// Two emoji with the same key are the same one: ❤ and ❤️ look alike.
+pub fn emoji_key(emoji: &str) -> String {
+    emoji.chars().filter(|c| *c != COLORED).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::words::{clean_chat_text, clean_own_name, clean_text, without_hidden, TextFault};
     use super::*;
+
+    #[test]
+    fn one_emoji_is_the_same_here_and_in_the_page() {
+        let vectors: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../src/share/reactionVectors.json")).unwrap();
+        assert!(vectors.len() > 30);
+        for vector in &vectors {
+            let [name, text] = ["name", "in"].map(|key| vector[key].as_str().unwrap());
+            assert_eq!(single_emoji(text), vector["ok"].as_bool().unwrap(), "{name}: {text:?}");
+            if let Some(key) = vector["key"].as_str() {
+                assert_eq!(emoji_key(text), key, "{name}");
+            }
+        }
+        assert!(!single_emoji(&"👍\u{200d}".repeat(100_000)));
+    }
 
     #[test]
     fn the_same_texts_come_out_as_in_the_page() {

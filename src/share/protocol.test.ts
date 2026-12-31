@@ -11,9 +11,10 @@ const guestRequest = history.items[2];
 describe('parseServerMsg', () => {
   it('has a sample of every message', () => {
     expect(Object.keys(fixture.server)).toEqual([
-      'hello', 'snapshot', 'out', 'size', 'status', 'history', 'queue', 'perm', 'people', 'typing', 'result', 'chats', 'chat', 'end',
+      'hello', 'snapshot', 'out', 'size', 'status', 'history', 'queue', 'perm', 'people', 'typing', 'result', 'chats', 'chat', 'reaction',
+      'end',
     ]);
-    expect(Object.keys(fixture.client)).toEqual(['auth', 'request', 'chat', 'typing', 'cancel', 'send']);
+    expect(Object.keys(fixture.client)).toEqual(['auth', 'request', 'chat', 'react', 'typing', 'cancel', 'send']);
   });
 
   it('reads an empty line, and no line with a wrong shape', () => {

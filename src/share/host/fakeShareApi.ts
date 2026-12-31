@@ -491,5 +491,8 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     onRequest: requests.on,
     onTyping: typings.on,
     onChat: chatNews.on,
+    // Nothing in the app reacts yet (step 3 of 2026-12-31-share-chat-reactions-design.md).
+    chatReact: async ({ shareId }) => { if (!isLive(find(shareId))) throw refusal('paused'); },
+    onChatReaction: async () => () => {},
   };
 }

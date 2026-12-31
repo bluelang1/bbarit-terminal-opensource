@@ -41,6 +41,18 @@ const ELEMENT = `${PICTOGRAPH}\\ufe0f?[\\u{1f3fb}-\\u{1f3ff}]?`;
  */
 const EMOJI = new RegExp(`(${ELEMENT}(?:\\u200d${ELEMENT})*)|([0-9#*]\\ufe0f\\u20e3)|\\ufe0f|\\u200d`, 'gu');
 
+const SINGLE = new RegExp(`^(?:${ELEMENT}(?:\\u200d${ELEMENT})*|[0-9#*]\\ufe0f\\u20e3)$`, 'u');
+
+/**
+ * Whether the whole text is one emoji, as a reaction has to be (`single_emoji` on the server; both are
+ * tested with reactionVectors.json). Flags of countries are none: they can be drawn as letters.
+ */
+export const isSingleEmoji = (text: string): boolean =>
+  text.length <= 2 * MAX_IN_ONE_EMOJI && Array.from(text).length <= MAX_IN_ONE_EMOJI && SINGLE.test(text);
+
+/** Two emoji with the same key are the same one: ❤ and ❤️ look alike. */
+export const emojiKey = (emoji: string): string => emoji.replace(/\ufe0f/g, '');
+
 /** Without the joiners that would make it longer than an emoji can be. */
 function shortened(emoji: string): string {
   let count = 0;

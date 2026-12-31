@@ -17,7 +17,8 @@ import type { ShareState, ShareTransport } from './transport';
 type Hello = Extract<ServerMsg, { t: 'hello' }>;
 type Queue = Extract<ServerMsg, { t: 'queue' }>;
 type Perm = { request: boolean; chat: boolean };
-type CollabMsg = Extract<ServerMsg, { t: 'hello' | 'queue' | 'perm' | 'people' | 'typing' | 'result' | 'chats' | 'chat' }>;
+/** `reaction` is not shown yet (step 2 of 2026-12-31-share-chat-reactions-design.md). */
+type CollabMsg = Extract<ServerMsg, { t: 'hello' | 'queue' | 'perm' | 'people' | 'typing' | 'result' | 'chats' | 'chat' | 'reaction' }>;
 
 const NOTHING_ALLOWED: Perm = { request: false, chat: false };
 const NO_ORDERS: Orders = {};
