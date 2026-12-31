@@ -1,6 +1,7 @@
 // Texts of the guest view. The page runs outside the app, so it does not use the app's i18n.
 // The Korean word for the host is "주인", as in the app (share.host.hostFallback in src/i18n/share.ts).
 
+import type { EmojiStrings } from '../emoji/emojiData';
 import type { AgentState, ChatRoom, EndReason, LineReason, RefusedReason, RequestState } from '../protocol';
 
 /** What the page is about when the screen is not live. */
@@ -130,6 +131,8 @@ export interface GuestStrings {
   send: string;
   /** The button in the field, for the requests and the chat. */
   clearText: string;
+  /** The button in the chat and its panel. The host's side has the same words (src/i18n/share.ts). */
+  emoji: EmojiStrings;
   sendAs(name: string): string;
   sendKeys: string;
   charsLeft(count: number): string;
@@ -342,6 +345,13 @@ const ko: GuestStrings = {
   notConnected: '연결되면 보낼 수 있습니다.',
   send: '보내기',
   clearText: '입력한 글 지우기',
+  emoji: {
+    title: '이모지',
+    recent: '최근 사용',
+    category: {
+      smileys: '표정', people: '사람과 손짓', nature: '동물과 자연', food: '음식', activities: '활동', objects: '여행과 사물', symbols: '기호',
+    },
+  },
   sendAs: name => `${name} 이름으로 보냅니다`,
   sendKeys: 'Enter 보내기 · Shift+Enter 줄 바꿈',
   charsLeft: count => `${count}자 남음`,
@@ -522,6 +532,13 @@ const en: GuestStrings = {
   notConnected: 'You can send again once this page is connected.',
   send: 'Send',
   clearText: 'Clear what you typed',
+  emoji: {
+    title: 'Emoji',
+    recent: 'Recent',
+    category: {
+      smileys: 'Smileys', people: 'People and gestures', nature: 'Animals and nature', food: 'Food', activities: 'Activities', objects: 'Travel and objects', symbols: 'Symbols',
+    },
+  },
   sendAs: name => `Sent as ${name}`,
   sendKeys: 'Enter sends · Shift+Enter new line',
   charsLeft: count => (count === 1 ? '1 character left' : `${count} characters left`),

@@ -1,6 +1,7 @@
 // The chat as this page knows it: what the server sent, what is on its way, what was not read yet.
 
-import { MAX_ROOM_CHATS, removeInvisible, type ChatItem, type ChatRoom, type RefusedReason, type ServerMsg } from '../protocol';
+import { cleanChat } from '../emojiText';
+import { MAX_ROOM_CHATS, type ChatItem, type ChatRoom, type RefusedReason, type ServerMsg } from '../protocol';
 
 export interface OutgoingChat {
   id: string;
@@ -29,13 +30,15 @@ export function withChats(log: ChatLog, items: readonly ChatItem[], you: string 
   const known = new Set(log.items.map(({ id }) => id));
   const unread = items.filter(({ id, from }) => log.unread.has(id) || (log.loaded && !known.has(id) && from.id !== you));
   const arrived = items.filter(({ from }) => from.id === you);
-  const plain = (text: string) => removeInvisible(text).trim();
+  // The server has cleaned its text already. A second time could take out more, and what was delivered
+  // would be shown as lost.
+  const isSame = (delivered: string, sent: string) => delivered.trim() === cleanChat(sent).trim();
   return {
     items,
     unread: new Set(unread.map(({ id }) => id)),
     // The answer was lost, the message was not.
     outgoing: log.outgoing.filter(({ failed, room, text, seen }) => (
-      failed !== 'lost' || !arrived.some(item => item.room === room && !seen.includes(item.id) && plain(item.text) === plain(text))
+      failed !== 'lost' || !arrived.some(item => item.room === room && !seen.includes(item.id) && isSame(item.text, text))
     )),
     loaded: true,
   };

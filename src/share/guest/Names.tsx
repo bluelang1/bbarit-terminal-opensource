@@ -17,7 +17,7 @@ export function PersonName({ name, host, common, you, strings }: PersonNameProps
   return (
     <span className="share-person">
       {name && <span className="share-name">{name}</span>}
-      {host && <>{name && ' '}<span>{strings.hostMark}</span></>}
+      {host && <>{name && ' '}<span className="share-host-mark">{strings.hostMark}</span></>}
       {you && <> <span>{strings.youMark}</span></>}
       {common && <> <span className="share-common" title={strings.commonHint}>{strings.commonMark}</span></>}
     </span>

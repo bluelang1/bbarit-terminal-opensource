@@ -58,7 +58,7 @@ function setup({ width = 1440, height = 900, allow = { request: true, chat: true
     box: () => screen.queryByRole('textbox', { name: ko.requestLabel }) as HTMLTextAreaElement | null,
     own: () => [...view.container.querySelectorAll('.share-own li')].map(el => [el.querySelector('.share-state')?.textContent, el.querySelector('.share-own-text')?.textContent]),
     note: () => find('.share-ask-note')!.textContent,
-    spoken: () => find('.share-spoken')!.textContent,
+    spoken: () => find('.share-spoken[aria-live]')!.textContent,
   };
 }
 type View = ReturnType<typeof setup>;
@@ -481,6 +481,66 @@ describe('the chat', () => {
     expect(view.transport.sendChat).not.toHaveBeenCalled();
   });
 
+  describe('the button for emoji', () => {
+    const toggle = () => screen.queryByRole('button', { name: ko.emoji.title }) as HTMLButtonElement | null;
+    const pick = (emoji: string) => fireEvent.click(button(new RegExp(`^${emoji} `, 'u')));
+
+    it('is beside the field of the chat, and not at the request box', () => {
+      const view = open();
+      expect(view.box()).toBeTruthy();
+      expect(toggle()).toBeNull();
+      fireEvent.click(view.tab);
+      expect(view.find('.share-chat-foot .share-field + .share-emoji-toggle + .share-send')).toBeTruthy();
+      expect(view.find('.share-ask .share-emoji-toggle')).toBeNull();
+    });
+
+    it('puts several where the caret is, into what is written for this room', () => {
+      const view = open();
+      fireEvent.click(view.tab);
+      type(view.field()!, 'ab');
+      view.field()!.setSelectionRange(1, 1);
+      fireEvent.click(toggle()!);
+      pick('😂');
+      pick('😎');
+      expect(view.field()!.value).toBe('a😂😎b');
+      view.room('host');
+      expect(screen.queryByRole('dialog', { name: ko.emoji.title })).toBeNull();
+      expect(view.field('host')!.value).toBe('');
+      fireEvent.click(toggle()!);
+      pick('😂');
+      expect(view.field('host')!.value).toBe('😂');
+      view.room('all');
+      expect(view.field()!.value).toBe('a😂😎b');
+      enter(view.field()!);
+      expect(view.transport.sendChat.mock.calls).toEqual([['all', 'a😂😎b']]);
+      expect(view.transport.setTyping).not.toHaveBeenCalled();
+    });
+
+    it('puts in no more than fits, counted like the rest', () => {
+      const view = open();
+      fireEvent.click(view.tab);
+      type(view.field()!, 'x'.repeat(1_999));
+      fireEvent.click(toggle()!);
+      pick('😂');
+      pick('😂');
+      expect(Array.from(view.field()!.value)).toHaveLength(2_000);
+      expect(view.find('.share-chat-foot .share-left')!.textContent).toBe(ko.charsLeft(0));
+    });
+
+    it('is off, and its panel closed, while the field is locked or there is no connection', () => {
+      const view = open();
+      fireEvent.click(view.tab);
+      fireEvent.click(toggle()!);
+      view.message({ ...perm, chat: false });
+      expect([toggle()!.disabled, view.field()!.readOnly]).toEqual([true, true]);
+      expect(screen.queryByRole('dialog', { name: ko.emoji.title })).toBeNull();
+      view.message(perm);
+      expect([toggle()!.disabled, view.field()!.readOnly]).toEqual([false, false]);
+      view.state({ phase: 'reconnecting' });
+      expect([toggle()!.disabled, view.field()!.readOnly]).toEqual([true, true]);
+    });
+  });
+
   it('marks who wrote it: the host, a self-chosen name, oneself', () => {
     const { tab, message, container, room } = open();
     message(chat);
@@ -490,6 +550,25 @@ describe('the chat', () => {
     room('host');
     expect(heads()).toEqual(['민수 (나)']);
     expect(container.querySelectorAll('.share-chat[data-own]')).toHaveLength(1);
+  });
+
+  it('shows a name once for a group and never for oneself, and reads out who wrote each message and when', () => {
+    const { tab, message, container } = open();
+    fireEvent.click(tab);
+    const at = new Date(2026, 4, 12, 14, 0).getTime();
+    const [host, jiyoung, me] = [{ id: 'host', name: '희성', host: true }, { id: 'p2', name: '지영', common: true }, { id: 'p1', name: '민수' }];
+    message({ t: 'chats', items: ([[0, host], [1, jiyoung], [2, jiyoung], [20, jiyoung], [21, me]] as const).map(([minutes, from], i) => (
+      { id: `g${i}`, at: at + minutes * 60_000, room: 'all', from, text: `text ${i}` })) });
+    const rows = [...container.querySelectorAll('.share-chat')];
+    const seen = (selector: string) => rows.map(row => row.querySelector(selector)?.textContent?.trim() ?? null);
+    expect(rows.map(row => row.querySelector('.share-chat-head .share-person')?.textContent ?? null))
+      .toEqual(['희성 (주인)', `지영 ${ko.commonMark}`, null, `지영 ${ko.commonMark}`, null]);
+    expect(seen('.share-chat-when').map(text => text !== null)).toEqual([true, false, false, true, false]);
+    expect(rows.map(row => row.hasAttribute('data-own'))).toEqual([false, false, false, false, true]);
+    expect(rows.map(row => row.hasAttribute('data-starts'))).toEqual([true, true, false, true, true]);
+    expect(rows[2].textContent).toMatch(new RegExp(`^지영 ${ko.commonMark.replace(/[()]/g, '\\$&')} .*14:02text 2$`));
+    expect(rows[4].textContent).toMatch(/^민수 \(나\) .*14:21text 4$/);
+    expect(rows[2].querySelector('.share-chat-text')!.getAttribute('title')).toBe(new Date(at + 120_000).toLocaleString());
   });
 
   it('shows a message on its way, then the delivered one, or why it did not go', () => {
@@ -563,15 +642,26 @@ describe('the chat', () => {
     expect(find('.share-chat-note')!.textContent).toBe(`${ko.chatNote} ${ko.sendAs('민수')} ${ko.commonMark}`);
   });
 
-  it('shows markup and addresses as plain text: nothing in a message can be clicked', () => {
-    const { tab, from, container, texts } = open();
+  it('shows markup as plain text, and only a plain web address can be clicked', () => {
+    const { tab, from, container, texts, field } = open();
     fireEvent.click(tab);
-    const html = '<img src=x onerror="alert(1)"><a href="https://x.example/">y</a>';
+    const html = '<img src=x onerror="alert(1)"><a href="javascript:alert(1)">y</a>';
     const address = '보세요 https://x.example@evil.example/a. javascript:alert(1)';
     from('m5', html);
     from('m6', address);
     expect(texts().slice(1)).toEqual([html, address]);
     expect(container.querySelector('.share-chats :is(img, a, button)')).toBeNull();
+
+    from('m7', '문서: https://X.example/가 (3장)');
+    // On its way, or not delivered: the same.
+    fireEvent.change(field()!, { target: { value: 'https://y.example/a.' } });
+    fireEvent.keyDown(field()!, { key: 'Enter' });
+    const links = [...container.querySelectorAll<HTMLAnchorElement>('.share-chats a')];
+    expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+      ['https://X.example/가', 'https://x.example/%EA%B0%80'], ['https://y.example/a', 'https://y.example/a'],
+    ]);
+    expect(links.map(({ target, rel }) => `${target} ${rel}`)).toEqual(Array(2).fill('_blank noopener noreferrer nofollow'));
+    expect(texts()[3]).toBe('문서: https://X.example/가 (3장)');
   });
 
   it('takes the place of the request box on a phone', () => {

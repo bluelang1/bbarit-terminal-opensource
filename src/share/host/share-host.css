@@ -431,30 +431,80 @@
 .share-chat .share-host-check input { color-scheme: dark; }
 .share-chat select { color-scheme: dark; padding: 4px 6px; }
 .share-chat textarea { flex: none; resize: vertical; min-height: 54px; }
+.share-chat-write { display: flex; align-items: flex-end; gap: 6px; }
+.share-chat-write textarea { flex: 1 1 0; min-width: 0; }
+.share-chat-write .share-emoji-toggle { flex: none; width: 32px; padding: 0; font-size: 16px; }
+/* The buttons of the light theme are white, and the words in here are, too. */
+.light-theme .share-chat .ui-button:not(.ui-button-primary):not(.ui-button-danger) {
+  border-color: color-mix(in srgb, var(--text-color) 45%, var(--bg-color));
+  background: color-mix(in srgb, var(--text-color) 14%, var(--bg-color));
+  color: var(--text-color);
+}
 /* Only the list gives way in a low window. */
-.share-chat-list { display: flex; flex: 1 1 0; flex-direction: column; gap: 6px; min-height: 80px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
-/* One block for each message: whatever the text looks like, it cannot pass for another one. */
-.share-chat-item { flex: none; border: 1px solid color-mix(in srgb, var(--text-color) 30%, transparent); }
-.share-chat-item[data-own='true'] { border-color: color-mix(in srgb, var(--accent-color) 70%, transparent); }
+.share-chat-list { display: flex; flex: 1 1 0; flex-direction: column; min-height: 80px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+/* The host's own at the right, those of guests at the left; a group stands close (layoutChat). Relative:
+   holds the words that are only read out. */
+.share-chat-item { display: flex; flex: none; flex-direction: column; align-items: flex-start; position: relative; margin-top: 2px; }
+.share-chat-item[data-starts='true'] { margin-top: 10px; }
+.share-chat-item:first-child { margin-top: 0; }
+.share-chat-item[data-own='true'] { align-items: flex-end; }
+/* Its margin of -1px would let the list scroll sideways. */
+.share-chat-item .sr-only { margin: 0; }
+.share-chat-when { align-self: center; margin: 4px 0 6px; font-size: 11px; opacity: 0.75; }
 /* Wraps: in a narrow panel the mark of a self-chosen name goes below the name, and neither is cut. */
-.share-chat-head {
+.share-chat-head:not(.sr-only) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 6px;
-  padding: 2px 8px;
-  background: color-mix(in srgb, var(--text-color) 12%, transparent);
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0 4px 3px;
   font-size: 11px;
   white-space: nowrap;
 }
-.share-chat-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
-.share-chat-head time { margin-left: auto; opacity: 0.7; }
+.share-chat-head strong { min-width: 0; overflow: hidden; font-size: 12px; font-weight: 700; text-overflow: ellipsis; unicode-bidi: isolate; }
+/* Words next to the name and no box: the box around it caught the eye before the name did. */
+.share-chat-head .share-host-badge { padding: 0; border: 0; font-size: 10px; opacity: 0.7; }
+/* One bubble for each message: whatever the text looks like, it cannot pass for another one. */
 .share-chat-text {
-  max-height: 180px;
-  padding: 6px 8px;
-  overflow-y: auto;
+  box-sizing: border-box;
+  max-width: 78%;
+  padding: 6px 11px;
+  border: 1px solid color-mix(in srgb, var(--text-color) 42%, var(--bg-color));
+  border-radius: 14px 14px 14px 4px;
+  background: color-mix(in srgb, var(--text-color) 26%, var(--bg-color));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   unicode-bidi: isolate;
   user-select: text;
+}
+/* A very long text moves inside its bubble. Whole lines, and the padding is not in here: no line is
+   cut in two. (18px: a line, for a WebView without lh.) */
+.share-chat-words { max-height: calc(16 * 18px); max-height: 16lh; overflow-x: hidden; overflow-y: auto; }
+/* The color of the words around it, which can be read on every bubble. */
+.share-chat-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.share-chat-link:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+/* In the question before the first link to a site. */
+.share-link-address { max-height: 30vh; margin: 10px 0 0; overflow-y: auto; color: color-mix(in srgb, var(--text-color) 72%, var(--bg-color)); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
+.share-link-address strong { color: var(--text-color); }
+/* For a WebView without relative colors: less than half of the accent, so that white words can be read
+   on it whatever the theme's accent is. */
+.share-chat-item[data-own='true'] .share-chat-text {
+  border-color: transparent;
+  border-radius: 14px 14px 4px 14px;
+  background: color-mix(in srgb, var(--accent-color) 45%, var(--bg-color)) border-box;
+}
+/* The accent itself, under black words, or white ones when its luminance (y) is below 0.18: there both
+   have a contrast of 4.5 to 1, and further away the chosen one has more. The factors are those of white. */
+@supports (color: color(from red xyz-d65 x y z)) {
+  .share-chat-item[data-own='true'] .share-chat-text {
+    /* Only an accent that is almost as black as the panel needs an edge: some themes have #000. */
+    border-color: color(from var(--accent-color) xyz-d65 0.9505 1 1.089 / clamp(0, (0.06 - y) * 99999, 0.42));
+    background: var(--accent-color) border-box;
+    color: color(from var(--accent-color) xyz-d65
+      calc(clamp(0, (0.18 - y) * 99999, 1) * 0.9505)
+      clamp(0, (0.18 - y) * 99999, 1)
+      calc(clamp(0, (0.18 - y) * 99999, 1) * 1.089));
+  }
 }

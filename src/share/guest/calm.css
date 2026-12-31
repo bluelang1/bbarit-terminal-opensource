@@ -57,7 +57,7 @@
   --share-ask-lines: 1px 0 0 1px;
 }
 /* The comic style has its own ring on these. */
-.share-guest[data-style="calm"] :is(.share-history-head, .share-request, .share-chat) { --share-focus: var(--share-accent); }
+.share-guest[data-style="calm"] :is(.share-history-head, .share-request) { --share-focus: var(--share-accent); }
 
 /* Nothing pops up or bounces. */
 .share-guest[data-style="calm"] :is(.share-history, .share-bubble, .share-menu, .share-notice, .share-stamp, .share-request),
@@ -88,7 +88,7 @@
   background: var(--share-fill);
   color: var(--share-ink);
 }
-.share-guest[data-style="calm"] :is(.share-tools, .share-header) button[aria-expanded="true"] {
+.share-guest[data-style="calm"] :is(.share-tools, .share-header, .share-composer) button[aria-expanded="true"] {
   background: var(--share-fill);
   color: var(--share-ink);
 }
@@ -294,15 +294,35 @@
 .share-guest[data-style="calm"] .share-common { border: 1px solid var(--share-line); border-radius: 2px; }
 .share-guest[data-style="calm"] .share-people li { border-bottom: 1px solid var(--share-line); }
 .share-guest[data-style="calm"] .share-people li:last-child { border-bottom: 0; }
-.share-guest[data-style="calm"] .share-chat {
-  border-width: 1px;
-  border-color: var(--share-line);
+.share-guest[data-style="calm"] .share-chat-when { font-weight: 400; }
+.share-guest[data-style="calm"] .share-chat-head .share-host-mark {
+  padding: 0 4px;
+  border: 1px solid var(--share-accent);
   border-radius: 2px;
+  background: transparent;
+  color: var(--share-ink);
+  font-weight: 400;
+}
+/* Fills without a line: the only round things of this style, so that they look like speech. */
+.share-guest[data-style="calm"] .share-chat-text {
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 14px 14px 14px 4px;
+  background: var(--share-fill);
+  color: var(--share-ink);
+}
+.share-guest[data-style="calm"] .share-chat[data-own] .share-chat-text {
+  border-radius: 14px 14px 4px 14px;
+  background: var(--share-accent);
+  color: var(--share-on-accent);
+}
+.share-guest[data-style="calm"] .share-chat[data-failed] .share-chat-text {
+  border: 1px dashed var(--share-warning);
   background: var(--share-paper);
   color: var(--share-ink);
 }
-.share-guest[data-style="calm"] .share-chat[data-host] { border-color: var(--share-accent); }
-.share-guest[data-style="calm"] .share-chat[data-failed] { border-color: var(--share-warning); }
+.share-guest[data-style="calm"] .share-chat-state { color: var(--share-muted); }
+.share-guest[data-style="calm"] .share-chat-state strong { font-weight: 600; }
 .share-guest[data-style="calm"] .share-chat-foot { border-top: 1px solid var(--share-line); }
 
 /* ---------- token and name ---------- */

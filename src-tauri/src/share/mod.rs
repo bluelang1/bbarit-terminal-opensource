@@ -19,6 +19,7 @@
 mod assets;
 pub mod commands;
 mod connection;
+mod emoji;
 mod foreground;
 mod host;
 mod install;

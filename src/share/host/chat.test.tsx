@@ -172,10 +172,23 @@ describe('ChatPanel', () => {
     ] }), container: document.body };
     expect(rows()).toHaveLength(3);
     expect(rows()[0].querySelector('.share-chat-text')!.textContent).toBe(text);
-    expect(container.querySelector('.share-chat a, .share-chat b')).toBeNull();
+    expect(container.querySelector('.share-chat b, .share-chat [href]')).toBeNull();
+    expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual(['https://example.test/x']);
     expect(rows()[0].textContent).not.toContain(s.chosenName);
-    expect(rows()[1].querySelector('.share-chat-head')!.textContent).toContain(`지영${s.chosenName}`);
+    expect(rows()[1].querySelector('.share-chat-head')!.textContent).toContain(`지영 ${s.chosenName}`);
     expect(rows()[2].querySelector('.share-chat-head')!.textContent).toContain(s.chatMe);
+  });
+
+  it('shows a name once for a group and never for the host, and reads out who wrote each message and when', async () => {
+    const at = new Date(2026, 4, 12, 14, 0).getTime();
+    const line = (id: string, minutes: number, from?: HostChatItem['from']) => old(id, { at: at + minutes * 60_000, ...(from ? { from } : {}) });
+    await open({}, { chats: [line('a', 0), line('b', 1), line('c', 20), line('d', 21, { id: 'host', name: '희성', host: true })] });
+    const heads = rows().map((row) => row.querySelector('.share-chat-head')!);
+    expect(heads.map((head) => head.classList.contains('sr-only'))).toEqual([false, true, false, true]);
+    expect(heads.map((head) => head.textContent!.replace(/\s+/g, ' '))).toEqual(['민수 오후 2:00', '민수 오후 2:01', '민수 오후 2:20', `${s.chatMe} 오후 2:21`]);
+    expect(rows().map((row) => row.dataset.own)).toEqual(['false', 'false', 'false', 'true']);
+    expect(rows().map((row) => row.querySelector('.share-chat-when')?.textContent.endsWith('오후 2:20') ?? null)).toEqual([false, null, true, null]);
+    expect(rows()[1].querySelector('.share-chat-text')!.getAttribute('title')).toContain('2026-05-12 14:01:00');
   });
 
   it('sends with Enter to the room that is chosen, and keeps a draft for each', async () => {
@@ -197,6 +210,58 @@ describe('ChatPanel', () => {
       [{ shareId: S, room: 'direct', participantId: minsu.id, text: 'to one' }], [{ shareId: S, room: 'all', text: 'to all' }],
     ]);
     expect(rows().map((r) => r.querySelector('.share-chat-text')!.textContent)).toEqual(['to all']);
+  });
+
+  describe('the button for emoji', () => {
+    const toggle = () => screen.getByRole<HTMLButtonElement>('button', { name: s.emojiTitle });
+    const emoji = (name: string) => fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${name} `, 'u') }));
+    const isOpen = () => screen.queryByRole('dialog', { name: s.emojiTitle }) !== null;
+
+    it('puts several where the caret is, into the draft of the room, and closes with the room', async () => {
+      const { api, chat } = await open();
+      const send = vi.spyOn(api, 'chatSend');
+      write('ab');
+      field().setSelectionRange(1, 1);
+      fireEvent.click(toggle());
+      emoji('😂');
+      emoji('😎');
+      expect(field().value).toBe('a😂😎b');
+      expect(chat.drafts.get(`${S} all`)).toBe('a😂😎b');
+      await pick(directRoom(minsu.id));
+      expect([isOpen(), field().value]).toEqual([false, '']);
+      await pick('all');
+      await enter();
+      expect(send.mock.calls).toEqual([[{ shareId: S, room: 'all', text: 'a😂😎b' }]]);
+    });
+
+    it('puts in no more than fits, and nothing while a message is on its way', async () => {
+      const { api } = await open();
+      write('가'.repeat(1_999));
+      fireEvent.click(toggle());
+      emoji('😂');
+      emoji('😂');
+      expect(Array.from(field().value)).toHaveLength(2_000);
+      let done = () => {};
+      vi.spyOn(api, 'chatSend').mockReturnValue(new Promise((ok) => { done = () => ok(old('sent')); }) as ReturnType<typeof api.chatSend>);
+      write('x');
+      await enter();
+      emoji('😂');
+      expect(field().value).toBe('x');
+      await act(async () => { done(); });
+      expect(field().value).toBe('');
+    });
+
+    it('is off, and its panel closed, while the field is', async () => {
+      const { api } = await open();
+      expect(toggle().disabled).toBe(false);
+      fireEvent.click(toggle());
+      await act(async () => { await api.allowChat({ shareId: S, on: false }); });
+      expect([toggle().disabled, field().disabled, isOpen()]).toEqual([true, true, false]);
+      await act(async () => { await api.allowChat({ shareId: S, on: true }); });
+      expect([toggle().disabled, field().disabled, isOpen()]).toEqual([false, false, false]);
+      await act(async () => { await api.pause({ shareId: S }); });
+      expect([toggle().disabled, field().disabled]).toEqual([true, true]);
+    });
   });
 
   it('keeps the text when it could not be sent, and does not send one that is too long', async () => {

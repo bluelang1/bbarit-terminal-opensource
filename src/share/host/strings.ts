@@ -2,6 +2,7 @@
 // as one object per language: `s.title`. Placeholders are `{name}`.
 import { getTranslation, type Locale } from '../../i18n';
 import { shareEn, type ShareTextKey } from '../../i18n/share';
+import type { EmojiStrings } from '../emoji/emojiData';
 import type { PauseNews, Reach, SharedTab, ShareErrorCode, ShareNotice } from './shareApi';
 
 const PREFIX = 'share.host.';
@@ -45,6 +46,16 @@ export function errorText(code: ShareErrorCode, s: ShareStrings, starting?: Reac
 
 export const fill = (template: string, values: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
+
+/** The words of the emoji button and its panel (src/share/emoji). */
+export const emojiStrings = (s: ShareStrings): EmojiStrings => ({
+  title: s.emojiTitle,
+  recent: s.emojiRecent,
+  category: {
+    smileys: s.emojiSmileys, people: s.emojiPeople, nature: s.emojiNature, food: s.emojiFood,
+    activities: s.emojiActivities, objects: s.emojiObjects, symbols: s.emojiSymbols,
+  },
+});
 
 /** Beside the state of a share that is not open to the internet. */
 export const reachBadge = (reach: Reach, s: ShareStrings): string | null =>

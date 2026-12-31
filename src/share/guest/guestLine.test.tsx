@@ -51,7 +51,7 @@ function setup(greeting: object = hello, items: HistoryItem[] = LINE) {
     buttons: (at: number) => [...rows()[at].querySelectorAll('button')],
     labels: () => rows().map(row => [...row.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))),
     own: () => [...view.container.querySelectorAll('.share-own:not(.share-line) li')],
-    spoken: () => view.container.querySelector('.share-spoken')!.textContent,
+    spoken: () => view.container.querySelector('.share-spoken[aria-live]')!.textContent,
   };
 }
 
@@ -242,4 +242,14 @@ it('starts without a line after a new greeting, which says nothing of an empty o
   expect(rows()).toEqual([]);
   queue(['rq1']);
   expect([labels(), buttons(0)[0].disabled]).toEqual([[[ko.cancelOwn]], false]);
+});
+
+it('keeps the keyboard in the request field on Tab while there is text, and lets it go from an empty one', () => {
+  const { view } = setup();
+  const field = view.container.querySelector<HTMLTextAreaElement>('.share-ask textarea')!;
+  // fireEvent answers false when the key was taken (preventDefault).
+  expect(fireEvent.keyDown(field, { key: 'Tab' })).toBe(true);
+  fireEvent.change(field, { target: { value: 'mine' } });
+  expect(fireEvent.keyDown(field, { key: 'Tab' })).toBe(false);
+  expect(fireEvent.keyDown(field, { key: 'Tab', shiftKey: true })).toBe(true);
 });

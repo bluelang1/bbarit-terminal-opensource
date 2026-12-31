@@ -1,12 +1,15 @@
 // The Chat tab of the prompt panel: the host and the guests of the shared tab in view, all together
 // or one to one. Text for people only; nothing here ever reaches a terminal. What others write is
-// shown as plain text, without links, each message in a bordered block of its own.
+// shown as plain text, each message in a bubble of its own; only a web address can be clicked (ChatText).
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { requestStamp } from '../../components/RequestHistoryList';
+import { layoutChat, timeLineText, type ChatRow } from '../chatLayout';
+import { EmojiButton } from '../emoji/EmojiButton';
+import { ChatText } from './ChatText';
 import { chatStoreFor, directRoom, roomOf, unreadOf, useShareChat, type ChatRoom } from './chatStore';
 import type { ChatSendArgs, HostChatItem, SharedTab, ShareParticipant } from './shareApi';
 import type { ShareStore } from './shareStore';
-import { errorText, fill, shownName, useShareStrings, type ShareStrings } from './strings';
+import { emojiStrings, errorText, fill, shownName, useShareStrings, type ShareStrings } from './strings';
 import { useShareAction } from './useShareAction';
 import './share-host.css';
 
@@ -83,6 +86,7 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
     if (text) chat.drafts.set(key, text); else chat.drafts.delete(key);
     redraw((n) => n + 1);
   };
+  const write = (text: string) => { setDraft(draftKey, text); sending.clearProblem(); };
   const length = Array.from(draft).length;
   const isTooLong = length > TEXT_MAX;
   /** Why nothing can be written here now. */
@@ -145,29 +149,36 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
         className="share-chat-list"
         onScroll={({ currentTarget: at }) => { isAtEnd.current = at.scrollHeight - at.scrollTop - at.clientHeight < AT_END; }}
       >
-        {shown.map((item) => <Message key={item.id} item={item} language={language} s={s} />)}
+        {layoutChat(shown, (item) => !!item.from.host).map((row) => <Message key={row.item.id} row={row} language={language} s={s} />)}
       </ul>
       {shown.length === 0 && !failed && <p className="share-host-note">{s.chatEmpty}</p>}
       {hint && <p className="share-host-note share-host-warn" role="status">{hint}</p>}
       <form className="share-host-section" onSubmit={(e) => { e.preventDefault(); send(); }}>
-        <textarea
-          ref={inputRef}
-          className="share-host-input"
-          aria-label={s.chatInput}
-          aria-invalid={isTooLong}
-          aria-describedby={`${id}-note`}
-          rows={3}
-          value={draft}
-          disabled={!!closed}
-          readOnly={sending.busy}
-          onChange={(e) => { setDraft(draftKey, e.target.value); sending.clearProblem(); }}
-          onKeyDown={(e) => {
-            // 229: the Enter that ends a Hangul syllable, in a WebView that does not say so otherwise.
-            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
-            e.preventDefault();
-            send();
-          }}
-        />
+        <div className="share-chat-write share-emoji-place">
+          <textarea
+            ref={inputRef}
+            className="share-host-input"
+            aria-label={s.chatInput}
+            aria-invalid={isTooLong}
+            aria-describedby={`${id}-note`}
+            rows={3}
+            value={draft}
+            disabled={!!closed}
+            readOnly={sending.busy}
+            onChange={(e) => write(e.target.value)}
+            onKeyDown={(e) => {
+              // 229: the Enter that ends a Hangul syllable, in a WebView that does not say so otherwise.
+              if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
+              e.preventDefault();
+              send();
+            }}
+          />
+          {/* A new one for each room, so that its panel closes. */}
+          <EmojiButton
+            key={room} strings={emojiStrings(s)} className="ui-button" value={draft} max={TEXT_MAX} fieldRef={inputRef} disabled={!!closed}
+            onText={(text) => { if (!sending.busy) write(text); }}
+          />
+        </div>
         {isTooLong && <p className="share-host-note share-host-bad">{fill(s.chatTooLong, { count: length, max: TEXT_MAX })}</p>}
         {problem && <p className="share-host-note share-host-bad" role="alert">{errorText(problem.code, s)}</p>}
         <div className="share-host-row">
@@ -179,15 +190,21 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
   );
 }
 
-function Message({ item: { at, from, text }, language, s }: { item: HostChatItem; language: string; s: ShareStrings }) {
+function Message({ row: { item: { at, from, text }, mine, starts, when }, language, s }: {
+  row: ChatRow<HostChatItem>; language: string; s: ShareStrings;
+}) {
   return (
-    <li className="share-chat-item" data-own={!!from.host}>
-      <div className="share-chat-head">
-        <strong>{from.host ? s.chatMe : from.name || s.guestFallback}</strong>
-        {from.common && <span className="share-host-badge" title={s.commonHint}>{s.chosenName}</span>}
-        <time title={requestStamp(at)}>{new Date(at).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' })}</time>
+    <li className="share-chat-item" data-own={mine} data-starts={starts}>
+      {when && <time className="share-chat-when">{timeLineText(at, when, language)}</time>}
+      {/* Seen once for a group and never for the host's own, but read out with every message. */}
+      <div className={starts && !mine ? 'share-chat-head' : 'share-chat-head sr-only'}>
+        <strong>{mine ? s.chatMe : from.name || s.guestFallback}</strong>{' '}
+        {from.common && <span className="share-host-badge" title={s.commonHint}>{s.chosenName}</span>}{' '}
+        <time className="sr-only">{timeLineText(at, 'time', language)}</time>
       </div>
-      <div className="share-chat-text">{text}</div>
+      <div className="share-chat-text" title={requestStamp(at)}>
+        <ChatText text={text} sender={mine ? s.chatMe : shownName(from.name, from.common, s)} s={s} />
+      </div>
     </li>
   );
 }

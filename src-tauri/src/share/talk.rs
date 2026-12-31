@@ -10,7 +10,7 @@
 //! the switch, and it has exactly one answer.
 
 use super::registry::{cut, now_ms, random_id, Entry, Inner, Live, Registry, ShareEvent, MAX_CONNECTS, MAX_NAME_CHARS};
-use super::words::{clean_text, name_key, Bucket, TextFault, MAX_CHAT_CHARS, MAX_REQUEST_CHARS};
+use super::words::{clean_chat_text, clean_text, name_key, Bucket, TextFault, MAX_CHAT_CHARS, MAX_REQUEST_CHARS};
 use super::{ChatAuthor, ChatItem, ChatRoom, EndReason, Person, RefusedReason, ServerMsg};
 use chats::Chats;
 use serde::{Deserialize, Serialize};
@@ -1044,7 +1044,7 @@ impl Registry {
             if !person.chats.take(now) {
                 return Err(RefusedReason::Rate);
             }
-            let text = clean_text(text, MAX_CHAT_CHARS)?;
+            let text = clean_chat_text(text, MAX_CHAT_CHARS)?;
             let (place, peer) = match to {
                 ChatRoom::All => (HostRoom::All, None),
                 ChatRoom::Host => (HostRoom::Direct, Some(id.clone())),
@@ -1087,7 +1087,7 @@ impl Registry {
             return Err(TalkError::NoParticipant);
         }
         let item = HostChatItem {
-            text: clean_text(text, MAX_CHAT_CHARS).map_err(TalkError::Text)?,
+            text: clean_chat_text(text, MAX_CHAT_CHARS).map_err(TalkError::Text)?,
             id: random_id::<12>().map_err(|_| TalkError::Random)?,
             at: now_ms(),
             room: if to.is_some() { HostRoom::Direct } else { HostRoom::All },

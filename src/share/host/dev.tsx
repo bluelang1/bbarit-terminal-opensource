@@ -3,7 +3,7 @@
 // look at it:
 //   npx vite --config vite.share.config.ts   then http://127.0.0.1:5176/share-host-dev.html
 // ?state=<a key of STATES>  ?dialog=1 opens the dialog  ?chat=1 opens the chat  ?lang=ko|en
-// ?theme=dark|light  ?warning=1
+// ?theme=dark|light  ?warning=1  ?emoji=open opens the emoji panel of the chat
 import { useEffect, useState, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../index.css';
@@ -66,6 +66,10 @@ const chats = [
   said(45, JIYOUNG, '문서는 여기 있습니다: https://docs.example.com/guide?page=2 (3장부터 보세요)'),
   said(30, MINSU, '로그인 테스트가 두 번 실패했는데 원인은 만료된 토큰이었습니다.\n다음 요청에서 같이 고칠게요.'),
   said(20, JIYOUNG, `긴단어${'가나다라'.repeat(40)}`),
+  said(19, JIYOUNG, '한 줄 더'),
+  said(18, JIYOUNG, 'ok'),
+  said(3, HOST, '좋아요. 토큰 만료 시간을 테스트에서 고정해 주세요.\n스냅샷은 쓰지 않습니다.'),
+  said(2, HOST, '곧 끝냅니다'),
   said(12, MINSU, '이건 둘이서만 볼 수 있나요?', minsu.id),
   said(10, HOST, '네, 여기는 다른 손님에게 보이지 않습니다', minsu.id),
   // Of somebody who was removed since.
@@ -240,6 +244,19 @@ function Preview() {
 
   useEffect(() => { document.body.style.margin = '0'; }, []);
   useEffect(() => {
+    if (params.get('emoji') === 'open') setTimeout(() => document.querySelector<HTMLElement>('.share-emoji-toggle')?.click(), 1_500);
+  }, []);
+  // ?links=1 (with ?chat=1): messages with links come in. ?links=ask: one is pressed, too.
+  useEffect(() => {
+    if (!params.has('links')) return;
+    const timer = setTimeout(() => {
+      api.chat('share-t1', minsu.id, '둘 다 봐 주세요: https://docs.example.com/guide?page=2 그리고 (https://en.example.org/wiki/Rust_(language)).');
+      api.chat('share-t1', jiyoung.id, `https://한국.example/reports/${'2026-12-login-api/'.repeat(5)}index.html?tab=summary&sort=desc#top`);
+      if (params.get('links') === 'ask') setTimeout(() => [...document.querySelectorAll<HTMLElement>('.share-chat-link')].at(-1)?.click(), 700);
+    }, 1_500);
+    return () => clearTimeout(timer);
+  }, [api]);
+  useEffect(() => {
     // Not at once: the earlier messages count as read, and are to be there first.
     const timer = setTimeout(() => STATES[state]?.after?.(api), 500);
     return () => {
@@ -291,9 +308,9 @@ function Preview() {
             onChat={() => setChat((n) => n + 1)}
           />
         </div>
-        {/* As wide as the prompt panel, which holds it in the app. */}
+        {/* As wide as the prompt panel, which holds it in the app, and black like it in every theme. */}
         {chat > 0 && share && (
-          <div style={{ width: 300, boxSizing: 'border-box',overflowY: 'auto', padding: '3px 5px', borderLeft: '1px solid' }}>
+          <div style={{ width: 300, boxSizing: 'border-box', background: '#000', overflowY: 'auto', padding: '3px 5px', borderLeft: '1px solid' }}>
             <ChatPanel key={`${state} ${share.shareId}`} share={share} store={store} language={language} focus={chat} />
           </div>
         )}

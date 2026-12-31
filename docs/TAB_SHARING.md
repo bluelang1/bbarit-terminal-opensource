@@ -303,7 +303,18 @@ everyone or to one person. Guests can write to everyone or to you alone, not to 
 - It works at first, also while requests are off. **Allow chat** in the Chat tab turns it off for
   everybody, you included. **That is not saved**: after a restart of the app chat is on again as soon as
   you start the share again.
-- A message has at most 2,000 characters and is shown as plain text. Links in it cannot be clicked.
+- Your own messages are at the right, those of others at the left. The name is shown once above messages
+  that somebody writes within 5 minutes of each other. The time is shown after a pause of more than 10
+  minutes and on a new day; point at a message to see its exact time.
+- The 😀 button beside the field, in the app and on the guest page, opens a panel with emoji and puts the
+  ones you pick where the caret is. The request field has none.
+- A message has at most 2,000 characters and is shown as plain text. Only addresses
+  that start with `http://` or `https://` can be clicked. In the app they open in the default browser of
+  this computer, never in the app, and the first link to a site asks first: it shows the full address, the
+  real (`xn--`) form of a host with other letters, and who sent it. `http://` and `https://` of one host are
+  two sites. On the guest page they open in a new tab. An address that the app cannot open, such as
+  `http://[::1]/`, is a link only on the guest page. Known limit: letters, Korean for example, written
+  directly after the path of an address without a space become part of the link.
 - The last 200 messages are kept for everyone's chat and for each private one, fewer if they are very
   long. They are in memory only: they stay when you pause, and are gone when the share ends or the app
   quits. Somebody who comes in later sees the earlier messages to everyone.
