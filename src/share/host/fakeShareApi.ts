@@ -1,6 +1,9 @@
 // A share server that exists only in memory, for the tests and the development page (dev.tsx).
 // Not imported by anything that ships. It follows src-tauri/src/share/host.rs in who can reach a
-// share, and when a share ends.
+// share, and when a share ends, and reactions.rs beside it in who may react to what.
+import { isSingleEmoji } from '../emojiText';
+import type { ReactionChange } from '../protocol';
+import { applyReaction, whyFull } from '../reactions/reactions';
 import {
   COMMON_MAX, type ChatSendArgs, type CollabRequest, type CommonInvite, type CustomTls, type HostChatItem, type InstallPlan,
   type PrivateAddress, type PrivateTls, type RefusedReason, type RequestGate, type ShareApi, type SharedTab, type ShareErrorCode,
@@ -81,6 +84,10 @@ export interface FakeShareApi extends ShareApi {
   /** Returns the id of the request. Sent even when requests are off, unlike the real server. */
   request(shareId: string, participantId: string, text: string, more?: Partial<CollabRequest>): string;
   chat(shareId: string, participantId: string, text: string, room?: HostChatItem['room']): HostChatItem;
+  /** A guest reacts to a message, or takes it back. Also by somebody who was removed: `by` is given then. */
+  react(shareId: string, by: string | ReactionChange['by'], messageId: string, emoji: string, on?: boolean): void;
+  /** The server has no room for this message any more, and tells nobody. */
+  forget(shareId: string, messageId: string): void;
   /** The author of a request wants this with it. Returns the id of the order. The real server checks who it is. */
   order(what: 'cancel' | 'send', requestId: string): string;
   readonly orderAnswers: Parameters<ShareApi['orderAnswer']>[0][];
@@ -216,6 +223,19 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     chats.set(shareId, [...(chats.get(shareId) ?? []), item]);
     chatNews.tell({ shareId, item });
     return item;
+  };
+  const reactionNews = listeners<{ shareId: string; reaction: ReactionChange }>();
+  /** Told to everybody, but not when it is so already. */
+  const reactTo = (shareId: string, reaction: ReactionChange) => {
+    const items = chats.get(shareId) ?? [];
+    const item = items.find(({ id }) => id === reaction.ref);
+    if (!isSingleEmoji(reaction.emoji)) throw refusal('invalid');
+    if (!item) throw refusal('messageGone');
+    if (reaction.on && whyFull(item.reactions ?? [], reaction.by.id, reaction.emoji)) throw refusal('reactionsFull');
+    const changed = applyReaction(items, reaction);
+    if (changed === items) return;
+    chats.set(shareId, [...changed]);
+    reactionNews.tell({ shareId, reaction });
   };
 
   const tlsOf = ({ reach, privateTls }: ShareWay): PrivateTls | null => (reach === 'private' ? privateTls ?? null : null);
@@ -491,8 +511,20 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
     onRequest: requests.on,
     onTyping: typings.on,
     onChat: chatNews.on,
-    // Nothing in the app reacts yet (step 3 of 2026-12-31-share-chat-reactions-design.md).
-    chatReact: async ({ shareId }) => { if (!isLive(find(shareId))) throw refusal('paused'); },
-    onChatReaction: async () => () => {},
+    async chatReact({ shareId, messageId, emoji, on }) {
+      const share = find(shareId);
+      if (!isLive(share)) throw refusal('paused');
+      if (!share.allowChat) throw refusal('chatOff');
+      const peer = chats.get(shareId)?.find(({ id }) => id === messageId)?.peer;
+      if (peer && !share.participants.some(({ id }) => id === peer)) throw refusal('participantNotFound');
+      reactTo(shareId, { ref: messageId, emoji, on, by: { id: 'host', name: '희성', host: true } });
+    },
+    react(shareId, by, messageId, emoji, on = true) {
+      const person = typeof by === 'string' ? find(shareId).participants.find(({ id }) => id === by)! : null;
+      const author = person ? { id: person.id, name: person.name, ...(person.invite === 'common' ? { common: true as const } : {}) } : by;
+      reactTo(shareId, { ref: messageId, emoji, on, by: author as ReactionChange['by'] });
+    },
+    forget(shareId, messageId) { chats.set(shareId, (chats.get(shareId) ?? []).filter(({ id }) => id !== messageId)); },
+    onChatReaction: reactionNews.on,
   };
 }

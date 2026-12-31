@@ -2,6 +2,8 @@
 // written, and how much of it the host has not seen. In memory only, like on the Rust side. It
 // listens while somebody is subscribed; in the main window ShareHostRoot always is.
 import { useSyncExternalStore } from 'react';
+import type { ReactionChange } from '../protocol';
+import { applyReaction } from '../reactions/reactions';
 import { toChatItem, type ChatSendArgs, type HostChatItem } from './shareApi';
 import type { ShareStore } from './shareStore';
 
@@ -59,6 +61,8 @@ function createChatStore(store: ShareStore): ChatStore {
   const newsListeners = new Set<(news: RoomInShare) => void>();
   const drafts = new Map<string, string>();
   const chats = new Map<string, ShareChat>();
+  /** Lists that are on their way, each with the reactions that came since it was asked for. */
+  const awaited = new Set<{ shareId: string; since: ReactionChange[] }>();
   let asked = new Set<string>();
   let looking: RoomInShare | null = null;
   let stop: (() => void) | null = null;
@@ -91,6 +95,19 @@ function createChatStore(store: ShareStore): ChatStore {
     set(shareId, { items: lastOfEachRoom([...older, ...items, ...old.slice(end)]), unread, failed: false });
     news.forEach((room) => newsListeners.forEach((fn) => fn({ shareId, room })));
   };
+  /** One that was just written. It comes twice when it is the host's own, and the second time without
+   *  the reactions that it got in between. */
+  const addOne = (shareId: string, item: HostChatItem) => {
+    if (!of(shareId).items.some(({ id }) => id === item.id)) add(shareId, [item], true);
+  };
+
+  /** Never news and never unread. */
+  const react = (shareId: string, change: ReactionChange) => {
+    for (const list of awaited) if (list.shareId === shareId) list.since.push(change);
+    const { items } = of(shareId);
+    const changed = applyReaction(items, change);
+    if (changed !== items) set(shareId, { items: changed });
+  };
 
   const read = () => {
     if (!looking || !isSeen(looking.shareId, looking.room)) return;
@@ -103,7 +120,15 @@ function createChatStore(store: ShareStore): ChatStore {
   const load = (shareId: string, isNew: boolean) => {
     const wanted = asked;
     const isWanted = () => wanted === asked && asked.has(shareId);
-    api.chatList({ shareId }).then((items) => { if (isWanted()) add(shareId, items, isNew); }, () => {
+    const list = { shareId, since: [] as ReactionChange[] };
+    awaited.add(list);
+    api.chatList({ shareId }).then((items) => {
+      awaited.delete(list);
+      // The list can be older than what came while it was on its way. Again on top of it, in order: one
+      // that it has already changes nothing.
+      if (isWanted()) add(shareId, list.since.reduce<readonly HostChatItem[]>(applyReaction, items), isNew);
+    }, () => {
+      awaited.delete(list);
       console.error('[Share] share_chat_list failed');
       if (isWanted()) set(shareId, { failed: true });
     });
@@ -128,7 +153,8 @@ function createChatStore(store: ShareStore): ChatStore {
 
   const start = () => {
     const listening = [
-      api.onChat(({ shareId, item }) => add(shareId, [item], true)),
+      api.onChat(({ shareId, item }) => addOne(shareId, item)),
+      api.onChatReaction(({ shareId, reaction }) => react(shareId, reaction)),
       api.onChatReload(({ shareId }) => load(shareId, true)),
     ];
     listening.forEach((l) => { l.catch(() => { console.error('[Share] listening for chat failed'); }); });
@@ -166,7 +192,7 @@ function createChatStore(store: ShareStore): ChatStore {
     },
     async send(args) {
       const item = toChatItem(await api.chatSend(args));
-      if (item) add(args.shareId, [item], true);
+      if (item) addOne(args.shareId, item);
     },
     reload: (shareId) => load(shareId, false),
     drafts,

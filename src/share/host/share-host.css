@@ -488,6 +488,41 @@
 /* In the question before the first link to a site. */
 .share-link-address { max-height: 30vh; margin: 10px 0 0; overflow-y: auto; color: color-mix(in srgb, var(--text-color) 72%, var(--bg-color)); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
 .share-link-address strong { color: var(--text-color); }
+
+/* Reactions (../reactions/reactions.css). The panel is black in every theme, so no color of the theme but
+   its accent, which can be black as well: lines and rings are white. The host's own pill is filled like
+   the host's own bubble. */
+.share-chat :is(.share-react, .share-react-place) {
+  --react-back: var(--bg-color);
+  --react-ink: var(--text-color);
+  --react-line: color-mix(in srgb, var(--text-color) 45%, var(--bg-color));
+  --react-fill: color-mix(in srgb, var(--text-color) 24%, var(--bg-color));
+  --react-mine: color-mix(in srgb, var(--accent-color) 45%, var(--bg-color));
+  --react-mine-ink: var(--text-color);
+  --react-mine-line: var(--text-color);
+  --react-focus: var(--text-color);
+}
+@supports (color: color(from red xyz-d65 x y z)) {
+  .share-chat :is(.share-react, .share-react-place) {
+    --react-mine: var(--accent-color);
+    /* As in the bubble below. */
+    --react-mine-ink: color(from var(--accent-color) xyz-d65
+      calc(clamp(0, (0.18 - y) * 99999, 1) * 0.9505)
+      clamp(0, (0.18 - y) * 99999, 1)
+      calc(clamp(0, (0.18 - y) * 99999, 1) * 1.089));
+  }
+}
+/* A row for a mouse, which fits into the narrowest panel. One class more than in reactions.css. */
+.share-chat .share-react.share-react.share-react.share-react button.share-react-quick { width: 32px; height: 32px; font-size: 18px; }
+.share-chat .share-react.share-react.share-react.share-react button.share-react-copy { height: 32px; }
+.share-react .share-name { unicode-bidi: isolate; }
+/* The edge is something that nobody can write into a name. */
+.share-mark-host { padding: 0 4px; border: 1px solid currentColor; border-radius: 5px; font-size: 11px; line-height: 14px; }
+.share-mark-chosen { font-size: 11px; font-style: italic; }
+/* It has no height while it is empty, and takes no gap of the form. */
+.share-chat .share-react-place { margin-bottom: -6px; }
+.share-chat .share-react-note { color: var(--share-bad); font-size: 12px; }
+
 /* For a WebView without relative colors: less than half of the accent, so that white words can be read
    on it whatever the theme's accent is. */
 .share-chat-item[data-own='true'] .share-chat-text {

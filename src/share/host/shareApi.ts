@@ -542,7 +542,7 @@ const ERROR_CODES = [
   'invalid', 'notFound', 'terminalGone', 'shell', 'noAgent', 'paused', 'cancelled', 'tooManyInvites', 'notReady', 'guestPageMissing',
   'portBusy', 'tunnelMissing', 'tunnelTimeout', 'tunnelFailed', 'privateAddressMissing', 'reachMismatch', 'closing', 'internal',
   // About people and chat.
-  'participantNotFound', 'commonOff', 'textInvalid', 'textTooLong', 'chatOff',
+  'participantNotFound', 'commonOff', 'textInvalid', 'textTooLong', 'chatOff', 'messageGone', 'reactionsFull',
   // About HTTPS at a private address; all but the first about the host's own certificate.
   'tlsFailed', 'tlsNotSet', 'tlsPathInvalid', 'tlsHostNameInvalid', 'tlsCertUnreadable', 'tlsKeyUnreadable', 'tlsNotACertificate',
   'tlsNotAKey', 'tlsKeyMismatch', 'tlsExpired', 'tlsNotYetValid', 'tlsNameMismatch', 'tlsEarlierInUse',

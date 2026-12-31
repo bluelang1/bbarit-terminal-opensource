@@ -9,6 +9,7 @@ vi.mock('../../hooks/useKV', () => ({
 import { PromptLibraryPanel } from '../../components/PromptLibraryPanel';
 import { setSessionPromptPanelTab } from '../../promptPanelTab';
 import { setAgentPresenceHost } from '../../terminal/agentPresence';
+import type { ReactionChange } from '../protocol';
 import { ChatPanel } from './ChatPanel';
 import { chatStoreFor, directRoom } from './chatStore';
 import { createFakeShareApi, fakeCommon, fakeParticipant, fakeShare, type FakeOptions } from './fakeShareApi';
@@ -106,6 +107,94 @@ describe('chatStore', () => {
     await api.end({ shareId: S });
     expect(ids()).toEqual([]);
     stop();
+  });
+
+  describe('reactions', () => {
+    const by = { id: minsu.id, name: '민수' };
+    const like = (people: ReactionChange['by'][]) => [{ emoji: '👍', by: people }];
+    /** The next list comes when the test says so. */
+    const slowList = (api: ReturnType<typeof setup>['api']) => {
+      let answer: (items: HostChatItem[]) => void = () => {};
+      vi.spyOn(api, 'chatList').mockReturnValueOnce(new Promise((done) => { answer = done; }));
+      return async (items: HostChatItem[]) => { answer(items); await settle(); };
+    };
+    const reactionsOf = (chat: ReturnType<typeof setup>['chat'], id: string) => chat.of(S).items.find((item) => item.id === id)?.reactions;
+
+    it('are set and taken back, and are neither news nor unread', async () => {
+      const { api, chat, news, stop } = await listen({}, { chats: [old('a')] });
+      api.react(S, minsu.id, 'a', '👍');
+      expect(reactionsOf(chat, 'a')).toEqual(like([by]));
+      const before = chat.of(S);
+      api.react(S, minsu.id, 'a', '👍');
+      expect(chat.of(S)).toBe(before);
+      api.react(S, minsu.id, 'a', '👍', false);
+      expect(chat.of(S).items).toEqual([old('a')]);
+      expect(chat.of(S).unread).toEqual({});
+      expect(news).not.toHaveBeenCalled();
+      stop();
+    });
+
+    it('that come while the first list is on its way are not lost to it', async () => {
+      const { api, chat } = setup({}, { chats: [old('a')] });
+      const answer = slowList(api);
+      const stop = chat.subscribe(() => {});
+      await settle();
+      api.react(S, minsu.id, 'a', '👍');
+      expect(chat.of(S).items).toEqual([]);
+      // Made before the reaction.
+      await answer([old('a')]);
+      expect(reactionsOf(chat, 'a')).toEqual(like([by]));
+      stop();
+    });
+
+    it('are applied again in their order on a list that is older, and on one that has them already', async () => {
+      const { api, chat, stop } = await listen({}, { chats: [old('a'), old('b', { reactions: like([by]) })] });
+      for (const isOlder of [true, false]) {
+        const answer = slowList(api);
+        api.reloadChat(S);
+        const older = await api.chatList({ shareId: S });
+        api.react(S, minsu.id, 'b', '👍', false);
+        api.react(S, minsu.id, 'a', '❤️');
+        api.react(S, minsu.id, 'a', '❤️', false);
+        api.react(S, minsu.id, 'a', '😂');
+        await answer(isOlder ? older : await api.chatList({ shareId: S }));
+        expect(reactionsOf(chat, 'a')).toEqual([{ emoji: '😂', by: [by] }]);
+        expect(reactionsOf(chat, 'b')).toBeUndefined();
+        api.react(S, minsu.id, 'a', '😂', false);
+        api.react(S, minsu.id, 'b', '👍');
+      }
+      stop();
+    });
+
+    it('keep to each of two lists that are on their way, and a later list wins over what was missed', async () => {
+      const { api, chat, stop } = await listen({}, { chats: [old('a')] });
+      const [first, second] = [slowList(api), slowList(api)];
+      api.reloadChat(S);
+      api.react(S, minsu.id, 'a', '👍');
+      api.reloadChat(S);
+      await second([old('a', { reactions: like([by]) })]);
+      await first([old('a')]);
+      expect(reactionsOf(chat, 'a')).toEqual(like([by]));
+      // Nothing of the time before is remembered.
+      const third = slowList(api);
+      api.reloadChat(S);
+      await third([old('a')]);
+      expect(reactionsOf(chat, 'a')).toBeUndefined();
+      stop();
+    });
+
+    it('to a message of the host stay when the answer of its sending comes after them', async () => {
+      const { api, chat, stop } = await listen();
+      const real = api.chatSend;
+      vi.spyOn(api, 'chatSend').mockImplementation(async (args) => {
+        const item = await real(args);
+        api.react(S, minsu.id, item.id, '👍');
+        return item;
+      });
+      await chat.send({ shareId: S, room: 'all', text: 'hello' });
+      expect(chat.of(S).items.map((item) => [item.text, item.reactions])).toEqual([['hello', like([by])]]);
+      stop();
+    });
   });
 });
 
@@ -261,6 +350,89 @@ describe('ChatPanel', () => {
       expect([toggle().disabled, field().disabled, isOpen()]).toEqual([false, false, false]);
       await act(async () => { await api.pause({ shareId: S }); });
       expect([toggle().disabled, field().disabled]).toEqual([true, true]);
+    });
+  });
+
+  describe('reactions', () => {
+    const HOST = { id: 'host', name: '희성', host: true as const };
+    const by = { id: minsu.id, name: '민수' };
+    const chosen = { id: jiyoung.id, name: '지영', common: true as const };
+    const line = (id: string) => document.querySelector<HTMLElement>(`.share-react[data-ref="${id}"]`)!;
+    const button = (id: string) => line(id).querySelector<HTMLElement>('.share-react-button');
+    const pills = (id: string) => [...line(id).querySelectorAll<HTMLElement>('.share-pill')];
+    const quick = async (id: string, emoji: string) => {
+      fireEvent.click(button(id)!);
+      await act(async () => { fireEvent.click([...line(id).querySelectorAll('.share-react-quick')].find((one) => one.textContent === emoji)!); });
+    };
+
+    it('show who reacted with the marks of the names, and take the own one back', async () => {
+      const { api } = await open({}, { chats: [old('a', { reactions: [{ emoji: '👍', by: [chosen] }, { emoji: '😂', by: [by, chosen, { id: 'p-gone', name: '서준' }] }] })] });
+      const react = vi.spyOn(api, 'chatReact');
+      expect(button('a')!.getAttribute('aria-label')).toBe('민수 님의 글에 반응하기');
+      await quick('a', '👍');
+      expect(react).toHaveBeenLastCalledWith({ shareId: S, messageId: 'a', emoji: '👍', on: true });
+      expect(pills('a').map((pill) => pill.textContent)).toEqual([`👍지영 ${s.markChosen},희성 ${s.markHost} ${s.markYou}`, '😂3']);
+      expect(pills('a').map((pill) => pill.hasAttribute('data-mine'))).toEqual([true, false]);
+      expect(pills('a')[0].getAttribute('aria-label')).toBe(`👍 2: 지영 (${s.markChosen}), 희성 ${s.markHost} ${s.markYou}. ${s.reactTake}`);
+      await act(async () => { fireEvent.click(pills('a')[0]); });
+      expect(react).toHaveBeenLastCalledWith({ shareId: S, messageId: 'a', emoji: '👍', on: false });
+      expect(pills('a')[0].hasAttribute('data-mine')).toBe(false);
+      // The keyboard brought the focus there, which jsdom cannot tell.
+      vi.spyOn(pills('a')[1], 'matches').mockReturnValue(true);
+      await act(async () => { fireEvent.focus(pills('a')[1]); });
+      expect([...line('a').querySelectorAll('.share-react-names li')].map((one) => one.textContent!.trim())).toEqual(['민수', `지영 ${s.markChosen}`, '서준']);
+      // The app shows a title as a tooltip of its own, over the names.
+      expect(line('a').querySelector('.share-pills [title], .share-react-names [title], button[title]')).toBeNull();
+    });
+
+    it('come from the panel, too, which leaves the field alone', async () => {
+      const { api } = await open({}, { chats: [old('a')] });
+      const react = vi.spyOn(api, 'chatReact');
+      write('a draft');
+      await quick('a', '+');
+      expect(react).not.toHaveBeenCalled();
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^😎 /u })); });
+      expect(react.mock.calls).toEqual([[{ shareId: S, messageId: 'a', emoji: '😎', on: true }]]);
+      expect([field().value, pills('a').length, screen.queryByRole('dialog', { name: s.reactChoose })]).toEqual(['a draft', 1, null]);
+    });
+
+    it('say why one was refused, in that room and until the next one', async () => {
+      const { api } = await open({}, { chats: [old('a'), old('b')] });
+      api.forget(S, 'a');
+      await quick('a', '👍');
+      expect(screen.getByText(s.errorMessageGone)).toBeTruthy();
+      expect(pills('a')).toEqual([]);
+      await pick(directRoom(minsu.id));
+      expect(screen.queryByText(s.errorMessageGone)).toBeNull();
+      await pick('all');
+      vi.spyOn(api, 'chatReact').mockRejectedValueOnce({ code: 'reactionsFull', message: '' });
+      await quick('b', '👍');
+      expect(screen.queryByText(s.errorMessageGone)).toBeNull();
+      expect(screen.getByText(s.errorReactionsFull)).toBeTruthy();
+      await quick('b', '👍');
+      expect(screen.queryByText(s.errorReactionsFull)).toBeNull();
+      expect(pills('b')).toHaveLength(1);
+    });
+
+    it('can only be seen while chat is off or the share is paused, and in the room of somebody who was removed', async () => {
+      const own = [{ emoji: '👍', by: [HOST] }];
+      const { api } = await open({}, { chats: [old('a', { reactions: own }), old('d', { room: 'direct', peer: jiyoung.id, reactions: own })] });
+      const react = vi.spyOn(api, 'chatReact');
+      const isClosed = (id: string) => {
+        fireEvent.click(pills(id)[0]);
+        return [button(id), pills(id).length, pills(id)[0].getAttribute('aria-disabled'), react.mock.calls.length];
+      };
+      await act(async () => { await api.allowChat({ shareId: S, on: false }); });
+      expect(isClosed('a')).toEqual([null, 1, 'true', 0]);
+      await act(async () => { await api.allowChat({ shareId: S, on: true }); });
+      expect(button('a')).toBeTruthy();
+      await pick(directRoom(jiyoung.id));
+      expect(button('d')).toBeTruthy();
+      await act(async () => { await api.participantKick({ shareId: S, participantId: jiyoung.id }); });
+      expect(isClosed('d')).toEqual([null, 1, 'true', 0]);
+      await pick('all');
+      await act(async () => { await api.pause({ shareId: S }); });
+      expect(isClosed('a')).toEqual([null, 1, 'true', 0]);
     });
   });
 

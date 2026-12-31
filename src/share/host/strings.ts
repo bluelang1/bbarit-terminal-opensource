@@ -3,6 +3,7 @@
 import { getTranslation, type Locale } from '../../i18n';
 import { shareEn, type ShareTextKey } from '../../i18n/share';
 import type { EmojiStrings } from '../emoji/emojiData';
+import type { ReactionStrings } from '../reactions/reactions';
 import type { PauseNews, Reach, SharedTab, ShareErrorCode, ShareNotice } from './shareApi';
 
 const PREFIX = 'share.host.';
@@ -55,6 +56,20 @@ export const emojiStrings = (s: ShareStrings): EmojiStrings => ({
     smileys: s.emojiSmileys, people: s.emojiPeople, nature: s.emojiNature, food: s.emojiFood,
     activities: s.emojiActivities, objects: s.emojiObjects, symbols: s.emojiSymbols,
   },
+});
+
+/** The words of the reactions at a message (src/share/reactions). */
+export const reactionStrings = (s: ShareStrings): ReactionStrings => ({
+  react: (name) => fill(s.reactTo, { name }),
+  choose: s.reactChoose,
+  more: s.reactMore,
+  full: { kinds: s.reactFullKinds, own: s.reactFullOwn },
+  pills: s.reactPills,
+  press: { add: s.reactAdd, take: s.reactTake },
+  andMore: (count) => fill(s.reactAndMore, { count }),
+  copy: s.reactCopy,
+  copied: s.reactCopied,
+  copyFailed: s.reactCopyFailed,
 });
 
 /** Beside the state of a share that is not open to the internet. */

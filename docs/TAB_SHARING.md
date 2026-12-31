@@ -319,6 +319,27 @@ everyone or to one person. Guests can write to everyone or to you alone, not to 
   long. They are in memory only: they stay when you pause, and are gone when the share ends or the app
   quits. Somebody who comes in later sees the earlier messages to everyone.
 
+### Reactions
+
+Point at a message and press the button beside it, or hold the message on a phone: 👍 ❤️ 😂 😮 😢 🙏 appear,
+and **+** opens the panel with the other emoji. The reactions stand below the message. Press one to join it,
+and press your own again to take it back.
+
+- Up to 2 people are shown by name, from 3 on a number; point at it, or hold it on a phone, to see all names.
+  You are marked "(host)", and names that guests chose themselves are marked as well.
+- Everybody who can see a message sees who reacted to it, also people who come in later: all guests in
+  everyone's chat, only you and the guest in a private one.
+- A reaction is not a new message: it does not count as unread, and there is no notice.
+- A message takes at most 20 different emoji, and at most 6 of one person. A guest can react 10 times at
+  once, then once a second, apart from the limit on messages; all guests of a tab together 40 times at once,
+  then 600 times a minute. Very many reactions in one chat can fill it for others until messages go.
+- While chat is off or the share is paused, reactions can be seen but not changed. So it is for a guest whose
+  input you blocked, and for you in the private chat of somebody who was removed.
+- Reactions stay when somebody leaves or is removed, with the name of that moment. They go when the message
+  goes. A message that the app has dropped can still be on a screen: it is then "too old to react to".
+- **A count is not a vote.** With the common invite one person can come in from several browsers and react as
+  several people.
+
 ## When a tab can be shared
 
 Only while an agent runs in it. To start sharing, or to start again after a pause, both of these
@@ -632,14 +653,24 @@ Commands of the app's windows for this part:
 | `share_participant_mute`, `share_participant_kick` | **Block input** and **Remove** |
 | `share_common_create`, `share_common_secret`, `share_common_set_max`, `share_common_open`, `share_common_off` | the common invite. `create` on one that exists makes a new token; `open` keeps the token. `create`, `off` and opening a closed one set `requestsFrom` from `all` to `personal` |
 | `share_allow_chat`, `share_chat_send`, `share_chat_list` | chat |
+| `share_chat_react` | sets the host's reaction to a message or takes it back (`on`). Returns nothing: the change comes as an event. Fails with `messageGone` and `reactionsFull`, besides the errors of `share_chat_send` |
 
 Events: `share-request` and `share-request-withdrawn` (main window only), `share-typing`, and `share-chat`
-(with `reload: true` instead of a message when some were missed). `share-state` also has
-`allowRequests`, `requestsFrom`, `allowChat`, `participants` and `common`.
+(with `reaction` instead of `item` for a reaction, and with `reload: true` when some were missed).
+`share-state` also has `allowRequests`, `requestsFrom`, `allowChat`, `participants` and `common`.
 
 Messages between the server and the guest page (version 2, `src/share/protocol.ts` and `mod.rs`): a guest
 sends `auth` first and once, then `request`, `chat` and `typing`. The server adds `perm` (what this guest
 may send now), `people`, `typing`, `result` (the answer to one request or message), `chats` and `chat`.
+
+Reactions (`reactions.rs`, `src/share/reactions/`) add three things, still in version 2. A message in `chats`
+and `chat` can have `reactions`, each with an `emoji` and the people in `by`.
+
+| Message | From | What it says |
+| --- | --- | --- |
+| `hello` with `react: true` | server | It takes `react`. A page must not send it to a server without this. |
+| `react` | guest | `ref`: the id of the message, `emoji`, and `on`: how it should be, so a repeat changes nothing. Answered with a `result`. |
+| `reaction` | server | One change by one person: `ref`, `emoji`, `on` and `by`. To everybody who may see the message. |
 
 The line of requests adds four things, still in version 2:
 
