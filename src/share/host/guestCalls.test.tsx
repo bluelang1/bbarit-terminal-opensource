@@ -6,6 +6,7 @@ import { createFakeShareApi, fakeInvite, fakeParticipant, fakeShare } from './fa
 import { CALL_RECENT_MS } from './guestCalls';
 import { tauriShareApi } from './shareApi';
 import { ShareHostRoot } from './ShareHostRoot';
+import { ShareMark, useShareRowTitle } from './ShareMark';
 import { createShareStore } from './shareStore';
 import { resetShareUi } from './shareUi';
 import { SHARE_STRINGS } from './strings';
@@ -155,6 +156,93 @@ describe('a guest who calls the host', () => {
     expect(mark()).toBeTruthy();
     await asks(2);
     expect(mark()).toBeNull();
+  });
+});
+
+describe('where the host sees a call for as long as the question is open', () => {
+  function Tabs({ store }: { store: ReturnType<typeof createShareStore> }) {
+    const title = useShareRowTitle('ko', store);
+    return (
+      <>
+        {['t1', 't2'].map((id) => (
+          <div key={id} data-testid={id} title={title(id, id)}>
+            <ShareMark terminalId={id} language="ko" ownTitle={false} store={store} />
+            <CollabBar terminalId={id} tabName={id} cliType="claude" language="ko" onManage={() => {}} store={store} />
+          </div>
+        ))}
+      </>
+    );
+  }
+  /** Two shared tabs. Guests call in the first one. */
+  async function twoTabs(people = [minsu, jiyoung]) {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const api = createFakeShareApi({ shares: [
+      fakeShare({ participants: people, question: 1 }),
+      fakeShare({ terminalId: 't2', shareId: 'share-t2', participants: [minsu], question: 1 }),
+    ] });
+    const store = createShareStore(api);
+    render(
+      <div className="terminal-app">
+        <ShareHostRoot
+          projects={projects} language="ko" hostName="" onHostNameChange={() => {}} store={store}
+          toast={() => {}} notify={() => {}} installer={{ run: async () => 'failed', openPage: () => {} }}
+        />
+        <Tabs store={store} />
+      </div>,
+    );
+    await act(async () => {});
+    const look = (id: string) => {
+      const tab = screen.getByTestId(id);
+      const mark = tab.querySelector<HTMLElement>('.share-mark')!;
+      const line = tab.querySelector('.share-bar-called')!;
+      return {
+        line: line.textContent,
+        role: line.getAttribute('role'),
+        tinted: 'called' in tab.querySelector<HTMLElement>('.share-bar')!.dataset,
+        flash: !!tab.querySelector('.share-bar-flash'),
+        dot: !!tab.querySelector('.share-guest-row button .share-guest-called'),
+        mark: 'called' in mark.dataset,
+        markText: mark.getAttribute('aria-label')!.split('\n').slice(1),
+        rowTitle: tab.title.split('\n').slice(2),
+      };
+    };
+    return {
+      look,
+      call: async (id: string) => { await act(async () => { api.nudge(S, id); }); },
+      asks: async (question?: number) => { await act(async () => { api.asks(S, question); }); },
+    };
+  }
+  const quiet = { line: '', role: null, tinted: false, flash: false, dot: false, mark: false, markText: [], rowTitle: [] };
+  const shows = (text: string) => ({ line: text, role: 'status', tinted: true, flash: true, dot: true, mark: true, markText: [text], rowTitle: [text] });
+
+  it('says who waits in the bar, on the button of the list and on the mark of that tab, and in no other', async () => {
+    const { look, call, asks } = await twoTabs();
+    expect(look('t1')).toEqual(quiet);
+    await call(minsu.id);
+    expect(look('t1')).toEqual(shows('민수 님이 답을 기다리고 있어요'));
+    await call(jiyoung.id);
+    expect(look('t1')).toEqual(shows(`민수, 지영 (${s.chosenName}) 님이 답을 기다리고 있어요 · 2번 불렀어요`));
+    expect(look('t2')).toEqual(quiet);
+    await asks(2);
+    expect(look('t1')).toEqual(quiet);
+    await call(minsu.id);
+    expect(look('t1')).toEqual(shows('민수 님이 답을 기다리고 있어요'));
+    await asks();
+    expect(look('t1')).toEqual(quiet);
+  });
+
+  it('stays longer than the notice and the mark in the list do', async () => {
+    const { look, call } = await twoTabs();
+    await call(minsu.id);
+    await act(async () => { await vi.advanceTimersByTimeAsync(CALL_RECENT_MS * 10); });
+    expect(look('t1')).toEqual(shows('민수 님이 답을 기다리고 있어요'));
+  });
+
+  it('names the last three, and shows a name as plain text', async () => {
+    const people = ['가', '나', '다', '<b>라</b>'].map((name) => fakeParticipant(name));
+    const { look, call } = await twoTabs(people);
+    for (const { id } of people) await call(id);
+    expect(look('t1')).toEqual(shows('… 나, 다, <b>라</b> 님이 답을 기다리고 있어요 · 4번 불렀어요'));
   });
 });
 

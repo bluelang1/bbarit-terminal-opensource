@@ -1,5 +1,6 @@
 // Guests who call the host, because the agent in a shared tab waits for an answer: one notice for each
-// share, however many calls there are about the same question, and a mark in the list of participants.
+// share, however many calls there are about the same question, a line in the bar under the terminal for as
+// long as the question is open (CollabBar, GuestRow), and a mark in the list of participants.
 // Which question it is, and that it was answered, comes from the Rust side: this window does not hear the
 // reports of an agent whose tab is in a window of its own. Nothing here types or answers anything.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -29,6 +30,32 @@ const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listen
 function keep(next: ReadonlyMap<string, Calls>) {
   calls = next;
   listeners.forEach((fn) => fn());
+}
+
+/** Who waits, as the notice and the bar say it. */
+function waitingText({ count, by }: Calls, s: ShareStrings): string {
+  const names = [...by.values()].map(({ name }) => name);
+  const name = (names.length > NAMES_SHOWN ? '… ' : '') + names.slice(-NAMES_SHOWN).join(', ');
+  return fill(count > 1 ? s.nudgeMany : s.nudgeOne, { name, count });
+}
+
+export interface OpenCalls { count: number; text: string }
+
+const openCalls = (open: Calls | undefined, s: ShareStrings): OpenCalls | null =>
+  (open ? { count: open.count, text: waitingText(open, s) } : null);
+
+/**
+ * The calls about the question that is open in this share, until it is answered. Only in the main window:
+ * that of a popped-out terminal is not told of calls.
+ */
+export function useCallsOf(shareId: string | undefined, s: ShareStrings): OpenCalls | null {
+  return openCalls(useSyncExternalStore(subscribe, () => calls.get(shareId ?? '')), s);
+}
+
+/** The same for all shares, for lists: renders again with every call, and when one is over. */
+export function useAllCalls(s: ShareStrings): (shareId: string) => OpenCalls | null {
+  const all = useSyncExternalStore(subscribe, () => calls);
+  return (shareId) => openCalls(all.get(shareId), s);
 }
 
 /** In the list of participants. Gone once the question is answered. */
@@ -78,11 +105,9 @@ export function useGuestCalls(store: ShareStore, s: ShareStrings, outlets: Outle
       by.delete(author.id);
       by.set(author.id, { name: shownName(author.name, author.invite === 'common', texts), at: Date.now() });
       const count = (before?.count ?? 0) + 1;
-      keep(new Map(calls).set(shareId, { question, count, by }));
-
-      const names = [...by.values()].map(({ name }) => name);
-      const name = (names.length > NAMES_SHOWN ? '… ' : '') + names.slice(-NAMES_SHOWN).join(', ');
-      toast({ id: toastId(shareId), terminalId, title: fill(count > 1 ? texts.nudgeMany : texts.nudgeOne, { name, count }), text: share.tabName });
+      const open: Calls = { question, count, by };
+      keep(new Map(calls).set(shareId, open));
+      toast({ id: toastId(shareId), terminalId, title: waitingText(open, texts), text: share.tabName });
       // Outside the app only fixed words: a guest must not choose what a notification of the system says.
       const news = fill(count > 1 ? texts.nudgeNewsMany : texts.nudgeNews, { count });
       void appHasFocus().catch(() => false).then((focused) => { if (!focused) notify(news, share.tabName); });

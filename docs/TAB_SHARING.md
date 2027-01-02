@@ -274,9 +274,13 @@ watches, then reads "The host has to answer a question in the terminal" and can 
 - While no window of the app has the focus, the system shows a notification too, if your settings for
   waiting agents allow it, with the sound you chose there. It names the tab, but not the guest. No window
   comes forward by itself.
+- Until the question is answered, the bar below the terminal is amber and says who waits and how often they
+  called, **N connected** has a dot, and the share mark beside the tab's name is amber with a halo. Its
+  tooltip says the same.
 - The list of participants says "called just now" for a minute, or until the question is answered.
-- **A tab in a window of its own:** the notice appears in the main window only, so you may miss it while you
-  work in another window of the app; no notification of the system comes then either. A click on it leads to
+- **A tab in a window of its own:** the notice and the amber mark appear in the main window only, and the bar
+  in the tab's own window does not change, so you may miss a call while you work in another window of the
+  app; no notification of the system comes then either. A click on it leads to
   the tab's place in the main window, where a button shows the other window. Such a tab has no list of
   participants, so there is no "called just now" either.
 - A call types nothing and answers nothing.

@@ -176,6 +176,18 @@
 }
 .share-bar[data-state='paused'] { background: color-mix(in srgb, var(--share-paused) 12%, var(--bg-color)); }
 .share-bar[data-state='lost'] { background: color-mix(in srgb, var(--share-bad) 12%, var(--bg-color)); }
+/* Guests called, and the question is still open: to be seen without reading. The frame is a shadow, so
+   nothing moves when it comes. */
+.share-bar[data-called] {
+  position: relative;
+  background: color-mix(in srgb, var(--share-paused) 20%, var(--bg-color));
+  box-shadow: inset 0 0 0 1px var(--share-paused);
+}
+.share-bar-flash { position: absolute; inset: 0; background: var(--share-paused); opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .share-bar-flash { animation: share-bar-flash 1.2s ease-out; }
+}
+@keyframes share-bar-flash { from { opacity: 0.55; } to { opacity: 0; } }
 /* Its height is MANUAL_NOTICE_HEIGHT, also while it is empty. */
 .share-manual-notice {
   box-sizing: border-box;
@@ -202,6 +214,12 @@
 .share-mark[data-state='paused'] { background: transparent; box-shadow: inset 0 0 0 2px var(--share-paused); }
 .share-bar[data-state='lost'] .share-bar-dot,
 .share-mark[data-state='lost'] { background: transparent; box-shadow: inset 0 0 0 2px var(--share-bad); }
+/* Full, and with a halo: a paused one is an empty ring in the same colour. The halo takes no room in the tab. */
+.share-mark[data-called] { background: var(--share-paused); box-shadow: 0 0 0 2px color-mix(in srgb, var(--share-paused) 45%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  .share-mark[data-called] { animation: share-mark-called 1.2s ease-out; }
+}
+@keyframes share-mark-called { from { box-shadow: 0 0 0 0 var(--share-paused); } 60% { box-shadow: 0 0 0 5px transparent; } }
 .share-bar-label,
 .share-bar-message { overflow: hidden; text-overflow: ellipsis; }
 /* The message gives way first, then the badge; the label only when there is nothing left of them. The
@@ -209,6 +227,25 @@
 .share-bar-label { flex: 0 1 auto; }
 .share-bar > .share-host-badge { flex: 0 1000000 auto; box-sizing: border-box; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
 .share-bar-message { flex: 1 1000000000000 auto; opacity: 0.85; }
+/* Who waits for an answer: after the badge and before the label, down to the bell. The text colour in it
+   keeps it readable on the tint. */
+.share-bar-called {
+  display: flex;
+  flex: 0 1000 auto;
+  align-items: center;
+  gap: 5px;
+  min-width: 14px;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--share-paused) 75%, var(--text-color));
+  font-weight: 750;
+}
+/* `stroke`: the light theme gives icons a colour of their own. */
+.share-bar-called svg { flex-shrink: 0; stroke: var(--share-paused); }
+.share-bar-called span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* It is there, but takes no room: this is the gap beside it. */
+.share-bar-called:empty { min-width: 0; margin-left: -8px; }
+/* What the host just did, or failed to do, gets its part of the room. */
+.share-bar[data-called] > .share-bar-news { flex-shrink: 1000; }
 .share-host-badge {
   flex-shrink: 0;
   padding: 0 6px;
@@ -281,6 +318,7 @@
   cursor: pointer;
 }
 .share-guest-row > button:hover { border-color: var(--accent-color); }
+.share-guest-called { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--share-paused); }
 .share-guest-unread { padding: 0 5px; border-radius: 7px; background: var(--share-paused); color: #000; font-weight: 700; }
 .light-theme .share-guest-unread { color: #fff; }
 
@@ -379,6 +417,8 @@
 .share-bar { container-type: inline-size; width: 100%; }
 @container (max-width: 480px) {
   .share-bar > .share-host-badge { display: none; }
+  /* The dot says that it is shared. Not the label of CollabHoldNotice, which has the same class. */
+  .share-bar[data-called] > .share-bar-dot + .share-bar-label { display: none; }
 }
 @container (max-width: 372px) {
   .share-bar > button { padding: 0 5px; }
