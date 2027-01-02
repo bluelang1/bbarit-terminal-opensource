@@ -5867,7 +5867,9 @@ Office project scaffold created by BBARIT Terminal.
   const dismissTaskToast = useCallback((id: string) => {
     setTaskToasts((prev) => prev.map((t) => (t.id === id ? { ...t, leaving: true } : t)));
     window.setTimeout(() => {
-      setTaskToasts((prev) => prev.filter((t) => t.id !== id));
+      // Only the toast that was fading out goes: one shown again under the same id during
+      // the 220 ms (a guest's second call, a new notice) is a new object without `leaving`.
+      setTaskToasts((prev) => prev.filter((t) => !(t.id === id && t.leaving)));
     }, 220);
     const tm = taskToastTimersRef.current[id];
     if (tm) { window.clearTimeout(tm); delete taskToastTimersRef.current[id]; }
