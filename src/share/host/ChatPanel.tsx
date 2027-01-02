@@ -5,18 +5,30 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { requestStamp } from '../../components/RequestHistoryList';
 import { layoutChat, timeLineText, type ChatRow } from '../chatLayout';
 import { EmojiButton } from '../emoji/EmojiButton';
+import { emojiKey } from '../emojiText';
+import type { ChatAuthor } from '../protocol';
+import { MessageReactions, ReactionPlace } from '../reactions/MessageReactions';
+import { useHeldScroll } from '../reactions/useHeldScroll';
+import { useReactions, type Reactions } from '../reactions/useReactions';
 import { ChatText } from './ChatText';
 import { chatStoreFor, directRoom, roomOf, unreadOf, useShareChat, type ChatRoom } from './chatStore';
-import type { ChatSendArgs, HostChatItem, SharedTab, ShareParticipant } from './shareApi';
+import { copyText } from './copyText';
+import { shareError, type ChatSendArgs, type HostChatItem, type SharedTab, type ShareErrorCode, type ShareParticipant } from './shareApi';
 import type { ShareStore } from './shareStore';
-import { emojiStrings, errorText, fill, shownName, useShareStrings, type ShareStrings } from './strings';
-import { useShareAction } from './useShareAction';
+import { emojiStrings, errorText, fill, reactionStrings, shownName, useShareStrings, type ShareStrings } from './strings';
+import { useBriefly, useShareAction } from './useShareAction';
 import './share-host.css';
 
 /** Characters in one message, as the Rust side counts them. */
 const TEXT_MAX = 2_000;
 /** Pixels from the end that still count as being there. */
 const AT_END = 24;
+/** How long the reason why a reaction was refused stays (ms). */
+const REFUSED_FOR = 6_000;
+/** A reaction that was accepted has its event by then (ms). */
+const EVENT_WITHIN = 1_000;
+/** The host, with the id that the Rust side gives in messages and reactions. */
+const ME: ChatAuthor = { id: 'host', name: '', host: true };
 
 export interface ChatPanelProps {
   share: SharedTab;
@@ -89,7 +101,7 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
   const write = (text: string) => { setDraft(draftKey, text); sending.clearProblem(); };
   const length = Array.from(draft).length;
   const isTooLong = length > TEXT_MAX;
-  /** Why nothing can be written here now. */
+  /** Why nothing can be written here now, and no reaction given. */
   const closed = state !== 'live' ? s.chatPausedText : !allowChat ? s.chatOffText : isGone ? s.errorParticipantNotFound : null;
   const hint = closed ?? (person?.chatMuted ? s.chatBlockedText
     : person && !person.connected ? fill(s.chatAwayText, { name: shownName(person.name, person.invite === 'common', s) }) : null);
@@ -103,15 +115,45 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => { if (focus) inputRef.current?.focus({ preventScroll: true }); }, [focus]);
 
-  // Follows the last message, unless the host has scrolled up to read.
   const listRef = useRef<HTMLUListElement | null>(null);
   const isAtEnd = useRef(true);
+  const shown = items.filter((item) => roomOf(item) === room);
+
+  const [refused, setRefused] = useBriefly<{ room: ChatRoom; code: ShareErrorCode } | null>(REFUSED_FOR);
+  /** What the host asked for last at an emoji of a message, until it shows. */
+  const asked = useRef(new Map<string, { on: boolean }>());
+  const reactions = useReactions({
+    items: shown, room, me: ME, canReact: !closed, listRef,
+    // Shows with the event, like everybody else's: there is no network in between.
+    onReact: (messageId, emoji, on) => {
+      const key = `${messageId} ${emojiKey(emoji)}`;
+      // A second press before that event would ask for the same again.
+      if (asked.current.get(key)?.on === on) return;
+      const mine = { on };
+      asked.current.set(key, mine);
+      const forget = () => { if (asked.current.get(key) === mine) asked.current.delete(key); };
+      setRefused(null);
+      store.api.chatReact({ shareId, messageId, emoji, on }).then(
+        // The event can come a little after the answer.
+        () => { setTimeout(forget, EVENT_WITHIN); },
+        (error) => { forget(); setRefused({ room, code: shareError(error).code }); },
+      );
+    },
+    onCopy: copyText,
+    problem: refused?.room === room ? errorText(refused.code, s) : null,
+    strings: reactionStrings(s), emojiStrings: emojiStrings(s),
+    nameText: (someone, isYou) => personText(someone, isYou, s),
+    renderName: (someone) => <PersonName person={someone} s={s} />,
+  });
+
+  // Follows the last message, unless the host has scrolled up to read: then a reaction further up
+  // moves nothing either.
+  useHeldScroll(listRef, isAtEnd);
   useLayoutEffect(() => { isAtEnd.current = true; }, [room]);
   useLayoutEffect(() => {
     if (listRef.current && isAtEnd.current) listRef.current.scrollTop = listRef.current.scrollHeight;
   }, [items, room]);
 
-  const shown = items.filter((item) => roomOf(item) === room);
   const problem = sending.problem ?? allowing.problem;
   return (
     <div className="share-chat">
@@ -144,16 +186,22 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
           <button type="button" className="ui-button" onClick={() => chat.reload(shareId)}>{s.chatRetry}</button>
         </div>
       )}
+      {/* Takes the focus when the message that had it is gone, and scrolls with the keys. */}
       <ul
         ref={listRef}
         className="share-chat-list"
+        tabIndex={shown.length > 0 ? 0 : -1}
+        aria-label={current.label}
         onScroll={({ currentTarget: at }) => { isAtEnd.current = at.scrollHeight - at.scrollTop - at.clientHeight < AT_END; }}
       >
-        {layoutChat(shown, (item) => !!item.from.host).map((row) => <Message key={row.item.id} row={row} language={language} s={s} />)}
+        {layoutChat(shown, (item) => !!item.from.host).map((row) => (
+          <Message key={row.item.id} row={row} reactions={reactions} language={language} s={s} />
+        ))}
       </ul>
       {shown.length === 0 && !failed && <p className="share-host-note">{s.chatEmpty}</p>}
       {hint && <p className="share-host-note share-host-warn" role="status">{hint}</p>}
       <form className="share-host-section" onSubmit={(e) => { e.preventDefault(); send(); }}>
+        <ReactionPlace reactions={reactions} />
         <div className="share-chat-write share-emoji-place">
           <textarea
             ref={inputRef}
@@ -190,9 +238,10 @@ export function ChatPanel({ share, store, language, focus = 0 }: ChatPanelProps)
   );
 }
 
-function Message({ row: { item: { at, from, text }, mine, starts, when }, language, s }: {
-  row: ChatRow<HostChatItem>; language: string; s: ShareStrings;
+function Message({ row: { item, mine, starts, when }, reactions, language, s }: {
+  row: ChatRow<HostChatItem>; reactions: Reactions; language: string; s: ShareStrings;
 }) {
+  const { at, from, text } = item;
   return (
     <li className="share-chat-item" data-own={mine} data-starts={starts}>
       {when && <time className="share-chat-when">{timeLineText(at, when, language)}</time>}
@@ -202,9 +251,30 @@ function Message({ row: { item: { at, from, text }, mine, starts, when }, langua
         {from.common && <span className="share-host-badge" title={s.commonHint}>{s.chosenName}</span>}{' '}
         <time className="sr-only">{timeLineText(at, 'time', language)}</time>
       </div>
-      <div className="share-chat-text" title={requestStamp(at)}>
-        <ChatText text={text} sender={mine ? s.chatMe : shownName(from.name, from.common, s)} s={s} />
-      </div>
+      <MessageReactions reactions={reactions} item={item} mine={mine}>
+        <div className="share-chat-text" title={requestStamp(at)}>
+          <ChatText text={text} sender={mine ? s.chatMe : shownName(from.name, from.common, s)} s={s} />
+        </div>
+      </MessageReactions>
     </li>
   );
 }
+
+/**
+ * Somebody who reacted, the host as the guests see it. A guest can write anything as a name, so the
+ * marks are elements of their own. No `title`: the list of names opens under the pointer.
+ */
+function PersonName({ person: { name, host, common }, s }: { person: ChatAuthor; s: ShareStrings }) {
+  const shown = name || (host ? '' : s.guestFallback);
+  return (
+    <span>
+      {shown && <span className="share-name">{shown}</span>}
+      {host && <> <span className="share-mark-host">{s.markHost}</span></>}
+      {common && <> <span className="share-mark-chosen">{s.markChosen}</span></>}
+    </span>
+  );
+}
+
+/** The same as plain text, for a screen reader. */
+const personText = ({ name, host, common }: ChatAuthor, isYou: boolean, s: ShareStrings): string =>
+  [name || (host ? '' : s.guestFallback), host && s.markHost, isYou && s.markYou, common && `(${s.markChosen})`].filter(Boolean).join(' ');

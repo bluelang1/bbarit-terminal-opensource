@@ -364,6 +364,8 @@ pub enum ShareEvent {
     /// The participants who are writing a request now.
     Typing { share_id: String, ids: Vec<String> },
     Chat { share_id: String, item: HostChatItem },
+    /// Somebody reacted to a chat message, or took it back.
+    Reaction { share_id: String, change: super::ReactionChange },
 }
 
 /// A share as the UI and commands may see it: no tokens and no hashes.

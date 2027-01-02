@@ -80,6 +80,10 @@ pub enum ErrorCode {
     TextInvalid,
     TextTooLong,
     ChatOff,
+    /// The message to react to is not kept any more.
+    MessageGone,
+    /// It takes no more reactions, or its room does not.
+    ReactionsFull,
     PortBusy,
     /// The address is not a private one, or this computer does not have it (any more).
     PrivateAddressMissing,
@@ -316,7 +320,10 @@ pub struct ChatNews {
     pub share_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<HostChatItem>,
-    /// Instead of an item: some were missed, and the window has to read all of them again.
+    /// Instead of an item: somebody reacted to one, or took it back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reaction: Option<super::ReactionChange>,
+    /// Instead of both: some were missed, and the window has to read all of them again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reload: Option<bool>,
 }
@@ -695,7 +702,7 @@ impl ShareHost {
                 Err(RecvError::Lagged(_)) => {
                     self.tell_state();
                     for share in self.registry.states() {
-                        let news = ChatNews { share_id: share.share_id, item: None, reload: Some(true) };
+                        let news = ChatNews { share_id: share.share_id, item: None, reaction: None, reload: Some(true) };
                         (self.parts.tell)(News::Chat(news));
                     }
                     continue;
@@ -723,7 +730,13 @@ impl ShareHost {
                     continue;
                 }
                 Ok(ShareEvent::Chat { share_id, item }) => {
-                    (self.parts.tell)(News::Chat(ChatNews { share_id, item: Some(item), reload: None }));
+                    let news = ChatNews { share_id, item: Some(item), reaction: None, reload: None };
+                    (self.parts.tell)(News::Chat(news));
+                    continue;
+                }
+                Ok(ShareEvent::Reaction { share_id, change }) => {
+                    let news = ChatNews { share_id, item: None, reaction: Some(change), reload: None };
+                    (self.parts.tell)(News::Chat(news));
                     continue;
                 }
                 Err(RecvError::Closed) => return,

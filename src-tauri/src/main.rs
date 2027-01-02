@@ -11434,6 +11434,7 @@ fn main() {
             share::commands::share_request_gate,
             share::commands::share_own_gate,
             share::commands::share_chat_send,
+            share::commands::share_chat_react,
             share::commands::share_chat_list,
             share::commands::share_tunnel_check,
             share::commands::share_tunnel_install_plan,

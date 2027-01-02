@@ -76,6 +76,19 @@ const chats = [
   said(5, { id: 'p-gone', name: '서준', common: true }, '먼저 나가겠습니다', 'p-gone'),
 ];
 
+const LONG = { id: people[3].id, name: LONG_NAME, common: true as const };
+/** By the id of the message. */
+const reactedTo: Record<string, [emoji: string, ...by: HostChatItem['from'][]][]> = {
+  'm-50': [['👍', MINSU]],
+  'm-48': [['👍', HOST, MINSU], ['❤️', JIYOUNG]],
+  'm-45': [['😂', HOST, MINSU, LONG, JIYOUNG], ['🎉', MINSU]],
+  'm-30': [['😮', LONG, JIYOUNG]],
+  'm-18': [['👍', MINSU, JIYOUNG, LONG]],
+  // Twelve people on the first.
+  'm-3': [['👍', MINSU, JIYOUNG, LONG, ...Array.from({ length: 8 }, (_, i) => ({ id: `p-more${i}`, name: `손님 ${i + 1}` })), HOST], ['😂', MINSU], ['🙏', HOST]],
+  'm-2': [['❤️', MINSU]],
+};
+
 interface State extends FakeOptions {
   view?: Partial<ShareHostView>;
   /** What the start of the tab tells about approvals. Left out: unknown. */
@@ -180,6 +193,16 @@ const STATES: Record<string, State> = {
       api.chat('share-t1', jiyoung.id, '저도 봤어요');
       api.chat('share-t1', jiyoung.id, '하나 물어봐도 될까요?', 'direct');
     },
+  },
+  // A reaction to the first message is refused: the server does not keep it any more.
+  'chat, reactions': {
+    view: { shares: withPeople() },
+    chats: chats.map((item) => (reactedTo[item.id] ? { ...item, reactions: reactedTo[item.id].map(([emoji, ...by]) => ({ emoji, by })) } : item)),
+    after: (api) => api.forget('share-t1', 'm-50'),
+  },
+  'chat, reactions, paused': {
+    view: { shares: pausedWithPeople },
+    chats: chats.map((item) => ({ ...item, reactions: [{ emoji: '👍', by: [MINSU, HOST] }] })),
   },
   'chat, turned off': { view: { shares: withPeople({ allowChat: false }) }, chats },
   'chat, paused': { view: { shares: pausedWithPeople }, chats },
@@ -310,7 +333,7 @@ function Preview() {
         </div>
         {/* As wide as the prompt panel, which holds it in the app, and black like it in every theme. */}
         {chat > 0 && share && (
-          <div style={{ width: 300, boxSizing: 'border-box', background: '#000', overflowY: 'auto', padding: '3px 5px', borderLeft: '1px solid' }}>
+          <div style={{ width: Number(params.get('width') ?? 300), flex: 'none', boxSizing: 'border-box', background: '#000', overflowY: 'auto', padding: '3px 5px', borderLeft: '1px solid' }}>
             <ChatPanel key={`${state} ${share.shareId}`} share={share} store={store} language={language} focus={chat} />
           </div>
         )}
