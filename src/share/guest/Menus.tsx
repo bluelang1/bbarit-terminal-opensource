@@ -3,7 +3,9 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { canStayAwake } from './browser';
 import { FONT_PRESETS, type Zoom } from './fit';
-import { THEME_CHOICES, type GuestLayout, type ThemeChoice } from './layout';
+import {
+  STYLE_CHOICES, TERMINAL_CHOICES, THEME_CHOICES, type GuestLayout, type StyleChoice, type TerminalChoice, type ThemeChoice,
+} from './layout';
 import type { GuestStrings } from './strings';
 
 /** Stays inside the bar in the page, so that Tab goes from the button into it. */
@@ -57,19 +59,41 @@ export interface SettingsMenuProps {
   layout: GuestLayout;
   theme: ThemeChoice;
   onTheme(next: ThemeChoice): void;
+  style: StyleChoice;
+  onStyle(next: StyleChoice): void;
+  terminal: TerminalChoice;
+  onTerminal(next: TerminalChoice): void;
   awake: boolean;
   onAwake(next: boolean): void;
   fullscreen: { available: boolean; on: boolean; toggle: () => void };
 }
 
-export function SettingsMenu({ strings, layout, theme, onTheme, awake, onAwake, fullscreen }: SettingsMenuProps) {
+export function SettingsMenu({
+  strings, layout, theme, onTheme, style, onStyle, terminal, onTerminal, awake, onAwake, fullscreen,
+}: SettingsMenuProps) {
   const themeNames: Record<ThemeChoice, string> = { system: strings.themeSystem, light: strings.themeLight, dark: strings.themeDark };
+  const styleNames: Record<StyleChoice, string> = { calm: strings.styleCalm, comic: strings.styleComic };
+  const terminalNames: Record<TerminalChoice, string> = {
+    match: strings.terminalMatch, dark: strings.terminalDark, light: strings.terminalLight,
+  };
   return (
     <>
       <p className="share-menu-title">{strings.theme}</p>
       <div className="share-choices" role="group" aria-label={strings.theme}>
         {THEME_CHOICES.map(name => (
           <button type="button" key={name} aria-pressed={theme === name} onClick={() => onTheme(name)}>{themeNames[name]}</button>
+        ))}
+      </div>
+      <p className="share-menu-title">{strings.style}</p>
+      <div className="share-choices" role="group" aria-label={strings.style}>
+        {STYLE_CHOICES.map(name => (
+          <button type="button" key={name} aria-pressed={style === name} onClick={() => onStyle(name)}>{styleNames[name]}</button>
+        ))}
+      </div>
+      <p className="share-menu-title">{strings.terminalColors}</p>
+      <div className="share-choices" role="group" aria-label={strings.terminalColors}>
+        {TERMINAL_CHOICES.map(name => (
+          <button type="button" key={name} aria-pressed={terminal === name} onClick={() => onTerminal(name)}>{terminalNames[name]}</button>
         ))}
       </div>
       {/* On a large screen it has its own button in the bar. */}

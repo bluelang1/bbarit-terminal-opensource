@@ -12362,11 +12362,15 @@ textarea,
    width (it was always at the cap anyway, since hidden buttons used to reserve their width), and on
    an inactive, unhovered tab the hidden buttons leave the layout instead of sitting at opacity 0, so
    the name gets their room. Hover/active brings them back and the name shrinks: the width never
-   jumps, so the other tabs never slide under the pointer. 230 px (not the 190 px cap) leaves
-   "Claude 12" readable with all three buttons showing. Other tabs keep their old behaviour. */
+   jumps, so the other tabs never slide under the pointer. 252 px (not the 190 px cap) leaves
+   "Claude 12" readable with all three buttons and the shield of automatic approval showing. Other
+   tabs keep their old behaviour; with the shield their cap grows by its room (16 px and the gap). */
+.terminal-tab:has(.tab-auto-approve) {
+  max-width: 212px !important;
+}
 .terminal-tab.has-model-switch {
-  width: 230px;
-  max-width: 230px !important;
+  width: 252px;
+  max-width: 252px !important;
   flex: 0 0 auto;
 }
 .terminal-tab.has-model-switch .terminal-tab-name {
@@ -12427,6 +12431,50 @@ textarea,
   font-weight: 800;
   line-height: 1;
   color: #f59e0b;
+}
+
+/* ── Automatic approval: the shield in a tab's label or a pane's header (components/AutoApproveControls.tsx) ──
+   Filled = this tab's own "on", hollow = inherited, green = approving now, red slash = off here.
+   Mixed toward the text colour so that it reads in both themes. */
+.tab-auto-approve {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 16px;
+  min-width: 16px;
+  padding: 0 2px;
+  border: none;
+  /* The one round control: the app's "every control is square" rule would make it a green box. */
+  border-radius: 8px !important;
+  background: transparent;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+}
+/* Without this the light theme paints every icon in the text colour (`.light-theme svg`). */
+.tab-auto-approve[data-look] svg {
+  stroke: currentColor;
+}
+.tab-auto-approve[data-look="followOff"] {
+  color: color-mix(in srgb, var(--text-color) 45%, transparent);
+}
+.tab-auto-approve[data-look="followOn"] {
+  color: color-mix(in srgb, #22c55e 80%, var(--text-color));
+}
+.tab-auto-approve[data-look="on"] {
+  padding: 0 4px;
+  background: #22c55e;
+  color: #000;
+}
+.tab-auto-approve[data-look="off"] {
+  color: color-mix(in srgb, #ef4444 85%, var(--text-color));
+}
+.tab-auto-approve[data-look="refused"] {
+  color: color-mix(in srgb, #f59e0b 85%, var(--text-color));
+  opacity: 0.6;
 }
 
 

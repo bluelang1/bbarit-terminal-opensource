@@ -77,7 +77,12 @@ test('it holds only the guest module and its libraries, nothing of the app or Ta
   }
   assert.deepEqual([...packages].sort(), ['@xterm/addon-unicode11', 'react', 'react-dom', 'scheduler', 'xterm']);
   assert.ok(own.includes('src/share/guest/main.tsx'));
-  const allowed = id => id === 'share.html' || id === 'src/share/protocol.ts'
+  // What both sides of a share use, by name: a new file here is a decision, not an accident.
+  const shared = new Set([
+    'src/share/protocol.ts', 'src/share/emojiText.ts', 'src/share/chatLayout.ts', 'src/share/chatLinks.ts',
+  ]);
+  const allowed = id => id === 'share.html' || shared.has(id)
+    || (/^src\/share\/(?:emoji|reactions)\//.test(id) && !/\.test\.tsx?$/.test(id))
     || (id.startsWith('src/share/guest/') && id !== 'src/share/guest/dev.tsx');
   assert.deepEqual(own.filter(id => !allowed(id)), []);
   assert.doesNotMatch(text['share.js'], /@tauri-apps|__TAURI/);

@@ -12,9 +12,9 @@ import {
   dropQueuedAutoInput,
   noteHumanInput,
   setInputGateSubmitKeyResolver,
+  queueAutoInput as queueInput,
   submitKeyFor,
   SUBMIT_REPEAT_GAP_MS,
-  queueAutoInput,
   resetInputGate,
   setInputGateFallbackWriter,
   setInputGateHost,
@@ -37,6 +37,9 @@ import { BRACKETED_PASTE_END, BRACKETED_PASTE_START } from './pasteChunks';
 const T = 'term-1';
 
 interface Write { data: string; at: number }
+
+/** All here is the app's own unless a test says otherwise. What a guest may not: inputGateForeign.test.ts. */
+const queueAutoInput: typeof queueInput = (id, text, opts) => queueInput(id, text, { origin: 'own', ...opts });
 
 function fakeTerminal(opts: { bracketed?: boolean; state?: AgentTabState } = {}) {
   const writes: Write[] = [];
@@ -438,7 +441,7 @@ describe('queueAutoInput', () => {
     await vi.advanceTimersByTimeAsync(1000);
     wanted = false;
     await vi.advanceTimersByTimeAsync(QUIET_MS);
-    expect(await p).toEqual({ ok: false, reason: 'cancelled' });
+    expect(await p).toStrictEqual({ ok: false, reason: 'cancelled' });
     expect(t.writes).toHaveLength(0);
   });
 
@@ -531,7 +534,7 @@ describe('queueAutoInput', () => {
     writeHumanInput(T, '\x03', t.write);
     expect(t.writes.map((w) => w.data)).toEqual(['auto text', '\x03']);
     await vi.advanceTimersByTimeAsync(6000);
-    expect(await p).toEqual({ ok: false, reason: 'cancelled' });
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
     expect(t.writes.map((w) => w.data)).toEqual(['auto text', '\x03']);
     expect(isWriting(T)).toBe(false);
   });
@@ -544,7 +547,7 @@ describe('queueAutoInput', () => {
     writeHumanInput(T, 'b', t.write);
     writeHumanInput(T, '\x03', t.write);
     await vi.advanceTimersByTimeAsync(6000);
-    expect(await p).toEqual({ ok: false, reason: 'cancelled' });
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
     expect(t.writes.map((w) => w.data)).toEqual(['auto text', '\x03']);
     // 다음 자동 쓰기는 다시 Enter 를 보낸다(취소 플래그가 남지 않는다).
     const q = queueAutoInput(T, 'next one', { source: 'ctl', quietMs: 0 });
@@ -577,7 +580,7 @@ describe('queueAutoInput', () => {
     await vi.advanceTimersByTimeAsync(10);
     writeHumanInput(T, 'k', t.write);
     await vi.advanceTimersByTimeAsync(6000);
-    expect(await p).toEqual({ ok: false, reason: 'disposed' });
+    expect(await p).toEqual({ ok: false, reason: 'disposed', written: true });
     expect(calls).toBe(2);
     expect(t.writes.map((w) => w.data)).toEqual(['auto text', 'k']);
     expect(isWriting(T)).toBe(false);
@@ -645,7 +648,7 @@ describe('queueAutoInput', () => {
     await vi.advanceTimersByTimeAsync(50);
     t.env.attached = false;
     await vi.advanceTimersByTimeAsync(6000);
-    expect(await p).toEqual({ ok: false, reason: 'disposed' });
+    expect(await p).toEqual({ ok: false, reason: 'disposed', written: true });
     expect(isWriting(T)).toBe(false);
   });
 });
@@ -674,7 +677,7 @@ describe('dropQueuedAutoInput (agent stop)', () => {
     dropQueuedAutoInput(T);
     t.env.attached = true;
     await vi.advanceTimersByTimeAsync(200);
-    expect(await p).toEqual({ ok: false, reason: 'cancelled' });
+    expect(await p).toStrictEqual({ ok: false, reason: 'cancelled' });
     expect(t.writes).toHaveLength(0);
   });
 
@@ -685,7 +688,7 @@ describe('dropQueuedAutoInput (agent stop)', () => {
     expect(t.writes.map((w) => w.data)).toEqual(['continue the task']);
     dropQueuedAutoInput(T);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(await p).toEqual({ ok: false, reason: 'cancelled' });
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
     expect(t.writes.map((w) => w.data)).toEqual(['continue the task']);
   });
 
@@ -732,7 +735,8 @@ describe('submit key (Claude Code with Enter rebound to newline)', () => {
   it('presses twice, 300 ms apart, when the resolver says the first press only closes a menu', async () => {
     const t = fakeTerminal();
     const seen: string[] = [];
-    setInputGateSubmitKeyResolver((_id, text) => { seen.push(text); return text.startsWith('/') ? { key: '\x1b[13;2u', presses: 2 } : '\x1b[13;2u'; });
+    // Without a text it is only asked what kind of tab this is.
+    setInputGateSubmitKeyResolver((_id, text) => { if (text) seen.push(text); return text.startsWith('/') ? { key: '\x1b[13;2u', presses: 2 } : '\x1b[13;2u'; });
     const p = queueAutoInput(T, '/cost', { source: 'ctl', submitDelayMs: 200 });
     await vi.advanceTimersByTimeAsync(1000);
     expect((await p).ok).toBe(true);
@@ -752,7 +756,148 @@ describe('submit key (Claude Code with Enter rebound to newline)', () => {
     await vi.advanceTimersByTimeAsync(250);
     writeHumanInput(T, '\x03', t.write);
     await vi.advanceTimersByTimeAsync(1000);
-    expect(await p).toEqual({ ok: false, reason: 'cancelled' });
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
     expect(t.writes.map((w) => w.data)).toEqual(['/cost', '\x1b[13;2u', '\x03']);
+  });
+});
+
+describe('beforeSubmit', () => {
+  const send = (beforeSubmit: () => boolean | Promise<boolean>) =>
+    queueAutoInput(T, 'hello', { source: 'collab', submitDelayMs: 200, beforeSubmit });
+
+  it('is asked after the submit delay, and yes presses Enter', async () => {
+    const t = fakeTerminal({ state: 'idle' });
+    const ask = vi.fn(async () => true);
+    const p = send(ask);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(t.text()).toBe('hello');
+    expect(ask).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect((await p).ok).toBe(true);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(t.text()).toBe('hello\r');
+  });
+
+  it.each([
+    ['false', () => false], ['a late false', async () => false],
+    ['a throw', () => { throw new Error('x'); }], ['a rejection', () => Promise.reject(new Error('x'))],
+  ] as [string, () => boolean | Promise<boolean>][])('%s: no Enter, the text stays, held keys follow, the next request runs', async (_, ask) => {
+    const t = fakeTerminal({ state: 'idle' });
+    const p = send(ask);
+    await vi.advanceTimersByTimeAsync(100);
+    writeHumanInput(T, 'k', t.write);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
+    expect(t.text()).toBe('hellok');
+    expect(pendingUnsentText(T)).toBeNull();
+    const q = queueAutoInput(T, 'next', { source: 'ctl', submitDelayMs: 200 });
+    await vi.advanceTimersByTimeAsync(QUIET_MS + 1000);
+    expect((await q).ok).toBe(true);
+    expect(t.text()).toBe('helloknext\r');
+  });
+
+  it('is asked before each of two presses', async () => {
+    const t = fakeTerminal({ state: 'idle' });
+    setInputGateSubmitKeyResolver(() => ({ key: 'E', presses: 2 }));
+    const answers = [true, false];
+    const p = send(() => answers.shift()!);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await p).toEqual({ ok: false, reason: 'cancelled', written: true });
+    expect(t.text()).toBe('helloE');
+  });
+
+  it('the checks of the gate come after the wait: a dialog that opened during it gets no Enter', async () => {
+    const t = fakeTerminal({ state: 'idle' });
+    const p = send(async () => { t.env.state = 'blocked'; return true; });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await p).toMatchObject({ ok: false, reason: 'blocked', unsent: true });
+    expect(t.text()).toBe('hello');
+  });
+
+  it('is asked before the Enter that is owed after a dialog, too', async () => {
+    const t = fakeTerminal({ state: 'idle' });
+    let allowed = true;
+    const p = send(() => allowed);
+    await vi.advanceTimersByTimeAsync(100);
+    t.env.state = 'blocked';
+    await vi.advanceTimersByTimeAsync(500);
+    const res = await p;
+    allowed = false;
+    t.env.state = 'idle';
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(!res.ok && await res.pending).toEqual({ outcome: 'dropped', why: 'cancelled' });
+    expect(t.text()).toBe('hello');
+  });
+
+  it('left out: Enter comes in the same turn as the end of the delay', async () => {
+    const t = fakeTerminal({ state: 'idle' });
+    void queueAutoInput(T, 'hello', { source: 'ctl', submitDelayMs: 200 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.writes.map((w) => w.data)).toEqual(['hello', '\r']);
+    expect(t.writes[1].at - t.writes[0].at).toBeLessThanOrEqual(210);
+  });
+});
+
+describe('a forced key for a dialog that is answered while the key waits in line', () => {
+  /** A note whose Enter is owed, a click that keeps the gate busy, and the key behind that. */
+  const setup = async (stillWanted: (state: AgentTabState | undefined) => boolean) => {
+    const { env, text } = fakeTerminal({ state: 'idle' });
+    const note = queueAutoInput(T, 'note', { source: 'agent', submitDelayMs: 200 });
+    await vi.advanceTimersByTimeAsync(100);
+    env.state = 'blocked';
+    await vi.advanceTimersByTimeAsync(200);
+    const owed = await note;
+    const outcomes: UnsentOutcome[] = [];
+    followUnsent(owed, (o) => { outcomes.push(o); });
+    expect(pendingUnsentText(T)).toBe('note');
+    void queueAutoInput(T, 'y', { source: 'button', force: true, quietMs: 0, submitDelayMs: 1_000 });
+    const key = queueAutoInput(T, '\r', { source: 'other', force: true, submit: false, quietMs: 0, stillWanted: () => stillWanted(env.state) });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(text()).toBe('notey');
+    env.state = 'idle';
+    return { key, outcomes, text };
+  };
+
+  it('leaves the owed Enter to the gate when it is not wanted any more', async () => {
+    const { key, outcomes, text } = await setup((state) => state === 'blocked');
+    await vi.advanceTimersByTimeAsync(701);
+    expect(await key).toEqual({ ok: false, reason: 'cancelled' });
+    expect([text(), pendingUnsentText(T), outcomes]).toEqual(['notey\r', 'note', []]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect([text(), outcomes]).toEqual(['notey\r\r', [{ outcome: 'sent' }]]);
+  });
+
+  it('takes it over when it is still wanted', async () => {
+    const { key, outcomes, text } = await setup(() => true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await key).ok).toBe(true);
+    expect([text(), outcomes]).toEqual(['notey\r\r', [{ outcome: 'merged' }]]);
+  });
+
+  it.each([
+    ['gives the owed Enter back when it stops being wanted while it waits for quiet', false],
+    ['but not when the person typed after the text meanwhile', true],
+  ])('%s', async (_name, typesOn) => {
+    const { env, text } = fakeTerminal({ state: 'idle' });
+    const note = queueAutoInput(T, 'note', { source: 'agent', submitDelayMs: 200 });
+    await vi.advanceTimersByTimeAsync(100);
+    env.state = 'blocked';
+    await vi.advanceTimersByTimeAsync(200);
+    const outcomes: UnsentOutcome[] = [];
+    followUnsent(await note, (o) => { outcomes.push(o); });
+    // Typed into the dialog, which is closed by that.
+    writeHumanInput(T, '1', () => {});
+    env.state = 'idle';
+    await vi.advanceTimersByTimeAsync(10);
+    let wanted = true;
+    const key = queueAutoInput(T, '\r', { source: 'other', force: true, submit: false, quietMs: 1_000, stillWanted: () => wanted });
+    await vi.advanceTimersByTimeAsync(500);
+    if (typesOn) writeHumanInput(T, 'x', () => {});
+    wanted = false;
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(await key).toEqual({ ok: false, reason: 'cancelled' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect([text(), outcomes]).toEqual(typesOn
+      ? ['note', [{ outcome: 'dropped', why: 'human' }]] : ['note\r', [{ outcome: 'sent' }]]);
   });
 });

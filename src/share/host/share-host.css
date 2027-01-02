@@ -176,6 +176,31 @@
 }
 .share-bar[data-state='paused'] { background: color-mix(in srgb, var(--share-paused) 12%, var(--bg-color)); }
 .share-bar[data-state='lost'] { background: color-mix(in srgb, var(--share-bad) 12%, var(--bg-color)); }
+/* Guests called, and the question is still open: to be seen without reading. The frame is a shadow, so
+   nothing moves when it comes. */
+.share-bar[data-called] {
+  position: relative;
+  background: color-mix(in srgb, var(--share-paused) 20%, var(--bg-color));
+  box-shadow: inset 0 0 0 1px var(--share-paused);
+}
+.share-bar-flash { position: absolute; inset: 0; background: var(--share-paused); opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .share-bar-flash { animation: share-bar-flash 1.2s ease-out; }
+}
+@keyframes share-bar-flash { from { opacity: 0.55; } to { opacity: 0; } }
+/* Its height is MANUAL_NOTICE_HEIGHT, also while it is empty. */
+.share-manual-notice {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  padding: 0 8px;
+  overflow: hidden;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 12px;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .share-bar-dot,
 .share-mark {
   display: inline-block;
@@ -183,12 +208,33 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--share-live);
+  /* A ring in every state: only the colour says which one. */
+  box-shadow: inset 0 0 0 2px var(--share-live);
 }
 .share-bar[data-state='paused'] .share-bar-dot,
 .share-mark[data-state='paused'] { background: transparent; box-shadow: inset 0 0 0 2px var(--share-paused); }
 .share-bar[data-state='lost'] .share-bar-dot,
 .share-mark[data-state='lost'] { background: transparent; box-shadow: inset 0 0 0 2px var(--share-bad); }
+/* A guest called: a bell in place of the ring. The negative margin keeps the tab as wide as with the ring. */
+.share-mark[data-called] {
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  margin: -2px;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--share-live);
+  transform-origin: 50% 10%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .share-mark[data-called] { animation: share-mark-called 0.9s ease 2; }
+}
+@keyframes share-mark-called {
+  20% { transform: rotate(-18deg); }
+  40% { transform: rotate(16deg); }
+  60% { transform: rotate(-10deg); }
+  80% { transform: rotate(6deg); }
+}
 .share-bar-label,
 .share-bar-message { overflow: hidden; text-overflow: ellipsis; }
 /* The message gives way first, then the badge; the label only when there is nothing left of them. The
@@ -196,6 +242,25 @@
 .share-bar-label { flex: 0 1 auto; }
 .share-bar > .share-host-badge { flex: 0 1000000 auto; box-sizing: border-box; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
 .share-bar-message { flex: 1 1000000000000 auto; opacity: 0.85; }
+/* Who waits for an answer: after the badge and before the label, down to the bell. The text colour in it
+   keeps it readable on the tint. */
+.share-bar-called {
+  display: flex;
+  flex: 0 1000 auto;
+  align-items: center;
+  gap: 5px;
+  min-width: 14px;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--share-paused) 75%, var(--text-color));
+  font-weight: 750;
+}
+/* `stroke`: the light theme gives icons a colour of their own. */
+.share-bar-called svg { flex-shrink: 0; stroke: var(--share-paused); }
+.share-bar-called span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* It is there, but takes no room: this is the gap beside it. */
+.share-bar-called:empty { min-width: 0; margin-left: -8px; }
+/* What the host just did, or failed to do, gets its part of the room. */
+.share-bar[data-called] > .share-bar-news { flex-shrink: 1000; }
 .share-host-badge {
   flex-shrink: 0;
   padding: 0 6px;
@@ -220,12 +285,155 @@
 .share-bar > .share-bar-stop { color: var(--share-bad); }
 .share-bar-icon { display: none; vertical-align: -2px; }
 
+/* ── Row below the bar, about guests; its height is GUEST_ROW_HEIGHT ── */
+.share-guest-row,
+.share-people-layer {
+  --share-paused: #e3a008;
+  --share-bad: var(--ui-danger, #ff7b72);
+}
+.light-theme .share-guest-row,
+.light-theme .share-people-layer {
+  --share-paused: #9a6700;
+  --share-bad: #b42318;
+}
+.share-guest-row {
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0 8px;
+  overflow: hidden;
+  border-top: 1px solid color-mix(in srgb, var(--text-color) 14%, transparent);
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* Guests can type now: to be seen without reading. */
+.share-guest-row[data-allowed='true'] { background: color-mix(in srgb, var(--share-paused) 12%, var(--bg-color)); }
+.share-guest-allow { display: flex; flex: 0 1 auto; align-items: center; gap: 5px; min-width: 0; cursor: pointer; }
+.share-guest-allow input { flex-shrink: 0; margin: 0; }
+.light-theme .share-guest-allow input { color-scheme: light; }
+.share-guest-allow span { overflow: hidden; text-overflow: ellipsis; }
+.share-guest-waiting { flex-shrink: 0; color: var(--share-paused); }
+.share-guest-news { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; opacity: 0.85; }
+.share-guest-row > button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--text-color) 34%, transparent);
+  background: color-mix(in srgb, var(--text-color) 8%, transparent);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.share-guest-row > button:hover { border-color: var(--accent-color); }
+.share-guest-called { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--share-paused); }
+.share-guest-unread { padding: 0 5px; border-radius: 7px; background: var(--share-paused); color: #000; font-weight: 700; }
+.light-theme .share-guest-unread { color: #fff; }
+
+/* ── The line of requests below that row (RequestWindow) ── */
+/* Fixed heights: the terminal above must not be resized when a request comes or goes. */
+.request-window {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  flex-shrink: 0;
+  width: 100%;
+  position: relative;
+  height: 129px;
+  overflow: hidden;
+  padding: 2px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--text-color) 14%, transparent);
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 12px;
+}
+/* One row. The field grows upwards over the list, up to three rows. */
+.request-window-composer { position: relative; flex-shrink: 0; width: 100%; height: 28px; }
+.request-window-composer textarea {
+  position: absolute;
+  left: 0;
+  right: 64px;
+  bottom: 2px;
+  box-sizing: border-box;
+  height: 24px;
+  max-height: 56px;
+  padding: 3px 6px;
+  resize: none;
+  border: 1px solid color-mix(in srgb, var(--text-color) 34%, transparent);
+  background: var(--bg-color);
+  color: inherit;
+  font: inherit;
+  line-height: 16px;
+}
+.request-window-composer textarea:focus { outline: none; border-color: var(--accent-color); }
+.request-window .request-window-composer button { position: absolute; right: 0; bottom: 4px; }
+/* In the row of the title, which has room for it. */
+.request-window-problem { position: absolute; right: 0; bottom: 106px; max-width: 75%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; font-weight: 750; }
+.request-window button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.request-window button:hover:enabled { border-color: var(--accent-color); }
+.request-window button:disabled { opacity: 0.4; cursor: default; }
+/* Its title alone: 20px, with the padding and the border. */
+.request-window.is-folded { height: 25px; }
+/* Three rows of 20px and one line of 16px for the reason. More of them scroll. */
+.request-window-body { flex-shrink: 0; width: 100%; height: 76px; overflow-y: auto; }
+.request-window-empty { margin: 0; padding-left: 4px; line-height: 20px; opacity: 0.6; }
+.request-window-late { flex-shrink: 0; opacity: 0.8; }
+.request-window-rows { margin: 0; padding: 0; list-style: none; }
+.request-window-rows li { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; line-height: 20px; }
+.request-window-place { flex: 0 0 16px; text-align: center; opacity: 0.7; }
+.request-window-author { flex: 0 1 auto; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 750; }
+.request-window-text { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.request-window-why { flex: 0 0 100%; box-sizing: border-box; padding-left: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; opacity: 0.8; }
+
+.share-people-layer { position: fixed; inset: 0; z-index: 9999; }
+.share-people {
+  position: absolute;
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 16px));
+  padding: 10px 12px;
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, var(--text-color) 34%, transparent);
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 12px;
+}
+.share-people:focus { outline: none; }
+.share-people p { margin: 6px 0 0; }
+.share-people ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.share-people li { display: flex; align-items: center; gap: 6px; }
+.share-people li[data-connected='false'] .share-people-name { opacity: 0.6; }
+.share-people-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 750; }
+.share-people-state { flex: 1 0 auto; opacity: 0.8; }
+.share-people .ui-button { flex-shrink: 0; white-space: nowrap; }
+
 /* A narrow pane: "Stop sharing" is always there, so the others give way step by step. The widths are
    those inside the bar's padding, 16px less than the bar, and leave room for the English texts. A
    WebView that is too old for this keeps the texts. */
 .share-bar { container-type: inline-size; width: 100%; }
 @container (max-width: 480px) {
   .share-bar > .share-host-badge { display: none; }
+  /* The dot says that it is shared. Not the label of CollabHoldNotice, which has the same class. */
+  .share-bar[data-called] > .share-bar-dot + .share-bar-label { display: none; }
 }
 @container (max-width: 372px) {
   .share-bar > button { padding: 0 5px; }
@@ -245,4 +453,159 @@
   .share-bar > .share-bar-message { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
   .share-bar > button:first-of-type { margin-left: auto; }
   .share-bar > .share-bar-stop { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* ── The question before guests may type ── */
+.share-host-confirm .confirm-message { max-height: 45vh; overflow-y: auto; }
+.share-allow-who { display: grid; gap: 8px; margin: 12px 0 0; padding: 0; border: 0; color: var(--text-color); }
+.share-allow-who legend { margin-bottom: 8px; padding: 0; font-size: 12px; font-weight: 750; }
+
+/* ── Common invite ── */
+.share-host-input.share-host-number { flex: 0 0 90px; }
+
+/* Room for the mark beside a self-chosen name. */
+.share-people { width: min(560px, calc(100vw - 16px)); }
+
+/* ── Chat, a tab of the prompt panel, which is black in every theme ── */
+.share-chat {
+  --text-color: #fff;
+  --bg-color: #000;
+  --share-paused: #e3a008;
+  --share-bad: #ff7b72;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 5px 3px;
+  color: var(--text-color);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.share-chat .share-host-input { width: 100%; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--text-color) 34%, transparent); }
+.share-chat .share-host-check input { color-scheme: dark; }
+.share-chat select { color-scheme: dark; padding: 4px 6px; }
+.share-chat textarea { flex: none; resize: vertical; min-height: 54px; }
+.share-chat-write { display: flex; align-items: flex-end; gap: 6px; }
+.share-chat-write textarea { flex: 1 1 0; min-width: 0; }
+.share-chat-write .share-emoji-toggle { flex: none; width: 32px; padding: 0; font-size: 16px; }
+/* The buttons of the light theme are white, and the words in here are, too. */
+.light-theme .share-chat .ui-button:not(.ui-button-primary):not(.ui-button-danger) {
+  border-color: color-mix(in srgb, var(--text-color) 45%, var(--bg-color));
+  background: color-mix(in srgb, var(--text-color) 14%, var(--bg-color));
+  color: var(--text-color);
+}
+/* Only the list gives way in a low window. */
+.share-chat-list { display: flex; flex: 1 1 0; flex-direction: column; min-height: 80px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+/* The host's own at the right, those of guests at the left; a group stands close (layoutChat). Relative:
+   holds the words that are only read out. */
+.share-chat-item { display: flex; flex: none; flex-direction: column; align-items: flex-start; position: relative; margin-top: 2px; }
+.share-chat-item[data-starts='true'] { margin-top: 10px; }
+.share-chat-item:first-child { margin-top: 0; }
+.share-chat-item[data-own='true'] { align-items: flex-end; }
+/* Its margin of -1px would let the list scroll sideways. */
+.share-chat-item .sr-only { margin: 0; }
+.share-chat-when { align-self: center; margin: 4px 0 6px; font-size: 11px; opacity: 0.75; }
+/* Wraps: in a narrow panel the mark of a self-chosen name goes below the name, and neither is cut. */
+.share-chat-head:not(.sr-only) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0 4px 3px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.share-chat-head strong { min-width: 0; overflow: hidden; font-size: 12px; font-weight: 700; text-overflow: ellipsis; unicode-bidi: isolate; }
+/* Words next to the name and no box: the box around it caught the eye before the name did. */
+.share-chat-head .share-host-badge { padding: 0; border: 0; font-size: 10px; opacity: 0.7; }
+/* One bubble for each message: whatever the text looks like, it cannot pass for another one. */
+.share-chat-text {
+  box-sizing: border-box;
+  max-width: 78%;
+  padding: 6px 11px;
+  border: 1px solid color-mix(in srgb, var(--text-color) 42%, var(--bg-color));
+  border-radius: 14px 14px 14px 4px;
+  background: color-mix(in srgb, var(--text-color) 26%, var(--bg-color));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+  user-select: text;
+}
+/* A very long text moves inside its bubble. Whole lines, and the padding is not in here: no line is
+   cut in two. (18px: a line, for a WebView without lh.) */
+.share-chat-words { max-height: calc(16 * 18px); max-height: 16lh; overflow-x: hidden; overflow-y: auto; }
+/* The color of the words around it, which can be read on every bubble. */
+.share-chat-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.share-chat-link:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+/* In the question before the first link to a site. */
+.share-link-address { max-height: 30vh; margin: 10px 0 0; overflow-y: auto; color: color-mix(in srgb, var(--text-color) 72%, var(--bg-color)); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
+.share-link-address strong { color: var(--text-color); }
+
+/* Reactions (../reactions/reactions.css). The panel is black in every theme, so no color of the theme but
+   its accent, which can be black as well: lines and rings are white. The host's own pill is filled like
+   the host's own bubble. */
+.share-chat :is(.share-react, .share-react-place) {
+  --react-back: var(--bg-color);
+  --react-ink: var(--text-color);
+  --react-line: color-mix(in srgb, var(--text-color) 45%, var(--bg-color));
+  --react-fill: color-mix(in srgb, var(--text-color) 24%, var(--bg-color));
+  --react-mine: color-mix(in srgb, var(--accent-color) 45%, var(--bg-color));
+  --react-mine-ink: var(--text-color);
+  --react-mine-line: var(--text-color);
+  --react-focus: var(--text-color);
+}
+@supports (color: color(from red xyz-d65 x y z)) {
+  .share-chat :is(.share-react, .share-react-place) {
+    --react-mine: var(--accent-color);
+    /* As in the bubble below. */
+    --react-mine-ink: color(from var(--accent-color) xyz-d65
+      calc(clamp(0, (0.18 - y) * 99999, 1) * 0.9505)
+      clamp(0, (0.18 - y) * 99999, 1)
+      calc(clamp(0, (0.18 - y) * 99999, 1) * 1.089));
+  }
+}
+/* A row for a mouse: its seven buttons are one line in the narrowest panel (240px). One class more than in
+   reactions.css. */
+.share-chat .share-react.share-react.share-react.share-react button.share-react-quick { width: 30px; height: 30px; font-size: 18px; }
+.share-chat .share-react.share-react.share-react.share-react button.share-react-copy { height: 30px; }
+/* The words of the chat, not those of a button. Emoji keep their own font. */
+.share-chat .share-react.share-react.share-react.share-react :is(button.share-pill, button.share-react-copy, button.share-react-more) { font-family: inherit; }
+.share-chat .share-react.share-react.share-react.share-react :is(button.share-pill, button.share-react-copy) { font-size: inherit; }
+.share-chat .share-react-names { font-size: inherit; }
+/* Round like the bubbles, as on the guest page. The app makes every button square with !important (index.css). */
+.share-chat .share-react :is(button.share-pill, button.share-pill-add) { border-radius: 12px !important; }
+.share-chat .share-react button.share-react-button { border-radius: 14px !important; }
+.share-chat .share-react :is(button.share-react-quick, button.share-react-copy) { border-radius: 6px !important; }
+.share-chat .share-react :is(.share-react-row, .share-react-names) { border-radius: 8px; }
+.share-react .share-name { unicode-bidi: isolate; }
+/* The edge is something that nobody can write into a name. */
+.share-mark-host { padding: 0 4px; border: 1px solid currentColor; border-radius: 5px; font-size: 11px; line-height: 14px; }
+.share-mark-chosen { font-size: 11px; font-style: italic; }
+:is(.share-mark-host, .share-mark-chosen) { white-space: nowrap; }
+/* It has no height while it is empty, and takes no gap of the form. */
+.share-chat .share-react-place { margin-bottom: -6px; }
+.share-chat .share-react-note { color: var(--share-bad); font-size: 12px; }
+
+/* For a WebView without relative colors: less than half of the accent, so that white words can be read
+   on it whatever the theme's accent is. */
+.share-chat-item[data-own='true'] .share-chat-text {
+  border-color: transparent;
+  border-radius: 14px 14px 4px 14px;
+  background: color-mix(in srgb, var(--accent-color) 45%, var(--bg-color)) border-box;
+}
+/* The accent itself, under black words, or white ones when its luminance (y) is below 0.18: there both
+   have a contrast of 4.5 to 1, and further away the chosen one has more. The factors are those of white. */
+@supports (color: color(from red xyz-d65 x y z)) {
+  .share-chat-item[data-own='true'] .share-chat-text {
+    /* Only an accent that is almost as black as the panel needs an edge: some themes have #000. */
+    border-color: color(from var(--accent-color) xyz-d65 0.9505 1 1.089 / clamp(0, (0.06 - y) * 99999, 0.42));
+    background: var(--accent-color) border-box;
+    color: color(from var(--accent-color) xyz-d65
+      calc(clamp(0, (0.18 - y) * 99999, 1) * 0.9505)
+      clamp(0, (0.18 - y) * 99999, 1)
+      calc(clamp(0, (0.18 - y) * 99999, 1) * 1.089));
+  }
 }

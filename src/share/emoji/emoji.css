@@ -1,0 +1,79 @@
+/* The emoji panel, in the guest page (both styles) and in the app. Colours are those around it: the
+   --share-* of the guest page, or else the theme of the app. The class is doubled, so that the
+   buttons do not get the look of the other buttons in the guest page (calm.css, guest.css). */
+
+/* On the field and its buttons: the panel is placed above this, and is never wider. */
+.share-emoji-place { position: relative; }
+
+.share-emoji {
+  --emoji-back: var(--share-card, var(--bg-color, #1e1e2e));
+  --emoji-ink: var(--share-ink, var(--text-color, #cdd6f4));
+  --emoji-line: var(--share-line, var(--share-edge, var(--border-color, #6c6e76)));
+  --emoji-fill: var(--share-fill, rgba(127, 127, 127, 0.28));
+  --emoji-accent: var(--share-accent, var(--share-cyan, var(--accent-color, #89b4fa)));
+  --emoji-focus: var(--share-focus, var(--accent-color, #89b4fa));
+  position: absolute;
+  z-index: 30;
+  bottom: calc(100% + 6px);
+  left: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(336px, 100%);
+  border: 1px solid var(--emoji-line);
+  background: var(--emoji-back);
+  color: var(--emoji-ink);
+  outline: none;
+}
+
+.share-emoji-tabs {
+  display: flex;
+  flex: none;
+  border-bottom: 1px solid var(--emoji-line);
+}
+/* As many columns as in EmojiPicker.tsx: the arrow keys count them. */
+.share-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  align-content: start;
+  height: min(208px, 40vh);
+  padding: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.share-emoji.share-emoji :is(button.share-emoji-tab, button.share-emoji-item) {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  height: 40px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  font: 22px/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  text-decoration: none;
+  transform: none;
+  cursor: pointer;
+}
+.share-emoji.share-emoji button.share-emoji-tab {
+  flex: 1 1 0;
+  border-bottom: 3px solid transparent;
+  font-size: 18px;
+}
+.share-emoji.share-emoji :is(button.share-emoji-tab, button.share-emoji-item):hover { background: var(--emoji-fill); }
+.share-emoji.share-emoji button.share-emoji-tab[aria-selected="true"] { border-bottom-color: var(--emoji-accent); }
+.share-emoji.share-emoji :is(button.share-emoji-tab, button.share-emoji-item):focus-visible {
+  outline: 2px solid var(--emoji-focus);
+  outline-offset: -2px;
+}
+
+@media (max-width: 479.98px) {
+  .share-emoji { right: 0; width: auto; }
+}

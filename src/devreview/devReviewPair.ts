@@ -378,14 +378,14 @@ function submitTerminalInput(id: string): void {
   // Code, Codex, and shells alike — verified live.
   // Empty text + submit: the gate picks the terminal's submit key when it presses it (CR, or
   // Claude Code's chat:submit key when Enter is rebound).
-  void queueAutoInput(id, '', { source: 'devreview', submit: true, submitDelayMs: 0, fallbackWrite: ptyWriter(id) });
+  void queueAutoInput(id, '', { source: 'devreview', origin: 'own', submit: true, submitDelayMs: 0, fallbackWrite: ptyWriter(id) });
 }
 
 // Throw input into a terminal by id. The gate sends the text and, after
 // max(200ms, terminalSubmitDelayMs(text)), one separate Enter — Claude Code / Codex treat a
 // large write as a "[Pasted Content]" block and would otherwise absorb a trailing \r.
 async function throwToTerminal(id: string, text: string, role: DevReviewRole | undefined, isStopped: () => boolean): Promise<AutoInputResult> {
-  const res = await queueAutoInput(id, text, { source: 'devreview', submit: true, fallbackWrite: ptyWriter(id) });
+  const res = await queueAutoInput(id, text, { source: 'devreview', origin: 'own', submit: true, fallbackWrite: ptyWriter(id) });
   if (!res.ok) return res;
   followUpSubmit(id, role, isStopped);
   return res;
@@ -460,6 +460,7 @@ function createRelayWriter(opts: RelayWriterOptions): (id: string, text: string)
           opts.onGiveUp(id, text, outcome ? `unsent, ${outcome.why}` : 'blocked-unsent');
           return;
         }
+        if (res.written) { opts.onGiveUp(id, text, `written, ${res.reason}`); return; }
         if (res.reason !== 'blocked') {
           limited += 1;
           if (limited >= RELAY_RETRY_LIMIT) { opts.onGiveUp(id, text, res.reason); return; }

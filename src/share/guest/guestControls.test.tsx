@@ -1,6 +1,6 @@
 // The controls around the terminal: requests, text size, full screen, colours, keys.
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Terminal } from 'xterm';
 import type { HistoryItem, ServerMsg } from '../protocol';
@@ -52,6 +52,7 @@ function setup({ width = 1440, height = 900, items = ITEMS, onColorTheme = undef
   let listener!: ShareListener;
   const transport = {
     open: (next: ShareListener) => { listener = next; return () => {}; }, submitToken: vi.fn(), reconnect: vi.fn(),
+    submitName: vi.fn(), sendRequest: vi.fn(() => 'c1'), sendChat: vi.fn(() => 'c1'), setTyping: vi.fn(),
   } satisfies ShareTransport;
   const view = render(<GuestShareView transport={transport} strings={ko} theme={WEB_GUEST_THEME} onColorTheme={onColorTheme} />);
   const message = (msg: unknown) => act(() => listener.onMessage(msg as Exclude<ServerMsg, { t: 'end' }>));
@@ -501,9 +502,9 @@ describe('settings', () => {
     act(() => systemChanged());
     expect(root.dataset.theme).toBe('dark');
     press('?');
-    fireEvent.click(button(ko.themeLight));
+    fireEvent.click(within(screen.getByRole('group', { name: ko.theme })).getByRole('button', { name: ko.themeLight }));
     expect(root.dataset.theme).toBe('light');
-    expect(onColorTheme.mock.calls.flat()).toEqual(['light', 'dark', 'light']);
+    expect(onColorTheme.mock.calls.map(([theme]) => theme)).toEqual(['light', 'dark', 'light']);
     await waitFor(() => expect(loadPrefs().theme).toBe('light'));
     press('?', {}, document.activeElement!);
     expect(screen.queryByText(ko.keys)).toBeNull();
@@ -511,10 +512,10 @@ describe('settings', () => {
 
   it('tells the browser about them', () => {
     document.head.innerHTML = '<meta name="theme-color" content="x"><meta name="color-scheme" content="x">';
-    applyPageTheme('dark');
+    applyPageTheme('dark', 'comic');
     expect([...document.querySelectorAll('meta')].map(el => el.getAttribute('content'))).toEqual(['#15131a', 'dark']);
     expect(document.documentElement.style.colorScheme).toBe('dark');
-    applyPageTheme('light');
+    applyPageTheme('light', 'comic');
     expect(document.querySelector('meta')?.getAttribute('content')).toBe('#fff6dc');
     document.head.innerHTML = '';
   });

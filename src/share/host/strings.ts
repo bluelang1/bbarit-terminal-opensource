@@ -2,6 +2,8 @@
 // as one object per language: `s.title`. Placeholders are `{name}`.
 import { getTranslation, type Locale } from '../../i18n';
 import { shareEn, type ShareTextKey } from '../../i18n/share';
+import type { EmojiStrings } from '../emoji/emojiData';
+import type { ReactionStrings } from '../reactions/reactions';
 import type { PauseNews, Reach, SharedTab, ShareErrorCode, ShareNotice } from './shareApi';
 
 const PREFIX = 'share.host.';
@@ -46,6 +48,31 @@ export function errorText(code: ShareErrorCode, s: ShareStrings, starting?: Reac
 export const fill = (template: string, values: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
 
+/** The words of the emoji button and its panel (src/share/emoji). */
+export const emojiStrings = (s: ShareStrings): EmojiStrings => ({
+  title: s.emojiTitle,
+  recent: s.emojiRecent,
+  category: {
+    smileys: s.emojiSmileys, people: s.emojiPeople, nature: s.emojiNature, food: s.emojiFood,
+    activities: s.emojiActivities, objects: s.emojiObjects, symbols: s.emojiSymbols,
+  },
+});
+
+/** The words of the reactions at a message (src/share/reactions). */
+export const reactionStrings = (s: ShareStrings): ReactionStrings => ({
+  react: (name) => fill(s.reactTo, { name }),
+  choose: s.reactChoose,
+  more: s.reactMore,
+  full: { kinds: s.reactFullKinds, own: s.reactFullOwn },
+  pills: s.reactPills,
+  press: { add: s.reactAdd, take: s.reactTake },
+  you: s.reactYou,
+  andMore: (count) => fill(s.reactAndMore, { count }),
+  copy: s.reactCopy,
+  copied: s.reactCopied,
+  copyFailed: s.reactCopyFailed,
+});
+
 /** Beside the state of a share that is not open to the internet. */
 export const reachBadge = (reach: Reach, s: ShareStrings): string | null =>
   ({ tunnel: null, private: s.reachPrivate, local: s.localBadge })[reach];
@@ -61,8 +88,12 @@ export const pauseNewsText = (reason: PauseNews, s: ShareStrings): string =>
 /** The others are no news about a guest: they show as the state of the share. */
 export type GuestNotice = Extract<ShareNotice, { guest: unknown }>;
 
+/** For texts that have no room for a mark beside the name: a self-chosen name says so itself. */
+export const shownName = (name: string, common: boolean | undefined, s: ShareStrings): string =>
+  (common ? `${name || s.guestFallback} (${s.chosenName})` : name || s.guestFallback);
+
 export function noticeText({ kind, guest }: GuestNotice, s: ShareStrings): string {
-  const name = guest.name || s.guestFallback;
+  const name = shownName(guest.name, guest.common, s);
   switch (kind) {
     case 'connected': return fill(s.noticeConnected, { name });
     case 'disconnected': return fill(s.noticeDisconnected, { name });

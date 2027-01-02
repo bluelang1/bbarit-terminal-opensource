@@ -1,8 +1,11 @@
-import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Trash2, Star } from 'lucide-react';
 import { kvGet, kvSet } from '../hooks/useKV';
 import { useTranslation } from '../i18n';
+import { unreadOf, useShareChat } from '../share/host/chatStore';
+import { shareStore, useShareForTerminal, type ShareStore } from '../share/host/shareStore';
+import { shareChatOpened, useShareUi } from '../share/host/shareUi';
 import {
   KV_KEY_PROMPT_PANEL_WIDTH,
   PROMPT_PANEL_DEFAULT_WIDTH,
@@ -22,6 +25,7 @@ import {
 import type { ApprovalRequest } from '../terminal/approvalRequests';
 import { loadRequestHistory, requestHistoryOf, subscribeRequestHistory } from '../terminal/requestHistory';
 import { ApprovalRequestList } from './ApprovalRequestList';
+import { AutoApproveGlobalSwitch } from './AutoApproveControls';
 import { RequestHistoryList, type RequestHistoryListProps } from './RequestHistoryList';
 
 export interface PromptEntry {
@@ -64,6 +68,8 @@ interface PromptLibraryPanelProps {
   onShownTabChange?: (tab: PromptPanelTab) => void;
 }
 
+/** Only for a shared terminal, so it is not loaded with the panel. */
+const ChatPanel = lazy(() => import('../share/host/ChatPanel').then(m => ({ default: m.ChatPanel })));
 const EMPTY_APPROVALS: ApprovalRequest[] = [];
 
 const KV_KEY = 'octo-prompt-library';
@@ -108,8 +114,8 @@ function getPathLabel(path?: string): string {
 
 export function PromptLibraryPanel({
   isOpen, onClose, onSend, projectPath, projectName, terminalId, historyBlock = 'not-running', onSendHistory, approvalRequests = EMPTY_APPROVALS, onOpenApprovalRequest,
-  approvalsFocusRequest = 0, onApprovalsFocusHandled, approvalsShortcut, onShownTabChange,
-}: PromptLibraryPanelProps) {
+  approvalsFocusRequest = 0, onApprovalsFocusHandled, approvalsShortcut, onShownTabChange, shares = shareStore, autoApprovals,
+}: PromptLibraryPanelProps & { /** Below the approval requests: what was approved automatically. */ autoApprovals?: React.ReactNode; /** For tests: where the chat of shared tabs comes from. */ shares?: ShareStore }) {
   const { t, locale } = useTranslation();
   const [entries, setEntries] = useState<PromptEntry[]>([]);
   const [filterFav, setFilterFav] = useState(false);
@@ -119,15 +125,31 @@ export function PromptLibraryPanel({
   // The store hands out the same array until this terminal's history changes.
   const history = useSyncExternalStore(subscribeRequestHistory, () => requestHistoryOf(terminalId));
   const hasHistory = history.length > 0;
-  const filterScope = visiblePromptPanelTab(savedScope, !!onOpenApprovalRequest, hasHistory);
+  // The Chat tab is there while the terminal in view is shared.
+  const share = useShareForTerminal(terminalId ?? '', shares);
+  const chatUnread = unreadOf(useShareChat(shares, share?.shareId ?? ''));
+  const filterScope = visiblePromptPanelTab(savedScope, !!onOpenApprovalRequest, hasHistory, !!share);
   // Set once the user picks a tab, so a slow KV read cannot undo their choice.
   const tabTouchedRef = useRef(false);
+  // The Chat button under the terminal was pressed: show that tab, with the focus in its field.
+  const { chatFor } = useShareUi();
+  const wantsChat = !!share && chatFor?.terminalId === terminalId;
+  const [chatFocus, setChatFocus] = useState(0);
+  useEffect(() => {
+    if (!wantsChat) return;
+    shareChatOpened();
+    tabTouchedRef.current = true;
+    setSessionPromptPanelTab('chat');
+    setSavedScope('chat');
+    setChatFocus(n => n + 1);
+  }, [wantsChat]);
   // The shortcut asked for focus in the approvals list: done after the list renders.
   const focusApprovalsPendingRef = useRef(false);
   const approvalsTabRef = useRef<HTMLButtonElement>(null);
   const showApprovals = filterScope === 'approvals';
   const showHistory = filterScope === 'history';
-  const showLibrary = !showApprovals && !showHistory;
+  const showChat = filterScope === 'chat';
+  const showLibrary = !showApprovals && !showHistory && !showChat;
   const [width, setWidth] = useState(PROMPT_PANEL_DEFAULT_WIDTH);
   const [isResizing, setIsResizing] = useState(false);
   const [handleHover, setHandleHover] = useState(false);
@@ -345,12 +367,12 @@ export function PromptLibraryPanel({
         >
           ›
         </button>
-        {(projectPath || hasHistory || onOpenApprovalRequest) && (
+        {(projectPath || hasHistory || share || onOpenApprovalRequest) && (
           // Narrow panel: the tabs scroll sideways instead of being cut off; the bar itself is not drawn.
           <div style={{ display: 'flex', gap: 2, marginLeft: 4, minWidth: 0, overflowX: 'auto', scrollbarWidth: 'none' }}>
-            {([...(projectPath ? ['project', 'all'] as const : []), ...(hasHistory ? ['history'] as const : []), ...(onOpenApprovalRequest ? ['approvals'] as const : [])]).map(scope => {
+            {([...(projectPath ? ['project', 'all'] as const : []), ...(hasHistory ? ['history'] as const : []), ...(share ? ['chat'] as const : []), ...(onOpenApprovalRequest ? ['approvals'] as const : [])]).map(scope => {
               const active = filterScope === scope;
-              const count = scope === 'approvals' ? approvalRequests.length : 0;
+              const count = scope === 'approvals' ? approvalRequests.length : scope === 'chat' ? chatUnread : 0;
               return (
                 <button
                   key={scope}
@@ -360,6 +382,7 @@ export function PromptLibraryPanel({
                   title={scope === 'approvals' ? (approvalsShortcut ? `${t('promptLib.approvals.tab')} (${approvalsShortcut})` : undefined)
                     // The label is the same for every project, so the name of this one is in the tip.
                     : scope === 'project' ? `${projectName?.trim() || getPathLabel(projectPath)}\n${t('promptLib.tabTip.project')}`
+                    : scope === 'chat' ? t('share.host.chatTip')
                     : t(`promptLib.tabTip.${scope}`)}
                   onClick={event => {
                     // A tab that was half out of sight comes in whole (jsdom has no scrollIntoView).
@@ -374,7 +397,7 @@ export function PromptLibraryPanel({
                     fontSize: 10, fontWeight: active ? 600 : 400, whiteSpace: 'nowrap',
                   }}
                 >
-                  {scope === 'project' ? t('promptLib.project.tab') : scope === 'all' ? t('settings.common.all') : scope === 'history' ? t('promptLib.history.tab') : t('promptLib.approvals.tab')}
+                  {scope === 'project' ? t('promptLib.project.tab') : scope === 'all' ? t('settings.common.all') : scope === 'history' ? t('promptLib.history.tab') : scope === 'chat' ? t('share.host.chat') : t('promptLib.approvals.tab')}
                   {count > 0 && (
                     <span style={{ marginLeft: 4, padding: '0 4px', borderRadius: 6, background: '#f59e0b', color: '#000', fontWeight: 700 }}>{count}</span>
                   )}
@@ -396,6 +419,7 @@ export function PromptLibraryPanel({
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', padding: '3px 5px' }}>
+        {showApprovals && <AutoApproveGlobalSwitch />}
         {showApprovals && onOpenApprovalRequest && (
           <ApprovalRequestList
             items={approvalRequests}
@@ -406,8 +430,14 @@ export function PromptLibraryPanel({
             kindLabel={kind => t(`promptLib.approvals.kind.${kind}` as const)}
           />
         )}
+        {showApprovals && autoApprovals}
         {showHistory && (
           <RequestHistoryList items={history} onSend={text => onSendHistory?.(text)} block={historyBlock} meLabel={t('promptLib.history.me')} />
+        )}
+        {showChat && share && (
+          <Suspense fallback={null}>
+            <ChatPanel key={share.shareId} share={share} store={shares} language={locale} focus={chatFocus} />
+          </Suspense>
         )}
         {showLibrary && filtered.map(entry => (
           <div

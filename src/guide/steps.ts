@@ -1,7 +1,7 @@
 // Getting-started steps. Adding a step = one entry here + guide.step.<id>.* keys
 // in src/i18n/en.ts and ko.ts (+ an illustration in illustrations.tsx).
 
-export type GuideStepId = 'project' | 'ai-terminal' | 'status' | 'approvals' | 'keep-running' | 'git-keys' | 'hints' | 'window-pin' | 'team-status' | 'share-tab' | 'pet';
+export type GuideStepId = 'project' | 'ai-terminal' | 'status' | 'approvals' | 'auto-approve' | 'keep-running' | 'git-keys' | 'hints' | 'window-pin' | 'team-status' | 'share-tab' | 'share-requests' | 'request-window' | 'pet';
 
 export interface GuideTarget {
   /** `[data-guide="…"]` on the real control — never a shared class. */
@@ -40,6 +40,8 @@ export const GUIDE_STEPS: GuideStep[] = [
   // The right-edge "‹" button opens the prompt panel; its approval-requests tab lists every
   // waiting agent tab. Ticked when the panel is seen on that tab.
   { id: 'approvals', ...keys('approvals'), target: target('approvals', 'approvals') },
+  // The switch for all tabs (AutoApproveControls.tsx): there while the panel shows the requests.
+  { id: 'auto-approve', ...keys('auto-approve'), target: target('auto-approve', 'auto-approve') },
   { id: 'keep-running', ...keys('keep-running'), action: 'open-settings-terminal' },
   { id: 'git-keys', ...keys('git-keys'), target: target('git-keys', 'git') },
   // Hint mode has no button of its own: the step only explains the shortcut.
@@ -50,6 +52,10 @@ export const GUIDE_STEPS: GuideStep[] = [
   // Starts from a tab's right-click menu: the row of tabs, or the terminal header above the panes
   // in the layouts that have no such row.
   { id: 'share-tab', ...keys('share-tab'), target: target('share-tab', 'terminal-header', 'terminal-tabs') },
+  // The switch in the row below a shared terminal (GuestRow.tsx): there only while a tab is shared.
+  { id: 'share-requests', ...keys('share-requests'), target: target('share-requests', 'share-requests') },
+  // The line of requests below that row (RequestWindow.tsx): there only while that switch is on.
+  { id: 'request-window', ...keys('request-window'), target: target('request-window', 'request-window') },
   { id: 'pet', ...keys('pet'), action: 'pet-tour', macOnly: true },
 ];
 

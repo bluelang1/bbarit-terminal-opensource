@@ -17,7 +17,10 @@ export function layoutFor({ width, height }: Size): GuestLayout {
 /** `short` has no bar: status and menu button float over the top of the terminal, this high from
  *  the top edge (less the terminal's own padding). See `.share-header` in guest.css. */
 const FLOATING_HEADER = 44;
-export const roomAboveFor = (layout: GuestLayout): number => (layout === 'short' ? FLOATING_HEADER : 0);
+/** With the banner of HostNeeded.tsx below it, see needed.css. */
+const FLOATING_BANNER = 108;
+export const roomAboveFor = (layout: GuestLayout, banner: boolean): number =>
+  (layout !== 'short' ? 0 : banner ? FLOATING_BANNER : FLOATING_HEADER);
 
 /** After this time (ms) only the coloured dot and the menu button are left of it. */
 export const HEADER_SHRINKS_AFTER = 4_000;
@@ -36,6 +39,15 @@ export const historyWidth = (wanted: number | undefined, viewWidth: number): num
 export type ThemeChoice = 'system' | 'light' | 'dark';
 export const THEME_CHOICES: readonly ThemeChoice[] = ['system', 'light', 'dark'];
 
+/** How the page is drawn, with every theme: calm.css, or guest.css and collab.css as they are. */
+export type StyleChoice = 'calm' | 'comic';
+export const STYLE_CHOICES: readonly StyleChoice[] = ['calm', 'comic'];
+export const DEFAULT_STYLE: StyleChoice = 'calm';
+
+/** Colours of the terminal itself. `match`: light or dark like the page around it. */
+export type TerminalChoice = 'match' | 'dark' | 'light';
+export const TERMINAL_CHOICES: readonly TerminalChoice[] = ['match', 'dark', 'light'];
+
 export interface GuestPrefs {
   zoom: Zoom;
   /** Requests open in the `wide` layout; not set = by width. */
@@ -45,6 +57,10 @@ export interface GuestPrefs {
   oldestFirst?: boolean;
   /** Not set = like the system. */
   theme?: ThemeChoice;
+  /** Not set = DEFAULT_STYLE. */
+  style?: StyleChoice;
+  /** Not set = `match`. */
+  terminal?: TerminalChoice;
   /** Keep the screen of the device on. */
   awake?: boolean;
 }
@@ -54,7 +70,7 @@ const PREFS_KEY = 'bbarit-share-view';
 export function loadPrefs(): GuestPrefs {
   try {
     const stored = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}');
-    const { zoom, theme } = stored;
+    const { zoom, theme, style, terminal } = stored;
     const known = zoom === 'whole' || (typeof zoom === 'number' && zoom >= SMALLEST_FONT && zoom <= LARGEST_FONT);
     const flag = (value: unknown) => (typeof value === 'boolean' ? value : undefined);
     return {
@@ -63,6 +79,8 @@ export function loadPrefs(): GuestPrefs {
       historyWidth: typeof stored.historyWidth === 'number' && stored.historyWidth >= MIN_HISTORY ? stored.historyWidth : undefined,
       oldestFirst: flag(stored.oldestFirst),
       theme: THEME_CHOICES.includes(theme) ? theme : undefined,
+      style: STYLE_CHOICES.includes(style) ? style : undefined,
+      terminal: TERMINAL_CHOICES.includes(terminal) ? terminal : undefined,
       awake: flag(stored.awake),
     };
   } catch {

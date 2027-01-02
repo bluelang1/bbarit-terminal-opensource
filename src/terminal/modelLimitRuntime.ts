@@ -181,7 +181,7 @@ const controller = new ModelLimitController({
   agentState: (id) => host?.getAgentState(id),
   isReplaying: (id) => !!host?.isReplaying(id),
   send: async (id, text, opts) => {
-    const res = await queueAutoInput(id, text, { source: 'model-fallback', submit: opts.submit, closeLimitDialog: opts.closeLimitDialog });
+    const res = await queueAutoInput(id, text, { source: 'model-fallback', origin: 'own', submit: opts.submit, closeLimitDialog: opts.closeLimitDialog });
     return res.ok ? { ok: true } : { ok: false, reason: res.reason };
   },
   screenText: (id) => host?.screenText(id) ?? '',

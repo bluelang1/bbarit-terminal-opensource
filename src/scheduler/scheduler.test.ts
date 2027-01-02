@@ -1,5 +1,8 @@
-import { describe, it, expect } from 'vitest';
-import { parseNaturalSchedule, computeNextRun, describeSchedule, normalizeLoadedSchedulerJobs } from './scheduler';
+import { beforeEach, describe, it, expect } from 'vitest';
+import {
+  parseNaturalSchedule, computeNextRun, createJob, describeSchedule, finishOnceJob, mayRunAgain, normalizeLoadedSchedulerJobs, noteJobTyped, tickSchedulerJobs,
+  type JobWaiting, type ScheduledJob,
+} from './scheduler';
 
 // 2026-07-08 (수) 10:00:00 로컬 기준
 const NOW = new Date(2026, 6, 8, 10, 0, 0).getTime();
@@ -103,6 +106,71 @@ describe('normalizeLoadedSchedulerJobs', () => {
 
     expect(jobs[0].enabled).toBe(true);
     expect(jobs[0].nextRun).toBe(new Date(2026, 6, 9, 9, 0, 0).getTime());
+  });
+});
+
+describe('a one-time job that waits behind a draft', () => {
+  const WAITING: JobWaiting = { terminalId: 't1', forAgent: true };
+  const due = (more: Partial<ScheduledJob> = {}): ScheduledJob => (
+    { ...createJob('deploy', { kind: 'once', at: NOW - 1 }), id: 'once', ...more }
+  );
+  const load = (jobs: ScheduledJob[]) => normalizeLoadedSchedulerJobs(JSON.parse(JSON.stringify(jobs)), NOW + 60_000);
+  /** What the tick starts of these jobs. */
+  const started = (jobs: ScheduledJob[]) => {
+    const ids: string[] = [];
+    tickSchedulerJobs(jobs, NOW + 60_000, (job) => { ids.push(job.id); return null; });
+    return ids;
+  };
+  beforeEach(() => { localStorage.clear(); });
+
+  it('is not marked as run by the tick, stays on over a restart, and is started again', () => {
+    const jobs = tickSchedulerJobs([due()], NOW, () => ({ ok: true, waiting: WAITING }));
+    expect(jobs[0]).toMatchObject({ enabled: true, waiting: WAITING });
+    expect(jobs[0].lastRun).toBeUndefined();
+    const again = load(jobs);
+    expect(again).toEqual(jobs);
+    expect(started(again)).toEqual(['once']);
+  });
+
+  it('is off once it was typed, or was refused, and never runs again after a restart', () => {
+    const typed = finishOnceJob(due({ waiting: WAITING }), NOW);
+    expect(typed).toMatchObject({ enabled: false, lastRun: new Date(NOW).toISOString() });
+    const refused = finishOnceJob(due({ waiting: WAITING }), null);
+    expect([refused.enabled, refused.lastRun]).toEqual([false, undefined]);
+    expect([started(load([typed])), started(load([refused]))]).toEqual([[], []]);
+  });
+
+  it('does not run again when the app went away after the text was typed and before that was saved', () => {
+    const jobs = [due({ waiting: WAITING })];
+    noteJobTyped('once', true);
+    const first = load(jobs);
+    expect(first[0]).toMatchObject({ enabled: false, lastRun: expect.any(String) });
+    // Nor when it went away once more before the list was saved.
+    expect(started(load(jobs))).toEqual([]);
+    // Saved now. Switched on again by hand, it is a new run.
+    load(first);
+    expect(started(load(jobs))).toEqual(['once']);
+  });
+
+  it('is typed only into its own tab after a restart, and never into the shell an agent has left', () => {
+    const ready = { isOpen: true, hasWriter: true, isAgentRunning: true };
+    expect(mayRunAgain(WAITING, ready)).toBe('run');
+    expect(mayRunAgain(WAITING, { ...ready, isAgentRunning: false })).toBe('later');
+    expect(mayRunAgain({ ...WAITING, forAgent: false }, { ...ready, isAgentRunning: false })).toBe('run');
+    expect(mayRunAgain(WAITING, { ...ready, hasWriter: false })).toBe('later');
+    expect(mayRunAgain(WAITING, { ...ready, isOpen: false })).toBe('gone');
+  });
+
+  it('leaves the others as they were: what cannot start is off, what comes again gets its next time', () => {
+    const daily = due({ id: 'daily', schedule: { kind: 'daily', hour: 9, minute: 0 } });
+    const [once, next] = tickSchedulerJobs([due(), daily], NOW, (job) => (job.id === 'once' ? { ok: false } : { ok: true, waiting: WAITING }));
+    expect([once.enabled, once.lastRun]).toEqual([false, undefined]);
+    expect(next).toMatchObject({ enabled: true, nextRun: new Date(2026, 6, 9, 9, 0, 0).getTime() });
+    // Only started: whoever types it says when it has run.
+    expect(next.lastRun).toBeUndefined();
+    expect(next.waiting).toBeUndefined();
+    const jobs = [due({ nextRun: NOW + 1 }), due({ enabled: false })];
+    expect(tickSchedulerJobs(jobs, NOW, () => ({ ok: true }))).toBe(jobs);
   });
 });
 

@@ -260,12 +260,39 @@ export function StepIllustration({ id }: { id: GuideStepId }) {
     case 'ai-terminal': return <AiTerminalIllustration />;
     case 'status': return <StatusIllustration />;
     case 'approvals': return <ApprovalsIllustration />;
+    case 'auto-approve': return (
+      <WindowFrame>
+        <TermLines count={3} className="gi-term-faint" />
+        <div className="gi-menu">
+          <span className="gi-menu-item">☑ Approve automatically</span>
+          <span className="gi-menu-item">❯ 1. Yes</span>
+        </div>
+      </WindowFrame>
+    );
     case 'keep-running': return <KeepRunningIllustration />;
     case 'git-keys': return <GitKeysIllustration />;
     case 'hints': return <HintsIllustration />;
     case 'window-pin': return <WindowPinIllustration />;
     case 'team-status': return <TeamStatusIllustration />;
     case 'share-tab': return <ShareTabIllustration />;
+    case 'share-requests': return (
+      <WindowFrame>
+        <TermLines count={3} className="gi-term-faint" />
+        <div className="gi-menu">
+          <span className="gi-menu-item">☑ Allow others to type</span>
+          <span className="gi-menu-item">[guest Mina] …</span>
+        </div>
+      </WindowFrame>
+    );
+    case 'request-window': return (
+      <WindowFrame>
+        <TermLines count={3} className="gi-term-faint" />
+        <div className="gi-menu">
+          <span className="gi-menu-item">▶ Mina … [Send] ✕</span>
+          <span className="gi-menu-item">2 Me … ✕</span>
+        </div>
+      </WindowFrame>
+    );
     case 'pet': return <PetIllustration />;
   }
 }

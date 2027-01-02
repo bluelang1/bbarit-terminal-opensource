@@ -2,10 +2,17 @@
 // 터미널 PTY 에 쓰는 글자는 모두 여기를 거친다. 터미널마다 하나의 직렬 큐, 사람이 조용할
 // 때까지 대기, bracketed paste, Enter 는 따로, OSC 7501 blocked 면 거부.
 // 설계: docs/AGENT_INPUT_GATE.md
+import {
+  type BoxContent, boxContentOf, putBackBoxContent,
+  automaticBytesStay, automaticTextComes, automaticTextGone, automaticTextStays, automaticWriteComes, automaticWriteOver, CLEAR_PRESS_GAP_MS, clearPresses, comparableInput, confirmInputBoxEmpty, dropInputBox, feedInputBox,
+  guestTextComes, guestTextGone, inputBoxMayHoldText, isTerminalElsewhere, isTerminalHere, knownTextOf, leftoverOf, lineTextStays, markInputBox, markLeftover, noteEnter, noteEnterAfterStash,
+  noteMouseReport, noteStashKey, resetInputBoxes, setTerminalIsHere, wasPoppedOut,
+} from './inputBox';
+import { agentPresenceHere } from './agentPresence';
 import { feedTerminalInput } from './lastCommand';
 import type { AgentTabState } from './programStatus';
 import { terminalSubmitDelayMs } from './terminalSubmit';
-import { stripBracketedPasteEnd, writePasteChunked } from './pasteChunks';
+import { BRACKETED_PASTE_END, BRACKETED_PASTE_START, stripBracketedPasteEnd, writePasteChunked } from './pasteChunks';
 import { looksLikePlainShellPrompt } from './agentReadiness';
 
 export const QUIET_MS = 3000;
@@ -17,11 +24,36 @@ export const MIN_SUBMIT_DELAY_MS = 200;
 
 export type AutoInputSource =
   | 'ctl' | 'scheduler' | 'telegram' | 'discord' | 'slack'
-  | 'devreview' | 'hub' | 'editor' | 'kanban' | 'button' | 'agent' | 'model-fallback' | 'other';
+  | 'devreview' | 'hub' | 'editor' | 'kanban' | 'button' | 'agent' | 'model-fallback' | 'other'
+  // A guest of a shared tab (src/share/host/collabQueue.ts). Never forced.
+  | 'collab';
 
 export type PtyWriter = (data: string) => void;
 
 export interface AutoInputOptions {
+  /**
+   * Whose text it is, which decides when it waits for the input box of an agent tab (`isBoxHeld`).
+   * `foreign`, also when left out: a guest of a shared tab wrote it. It waits whenever text may be there, and
+   * is refused at once (`not-claude`) in every tab that is not a Claude tab.
+   * `own`: the app, the host's agents and jobs, and the host's chats (whoever may send commands there runs
+   * things in the tab anyway). It waits only behind text that the app knows of, or nothing but a click at
+   * this computer would let a team of agents, or the host on the phone, go on after an Esc.
+   */
+  origin?: 'foreign' | 'own';
+  /**
+   * The one exception from `not-claude`: the host has looked at the screen and pressed Send for this request of
+   * a guest, in a tab for another agent that does not report its state (manualTab.ts). Only the line of requests
+   * says so (collabQueueHost.ts), and only for that click. Nowhere else does it change anything.
+   */
+  hostSent?: boolean;
+  /**
+   * The text is this guest's (source 'collab'). When it was written and its Enter does not come,
+   * the terminal is marked (`leftoverOf`, inputBox.ts): no other automatic input is written there,
+   * forced or not, until the person at this computer has sent or cleared the text.
+   */
+  guestName?: string;
+  /** false: the host chose that name, with a personal invite. Left out, it counts as self-chosen. */
+  guestCommon?: boolean;
   /** 기본 true. 텍스트 뒤에 Enter 를 따로 보낸다. */
   submit?: boolean;
   /** blocked 상태여도 쓴다(사용자가 직접 누른 버튼 등). */
@@ -34,6 +66,13 @@ export interface AutoInputOptions {
   closeLimitDialog?: boolean;
   quietMs?: number;
   maxWaitMs?: number;
+  /**
+   * While the text in the input box holds this back (`isBoxHeld`), wait for as long as that takes, not
+   * only `maxWaitMs`. For what nobody waits for an answer to: a note, a scheduled run.
+   */
+  waitForBox?: boolean;
+  /** For the notice: how many the sender has, with this one, when it hands them over one by one. */
+  waitingCount?: () => number;
   /** 본문과 Enter 사이 간격. 기본 max(200, terminalSubmitDelayMs(text)) — 에이전트 TUI 용. 셸은 200. */
   submitDelayMs?: number;
   source: AutoInputSource;
@@ -47,16 +86,35 @@ export interface AutoInputOptions {
   /**
    * Asked once more right before the text is written (after the quiet wait). False: the
    * request is dropped unwritten with 'cancelled' (the caller's reason for it went away while
-   * it waited in the queue, e.g. the soft budget note after a new assignment).
+   * it waited in the queue, e.g. the soft budget note after a new assignment). Asked again and
+   * again while it waits for the input box, so that it is not counted there any longer.
    */
   stillWanted?: () => boolean;
+  /** Right after the last `stillWanted`, before the first byte: from now on it is not called off any more. */
+  onWriting?: () => void;
+  /**
+   * Asked after the submit delay and before every Enter press (the owed one after a dialog, too),
+   * ahead of the gate's own checks. False, or a failure: Enter is not pressed, the text stays in
+   * the input box and the result is 'cancelled'. Human keys are held meanwhile, so answer soon.
+   */
+  beforeSubmit?: () => boolean | Promise<boolean>;
 }
 
 export type AutoInputResult =
   | { ok: true; waitedMs: number }
   | {
       ok: false;
-      reason: 'blocked' | 'typing' | 'no-writer' | 'disposed' | 'cancelled' | 'not-blocked';
+      /**
+       * `elsewhere`: the tab is open in another window, and its key that sends is not known here.
+       * `not-claude`: text of a guest, for a tab without Claude Code.
+       */
+      reason: 'blocked' | 'typing' | 'no-writer' | 'disposed' | 'cancelled' | 'not-blocked' | 'elsewhere' | 'not-claude';
+      /**
+       * With any reason: the text was written, or part of it, and its Enter was not pressed (or not as often
+       * as needed). Never send the same text again: it may still be in the input box. Not set: nothing was
+       * written. `unsent` is the one case in which the gate still presses the Enter itself.
+       */
+      written?: true;
       /**
        * Only with 'blocked': the text was already pasted when the agent went blocked (a
        * permission dialog opened before Enter), so Enter was not pressed and the text is left
@@ -92,6 +150,8 @@ export interface InputGateHost {
   getWriter?: (terminalId: string) => PtyWriter | null | undefined;
   getAgentState?: (terminalId: string) => AgentTabState | undefined;
   isBracketedPaste?: (terminalId: string) => boolean;
+  /** The width of the terminal, which tells how many rows a text takes. Absent: not known. */
+  getColumns?: (terminalId: string) => number | undefined;
   /**
    * A status-reporting agent still runs in the tab (programStatus agentProgramRunning). After
    * Claude Code exits it sends `state=clear` and the rollup reads idle, so the state alone cannot
@@ -140,6 +200,13 @@ interface GateState {
   epoch: number;
   /** At most one: later non-forced requests wait for it to settle, so nothing is glued to it. */
   pending: PendingUnsent | null;
+  /** The Ctrl+U of Clear is being pressed. That runs beside the chain. */
+  clearing: boolean;
+  /**
+   * Requests that wait for the input box, in order. Not in the chain: a click must not wait behind
+   * them, least of all the one that clears the box.
+   */
+  lane: { job: string | undefined; count: AutoInputOptions['waitingCount']; isHeld: () => boolean }[];
 }
 
 let host: InputGateHost | null = null;
@@ -147,8 +214,16 @@ let fallbackWriterResolver: ((terminalId: string) => PtyWriter | null | undefine
 /** Last rows of a terminal as plain text (App's readTerminalTail), for the shell-prompt check. */
 type TailReader = (terminalId: string) => Promise<string> | string;
 let tailReader: TailReader | null = null;
-/** Bytes for one submit press and how many presses (2: the first only closes a menu). */
-export interface SubmitSpec { key: string; presses?: number }
+/**
+ * Bytes for one submit press and how many presses (2: the first only closes a menu). `uncertain`: it
+ * may not send there. `needsReport`: only Claude's report of the prompt proves that the input box is
+ * empty, not the key (claudeSubmitKey.ts).
+ */
+export interface SubmitSpec {
+  key: string; presses?: number; uncertain?: true; needsReport?: true; isNotSending?: true;
+  /** The kind of tab, whatever runs there now. Neither set: no text of a guest is typed there. */
+  isClaudeTab?: true; isOtherAgentTab?: true;
+}
 type SubmitKeyResolver = (terminalId: string, text: string) => string | SubmitSpec | null | undefined;
 let submitKeyResolver: SubmitKeyResolver | null = null;
 /** Gap between two submit presses (Claude Code redraws after closing its autocomplete menu). */
@@ -159,13 +234,18 @@ const gates = new Map<string, GateState>();
 function gateFor(terminalId: string): GateState {
   let g = gates.get(terminalId);
   if (!g) {
-    g = { lastHumanAt: 0, chain: Promise.resolve(), writing: false, cancelled: false, held: [], epoch: 0, pending: null };
+    g = {
+      lastHumanAt: 0, chain: Promise.resolve(), writing: false, cancelled: false, held: [], epoch: 0, pending: null, clearing: false, lane: [],
+    };
     gates.set(terminalId, g);
   }
   return g;
 }
 
-export function setInputGateHost(next: InputGateHost | null): void { host = next; }
+export function setInputGateHost(next: InputGateHost | null): void {
+  host = next;
+  setTerminalIsHere(next && ((terminalId) => !!next.getWriter?.(terminalId)));
+}
 
 /**
  * App registers how to read a terminal's last rows. Right before a pending Enter the gate drops
@@ -189,7 +269,15 @@ export function setInputGateSubmitKeyResolver(resolver: SubmitKeyResolver | null
 function toSpec(value: string | SubmitSpec | null | undefined): SubmitSpec {
   if (!value) return { key: '\r', presses: 1 };
   if (typeof value === 'string') return { key: value, presses: 1 };
-  return { key: value.key || '\r', presses: Math.max(1, Math.min(2, Math.floor(value.presses ?? 1))) };
+  return {
+    key: value.key || '\r',
+    presses: Math.max(1, Math.min(2, Math.floor(value.presses ?? 1))),
+    ...(value.uncertain ? { uncertain: true } : {}),
+    ...(value.needsReport ? { needsReport: true } : {}),
+    ...(value.isNotSending ? { isNotSending: true } : {}),
+    ...(value.isClaudeTab ? { isClaudeTab: true } : {}),
+    ...(value.isOtherAgentTab ? { isOtherAgentTab: true } : {}),
+  };
 }
 
 /** The submit for a terminal and the text just typed (CR once unless the resolver says otherwise). */
@@ -212,8 +300,6 @@ const MAX_AUTOMATIC_INPUTS = 20;
 /** Sources behind which a person just clicked something in the app. */
 const CLICKED_SOURCES: ReadonlySet<AutoInputSource> = new Set(['button', 'hub', 'editor', 'kanban']);
 const automaticInputs = new Map<string, { text: string; at: number }[]>();
-
-const comparableInput = (text: string) => text.normalize('NFC').replace(/\r\n?/g, '\n').trim();
 
 const freshAutomaticInputs = (terminalId: string) => (
   (automaticInputs.get(terminalId) ?? []).filter((r) => clock.now() - r.at <= AUTOMATIC_INPUT_MS)
@@ -245,8 +331,10 @@ export function takeAutomaticInput(terminalId: string, text: string, prefix = fa
 /** 테스트용: 모든 상태와 등록을 지운다. */
 export function resetInputGate(): void {
   automaticInputs.clear();
+  boxGiven.clear();
   for (const g of gates.values()) dropPending(g, 'disposed');
   gates.clear();
+  resetInputBoxes();
   host = null;
   fallbackWriterResolver = null;
   tailReader = null;
@@ -257,6 +345,8 @@ export function resetInputGate(): void {
 /** 터미널이 닫히면 기록과 보류 키를 버린다. 대기 중인 요청은 writer 가 없어 끝난다. */
 export function disposeInputGate(terminalId: string): void {
   automaticInputs.delete(terminalId);
+  boxGiven.delete(terminalId);
+  dropInputBox(terminalId);
   const g = gates.get(terminalId);
   if (!g) return;
   g.held = [];
@@ -336,8 +426,16 @@ export function isCommandToken(text: string): boolean {
   return COMMAND_TOKEN.test(text);
 }
 
+const humanInputCounts = new Map<string, number>();
+
 export function noteHumanInput(terminalId: string, at: number = clock.now()): void {
   gateFor(terminalId).lastHumanAt = at;
+  humanInputCounts.set(terminalId, humanInputCount(terminalId) + 1);
+}
+
+/** How often the user typed in this terminal. Only grows, whatever the clock does. */
+export function humanInputCount(terminalId: string): number {
+  return humanInputCounts.get(terminalId) ?? 0;
 }
 
 export function lastHumanInputAt(terminalId: string): number {
@@ -358,10 +456,38 @@ export function holdHumanInput(terminalId: string, data: string, write: PtyWrite
   gateFor(terminalId).held.push({ data, write });
 }
 
-export function flushHeld(terminalId: string): void {
+/**
+ * What of the held keys may be written while text that was refused its Enter is in the box: all up
+ * to the first key that would send it. The host pressed that one without having seen the text. A
+ * line break in a paste sends nothing. A Ctrl+U or Ctrl+C before it does not prove that the text is gone.
+ */
+function upToSubmit(terminalId: string, held: HeldInput[]): HeldInput[] {
+  // Enter and \n in any case: if the agent went away, a shell reads them. Claude Code may have more
+  // than one key that sends.
+  const sends = ['\r', '\n', '\x1b\r', '\x1b\n', '\x1b[13;2u', '\x1b[13;9u', submitKeyFor(terminalId).key];
+  const kept: HeldInput[] = [];
+  let inPaste = false;
+  for (const item of held) {
+    const { data } = item;
+    for (let i = 0; i < data.length; i += 1) {
+      if (data.startsWith(BRACKETED_PASTE_START, i)) inPaste = true;
+      else if (data.startsWith(BRACKETED_PASTE_END, i)) inPaste = false;
+      if (inPaste) continue;
+      if (sends.some((key) => data.startsWith(key, i))) {
+        if (i > 0) kept.push({ ...item, data: data.slice(0, i) });
+        return kept;
+      }
+    }
+    kept.push(item);
+  }
+  return kept;
+}
+
+/** `isTextLeft`: text that this write put into the box is still there, and may not be sent. */
+export function flushHeld(terminalId: string, isTextLeft = false): void {
   const g = gates.get(terminalId);
   if (!g || g.held.length === 0) return;
-  const held = g.held;
+  const held = isTextLeft ? upToSubmit(terminalId, g.held) : g.held;
   g.held = [];
   for (const item of held) {
     try { item.write(item.data); } catch { /* ignore */ }
@@ -378,7 +504,7 @@ export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyW
   if (!data) return;
   // 사람 입력은 쓰이는 순서대로(보류 후 flush 포함) 마지막 명령 추적에도 넣는다.
   const write = trackedWriter(terminalId, writeRaw, tap);
-  if (isNonTypingInput(data)) { write(data); return; }
+  if (isNonTypingInput(data)) { noteMouse(terminalId, data); write(data); return; }
   noteHumanInput(terminalId);
   const g = gates.get(terminalId);
   // Keys typed while the dialog is open answer it. Keys typed with no dialog open go into the
@@ -400,10 +526,16 @@ export function writeHumanInput(terminalId: string, data: string, writeRaw: PtyW
 /** Called with the line as it is right before the input reaches the PTY (libraryCapture.ts). */
 export type LineTap = Parameters<typeof feedTerminalInput>[2];
 
-function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap): PtyWriter {
+function trackedWriter(terminalId: string, write: PtyWriter, tap?: LineTap, typed = true): PtyWriter {
   return (data) => {
     // 질의 응답·마우스·포커스 보고는 사람이 친 글이 아니다(마지막 명령에 섞이지 않게).
     if (isNonTypingInput(data)) { write(data); return; }
+    if (typed) {
+      const { key, uncertain, needsReport, isOtherAgentTab: needsEcho } = submitKeyFor(terminalId);
+      const blocked = isBlocked(terminalId);
+      // A dialog takes a plain Enter, whatever sends in the input box.
+      feedInputBox(terminalId, data, { submitKey: blocked ? '\r' : uncertain ? null : key, blocked, needsReport, needsEcho });
+    }
     feedTerminalInput(terminalId, data, tap);
     write(data);
   };
@@ -416,11 +548,145 @@ function resolveWriter(terminalId: string, opts: AutoInputOptions): PtyWriter | 
     || null;
   // 자동 입력 중 사용자가 그 자리에서 누른 버튼(빠른 명령·스킬·저장된 명령 등)만 명령으로 센다.
   // 릴레이 알림·스케줄러·원격 메시지 같은 자동 입력은 마지막 명령이 아니다.
-  return write && opts.source === 'button' ? trackedWriter(terminalId, write) : write;
+  return write && opts.source === 'button' ? trackedWriter(terminalId, write, undefined, false) : write;
 }
 
-function isBlocked(terminalId: string): boolean {
+/** For whoever tells why nothing was sent: is there a way at all to write into the terminal now? */
+export const hasInputWriter = (terminalId: string, opts: AutoInputOptions): boolean => resolveWriter(terminalId, opts) !== null;
+
+/** A dialog is open, or may be: also when the report of it was dropped as too old (`agentInputState`). */
+export function isBlocked(terminalId: string): boolean {
   return host?.getAgentState?.(terminalId) === 'blocked';
+}
+
+const isReportNeeded = (terminalId: string): boolean => !!submitKeyFor(terminalId).needsReport;
+
+/** What the terminal view tells the program about the mouse: a press may move the cursor of the box. */
+export const noteMouse = noteMouseReport;
+
+/**
+ * The app has pressed the key that sends, and no dialog got it. Text that it wrote into an empty box
+ * counts as sent. With a mark, only the report of all that was in the box ends that. `isUncertain`: it may
+ * have been a line break there, so that sets the mark, and the report ends it. While the terminal is in
+ * another window, the host may be typing there: that sets the mark, too. There, and in a tab in which Ctrl+S
+ * was ever pressed, no report ends it, only the host's button (`onlyButtonEnds`).
+ */
+function noteOwnEnter(terminalId: string, isUncertain = false): void {
+  const needsReport = isReportNeeded(terminalId);
+  if (needsReport && !isTerminalHere(terminalId)) { markInputBox(terminalId); return; }
+  if (noteEnterAfterStash(terminalId)) return;
+  if (needsReport) {
+    noteEnter(terminalId, true);
+    if (isUncertain) automaticTextStays(terminalId, false);
+  }
+  automaticTextGone(terminalId);
+}
+
+/** Only there may a guest's text be typed: in no other tab does the app know enough of the input box. */
+export const isClaudeTab = (terminalId: string): boolean => !!submitKeyFor(terminalId).isClaudeTab;
+/** A click has no `origin` and is the host's. Any other sender that names none counts as a guest. */
+const isForeign = ({ origin, force, guestName }: AutoInputOptions): boolean => (
+  guestName !== undefined || (origin ?? (force ? 'own' : 'foreign')) === 'foreign'
+);
+/** A tab for another agent. Whether that one reports its state: manualTab.ts. */
+export const isOtherAgentTab = (terminalId: string): boolean => !!submitKeyFor(terminalId).isOtherAgentTab;
+/** Text of a guest for a tab that is not a Claude tab, or in which Claude Code is known to have quit: a shell would run it. */
+function isForeignRefused(terminalId: string, opts: AutoInputOptions): boolean {
+  if (!isForeign(opts)) return false;
+  const presence = agentPresenceHere(terminalId) ?? 'unknown';
+  // running: an agent reports there, so it is a tab like any other again.
+  if (opts.hostSent && opts.source === 'collab' && isOtherAgentTab(terminalId)) return presence === 'shell' || presence === 'running';
+  return !isClaudeTab(terminalId) || presence === 'shell' || presence === 'left';
+}
+const NOT_CLAUDE = { ok: false, reason: 'not-claude' } as const satisfies AutoInputResult;
+
+/**
+ * Text is in the input box, or may be, that this input would be glued to and sent with. Text of a guest
+ * that was not sent holds everything. For other text that counts in an agent tab only: at a shell the app
+ * would wait there for a line that is over.
+ */
+function isBoxHeld(terminalId: string, text: string, { origin = 'foreign' }: AutoInputOptions): boolean {
+  if (leftoverOf(terminalId)) return true;
+  if (!inputBoxMayHoldText(terminalId) || !isReportNeeded(terminalId)) return false;
+  if (origin === 'foreign') return true;
+  const known = knownTextOf(terminalId);
+  // Text that only the app wrote, and now its Enter, or another key for it: `term write` in two steps.
+  return known !== null && !(known === 'app' && (text === '' || KEY_SEQUENCE.test(text)));
+}
+
+/** For whoever tells why this was refused: is it the text in the input box? A click waits for a guest's only. */
+export const isHeldByInputBox = (terminalId: string, text: string, opts: AutoInputOptions): boolean => (
+  opts.force ? leftoverOf(terminalId) !== undefined : isBoxHeld(terminalId, text, opts)
+);
+
+/**
+ * The tab is open in another window, and Enter does not send in its Claude Code. This window knows neither
+ * the agent there nor, for that reason, which key to press: a plain Enter would leave the text unsent.
+ */
+export const isSubmitKeyElsewhere = (terminalId: string): boolean => (
+  isTerminalElsewhere(terminalId) && !!submitKeyFor(terminalId).isNotSending
+);
+/**
+ * For input that wants an Enter, unless its sender knows the key. And for text of another person whatever its
+ * Enter does: this window does not see what the host types there.
+ */
+const isElsewhere = (terminalId: string, opts: AutoInputOptions): boolean => (
+  (opts.submit !== false && opts.submitKey === undefined && isSubmitKeyElsewhere(terminalId))
+  || (!opts.force && (opts.origin ?? 'foreign') === 'foreign' && wasPoppedOut(terminalId) && isTerminalElsewhere(terminalId))
+);
+const isHeldBack = (terminalId: string, text: string, opts: AutoInputOptions): boolean => (
+  isBoxHeld(terminalId, text, opts) || isElsewhere(terminalId, opts) || (boxGiven.has(terminalId) && opts.source !== 'collab')
+);
+
+/** Boxes that the host has called empty for one request of a guest, and what was known of the text in there. */
+const boxGiven = new Map<string, BoxContent>();
+/** That request goes in first: what else waits for the box waits on until `takeBoxBack`. A click does not wait. */
+export function giveBoxToRequest(terminalId: string): void {
+  boxGiven.set(terminalId, boxContentOf(terminalId));
+  confirmInputBoxEmpty(terminalId);
+}
+/** `isUnused`: nothing was typed for it, so the box is as it was. Nothing happens when the terminal was closed since. */
+export function takeBoxBack(terminalId: string, isUnused: boolean): void {
+  const before = boxGiven.get(terminalId);
+  boxGiven.delete(terminalId);
+  if (before && isUnused) putBackBoxContent(terminalId, before);
+}
+
+const waitingListeners = new Set<() => void>();
+/** Also for a sender whose `waitingCount` has changed. */
+export const waitingInputChanged = (): void => { waitingListeners.forEach((fn) => fn()); };
+
+/** How much automatic input waits for the input box of this terminal (docs/AGENT_INPUT_GATE.md). */
+export const waitingInputCount = (terminalId: string): number => (
+  (gates.get(terminalId)?.lane ?? []).reduce((sum, { count, isHeld }) => sum + (isHeld() ? count?.() ?? 1 : 0), 0)
+);
+
+/** Told when the number of those that wait changes. The mark itself: `subscribeInputBox`. */
+export function subscribeWaitingInput(fn: () => void): () => void {
+  waitingListeners.add(fn);
+  return () => { waitingListeners.delete(fn); };
+}
+
+/**
+ * Does the input box surely get the Ctrl+U of Clear now? Not when a dialog gets it, and in a Claude
+ * tab without a report nobody knows whether one is open: an old report is dropped after 10 minutes.
+ */
+function reachesInputBox(terminalId: string): boolean {
+  return !isBlocked(terminalId) && !(submitKeyFor(terminalId).uncertain && !host?.isAgentRunning?.(terminalId));
+}
+
+/** The program in the terminal has asked for pastes between marks, so a paste is not read as keys. */
+export function isBracketedPasteOn(terminalId: string): boolean {
+  return !!host?.isBracketedPaste?.(terminalId);
+}
+
+/** How long `beforeSubmit` may take; after that it counts as no. The person's keys are held for as long. */
+export const BEFORE_SUBMIT_LIMIT_MS = 1_500;
+
+async function maySubmit(ask: NonNullable<AutoInputOptions['beforeSubmit']>): Promise<boolean> {
+  try {
+    return await Promise.race([ask(), clock.sleep(BEFORE_SUBMIT_LIMIT_MS).then(() => false)]);
+  } catch { return false; }
 }
 
 /** force, or the limit-dialog Esc exception (a lone Esc, no submit). */
@@ -431,8 +697,8 @@ function mayWriteWhileBlocked(text: string, opts: AutoInputOptions): boolean {
 
 async function runAutoInput(
   terminalId: string, text: string, opts: AutoInputOptions, epoch: number,
-  takeover: { rec: PendingUnsent | null },
-): Promise<AutoInputResult> {
+  takeover: { rec: PendingUnsent | null }, isFromLane: boolean,
+): Promise<AutoInputResult | 'held'> {
   const quietMs = opts.quietMs ?? QUIET_MS;
   const maxWaitMs = opts.maxWaitMs ?? MAX_WAIT_MS;
   const submit = opts.submit !== false;
@@ -455,12 +721,20 @@ async function runAutoInput(
   // 2b. Text left unsent behind a dialog sits in the input box. A forced request (a person's
   // click) with no dialog open takes the box over (queueAutoInput settles the record once this
   // request ended: `merged` if it submitted, else `human`); one aimed at the dialog leaves it.
-  // Others wait until the gate submitted or dropped it, so they are never pasted after it.
+  // Others wait until the gate submitted or dropped it, so they are never pasted after it. So does
+  // a click when the text is a guest's: `beforeSubmit` has to be asked before that is sent.
+  // A request that is not wanted any more (the dialog it was for is closed) takes over nothing.
   const pg = gateFor(terminalId);
+  let takenAt = 0;
   if (pg.pending) {
-    if (opts.force) {
-      if (!isBlocked(terminalId)) { takeover.rec = pg.pending; pg.pending = null; }
-    } else if (!mayWriteWhileBlocked(text, opts)) {
+    if (opts.force && pg.pending.opts.guestName === undefined) {
+      if (!isBlocked(terminalId)) {
+        if (opts.stillWanted && !opts.stillWanted()) return { ok: false, reason: 'cancelled' };
+        takeover.rec = pg.pending;
+        pg.pending = null;
+        takenAt = clock.now();
+      }
+    } else if (opts.force ? !isBlocked(terminalId) : !mayWriteWhileBlocked(text, opts)) {
       const waitStart = clock.now();
       while (pg.pending) {
         if (isBlocked(terminalId) || clock.now() - waitStart >= maxWaitMs) return { ok: false, reason: 'blocked' };
@@ -470,9 +744,17 @@ async function runAutoInput(
     }
   }
 
-  // 3. 사람이 조용할 때까지 대기
+  // 3. 사람이 조용할 때까지 대기. Text in the box that is not sent (`isBoxHeld`): whatever is written now
+  // would go out with it. What was not clicked goes and waits in the lane, also behind others there that may
+  // go on now. A click waits here for the text of a guest only. The Esc for a limit dialog does not go into
+  // the box.
   const quietStart = clock.now();
-  while (isHumanTyping(terminalId, quietMs)) {
+  const mayWait = !opts.force && !opts.closeLimitDialog;
+  for (;;) {
+    if (isForeignRefused(terminalId, opts)) return { ...NOT_CLAUDE };
+    if (opts.force && isElsewhere(terminalId, opts)) return { ok: false, reason: 'elsewhere' };
+    if (mayWait && (isHeldBack(terminalId, text, opts) || (!isFromLane && pg.lane.some(({ isHeld }) => !isHeld())))) return 'held';
+    if (!isHumanTyping(terminalId, quietMs) && !leftoverOf(terminalId) && !pg.clearing) break;
     if (clock.now() - quietStart >= maxWaitMs) return { ok: false, reason: 'typing' };
     await clock.sleep(POLL_MS);
     if (dropped()) return { ok: false, reason: 'cancelled' };
@@ -485,24 +767,50 @@ async function runAutoInput(
   // The limit-dialog Esc only makes sense while the dialog is still open: if the person closed
   // it or picked an option meanwhile, the Esc would land in their prompt.
   if (opts.closeLimitDialog && !opts.force && !isBlocked(terminalId)) return { ok: false, reason: 'not-blocked' };
-  if (opts.stillWanted && !opts.stillWanted()) return { ok: false, reason: 'cancelled' };
+  if (opts.stillWanted && !opts.stillWanted()) {
+    // Nothing was written: the owed Enter goes back to the gate, unless the person typed after the text.
+    const { rec } = takeover;
+    if (rec && !pg.pending && pg.lastHumanAt < takenAt) {
+      takeover.rec = null;
+      pg.pending = rec;
+      void watchPending(terminalId, pg, rec);
+    }
+    return { ok: false, reason: 'cancelled' };
+  }
 
   const waitedMs = clock.now() - startedAt;
   const g = gateFor(terminalId);
   g.writing = true;
   g.cancelled = false;
+  opts.onWriting?.();
+  /** Text is in the box, or on its way there, that wanted an Enter, and nobody owes it. */
+  let unsent = opts.guestName !== undefined || (submit && text !== '');
+  /** A dialog got the text, or gets the key. */
+  let intoDialog = isBlocked(terminalId);
+  if (opts.guestName !== undefined) guestTextComes(terminalId, opts.guestName, clock.now(), opts.guestCommon);
   try {
     // 4. 본문. submit:false(write-raw)는 바이트 그대로 — 안의 \r 은 예전처럼 제출된다.
     if (!submit) noteAutomaticInput(terminalId, text, opts.source);
     if (text) {
+      // Raw bytes that end with the key that sends. A dialog gets all of them.
+      const raw = submit ? null : submitKeyFor(terminalId);
+      const endsWithEnter = !!raw && text.endsWith(raw.key) && !text.endsWith(`\x1b${raw.key}`);
+      if (isReportNeeded(terminalId)) noteStashKey(terminalId, text);
+      if (!intoDialog) automaticWriteComes(terminalId, endsWithEnter ? text.slice(0, -raw.key.length) : text);
       if (!submit || isKeyInput(text) || isCommandToken(text)) {
         write(text);
       } else {
-        const bracketed = !!host?.isBracketedPaste?.(terminalId);
+        const bracketed = isBracketedPasteOn(terminalId);
         const body = bracketed ? stripBracketedPasteEnd(text).replace(/\r?\n/g, '\r') : text;
         const w = write;
         await writePasteChunked((data) => w(data), body, bracketed, clock.sleep);
       }
+      if (endsWithEnter) {
+        if (intoDialog) noteEnterAfterStash(terminalId, true); else noteOwnEnter(terminalId, raw.uncertain);
+      } else if (raw?.needsReport) automaticBytesStay(terminalId, text, { blocked: intoDialog, isKeys: KEY_SEQUENCE.test(text) });
+      // At a shell only a click counts that puts text there without sending it: from now on it is the host's.
+      else if (raw && CLICKED_SOURCES.has(opts.source) && !/[\r\x03\x15\x1b]$/.test(text)) automaticTextStays(terminalId);
+      else if (raw) automaticTextGone(terminalId, false);
     }
     // 5. Enter 는 따로
     if (submit) {
@@ -511,6 +819,8 @@ async function runAutoInput(
       const spec = opts.submitKey !== undefined ? toSpec(opts.submitKey) : submitKeyFor(terminalId, text);
       for (let i = 0; i < (spec.presses ?? 1); i++) {
         if (i > 0) await clock.sleep(SUBMIT_REPEAT_GAP_MS);
+        // First: what follows must see the state after this wait.
+        if (opts.beforeSubmit && !await maySubmit(opts.beforeSubmit)) return { ok: false, reason: 'cancelled' };
         if (g.cancelled) return { ok: false, reason: 'cancelled' };
         // The paste and the submit delay take over a second: a permission dialog that opened
         // meanwhile would take this Enter as its answer. Not forced: stop before each press.
@@ -523,21 +833,81 @@ async function runAutoInput(
           const pending = holdUnsent(terminalId, g, {
             text, source: opts.source, key: spec.key, presses: (spec.presses ?? 1) - i, quietMs, opts,
           });
+          unsent = false;
           return { ok: false, reason: 'blocked', unsent: true, pending };
         }
+        // Left there since this request began (its owed Enter was cancelled).
+        if (leftoverOf(terminalId)) return { ok: false, reason: 'typing' };
+        // It went into another window since the text was written. The text stays, with the mark.
+        if (isElsewhere(terminalId, opts)) return { ok: false, reason: 'elsewhere' };
+        if (isForeignRefused(terminalId, opts)) return { ...NOT_CLAUDE };
         const enter = resolveWriter(terminalId, opts);
         if (!enter) return { ok: false, reason: 'disposed' };
         noteAutomaticInput(terminalId, text, opts.source);
+        // Forced text that was pasted before a dialog opened is still there when that got the key.
+        const isDialogs = !intoDialog && text !== '' && isBlocked(terminalId);
         enter(spec.key);
+        if (isDialogs) { intoDialog = true; if (isReportNeeded(terminalId)) automaticTextStays(terminalId); }
+        if (intoDialog || isBlocked(terminalId)) noteEnterAfterStash(terminalId, true); else noteOwnEnter(terminalId, spec.uncertain);
       }
     }
+    unsent = false;
   } finally {
+    // Also after a Ctrl+C: it may have interrupted the agent, and left the text.
+    const isTextLeft = unsent;
+    // Before the held keys, which come behind it.
+    if (isTextLeft && opts.guestName !== undefined) markLeftover(terminalId, opts.guestName, clock.now(), opts.guestCommon);
+    // Not while its Enter is owed: the record of that tells when it is over.
+    else if (opts.guestName !== undefined && !g.pending) guestTextGone(terminalId);
+    else if (isTextLeft && !intoDialog) textStays(terminalId, opts.source);
+    if (!g.pending) automaticWriteOver(terminalId);
     // 6. 보류한 사람 키를 순서대로(쓰기 함수가 던져도)
     g.writing = false;
     g.cancelled = false;
-    flushHeld(terminalId);
+    flushHeld(terminalId, isTextLeft);
   }
   return { ok: true, waitedMs };
+}
+
+/**
+ * Text of the app is in the box without its Enter. At a shell nothing waits for that. But the line of a shared
+ * tab does, whatever the tab is: the next request would go out behind it, as one prompt.
+ */
+function textStays(terminalId: string, source: AutoInputSource): void {
+  if (source === 'collab') lineTextStays(terminalId);
+  else if (isReportNeeded(terminalId)) automaticTextStays(terminalId);
+  else automaticTextGone(terminalId);
+}
+
+/**
+ * The click on Clear: one Ctrl+U after the other into the box that holds a guest's text (why so many:
+ * inputBox.ts). At once, not in line behind what waits for that box. It proves nothing, so the mark
+ * stays until the host says that the box is empty. That also ends the presses.
+ */
+async function pressClear(terminalId: string, g: GateState, opts: AutoInputOptions): Promise<AutoInputResult> {
+  g.writing = true;
+  g.clearing = true;
+  g.cancelled = false;
+  const presses = clearPresses(terminalId, host?.getColumns?.(terminalId));
+  try {
+    for (let i = 0; leftoverOf(terminalId); i += 1) {
+      if (g.cancelled) return { ok: false, reason: 'cancelled' };
+      // A dialog would get the key, also one that may be open unseen.
+      if (!reachesInputBox(terminalId)) return { ok: false, reason: 'blocked' };
+      if (i === presses) break;
+      const press = resolveWriter(terminalId, opts);
+      if (!press) return { ok: false, reason: 'disposed' };
+      automaticTextComes(terminalId, '\x15');
+      press('\x15');
+      await clock.sleep(CLEAR_PRESS_GAP_MS);
+    }
+    return { ok: true, waitedMs: 0 };
+  } finally {
+    g.writing = false;
+    g.clearing = false;
+    g.cancelled = false;
+    flushHeld(terminalId, leftoverOf(terminalId) !== undefined);
+  }
 }
 
 type UnsentFields = Pick<PendingUnsent, 'text' | 'source' | 'key' | 'presses' | 'quietMs' | 'opts'>;
@@ -549,7 +919,21 @@ function holdUnsent(terminalId: string, g: GateState, fields: UnsentFields): Pro
   dropPending(g, 'human');
   let settle: (o: UnsentOutcome) => void = () => {};
   const outcome = new Promise<UnsentOutcome>((resolve) => { settle = resolve; });
-  const rec: PendingUnsent = { ...fields, at: clock.now(), outcome, settle };
+  const rec: PendingUnsent = {
+    ...fields, at: clock.now(), outcome,
+    settle: (o) => {
+      // The text of a guest stays in the box, unless the box went away with the agent or the tab.
+      const { guestName } = fields.opts;
+      const stays = o.outcome === 'dropped' && o.why !== 'gone' && o.why !== 'disposed';
+      if (guestName !== undefined) {
+        if (stays) markLeftover(terminalId, guestName, clock.now(), fields.opts.guestCommon); else guestTextGone(terminalId);
+      } else if (stays) textStays(terminalId, fields.source);
+      if (!stays) automaticTextGone(terminalId);
+      // While something is written, the end of that says it.
+      if (!g.writing) automaticWriteOver(terminalId);
+      settle(o);
+    },
+  };
   g.pending = rec;
   void watchPending(terminalId, g, rec);
   return outcome;
@@ -609,15 +993,22 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
   g.cancelled = false;
   try {
     while (rec.presses > 0) {
+      const allowed = !rec.opts.beforeSubmit || await maySubmit(rec.opts.beforeSubmit);
       if (g.pending !== rec) return 'stopped';
+      if (!allowed) { dropPending(g, 'cancelled'); return 'stopped'; }
       if (g.cancelled) { dropPending(g, 'cancelled'); return 'stopped'; }
       if (isBlocked(terminalId) || host?.isReplaying?.(terminalId)) return 'blocked';
       const ended = agentEndedWhy(terminalId);
       if (ended) { dropPending(g, ended); return 'stopped'; }
+      // The owed Enter of a guest's text follows the same rule as the text: Claude tabs only.
+      if (isForeignRefused(terminalId, rec.opts)) { dropPending(g, 'cancelled'); return 'stopped'; }
       const enter = resolveWriter(terminalId, rec.opts);
       if (!enter) { dropPending(g, 'disposed'); return 'stopped'; }
       noteAutomaticInput(terminalId, rec.text, rec.source);
       enter(rec.key);
+      // The key was picked when the dialog may have been open already, for that.
+      const now = submitKeyFor(terminalId, rec.text);
+      noteOwnEnter(terminalId, now.uncertain || now.key !== rec.key);
       rec.presses -= 1;
       if (rec.presses > 0) await clock.sleep(SUBMIT_REPEAT_GAP_MS);
     }
@@ -629,41 +1020,95 @@ async function pressPending(terminalId: string, g: GateState, rec: PendingUnsent
   } finally {
     g.writing = false;
     g.cancelled = false;
-    flushHeld(terminalId);
+    if (!g.pending) automaticWriteOver(terminalId);
+    // Dropped, by the last question or from outside, while the text is still in the box.
+    const why = g.pending !== rec && rec.presses > 0 ? await rec.outcome.then((o) => (o.outcome === 'dropped' ? o.why : null)) : null;
+    flushHeld(terminalId, why === 'cancelled' || why === 'unknown' || why === 'human');
   }
 }
 
-/** 터미널마다 직렬로 실행한다. 앞 요청이 끝나야(성공·거부 무관) 다음 요청이 시작된다. */
-export function queueAutoInput(terminalId: string, text: string, opts: AutoInputOptions): Promise<AutoInputResult> {
+/**
+ * 터미널마다 직렬로 실행한다. 앞 요청이 끝나야(성공·거부 무관) 다음 요청이 시작된다. Two things are not
+ * in that line: the click on Clear, and what waits for the input box (`GateState.lane`).
+ */
+export async function queueAutoInput(terminalId: string, text: string, opts: AutoInputOptions): Promise<AutoInputResult> {
+  if (isForeignRefused(terminalId, opts)) return { ...NOT_CLAUDE };
   const g = gateFor(terminalId);
   const epoch = g.epoch;
-  const run = async (): Promise<AutoInputResult> => {
+  if (opts.source === 'button' && opts.submit === false && text === '\x15' && leftoverOf(terminalId)) {
+    return g.writing ? { ok: false, reason: 'typing' } : pressClear(terminalId, g, opts);
+  }
+  const inChain = <R>(run: () => Promise<R>): Promise<R> => {
+    const result = g.chain.then(run, run);
+    g.chain = result.catch(() => undefined);
+    return result;
+  };
+  const run = async (isFromLane: boolean): Promise<AutoInputResult | 'held'> => {
     const takeover: { rec: PendingUnsent | null } = { rec: null };
-    const res = await runAutoInput(terminalId, text, opts, epoch, takeover)
+    let isWritten = false;
+    const onWriting = () => { isWritten = text !== ''; opts.onWriting?.(); };
+    const res = await runAutoInput(terminalId, text, { ...opts, onWriting }, epoch, takeover, isFromLane)
       .catch((): AutoInputResult => ({ ok: false, reason: 'disposed' }));
+    // Whatever stopped it: one place, so that no refusal can forget to say so.
+    if (isWritten && res !== 'held' && !res.ok) res.written = true;
     // A forced input written after pending text with no dialog open: if it pressed Enter (a
     // submitting request, or raw bytes carrying CR) the pending text went out with it.
     const rec = takeover.rec;
     if (rec) {
-      const submitted = res.ok && (opts.submit !== false || text.includes('\r'));
+      const submitted = res !== 'held' && res.ok && (opts.submit !== false || text.includes('\r'));
       rec.settle(submitted ? { outcome: 'merged' } : { outcome: 'dropped', why: 'human' });
     }
     return res;
   };
-  const result = g.chain.then(run, run);
-  g.chain = result.catch(() => undefined);
-  return result;
+  const me = {
+    job: opts.source === 'scheduler' ? text : undefined, count: opts.waitingCount, isHeld: () => isHeldBack(terminalId, text, opts),
+  };
+  const refused = (): AutoInputResult => ({ ok: false, reason: isElsewhere(terminalId, opts) ? 'elsewhere' : 'typing' });
+  // A scheduled run waits as long as it takes, but the next one of the same job does not wait beside it.
+  const waitForBox = opts.waitForBox ?? me.job !== undefined;
+  // It gets into the lane before the next one in the chain runs, which keeps the order.
+  const first = await inChain(async () => {
+    const res = await run(false);
+    if (res !== 'held') return res;
+    if (me.job !== undefined && g.lane.some(({ job }) => job === me.job)) return refused();
+    g.lane.push(me);
+    waitingInputChanged();
+    return res;
+  });
+  if (first !== 'held') return first;
+  const since = clock.now();
+  let wasHeld = true;
+  try {
+    for (;;) {
+      if (g.epoch !== epoch) return { ok: false, reason: 'cancelled' };
+      if (isForeignRefused(terminalId, opts)) return { ...NOT_CLAUDE };
+      // What is known of the box can change without a change of the mark.
+      if (me.isHeld() !== wasHeld) { wasHeld = !wasHeld; waitingInputChanged(); }
+      // The first of those that may go on: one that waits for the host's word does not hold up the others.
+      if (g.lane.find(({ isHeld }) => !isHeld()) === me) {
+        const res = await inChain(() => run(true));
+        if (res !== 'held') return res;
+      } else if (!waitForBox && clock.now() - since >= (opts.maxWaitMs ?? MAX_WAIT_MS)) return refused();
+      else if (opts.stillWanted && !opts.stillWanted()) return { ok: false, reason: 'cancelled' };
+      await clock.sleep(POLL_MS);
+    }
+  } finally {
+    g.lane.splice(g.lane.indexOf(me), 1);
+    waitingInputChanged();
+  }
 }
 
 /** 거부 사유를 사용자에게 보여줄 한국어 문장으로. */
 export function autoInputRefusalMessage(reason: Extract<AutoInputResult, { ok: false }>['reason']): string {
   switch (reason) {
     case 'blocked': return '에이전트가 입력을 기다리는 중이라 보내지 않았습니다';
-    case 'typing': return '사용자가 입력 중이라 보내지 않았습니다';
+    case 'typing': return '사용자가 입력 중이거나 입력창에 보내지 않은 글이 있을 수 있어 보내지 않았습니다';
     case 'no-writer': return '터미널이 준비되지 않아 보내지 않았습니다';
     case 'disposed': return '터미널이 닫혀 보내지 않았습니다';
     case 'cancelled': return '사용자가 Ctrl-C 로 멈춰 Enter 를 보내지 않았습니다';
     case 'not-blocked': return '안내 창이 이미 닫혀 보내지 않았습니다';
+    case 'elsewhere': return '탭이 다른 창에 열려 있어 보내지 않았습니다. 탭을 메인 창으로 되돌린 뒤 다시 보내세요';
+    case 'not-claude': return '게스트의 글은 Claude 가 실행 중인 Claude 탭에만 보낼 수 있어 보내지 않았습니다';
     default: return '보내지 않았습니다';
   }
 }
@@ -671,6 +1116,7 @@ export function autoInputRefusalMessage(reason: Extract<AutoInputResult, { ok: f
 /** For a refused result: the refusal, or for text left pending behind a dialog, that it is queued. */
 export function autoInputResultMessage(res: Extract<AutoInputResult, { ok: false }>): string {
   if (res.unsent) return '에이전트가 승인을 기다리는 중이라 글은 입력창에 넣었고 Enter 는 승인 창에 답한 뒤 자동으로 누릅니다';
+  if (res.written) return '글은 입력창에 넣었지만 Enter 를 누르지 않았습니다. 다시 보내지 말고 입력창을 확인하세요';
   return autoInputRefusalMessage(res.reason);
 }
 

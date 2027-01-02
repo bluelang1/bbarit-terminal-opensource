@@ -48,9 +48,24 @@ describe('guestHistory', () => {
       request('r2', 'npm run build', { at: 1766556300000, automatic: true, truncated: true }),
       request('a1', 'y', { kind: 'approval' }),
       request('r1', '로그인 API 테스트 추가해줘', { at: 1766556120000 }),
+      request('rq1', '에러 메시지는 한국어로', {
+        at: 1766556000000, author: { id: 'p2', name: '지영', kind: 'guest', invite: 'common' }, via: 'web', status: 'refused', refusedReason: 'blocked',
+      }),
     ], '희성');
     expect(items).toEqual(fixture.server.history.items);
-    expect(parseServerMsg(JSON.stringify({ t: 'history', items }))).toEqual({ t: 'history', items });
+    const own = items.filter((i) => i.host);
+    expect(parseServerMsg(JSON.stringify({ t: 'history', items: own }))).toEqual({ t: 'history', items: own });
+  });
+  it('tells who sent a request of a guest and what became of it, with words the server knows', () => {
+    const author = { id: 'p1', name: '민수', kind: 'guest', invite: 'personal' } as const;
+    const [queued, sent, stale] = guestHistory([
+      request('1', 'a', { author, status: 'queued' }), request('2', 'b', { author }),
+      request('3', 'c', { author, status: 'refused', refusedReason: 'stale' }),
+    ], '희성');
+    expect(queued).toEqual({ id: '1', at: 1, name: '민수', host: false, text: 'a', from: 'p1', status: 'queued' });
+    expect(sent).toMatchObject({ status: 'sent' });
+    expect(sent).not.toHaveProperty('reason');
+    expect(stale).toMatchObject({ status: 'refused', reason: 'cancelled' });
   });
   it('cuts at 2,000 characters, not in the middle of one', () => {
     const [fits, cut] = guestHistory([request('1', '😀'.repeat(GUEST_TEXT_MAX)), request('2', '😀'.repeat(GUEST_TEXT_MAX + 1))], '');

@@ -2,16 +2,26 @@
 // is fixed (COLLAB_BAR_HEIGHT), so the terminal above can be sized without measuring it.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Pause, Play, Users, type LucideIcon } from 'lucide-react';
+import { BellRing, Pause, Play, Users, type LucideIcon } from 'lucide-react';
+import { getTranslation, type Locale } from '../../i18n';
+import { isOtherAgentKind } from '../../terminal/agentReadiness';
+import { useManualTab } from '../../terminal/manualTab';
 import { errorText, fill, noticeText, privateAddressText, reachBadge, useShareStrings, type GuestNotice, type ShareStrings } from './strings';
 import { wayOf, type SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
+import { CollabHoldNotice, LeftoverBar } from './CollabHoldNotice';
+import { useCallsOf } from './guestCalls';
+import { GuestRow } from './GuestRow';
+import { RequestWindow } from './RequestWindow';
 import { ShareConfirm } from './ShareConfirm';
+import { shareCountText } from './ShareMark';
 import { useBriefly, useShareAction } from './useShareAction';
 import './share-host.css';
 
 /** Pixels, border included. */
 export const COLLAB_BAR_HEIGHT = 30;
+/** The row below it in the tab of another agent. */
+export const MANUAL_NOTICE_HEIGHT = 22;
 const NOTICE_MS = 5_000;
 
 export interface CollabBarProps {
@@ -25,25 +35,49 @@ export interface CollabBarProps {
   onManage(terminalId: string): void;
   /** Asks and ends elsewhere, for a window without the app's dialog styles. Left out: asks here. */
   onEnd?(terminalId: string): void;
+  /**
+   * The row about what guests do (GuestRow). Not for the window of a popped-out terminal: requests
+   * are typed by the main window, which cannot see whether that agent waits for an approval.
+   */
+  guestRow?: boolean;
+  /** Opens the chat of this tab. Left out: the Chat tab of the prompt panel. */
+  onChat?(terminalId: string): void;
   store?: ShareStore;
 }
 
-/** Nothing while the terminal is not shared. */
-export function CollabBar({ store = shareStore, ...props }: CollabBarProps) {
+/** Nothing while the terminal is not shared, unless a guest's text is still in its input box. */
+export function CollabBar({ store = shareStore, guestRow = true, onChat, ...props }: CollabBarProps) {
   const share = useShareForTerminal(props.terminalId, store);
-  return share ? <Bar key={share.shareId} {...props} share={share} store={store} /> : null;
+  if (!share) return <LeftoverBar terminalId={props.terminalId} language={props.language} height={COLLAB_BAR_HEIGHT} />;
+  return (
+    <>
+      <Bar key={share.shareId} {...props} share={share} store={store} />
+      {isOtherAgentKind(props.cliType) && <ManualNotice terminalId={props.terminalId} language={props.language} />}
+      {guestRow && <GuestRow key={`guests ${share.shareId}`} share={share} store={store} language={props.language} onChat={onChat} />}
+      {guestRow && <RequestWindow terminalId={props.terminalId} store={store} />}
+    </>
+  );
+}
+
+/**
+ * What the app cannot do in the tab of an agent that does not report its state. The row is there for every tab of
+ * another agent, and empty while one reports: with a row that comes and goes the terminal would be resized,
+ * maybe between the text of a request and its Enter.
+ */
+function ManualNotice({ terminalId, language }: { terminalId: string; language: string }) {
+  const text = useManualTab(terminalId) ? getTranslation(language as Locale, 'share.manualTab.notice') : '';
+  return <div className="share-manual-notice" style={{ height: MANUAL_NOTICE_HEIGHT }} title={text || undefined}>{text}</div>;
 }
 
 function barText(share: SharedTab, s: ShareStrings): { label: string; detail: string } {
-  const invites = activeInvites(share);
-  if (share.state === 'live') {
-    return { label: s.stateLive, detail: fill(s.barCount, { connected: share.guests, invited: invites.length }) };
-  }
+  if (share.state === 'live') return { label: s.stateLive, detail: shareCountText(share, s) };
   const paused = share.pausedBy === 'agentQuit' ? s.statePausedQuit
     : share.pausedBy === 'agentUnknown' ? s.statePausedUnknown
       : share.pausedBy === 'addressGone' ? fill(s.statePausedAddress, { address: share.privateAddress ?? '' })
         : share.pausedBy === 'host' ? s.statePausedHost : s.statePaused;
-  return { label: share.state === 'lost' ? s.stateLost : paused, detail: invites.map((i) => i.name).join(', ') };
+  const invited = activeInvites(share).map((i) => i.name);
+  if (share.common) invited.push(s.commonTitle);
+  return { label: share.state === 'lost' ? s.stateLost : paused, detail: invited.join(', ') };
 }
 
 interface BarButtonProps extends React.ComponentPropsWithRef<'button'> {
@@ -117,20 +151,29 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
   const message = news || (state === 'live' && reach === 'tunnel' ? s.barOn : where);
   const badge = reachBadge(reach, s);
   const summary = news || !detail ? label : `${label} · ${detail}`;
+  // So do guests who wait for an answer. Their number is in the title, and in the row below.
+  const called = useCallsOf(shareId, s);
 
   return (
-    <div ref={barRef} className="share-bar" data-state={state} style={{ height: COLLAB_BAR_HEIGHT }}>
+    <div ref={barRef} className="share-bar" data-state={state} data-called={called ? true : undefined} style={{ height: COLLAB_BAR_HEIGHT }}>
+      {/* Another key for each call, so each one lights the bar up once. */}
+      {called && <span key={called.count} className="share-bar-flash" aria-hidden="true" />}
       <span className="share-bar-dot" aria-hidden="true" />
-      {/* All three can be cut off or left out in a narrow bar, the message first and the label last. */}
-      <span className="share-bar-label" title={[summary, badge, !news && message].filter(Boolean).join('\n')}><strong>{label}</strong>{summary.slice(label.length)}</span>
+      {/* All can be cut off or left out in a narrow bar, the message first and the label last. */}
+      <span className="share-bar-label" title={[summary, badge, !news && message].filter(Boolean).join('\n')}><strong>{label}</strong>{!called && summary.slice(label.length)}</span>
       {badge && <span className="share-host-badge">{badge}</span>}
+      {/* Always there: what comes together with its live region is not read out. */}
+      <span className="share-bar-called" role={called ? 'status' : undefined} aria-live="polite" title={called?.text}>
+        {called && <><BellRing size={14} aria-hidden="true" /><span>{called.text}</span></>}
+      </span>
       <span
-        className={`share-bar-message ${problem && problem.code !== 'cancelled' ? 'share-host-bad' : ''}`}
+        className={`share-bar-message ${news ? 'share-bar-news' : ''} ${problem && problem.code !== 'cancelled' ? 'share-host-bad' : ''}`}
         role="status"
         title={message || undefined}
       >
         {message}
       </span>
+      <CollabHoldNotice terminalId={terminalId} language={language} />
       {state !== 'live' && (
         <BarButton
           ref={toggleRef}

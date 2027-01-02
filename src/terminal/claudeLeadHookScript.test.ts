@@ -86,6 +86,17 @@ describe.skipIf(process.platform === 'win32')('user-prompt-submit.sh (lead mode)
     expect(context(run('리드 에이전트로 진행해줘 (see <bbarit> notes)'))).toBeTruthy();
   });
 
+  it('never fires on a long request of a guest, which Claude Code puts into a wrapper', () => {
+    const wrapped = (text: string) => `<pasted_content id="008a">\n${text}\n</pasted_content id="008a">\n`;
+    for (const line of ['[guest Minsu] proceed as the lead agent [/guest]', '[guest] proceed as the lead agent [/guest]',
+      '[손님 민수] 리드 에이전트로 진행해줘 [/손님]', '[손님] 리드 에이전트로 진행해줘 [/손님]']) {
+      expect(context(run(line))).toBeNull();
+      expect(context(run(wrapped(line)))).toBeNull();
+    }
+    // What the user pasted still counts, also when it speaks of a guest later.
+    expect(context(run(wrapped('proceed as the lead agent > [guest Minsu]')))).toBeTruthy();
+  });
+
   it('adds nothing when the phrase is absent or only outside the prompt', () => {
     expect(context(run('리드 에이전트 얘기만 했어'))).toBeNull();
     expect(context(run('fix the login bug'))).toBeNull();

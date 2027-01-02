@@ -16,6 +16,11 @@ export interface GuestTerminalLook {
   colors: ITheme;
 }
 
+/** `colors` are the dark ones. */
+export interface GuestTerminalTheme extends GuestTerminalLook {
+  lightColors: ITheme;
+}
+
 export type ScreenMsg = Extract<ServerMsg, { t: 'snapshot' | 'out' | 'size' }>;
 
 export interface GuestTerminalView {
@@ -82,7 +87,8 @@ export function createGuestTerminal(
     fontFamily: look.fontFamily,
     fontSize: look.fontSize,
     theme: look.colors,
-    // Same readability rule as the host's terminal (XTerminal.tsx).
+    // Same readability rule as the host's terminal (XTerminal.tsx). With light colours it also darkens
+    // the text of programs that chose a light one for a dark terminal.
     minimumContrastRatio: 4.5,
     cursorInactiveStyle: 'block',
     // Programs that take the mouse switch selection off: Shift (Option on a Mac) still selects.
@@ -101,7 +107,9 @@ export function createGuestTerminal(
   let baseFont = look.fontSize;
   let zoom = options.zoom ?? 'auto';
   let frame = options.frame ?? { minFont: MIN_FONT, roomAbove: 0 };
-  let placed: Placement = { font: baseFont, scale: 1, left: 0, top: 0, box: { width: 0, height: 0 }, overflowX: false, overflowY: false };
+  let placed: Placement = {
+    font: baseFont, scale: 1, left: 0, top: 0, box: { width: 0, height: 0 }, fullWidth: 0, overflowX: false, overflowY: false,
+  };
   let view: Size = { width: 0, height: 0 };
   let following = true;
   /** A finger is on the terminal. */
@@ -157,7 +165,10 @@ export function createGuestTerminal(
     // Set from script, which the page's CSP allows whatever its style-src says.
     box.style.width = `${placed.box.width}px`;
     box.style.height = `${placed.box.height}px`;
-    mount.style.width = `${natural.width}px`;
+    // Up to the right edge, where xterm's scroll bar belongs. The height is always that of the rows:
+    // xterm does not notice another one, the browser then moves its scroll position, and that looks
+    // like the guest scrolling away from the newest output. Below the rows is the area's own colour.
+    mount.style.width = `${placed.fullWidth}px`;
     mount.style.height = `${natural.height}px`;
     mount.style.left = `${placed.left}px`;
     mount.style.top = `${placed.top}px`;

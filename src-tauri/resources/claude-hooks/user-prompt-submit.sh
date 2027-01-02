@@ -51,8 +51,29 @@ norm=$(printf ' %s ' "$prompt" | LC_ALL=C sed -e "s/\\\\\\\\/$bs/g" -e 's/\\[nrt
 
 # Text the relay types into tabs (child briefs, <bbarit from=… state=…> notes, agent send
 # messages from another tab) always starts with "<bbarit": never a lead request.
+# A long one comes inside <pasted_content id="..."> and </pasted_content id="...">: it counts when
+# nothing follows the wrapper, or what the user wrote behind it would not be read.
 case "$norm" in
   ' <bbarit'*) exit 0 ;;
+  ' <pasted_content id='*'> <bbarit'*'</pasted_content id='*'> ')
+    inner=${norm#*>}
+    after=${norm##*'</pasted_content id='}
+    case "$inner" in
+      ' <bbarit'*) case "${after% }" in *' '*) ;; *) exit 0 ;; esac ;;
+    esac ;;
+esac
+
+# A request from a guest of a shared tab starts with "[guest <name>]", or "[guest]" when nothing of
+# the name is left (typedLine in src/share/host/collabText.ts); the word is in the app's language
+# (share.host.guestWord in src/i18n/share.ts). Guests do not make this tab a lead.
+# Claude Code puts a long paste between <pasted_content id="..."> and </pasted_content id="...">.
+guest_ko=$(printf '\354\206\220\353\213\230')
+start=$norm
+case "$norm" in
+  ' <pasted_content id='*) start=${norm#*>} ;;
+esac
+case "$start" in
+  ' [guest '*|' [guest]'*|" [$guest_ko "*|" [$guest_ko]"*) exit 0 ;;
 esac
 
 phrases=$(curl -s -f --connect-timeout 0.3 -m 0.7 --noproxy '*' "http://127.0.0.1:${BBARIT_BRIDGE_PORT}/api/agent-lead" 2>/dev/null) || exit 0

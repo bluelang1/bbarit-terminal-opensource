@@ -2,11 +2,29 @@
 // ?state=token|refused|revoked|connecting|waiting|reconnecting|ended|replaced|closing|slow|busy  ?lang=ko|en
 // ?output=claude (a full-screen agent, still) | log (200 lines of scrollback, one more per second)
 // ?cols=160&rows=45  size of the host's terminal     ?status=working|blocked|done|idle
+// ?resize=1          without ?output: after 12 s the host's terminal gets 80 x 24, which wraps the box in it
 // ?history=40        number of requests              ?host=…&tab=…  names in the header
 // ?w=390&h=844       size of the page itself, to see a phone's layout in a desktop browser
+// ?state=name | name-refused   the form for the name
+//
+// Requests and chat. Without the first two the page is like with a server that knows neither.
+// ?requests=on|off   ?chat=on|off   what the host allows
+// ?mine=waiting,sent,refused,refused-now   requests of this guest, sent one after the other (a refused
+//                    one goes with the next: put it last; waiting,waiting,waiting fills the queue)
+// ?draft=3990        that many characters in the request box
+// ?typing=1|2|3      others who write a request    ?people=12  guests who are here
+// ?name=민수 (2)      this guest's name, self-chosen
+// ?chats=40|sample   number of messages (0 = none), or one of each kind   ?unread=3  more that come after them
+// ?say=sent,failed,sending   messages this guest writes, and what becomes of them (with ?panel=chat)
+// ?react=row|panel|names   ?at=s5   what is open at that message of ?chats=sample; a reaction to s0 is refused.
+//                    In the console: shareSend({ t: 'reaction', ref: 's1', emoji: '👍', on: true, by: { id: 'p3', name: '서준' } })
+// ?panel=chat|history|closed  ?room=host   what is open at first   ?emoji=open  its panel (with ?panel=chat)
+// ?theme=system|light|dark   ?style=calm|comic   ?terminal=match|dark|light   stored like a choice of the guest
+// ?menu=settings
 
 import { createRoot } from 'react-dom/client';
 import './page.css';
+import { loadPrefs, savePrefs, type GuestPrefs } from './layout';
 import fixture from '../protocolFixture.json';
 import { parseServerMsg } from '../protocol';
 import { GuestShareView } from './GuestShareView';
@@ -28,6 +46,8 @@ function wantedState(name: string | null): ShareState {
   switch (name) {
     case 'token': return { phase: 'token' };
     case 'refused': case 'revoked': return { phase: 'token', reason: name };
+    case 'name': return { phase: 'name' };
+    case 'name-refused': return { phase: 'name', refused: '희성' };
     case 'connecting': case 'waiting': case 'reconnecting': return { phase: name };
     case 'ended': case 'replaced': case 'closing': case 'slow': case 'busy': return { phase: 'ended', reason: name };
     default: return { phase: 'live' };
@@ -85,23 +105,165 @@ function requests(count: number) {
   return Array.from({ length: count }, (_, i) => ({
     id: `h${i}`, at: Date.now() - i * 900_000, name: i % 3 ? '희성' : '민수', host: i % 3 !== 0,
     automatic: i % 7 === 3, text: texts[i % 4], truncated: i % 11 === 1,
+    // Those of the guests, once requests are a thing.
+    ...(i % 3 || !params.has('requests') ? {} : [
+      { from: 'p1', status: 'sent' },
+      { from: 'p2', name: '지영', common: true, status: 'refused', reason: 'typing' },
+      { from: 'p2', name: '지영', common: true, status: 'queued' },
+    ][(i / 3) % 3]),
   }));
+}
+
+function messages(count: number) {
+  const texts = [
+    '잠시 뒤에 시작합니다', '네, 보고 있어요', '문서는 여기 있습니다: https://docs.example.com/guide?page=2 (3장부터 보세요)',
+    '로그인 테스트가 두 번 실패했는데 원인은 만료된 토큰이었습니다.\n다음 요청에서 같이 고칠게요.', `긴단어${'가나다라'.repeat(30)}`,
+  ];
+  const people = [{ id: 'host', name: params.get('host') ?? '희성', host: true }, { id: 'p1', name: '민수' }, { id: 'p2', name: '지영', common: true }];
+  return Array.from({ length: count }, (_, i) => {
+    const room = i % 4 === 3 ? 'host' : 'all';
+    return { id: `m${i}`, at: Date.now() - (count - i) * 60_000, room, from: people[room === 'host' ? (i >> 2) % 2 : i % 3], text: texts[i % 5] };
+  });
+}
+
+/** Two others and this guest: a group of three, a pause, another day, a long message, a long word. */
+function sampleMessages() {
+  const host = { id: 'host', name: params.get('host') ?? '희성', host: true };
+  const jiyoung = { id: 'p2', name: '지영', common: true };
+  const me = { id: 'p1', name: params.get('name') ?? '민수' };
+  const lines: [minutesAgo: number, from: object, text: string][] = [
+    [1_500, host, '내일 이 탭에서 로그인 API 를 같이 봅시다'],
+    [42, host, '잠시 뒤에 시작합니다'],
+    [41, me, '네, 보고 있어요'],
+    [40, jiyoung, '안녕하세요'],
+    [39, jiyoung, '문서는 여기 있습니다: https://docs.example.com/guide?page=2 (3장부터 보세요)'],
+    [38, jiyoung, '먼저 읽고 있을게요'],
+    [12, me, '로그인 테스트가 두 번 실패했는데 원인은 만료된 토큰이었습니다.\n다음 요청에서 같이 고칠게요.'],
+    [11, me, '이 두 개요: https://a.example.com/login?case=expired, https://en.example.org/wiki/Rust_(language)'],
+    [10, jiyoung, `https://한국.example/reports/${'2026-12-login-api/'.repeat(5)}index.html?tab=summary&sort=desc#top`],
+    [9, host, '좋아요. 토큰 만료 시간을 테스트에서 고정하고, 비밀번호가 틀렸을 때의 응답 본문도 같이 확인해 주세요. 스냅샷은 쓰지 말고 값으로 비교하는 편이 나중에 읽기 쉽습니다.'],
+    [8, jiyoung, `긴단어${'가나다라'.repeat(12)}`],
+    [7, host, Array.from({ length: 24 }, (_, i) => `${i + 1}. 확인할 것 ${'이 있습니다 '.repeat(i % 4)}`).join('\n')],
+    [2, me, '네, 순서대로 볼게요'],
+  ];
+  const seojun = { id: 'p3', name: '서준' };
+  const long = [{ id: 'p4', name: '아주 긴 이름을 스스로 적은 손님입니다', common: true }, { id: 'p5', name: 'Bartholomew Featherstonehaugh', common: true }];
+  /** By the number of the message: one name, two, five people, own ones, long names, many kinds, a long message. */
+  const reactions: Record<number, [emoji: string, by: object[]][]> = {
+    1: [['👍', [jiyoung]]],
+    2: [['❤️', [host, jiyoung]]],
+    3: [['👍', [host, seojun, me, ...long]], ['😂', [seojun]]],
+    4: [['🙏', [me]]],
+    5: [['😮', [host, me]]],
+    6: [['👍', long]],
+    9: [...'👍 😂 😮 😢 🙏 🎉 🔥 👀 💯 🚀 ✅ 🤔 👏 🙌 😎'.split(' ')].map((emoji, i) => [emoji, i % 5 === 0 ? [me, seojun, host] : [seojun]]),
+    11: [['👀', [jiyoung, me]], ['✅', [seojun]]],
+    12: [['👍', [host]]],
+  };
+  return lines.map(([minutesAgo, from, text], i) => ({
+    id: `s${i}`, at: Date.now() - minutesAgo * 60_000, room: 'all', from, text,
+    ...(reactions[i] ? { reactions: reactions[i].map(([emoji, by]) => ({ emoji, by })) } : {}),
+  }));
+}
+
+/** What a server would send about requests, chat and people. */
+function collabMessages(): unknown[] {
+  if (!params.has('requests') && !params.has('chat')) return [];
+  const { people, typing, chats } = fixture.server;
+  const name = params.get('name');
+  const names = ['지영', '아주 긴 이름을 스스로 적은 손님입니다', 'Alex', '서준', '하은'];
+  const others = Array.from({ length: Math.max(1, (numberParam('people') ?? 2) - 1) }, (_, i) => (
+    { id: `p${i + 2}`, name: `${names[i % 5]}${i < 5 ? '' : ` (${Math.floor(i / 5) + 1})`}`, ...(i % 2 ? {} : { common: true }) }
+  ));
+  const writers = numberParam('typing') ?? 0;
+  while (others.length < writers) others.push({ id: `p${others.length + 2}`, name: names[others.length % 5] });
+  const count = numberParam('chats');
+  return [
+    // ?calls=off (with ?status=blocked): the host does not want to be called
+    { t: 'perm', request: params.get('requests') === 'on', chat: params.get('chat') !== 'off', nudge: params.get('calls') !== 'off' },
+    { ...people, list: [name ? { id: 'p1', name, common: true } : people.list[0], ...others] },
+    { ...typing, ids: others.slice(0, writers).map(({ id }) => id) },
+    params.get('chats') === 'sample' ? { t: 'chats', items: sampleMessages() } : count === undefined ? chats :{ t: 'chats', items: messages(count) },
+  ];
+}
+
+/** Does by hand what a parameter asks for, once the page is there. */
+async function operate() {
+  const pause = () => new Promise(resolve => { setTimeout(resolve, 60); });
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector);
+  const write = (text: string, field = '.share-ask textarea') => {
+    const box = find(field);
+    if (!(box instanceof HTMLTextAreaElement)) return;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, text);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  await pause();
+  const panel = params.get('panel');
+  const closed = () => !!find('.share-history')?.hidden;
+  if (panel === 'closed' && !closed()) find('.share-close')?.click();
+  if ((panel === 'chat' || panel === 'history') && closed()) find('.share-history-toggle, .share-header > button')?.click();
+  await pause();
+  if (panel === 'chat') find('[role=tab][aria-selected=false]')?.click();
+  await pause();
+  if (params.get('room') === 'host') find('.share-rooms button[aria-pressed=false]')?.click();
+  const texts = ['커버리지도 같이 봐줘', '에러 메시지는 한국어로 바꾸고 문서에도 적어줘. 그리고 스냅샷은 쓰지 마', 'README 도 고쳐줘', '커밋해줘'];
+  for (const [i] of (params.get('mine')?.split(',') ?? []).entries()) {
+    write(texts[i % 4]);
+    await pause();
+    find('.share-ask .share-send')?.click();
+    await pause();
+  }
+  for (const [i] of (params.get('say')?.split(',') ?? []).entries()) {
+    write(['이 글은 가지 못했습니다', '이건 가는 중입니다', '하나 더'][i % 3], '.share-chat-foot textarea');
+    await pause();
+    find('.share-chat-foot .share-send')?.click();
+    await pause();
+  }
+  if (params.get('emoji') === 'open') find('.share-emoji-toggle')?.click();
+  const react = params.get('react');
+  if (react) {
+    const message = `.share-react[data-ref="${params.get('at') ?? 's5'}"]`;
+    find(message)?.scrollIntoView({ block: 'center' });
+    await pause();
+    if (react === 'names') find(`${message} .share-pill`)?.focus();
+    else find(`${message} .share-react-button`)?.click();
+    await pause();
+    if (react === 'panel') find('.share-react-more')?.click();
+  }
+  // ?call=1 (with ?status=blocked): the host is called, once the banner is there
+  if (params.has('call')) setTimeout(() => find('.share-needed button')?.click(), 2_000);
+  const draft = numberParam('draft');
+  if (draft) write('가나다 '.repeat(draft).slice(0, draft));
 }
 
 function fakeTransport(): ShareTransport {
   let listener: ShareListener | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
-  const send = (value: unknown) => {
+  let items: ({ id: string } & Record<string, unknown>)[] = [];
+  let sent = 0;
+  const outcomes = params.get('mine')?.split(',') ?? [];
+  const fates = params.get('say')?.split(',') ?? [];
+  const send =(value: unknown) => {
     const msg = parseServerMsg(JSON.stringify(value));
     if (msg && msg.t !== 'end') listener?.onMessage(msg);
   };
+  Object.assign(window, { shareSend: send });
   const live = () => {
     clearInterval(timer);
     listener?.onState({ phase: 'live' });
     const { hello, snapshot, status, history } = fixture.server;
-    send({ ...hello, host: params.get('host') ?? hello.host, tab: params.get('tab') ?? hello.tab });
+    const name = params.get('name');
+    send({
+      ...hello, host: params.get('host') ?? hello.host, tab: params.get('tab') ?? hello.tab,
+      ...(name ? { guest: name, common: true } : {}),
+    });
     const count = numberParam('history');
-    send(count === undefined ? history : { t: 'history', items: requests(count) });
+    items = count === undefined ? history.items : requests(count);
+    send({ t: 'history', items });
+    collabMessages().forEach(send);
+    for (let i = 0; i < (numberParam('unread') ?? 0); i++) {
+      setTimeout(() => send({ t: 'chat', item: { ...fixture.server.chat.item, id: `u${i}`, at: Date.now(), room: i % 3 === 2 ? 'host' : 'all' } }), 200 + i * 50);
+    }
     if (params.has('status')) send({ ...status, status: { state: params.get('status') } });
 
     const output = params.get('output');
@@ -125,7 +287,7 @@ function fakeTransport(): ShareTransport {
     timer = setInterval(() => {
       send({ t: 'out', data: `line ${++n}\r\n` });
       if (n % 5 === 0 && !params.has('status')) send({ ...status, status: { state: states[(n / 5) % states.length] } });
-      if (n === 12 && !params.has('cols') && !params.has('rows')) send({ t: 'size', cols: 80, rows: 24 });
+      if (n === 12 && params.has('resize')) send({ t: 'size', cols: 80, rows: 24 });
     }, 1_000);
   };
   return {
@@ -140,7 +302,61 @@ function fakeTransport(): ShareTransport {
       return () => { clearInterval(timer); listener = null; };
     },
     submitToken: live,
+    submitName: live,
     reconnect: live,
+    sendRequest(text) {
+      const id = `c${++sent}`;
+      const ref = `rq-${id}`;
+      const outcome = outcomes.shift() ?? 'sent';
+      const record = (more: object) => {
+        items = [{ id: ref, at: Date.now(), name: params.get('name') ?? '민수', host: false, text, from: 'p1', ...more }, ...items.filter(item => item.id !== ref)];
+        send({ t: 'history', items });
+      };
+      setTimeout(() => {
+        if (outcome === 'refused-now') {
+          send({ t: 'result', id, ok: false, reason: 'rate' });
+          return;
+        }
+        send({ t: 'result', id, ok: true, ref });
+        record({ status: 'queued' });
+        if (outcome === 'refused') record({ status: 'refused', reason: 'blocked' });
+        if (outcome === 'sent') setTimeout(() => record({ status: 'sent' }), 2_000);
+      }, 20);
+      return id;
+    },
+    sendChat(room, text) {
+      const id = `c${++sent}`;
+      const fate = fates.shift();
+      if (fate === 'sending') return id;
+      setTimeout(() => {
+        if (fate === 'failed') {
+          send({ t: 'result', id, ok: false, reason: 'rate' });
+          return;
+        }
+        send({ t: 'result', id, ok: true, ref: `own-${id}` });
+        send({ t: 'chat', item: { id: `own-${id}`, at: Date.now(), room, text, from: { id: 'p1', name: params.get('name') ?? '민수' } } });
+      }, 400);
+      return id;
+    },
+    react(ref, emoji, on) {
+      const id = `c${++sent}`;
+      setTimeout(() => {
+        // The first message of ?chats=sample is one the server has forgotten.
+        if (ref === 's0') {
+          send({ t: 'result', id, ok: false, reason: 'gone' });
+          return;
+        }
+        const name = params.get('name');
+        send({ t: 'reaction', ref, emoji, on, by: { id: 'p1', name: name ?? '민수', ...(name ? { common: true } : {}) } });
+        send({ t: 'result', id, ok: true, ref });
+      }, 400);
+      return id;
+    },
+    setTyping() {},
+    nudge() {
+      setTimeout(() => send(fixture.server.nudge), 20);
+      return true;
+    },
   };
 }
 
@@ -148,6 +364,10 @@ const root = document.getElementById('root')!;
 const [width, height] = [numberParam('w'), numberParam('h')];
 if (width) root.style.width = `${width}px`;
 if (height) root.style.height = `${height}px`;
+// loadPrefs() leaves out what it does not know.
+const chosen = Object.fromEntries(['theme', 'style', 'terminal'].filter(name => params.has(name)).map(name => [name, params.get(name)]));
+savePrefs({ ...loadPrefs(), ...(chosen as Partial<GuestPrefs>) });
+if (params.get('menu') === 'settings') setTimeout(() => document.querySelector<HTMLElement>('.share-settings')?.click(), 500);
 
 createRoot(root).render(
   <GuestShareView
@@ -157,3 +377,4 @@ createRoot(root).render(
     onColorTheme={applyPageTheme}
   />,
 );
+void operate();

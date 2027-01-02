@@ -45,11 +45,13 @@ export interface Placement {
   top: number;
   /** The box to scroll in: as large as the view, or larger when the picture does not fit. */
   box: Size;
+  /** Width of the terminal with the empty part beside the picture; not scaled, like `natural`. */
+  fullWidth: number;
   overflowX: boolean;
   overflowY: boolean;
 }
 
-/** Centred where all of it fits; from the left and the top, with `pad` around it, where it does not.
+/** From the left and the top, with `pad` around it, like the text in a terminal window.
  *  `roomAbove`: something floats over the top of the view. That much more can be scrolled to above
  *  the first row, so no row stays under it; the font does not get smaller for it. */
 export function placeTerminal(
@@ -64,18 +66,12 @@ export function placeTerminal(
   // Half a pixel of rounding is not worth a scroll bar.
   const overflowX = picture.width > area.width + 0.5;
   const overflowY = picture.height > area.height - roomAbove + 0.5;
-  return {
-    font,
-    scale,
-    left: overflowX ? pad : Math.max(0, (view.width - picture.width) / 2),
-    top: overflowX || overflowY ? first : Math.max(roomAbove && first, (view.height - picture.height) / 2),
-    box: {
-      width: overflowX ? Math.ceil(picture.width + 2 * pad) : view.width,
-      height: overflowY ? Math.ceil(picture.height + first + pad) : view.height,
-    },
-    overflowX,
-    overflowY,
+  const box = {
+    width: overflowX ? Math.ceil(picture.width + 2 * pad) : view.width,
+    height: overflowY ? Math.ceil(picture.height + first + pad) : view.height,
   };
+  const fullWidth = Math.max(natural.width, (box.width - 2 * pad) / scale);
+  return { font, scale, left: pad, top: first, box, fullWidth, overflowX, overflowY };
 }
 
 /** Rows kept in view above and below the cursor: under it are the input box and its hints. */

@@ -288,7 +288,7 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
   두면 exe 기준 경로가 다른 체크아웃을 가리킨다) → exe 기준 리포 `scripts/` 순으로, release 는 번들 리소스(`<resource>/_up_/scripts/`)를 먼저
   찾는다. `cmd.env("BBARIT_CTL", …)` 는 두 빌더 모두 `BBARIT_TERM_SCOPE` 바로 다음 줄이다.
 - **ctl**: `agent run`/`agent wait` 의 `--timeout` 은 초 단위 전체 대기(기본 600)이고 요청마다
-  20 s 응답 제한은 그대로다. `agent send` 는 `term write` 처럼 40 s. 폴링마다 다시 연결하므로
+  20 s 응답 제한은 그대로다. `agent send` 는 `term write` 처럼 약 4 s 안에 답한다. 폴링마다 다시 연결하므로
   처음 붙은 포트를 기억해 먼저 시도한다. `BBARIT_BRIDGE_PORT` 로 정한 포트도 앱 식별 검사는
   거친다. 테스트를 위해 헬퍼를 export 하고 `main()` 은 스크립트로 실행될 때만 돈다
   (`tests/bbarit-ctl-agent.test.mjs`, `npm run test:source-build` 에 포함).
@@ -587,7 +587,7 @@ agent 커맨드로 리뷰어를 띄워" 처럼 언급하면 Claude 가 `node "$B
     Do the work yourself in this tab … do not retry …" }`. `agent wait`(ctl 이 `agent.status` 폴링)는 이 코드를 받으면 다시 묻지 않고 바로
     끝난다(`agentStatusError`·`fatal`, 종료 코드 1). 같은 사용자 프로세스가 Tauri 커맨드(`agent_board_post` 등)를 직접 부르는 것은
     막지 않는다(위 "알려진 한계"와 같은 경계).
-  - 노트: 부모 대기열은 끄는 순간 비우고(`agentNoteQueueRef.clear`), `deliverAgentNote`·`flushAgentNotes` 는 꺼져 있으면 쌓지도 보내지도
+  - 노트: 부모 대기열은 끄는 순간 비우고(`agentNotes.ts` 의 `clear`), `deliverAgentNote`(App.tsx)와 `agentNotes.ts` 는 꺼져 있으면 쌓지도 보내지도
     않는다. 링크·자식 탭은 그대로다. 이미 대기열에서 꺼낸 묶음도 보내는 함수가 노트마다 스위치를 다시 보고(`teamGatedNoteSend`)
     꺼졌으면 나머지를 버린다. 게이트에 이미 넘어가 조용함을 기다리는 노트 하나만 그대로 간다(진행 중인 명령).
     꺼진 동안 끝난 자식은 나중에 다시 켜도 done 노트를 보내지 않는다(그 전이는 지나갔다). 상태는 다시 켠 뒤
@@ -936,8 +936,9 @@ CHECK 없는 텍스트(코드가 검사).
   들어가지 않는다(`agent not ready`). 이미 신뢰한 폴더를 쓴다. 신뢰한 저장소 안의 `--worktree`
   워크트리는 실기에서 확인을 묻지 않았다.
 - 출력 폴백은 "최근 3 s 출력" 이라 스피너 없이 조용히 일하는 자식은 working 으로 보이지 않을 수 있다.
-- mcp-bridge `execute_js` 는 5 s 에서 끊는다. 게이트 대기가 긴 `agent send`·`term write` 는 ctl 이
-  40 s 를 기다려도 5 s 에 `Script execution timeout` 을 받을 수 있다(이번 변경 밖, 기존 동작).
+- mcp-bridge `execute_js` 는 5 s 에서 끊는다. 그래서 `agent send`·`term write` 는 약 4 s 안에 답하고,
+  보내지 않았다고 답한 글은 나중에도 입력되지 않는다(docs/AGENT_INPUT_GATE.md "ctl 의 답"). 창이 가려져
+  타이머가 늦어질 때만 `Script execution timeout` 을 받을 수 있다.
 - `--worktree <name>` 의 이름은 플래그 바로 뒤, 프롬프트 앞에 쓴다(`--worktree=<name>` 도 된다).
   뒤에 cliType 과 프롬프트 단어가 남지 않으면 다음 단어를 이름으로 보지 않는다.
 - 실기 확인(macOS 개발 빌드)은 하지 않았다. 단위 테스트, build, lint, `--audit`,

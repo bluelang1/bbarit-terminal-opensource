@@ -11,7 +11,7 @@ const CHROME_KEYS = [
 
 describe('GUIDE_STEPS', () => {
   it('steps in spec order', () => {
-    expect(GUIDE_STEPS.map(s => s.id)).toEqual(['project', 'ai-terminal', 'status', 'approvals', 'keep-running', 'git-keys', 'hints', 'window-pin', 'team-status', 'share-tab', 'pet']);
+    expect(GUIDE_STEPS.map(s => s.id)).toEqual(['project', 'ai-terminal', 'status', 'approvals', 'auto-approve', 'keep-running', 'git-keys', 'hints', 'window-pin', 'team-status', 'share-tab', 'share-requests', 'request-window', 'pet']);
   });
 
   it('team-status hidden while the agent team is off (Settings → Agent team in tabs)', () => {
@@ -62,9 +62,14 @@ describe('GUIDE_STEPS', () => {
     expect(byId['share-tab'].target?.selector).toBe('[data-guide="terminal-header"]');
     expect(byId['share-tab'].target?.altSelector).toBe('[data-guide="terminal-tabs"]');
     expect(visibleSteps(false, false).map(s => s.id)).toContain('share-tab');
+    // The root of RequestWindow.tsx, there only while a shared tab takes requests.
+    expect(byId['request-window'].target?.selector).toBe('[data-guide="request-window"]');
+    expect(byId['request-window'].target?.altSelector).toBeUndefined();
+    expect(byId['request-window'].macOnly).toBeUndefined();
     expect(byId.approvals.target?.selector).toBe('[data-guide="approvals"]');
     expect(byId.approvals.macOnly).toBeUndefined();
     expect(visibleSteps(false, false).map(s => s.id)).toContain('approvals');
+    expect(byId['auto-approve'].target?.selector).toBe('[data-guide="auto-approve"]');
     expect(byId.status.target).toBeUndefined();
     expect(byId.status.action).toBeUndefined();
     expect(byId.hints.target).toBeUndefined();

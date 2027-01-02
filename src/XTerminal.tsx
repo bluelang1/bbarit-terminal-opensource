@@ -42,7 +42,8 @@ import {
 import { decodeOsc52Payload } from './terminal/osc52';
 import { createSelectionCopyState, type SelectionCopyState } from './terminal/selectionCopy';
 import { writePasteChunked } from './terminal/pasteChunks';
-import { disposeInputGate, noteHumanInput, setInputGateHost, writeHumanInput, type LineTap } from './terminal/inputGate';
+import { markInputBox, notePoppedOut } from './terminal/inputBox';
+import { disposeInputGate, noteHumanInput, noteMouse, setInputGateHost, writeHumanInput, type LineTap } from './terminal/inputGate';
 import {
   agentProgramRunning,
   createProgramStatusStore,
@@ -53,7 +54,9 @@ import {
   type ProgramStatusStore,
 } from './terminal/programStatus';
 import {
+  agentInputState,
   answerProgramStatusProbe,
+  dropStaleProgramStatus,
   handleProgramStatusOsc as handleProgramStatusOscCore,
   handleShellIntegrationOsc as handleShellIntegrationOscCore,
   isProgramStatusStale,
@@ -61,7 +64,7 @@ import {
 } from './terminal/programStatusHandler';
 import { AGENT_STATUS_EVENT, decideAgentAlert, isUserLooking, readAgentStatusLog, recordAgentStatusLog, type AgentStatusEventDetail } from './terminal/agentAlert';
 import { probeRestoredPty } from './terminal/restoredPty';
-import { awaitingRestartBanner, clearAwaitingRestart, decsetPrefix, decsetReset, exitedBannerText, isAliveInHolderError, markAwaitingRestart, markRecoveredHandled, omittedBytesLine, planAfterProbe, recoveredPtyFor, recoveredStartPlan, type RecoveredPty } from './terminal/ptyRecovery';
+import { awaitingRestartBanner, clearAwaitingRestart, createShellUnlessAlive, decsetPrefix, decsetReset, exitedBannerText, markAwaitingRestart, markRecoveredHandled, omittedBytesLine, planAfterProbe, recoveredPtyFor, recoveredStartPlan, type RecoveredPty } from './terminal/ptyRecovery';
 import { shouldNotifyReady } from './terminal/readyNotify';
 import { claudeSessionArgsToFlags, isLocalWorkDir, resolveClaudeSessionArgs, type ClaudeSessionSource, type ClaudeTranscript } from './terminal/claudeSessionDir';
 import { claudeChildSessionsIo, loadClaudeChildSessionIds, openClaudeSessionIds } from './terminal/claudeChildSessions';
@@ -77,6 +80,9 @@ import { withShortcut } from './shortcutLabel';
 import { EDIT_IN_EDITOR_SHORTCUT, canEditInputInEditor, sendEditInEditor } from './terminal/editInEditor';
 import * as LucideIcons from 'lucide-react';
 import { gateSubmitDelayFor, queueButtonInput } from './terminal/buttonInput';
+import { dropAutoApproveTab, noteAutoApproveStatus, setAutoApproveTerminals } from './terminal/autoApproveHost';
+import { liveAgentStatus, reportsClaude } from './terminal/autoApproveTerminal';
+import { noteAnswer } from './terminal/recentAnswer';
 import { quickCommandColumn, quickCommandDisplayName } from './terminal/quickCommandColumn';
 import { FIT_SCROLLBAR_LANE, fitAddonCols, terminalAreaWidth } from './terminal/terminalStripLayout';
 import { useConfig } from './config/ConfigContext';
@@ -459,6 +465,7 @@ interface TerminalState {
   lastCommandStartAt?: number;
   lastCommandExitCode?: number | null;
   agentLeft?: 'prompt' | 'command';      // 셸 프롬프트·프로세스 종료 뒤 에이전트 보고 없음 (terminal/agentPresence.ts)
+  dialogMayBeOpen?: boolean;             // 오래돼 버린 보고가 blocked 였다 (terminal/programStatusHandler.ts)
 }
 const terminalStates = new Map<string, TerminalState>();
 
@@ -486,6 +493,7 @@ const dispatchAgentStatus = (terminalId: string, store: ProgramStatusStore, extr
   // Last-command tracking in agent tabs commits on the working transition (terminal/lastCommand.ts).
   if (!detail.replaying) noteAgentStatus(terminalId, detail.state, { cleared: detail.cleared });
   recordAgentStatusLog(detail);
+  noteAutoApproveStatus(detail);
   window.dispatchEvent(new CustomEvent(AGENT_STATUS_EVENT, { detail }));
 };
 // Diagnostics for "the dot shows the wrong state": recent status events per terminal.
@@ -547,6 +555,7 @@ const notifyPtyExited = (terminalId: string) => {
   if (!state || state._ptyExitDispatched) return;
   state._ptyExitDispatched = true;
   state.agentLeft = 'prompt';
+  state.dialogMayBeOpen = false;
   dropProgramStatusOnExit(terminalId);
   window.dispatchEvent(new CustomEvent(PTY_EXITED_EVENT, { detail: { terminalId } }));
   reportAgentGone(terminalId);
@@ -581,6 +590,9 @@ export const getTerminalAgentState = (terminalId: string) => {
 /** Claude Code (or another 7501 agent) is running in this tab now — see agentProgramRunning. */
 export const isTerminalAgentRunning = (terminalId: string) => agentProgramRunning(terminalStates.get(terminalId)?.programStatus);
 
+/** The agent of this tab is known to have quit to the shell prompt — see agentQuitToShell. */
+export const hasTerminalAgentQuit = (terminalId: string) => agentQuitToShell(terminalStates.get(terminalId));
+
 // Sharing a tab asks whether an agent or a shell prompt is there. While saved output is written
 // again there is no answer yet.
 setAgentPresenceHost((terminalId) => {
@@ -593,10 +605,21 @@ export const isTerminalPtyStarted = (terminalId: string) => !!terminalStates.get
 // 자동 입력 게이트(docs/AGENT_INPUT_GATE.md)가 마운트된 터미널의 writer·상태·paste 모드를 읽는다.
 setInputGateHost({
   getWriter: (terminalId) => terminalStates.get(terminalId)?.writeToPty ?? null,
-  getAgentState: getTerminalAgentState,
+  getAgentState: (terminalId) => agentInputState(terminalStates.get(terminalId) ?? {}),
   isBracketedPaste: (terminalId) => !!terminalStates.get(terminalId)?.term?.modes?.bracketedPasteMode,
+  getColumns: (terminalId) => terminalStates.get(terminalId)?.term?.cols,
   isAgentRunning: isTerminalAgentRunning,
   isReplaying: (terminalId) => !!terminalStates.get(terminalId)?.replayingOutput,
+});
+
+// Automatic approval looks at the terminals that run in this window, not at replayed output.
+setAutoApproveTerminals({
+  live: (terminalId) => liveAgentStatus(terminalStates.get(terminalId)),
+  readScreen: (terminalId) => {
+    const term = terminalStates.get(terminalId)?.term;
+    return term ? readTerminalScreen(term) : null;
+  },
+  isClaude: (terminalId) => reportsClaude(terminalStates.get(terminalId)),
 });
 
 // Model limit fallback (docs/MODEL_LIMIT_FALLBACK.md): 7501 state, replay flag and the last
@@ -1293,6 +1316,7 @@ const disposeTerminalRuntime = (terminalId: string, closePty: boolean) => {
   if (closePty) dropLastCommand(terminalId);
   if (closePty) dropRequestHistory(terminalId);
   if (closePty) endShareOfClosedTab(terminalId);
+  if (closePty) dropAutoApproveTab(terminalId);
   if (closePty) clearAwaitingRestart(terminalId);
   // Process asynchronously to avoid conflicts with React rendering
   setTimeout(() => {
@@ -1388,7 +1412,10 @@ export { _disposeTerminal as disposeTerminal };
 // channel is single-consumer, so the main window must fully let go while a
 // popout window owns the stream; re-attach goes through the restored-PTY path
 // which replays the backend output buffer.
-export const releaseTerminalRuntime = (terminalId: string) => disposeTerminalRuntime(terminalId, false);
+export const releaseTerminalRuntime = (terminalId: string) => {
+  notePoppedOut(terminalId); // first: from now on this window does not see what is typed there
+  disposeTerminalRuntime(terminalId, false);
+};
 
 // Stable empty default for extraFlags. A `= []` default param creates a NEW array on
 // every render, and extraFlags is in the main setup-effect's dependency list — so the
@@ -1772,8 +1799,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
         .then((idleMs) => {
           const st = terminalStates.get(terminalId);
           if (!st || st.programStatus !== store || !isProgramStatusStale(store, Date.now(), idleMs)) return;
-          st.programStatus = createProgramStatusStore();
-          dispatchAgentStatus(terminalId, st.programStatus, { stale: true });
+          dispatchAgentStatus(terminalId, dropStaleProgramStatus(st), { stale: true });
         });
     }, 60000);
     return () => window.clearInterval(timer);
@@ -2512,6 +2538,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     setImePreeditText('');
     clearPendingCommand(terminalId);
     const st = terminalStates.get(terminalId);
+    noteAnswer(terminalId); // The keys go to an open dialog too (terminal/recentAnswer.ts).
     st?.writeToPty?.('\x05\x15');
     focusActiveInput();
   }, [focusActiveInput, terminalId]);
@@ -2530,7 +2557,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     const st = terminalStates.get(terminalId);
     const write = st?.writeToPty;
     if (!write) return;
-    void runClearAllInput((data) => write(data), {
+    void runClearAllInput((data) => { noteAnswer(terminalId); write(data); }, {
       isCancelled: () => clearAllRunRef.current !== run || !terminalStates.get(terminalId),
     }).then(() => focusActiveInput());
   }, [cliType, clearTerminalInput, focusActiveInput, terminalId]);
@@ -4178,8 +4205,7 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           if (shouldResetExistingPty) {
             await invoke('destroy_pty', { terminalId }).catch(() => invoke('close_pty', { terminalId }).catch(() => {}));
           }
-          let aliveInHolder = false;
-          try {
+          const shell = await createShellUnlessAlive(terminalId, async () => {
             await invoke('create_shell', {
               terminalId,
               workDir,
@@ -4188,18 +4214,15 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
               shellType: effectiveShellType,
               githubAccount: githubAccountRef.current || undefined,
             });
-          } catch (err) {
-            // The holder still runs this id (the recovery list was missed): attach to it.
-            if (!isAliveInHolderError(err)) throw err;
-            aliveInHolder = true;
-          }
-          if (aliveInHolder) {
+          });
+          // The holder still runs this id (the recovery list was missed): attach to it.
+          if (shell === 'alive') {
             recoveredAttach = true;
             const buffered = await invoke<string>('pty_attach_snapshot', { terminalId }).catch(() => '');
             await finishAttach(undefined, buffered);
           } else {
             const currentState = terminalStates.get(terminalId);
-            if (currentState) currentState.ptyCreated = true;
+            if (currentState) Object.assign(currentState, { ptyCreated: true, dialogMayBeOpen: false });
           }
         }
 
@@ -4778,6 +4801,8 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
           const ticks = takeWheelTicks(e, cellH, t.rows || 24);
           const scrollLines = Math.abs(ticks);
           const arrowKey = ticks < 0 ? '\x1b[A' : '\x1b[B'; // Up / Down arrow
+          // For the program these are keys of the person: Up may bring back an old prompt.
+          if (scrollLines > 0) { markInputBox(terminalId); noteHumanInput(terminalId); }
           for (let i = 0; i < scrollLines; i++) {
             invoke('write_to_pty', { terminalId, data: arrowKey }).catch(() => {});
           }
@@ -4856,14 +4881,17 @@ export const XTerminal = React.memo(function XTerminal({ terminalId, workDir, is
     };
 
     const sendMouseSeq = (button: number, col: number, row: number, release: boolean, encoding: string) => {
+      noteAnswer(terminalId); // It may pick an option of an open dialog (terminal/recentAnswer.ts).
       if (encoding === 'SGR') {
         const seq = `\x1b[<${button};${col};${row}${release ? 'm' : 'M'}`;
+        noteMouse(terminalId, seq);
         invoke('write_to_pty', { terminalId, data: seq }).catch(() => {});
       } else {
         const cb = 32 + button;
         const cx = 32 + Math.min(col, 223);
         const cy = 32 + Math.min(row, 223);
         const seq = `\x1b[M${String.fromCharCode(cb, cx, cy)}`;
+        noteMouse(terminalId, seq);
         invoke('write_to_pty', { terminalId, data: seq }).catch(() => {});
       }
     };

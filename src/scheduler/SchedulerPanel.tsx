@@ -77,7 +77,7 @@ export function SchedulerPanel({ jobs, onAdd, onDelete, onToggle, onRunNow, onCl
                 <div className="scheduler-item-cmd" title={job.command}>{job.command}</div>
                 <div className="scheduler-item-meta">
                   {describeSchedule(job.schedule)}
-                  {job.enabled && <> · 다음 {fmtNext(job.nextRun)}</>}
+                  {job.enabled && (job.waiting ? <> · 탭에 입력할 수 있을 때까지 기다리는 중</> : <> · 다음 {fmtNext(job.nextRun)}</>)}
                   {job.lastRun && <> · 마지막 {fmtNext(new Date(job.lastRun).getTime())}</>}
                 </div>
               </div>
