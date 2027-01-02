@@ -42,6 +42,9 @@ Build/test gotchas:
   main checkout's cache with `CARGO_TARGET_DIR=<repo>/src-tauri/target`.
 - CI gitleaks flags hex-looking strings in fixtures; use placeholders such as
   `tok-of-t1` and the password `test`.
+- CI `source` job also runs `npm run test:source-build` (tests/share-bundle.test.mjs lists the
+  files the guest bundle may hold); run it before pushing a change to src/share/guest or the
+  shared chat modules.
 - src-tauri/src/{pty,gateway,config,shannon}.rs are not in the `mod` tree of
   main.rs; edit main.rs, not those files.
 - New scripts referenced from package.json or tauri resources must be added to
