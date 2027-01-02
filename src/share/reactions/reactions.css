@@ -185,11 +185,9 @@
   font-size: 13px;
   line-height: 1.5;
 }
-.share-react-names-emoji { flex: none; max-width: 2.4em; overflow: hidden; font-size: 20px; line-height: 1.2; }
 .share-react-names ul { min-width: 0; margin: 0; padding: 0; list-style: none; }
-.share-react-names li { display: inline; overflow-wrap: anywhere; }
-/* A comma that somebody wrote into a name is as bold as the name, those between two people are not. */
-.share-react-names li:not(:last-child)::after { content: ", "; font-weight: 400; }
+/* One person per line: a comma that somebody wrote into a name cannot pass for two people. */
+.share-react-names li { display: block; overflow-wrap: anywhere; }
 .share-react-names .share-name { font-weight: 600; }
 
 /* ---------- above the field ---------- */

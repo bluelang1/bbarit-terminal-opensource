@@ -166,7 +166,7 @@ describe('in the guest page', () => {
     const view = setup();
     vi.spyOn(view.pill('👍')!, 'matches').mockReturnValue(true); // jsdom cannot tell
     act(() => view.pill('👍')!.focus());
-    expect(view.find('.share-react-names')!.textContent).toBe(`👍지영 ${ko.commonMark}희성 (주인)`);
+    expect(view.find('.share-react-names')!.textContent).toBe(`지영 ${ko.commonMark}희성 (주인)`);
     act(() => view.pill('👍')!.blur());
     expect(view.find('.share-react-names')).toBeNull();
   });

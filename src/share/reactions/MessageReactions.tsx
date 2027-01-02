@@ -243,7 +243,6 @@ function NameList({ reactions, reaction }: { reactions: Reactions; reaction: Rea
       onPointerLeave={({ pointerType }) => { if (pointerType === 'mouse') reactions.onLeaveNames(); }}
       onMouseDown={event => event.preventDefault()}
     >
-      <span className="share-react-names-emoji">{emoji}</span>
       <ul>
         {peopleFor(reaction, you, strings).map(person => <li key={person.id}>{renderName(person)}</li>)}
       </ul>
