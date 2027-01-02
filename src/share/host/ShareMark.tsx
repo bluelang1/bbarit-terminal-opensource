@@ -1,5 +1,6 @@
 // The small mark beside the name of a shared tab.
 import { useSyncExternalStore } from 'react';
+import { Bell } from 'lucide-react';
 import { useAllCalls, useCallsOf, type OpenCalls } from './guestCalls';
 import type { SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
@@ -67,6 +68,9 @@ export function ShareMark({ terminalId, language, ownTitle = true, store = share
       role="img"
       aria-label={text}
       title={ownTitle ? text : undefined}
-    />
+    >
+      {/* A bell in the colour of the mark: amber is taken by the tab's own "waiting" marks. */}
+      {called && <Bell size={12} fill="currentColor" aria-hidden="true" />}
+    </span>
   );
 }

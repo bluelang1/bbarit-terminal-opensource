@@ -208,18 +208,33 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--share-live);
+  /* A ring in every state: only the colour says which one. */
+  box-shadow: inset 0 0 0 2px var(--share-live);
 }
 .share-bar[data-state='paused'] .share-bar-dot,
 .share-mark[data-state='paused'] { background: transparent; box-shadow: inset 0 0 0 2px var(--share-paused); }
 .share-bar[data-state='lost'] .share-bar-dot,
 .share-mark[data-state='lost'] { background: transparent; box-shadow: inset 0 0 0 2px var(--share-bad); }
-/* Full, and with a halo: a paused one is an empty ring in the same colour. The halo takes no room in the tab. */
-.share-mark[data-called] { background: var(--share-paused); box-shadow: 0 0 0 2px color-mix(in srgb, var(--share-paused) 45%, transparent); }
-@media (prefers-reduced-motion: no-preference) {
-  .share-mark[data-called] { animation: share-mark-called 1.2s ease-out; }
+/* A guest called: a bell in place of the ring. The negative margin keeps the tab as wide as with the ring. */
+.share-mark[data-called] {
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  margin: -2px;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--share-live);
+  transform-origin: 50% 10%;
 }
-@keyframes share-mark-called { from { box-shadow: 0 0 0 0 var(--share-paused); } 60% { box-shadow: 0 0 0 5px transparent; } }
+@media (prefers-reduced-motion: no-preference) {
+  .share-mark[data-called] { animation: share-mark-called 0.9s ease 2; }
+}
+@keyframes share-mark-called {
+  20% { transform: rotate(-18deg); }
+  40% { transform: rotate(16deg); }
+  60% { transform: rotate(-10deg); }
+  80% { transform: rotate(6deg); }
+}
 .share-bar-label,
 .share-bar-message { overflow: hidden; text-overflow: ellipsis; }
 /* The message gives way first, then the badge; the label only when there is nothing left of them. The

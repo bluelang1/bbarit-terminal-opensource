@@ -275,10 +275,10 @@ watches, then reads "The host has to answer a question in the terminal" and can 
   waiting agents allow it, with the sound you chose there. It names the tab, but not the guest. No window
   comes forward by itself.
 - Until the question is answered, the bar below the terminal is amber and says who waits and how often they
-  called, **N connected** has a dot, and the share mark beside the tab's name is amber with a halo. Its
+  called, **N connected** has a dot, and the share mark beside the tab's name (a green ring) is a green bell. Its
   tooltip says the same.
 - The list of participants says "called just now" for a minute, or until the question is answered.
-- **A tab in a window of its own:** the notice and the amber mark appear in the main window only, and the bar
+- **A tab in a window of its own:** the notice and the bell appear in the main window only, and the bar
   in the tab's own window does not change, so you may miss a call while you work in another window of the
   app; no notification of the system comes then either. A click on it leads to
   the tab's place in the main window, where a button shows the other window. Such a tab has no list of
