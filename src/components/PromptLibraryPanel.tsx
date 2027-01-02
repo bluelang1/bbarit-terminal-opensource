@@ -346,7 +346,8 @@ export function PromptLibraryPanel({
           ›
         </button>
         {(projectPath || hasHistory || onOpenApprovalRequest) && (
-          <div style={{ display: 'flex', gap: 2, marginLeft: 4, minWidth: 0 }}>
+          // Narrow panel: the tabs scroll sideways instead of being cut off; the bar itself is not drawn.
+          <div style={{ display: 'flex', gap: 2, marginLeft: 4, minWidth: 0, overflowX: 'auto', scrollbarWidth: 'none' }}>
             {([...(projectPath ? ['project', 'all'] as const : []), ...(hasHistory ? ['history'] as const : []), ...(onOpenApprovalRequest ? ['approvals'] as const : [])]).map(scope => {
               const active = filterScope === scope;
               const count = scope === 'approvals' ? approvalRequests.length : 0;
@@ -360,8 +361,13 @@ export function PromptLibraryPanel({
                     // The label is the same for every project, so the name of this one is in the tip.
                     : scope === 'project' ? `${projectName?.trim() || getPathLabel(projectPath)}\n${t('promptLib.tabTip.project')}`
                     : t(`promptLib.tabTip.${scope}`)}
-                  onClick={() => selectTab(scope)}
+                  onClick={event => {
+                    // A tab that was half out of sight comes in whole (jsdom has no scrollIntoView).
+                    event.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+                    selectTab(scope);
+                  }}
                   style={{
+                    flexShrink: 0,
                     background: active ? 'rgba(255,255,255,0.15)' : 'none',
                     border: 'none', cursor: 'pointer', padding: '2px 6px', borderRadius: 'var(--brutal-radius)',
                     color: active ? '#fff' : 'rgba(255,255,255,0.4)',
