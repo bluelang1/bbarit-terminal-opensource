@@ -253,6 +253,10 @@ pub struct SharedTab {
     /// Which guests: `personal` or `all`. `personal` while they are off.
     pub requests_from: super::talk::RequestsFrom,
     pub allow_chat: bool,
+    /// Guests may call the host while the agent waits for an answer.
+    pub allow_nudge: bool,
+    /// While the agent waits for an answer: the number of that question, as in a call of a guest.
+    pub question: Option<u64>,
     /// Everybody who was here since the share exists, without those thrown out.
     pub participants: Vec<ParticipantView>,
     pub common: Option<CommonView>,
@@ -340,6 +344,8 @@ pub enum News {
     Order(super::talk::GuestOrder),
     Typing(TypingNews),
     Chat(ChatNews),
+    /// For the main window alone: one notice for one call.
+    Nudge(super::talk::Nudge),
 }
 
 /// One of the two answers that hold a token. No `Debug`.
@@ -697,7 +703,7 @@ impl ShareHost {
         let mut events = self.registry.subscribe();
         loop {
             let notice = match events.recv().await {
-                Ok(ShareEvent::Changed) => None,
+                Ok(ShareEvent::Changed | ShareEvent::Asks) => None,
                 // Chat may have been among what was lost.
                 Err(RecvError::Lagged(_)) => {
                     self.tell_state();
@@ -737,6 +743,10 @@ impl ShareHost {
                 Ok(ShareEvent::Reaction { share_id, change }) => {
                     let news = ChatNews { share_id, item: None, reaction: Some(change), reload: None };
                     (self.parts.tell)(News::Chat(news));
+                    continue;
+                }
+                Ok(ShareEvent::Nudge(nudge)) => {
+                    (self.parts.tell)(News::Nudge(nudge));
                     continue;
                 }
                 Err(RecvError::Closed) => return,
@@ -780,6 +790,8 @@ impl ShareHost {
                 allow_requests: s.allow_requests,
                 requests_from: s.requests_from,
                 allow_chat: s.allow_chat,
+                allow_nudge: s.allow_nudge,
+                question: s.question,
                 participants: s.participants,
                 common: s.common,
                 state,

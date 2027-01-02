@@ -63,6 +63,7 @@ export const fakeShare = (more: Partial<SharedTab> = {}): SharedTab => ({
   invites: [],
   allowRequests: false,
   allowChat: true,
+  allowNudge: true,
   participants: [],
   common: null,
   requestsFrom: 'personal',
@@ -79,6 +80,10 @@ export interface FakeShareApi extends ShareApi {
   join(shareId: string, name: string): ShareParticipant;
   leave(shareId: string, participantId: string): void;
   typing(shareId: string, ids: string[]): void;
+  /** Calls the host. The real server lets only so many of them through. */
+  nudge(shareId: string, participantId: string): void;
+  /** The agent waits with this question. Left out: it was answered. */
+  asks(shareId: string, question?: number): void;
   /** Another program is in front in the tab: the server turns requests off. */
   agentChanged(shareId: string): void;
   /** Returns the id of the request. Sent even when requests are off, unlike the real server. */
@@ -176,6 +181,7 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
   const notices = listeners<ShareNotice>();
   const requests = listeners<CollabRequest>();
   const typings = listeners<{ shareId: string; ids: string[] }>();
+  const nudges = listeners<Parameters<Parameters<ShareApi['onNudge']>[0]>[0]>();
   const chatNews = listeners<{ shareId: string; item: HostChatItem }>();
   const chatReloads = listeners<{ shareId: string }>();
   const wait = () => (delayMs ? new Promise<void>((done) => { setTimeout(done, delayMs); }) : Promise.resolve());
@@ -420,6 +426,14 @@ export function createFakeShareApi(initial: Partial<ShareHostView> = {}, options
       change(shareId, (s) => ({ ...s, allowRequests: on, requestsFrom: who }));
     },
     async allowChat({ shareId, on }) { find(shareId); change(shareId, (s) => ({ ...s, allowChat: on })); },
+    async allowNudge({ shareId, on }) { find(shareId); change(shareId, (s) => ({ ...s, allowNudge: on })); },
+    nudge(shareId, participantId) {
+      const { terminalId, participants, question = 0 } = find(shareId);
+      const { id, name, invite } = participants.find((p) => p.id === participantId)!;
+      nudges.tell({ shareId, terminalId, question, author: { id, name, invite } });
+    },
+    asks(shareId, question) { change(shareId, (s) => ({ ...s, question })); },
+    onNudge: nudges.on,
     async commonOpen({ shareId, open }) {
       if (!find(shareId).common) throw refusal('commonOff');
       // The token stays the same, but others may come with it than those who were allowed to ask.

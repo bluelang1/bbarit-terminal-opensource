@@ -237,6 +237,7 @@ fn rig_with(store: Arc<Memory>, cloudflared: Option<&str>) -> Rig {
                     News::Order(order) => serde_json::to_value(order),
                     News::Typing(typing) => serde_json::to_value(typing),
                     News::Chat(chat) => serde_json::to_value(chat),
+                    News::Nudge(nudge) => serde_json::to_value(nudge),
                 };
                 locked(&telling).push(news.unwrap());
             }),

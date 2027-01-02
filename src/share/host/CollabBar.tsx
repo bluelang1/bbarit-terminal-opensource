@@ -2,7 +2,7 @@
 // is fixed (COLLAB_BAR_HEIGHT), so the terminal above can be sized without measuring it.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Pause, Play, Users, type LucideIcon } from 'lucide-react';
+import { BellRing, Pause, Play, Users, type LucideIcon } from 'lucide-react';
 import { getTranslation, type Locale } from '../../i18n';
 import { isOtherAgentKind } from '../../terminal/agentReadiness';
 import { useManualTab } from '../../terminal/manualTab';
@@ -10,6 +10,7 @@ import { errorText, fill, noticeText, privateAddressText, reachBadge, useShareSt
 import { wayOf, type SharedTab } from './shareApi';
 import { activeInvites, shareStore, useShareForTerminal, type ShareStore } from './shareStore';
 import { CollabHoldNotice, LeftoverBar } from './CollabHoldNotice';
+import { useCallsOf } from './guestCalls';
 import { GuestRow } from './GuestRow';
 import { RequestWindow } from './RequestWindow';
 import { ShareConfirm } from './ShareConfirm';
@@ -150,15 +151,23 @@ function Bar({ share, store, terminalId, tabName, cliType, language, onManage, o
   const message = news || (state === 'live' && reach === 'tunnel' ? s.barOn : where);
   const badge = reachBadge(reach, s);
   const summary = news || !detail ? label : `${label} · ${detail}`;
+  // So do guests who wait for an answer. Their number is in the title, and in the row below.
+  const called = useCallsOf(shareId, s);
 
   return (
-    <div ref={barRef} className="share-bar" data-state={state} style={{ height: COLLAB_BAR_HEIGHT }}>
+    <div ref={barRef} className="share-bar" data-state={state} data-called={called ? true : undefined} style={{ height: COLLAB_BAR_HEIGHT }}>
+      {/* Another key for each call, so each one lights the bar up once. */}
+      {called && <span key={called.count} className="share-bar-flash" aria-hidden="true" />}
       <span className="share-bar-dot" aria-hidden="true" />
-      {/* All three can be cut off or left out in a narrow bar, the message first and the label last. */}
-      <span className="share-bar-label" title={[summary, badge, !news && message].filter(Boolean).join('\n')}><strong>{label}</strong>{summary.slice(label.length)}</span>
+      {/* All can be cut off or left out in a narrow bar, the message first and the label last. */}
+      <span className="share-bar-label" title={[summary, badge, !news && message].filter(Boolean).join('\n')}><strong>{label}</strong>{!called && summary.slice(label.length)}</span>
       {badge && <span className="share-host-badge">{badge}</span>}
+      {/* Always there: what comes together with its live region is not read out. */}
+      <span className="share-bar-called" role={called ? 'status' : undefined} aria-live="polite" title={called?.text}>
+        {called && <><BellRing size={14} aria-hidden="true" /><span>{called.text}</span></>}
+      </span>
       <span
-        className={`share-bar-message ${problem && problem.code !== 'cancelled' ? 'share-host-bad' : ''}`}
+        className={`share-bar-message ${news ? 'share-bar-news' : ''} ${problem && problem.code !== 'cancelled' ? 'share-host-bad' : ''}`}
         role="status"
         title={message || undefined}
       >

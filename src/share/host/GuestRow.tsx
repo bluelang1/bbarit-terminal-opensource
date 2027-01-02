@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MessageSquare, Users } from 'lucide-react';
 import { unreadOf, useShareChat } from './chatStore';
+import { useCallsOf } from './guestCalls';
 import { ParticipantsPopover } from './ParticipantsPopover';
 import type { RequestsFrom, SharedTab } from './shareApi';
 import { ShareConfirm } from './ShareConfirm';
@@ -54,6 +55,7 @@ export function GuestRow({ share, store, language, onChat = openShareChat }: Gue
   const approvals = useShareTab(terminalId)?.approvals ?? 'unknown';
   const unread = unreadOf(useShareChat(store, shareId));
   const names = useTypingNames(share, store, s);
+  const called = useCallsOf(shareId, s);
   const waiting = participants.reduce((sum, p) => sum + p.waiting, 0);
   // Out of the terminal pane, which may clip it, but inside the element with the theme.
   const layer = () => rowRef.current?.closest('.terminal-app') ?? document.body;
@@ -88,6 +90,15 @@ export function GuestRow({ share, store, language, onChat = openShareChat }: Gue
         />
         <span>{s.allowRequests}</span>
       </label>
+      <label className="share-guest-allow" title={s.allowNudgeHint}>
+        <input
+          type="checkbox"
+          checked={share.allowNudge}
+          disabled={busy}
+          onChange={(e) => { const on = e.target.checked; void run(() => store.api.allowNudge({ shareId, on })); }}
+        />
+        <span>{s.allowNudge}</span>
+      </label>
       {waiting > 0 && <span className="share-guest-waiting" title={s.waitingHint}>{fill(s.waiting, { count: waiting })}</span>}
       <span className={`share-guest-news ${problemText ? 'share-host-bad' : ''}`} aria-live="polite" title={news || undefined}>{news}</span>
       {participants.length > 0 && (
@@ -96,9 +107,11 @@ export function GuestRow({ share, store, language, onChat = openShareChat }: Gue
           type="button"
           aria-haspopup="dialog"
           aria-expanded={showsPeople}
-          title={s.peopleTitle}
+          title={called ? `${s.peopleTitle}\n${called.text}` : s.peopleTitle}
           onClick={() => setShowsPeople(true)}
         >
+          {/* The list says who called. */}
+          {called && <span className="share-guest-called" aria-hidden="true" />}
           <Users size={12} aria-hidden="true" /> {count} ▾
         </button>
       )}

@@ -18,6 +18,8 @@ import type { HostChatItem, SharedTab, ShareHostView } from './shareApi';
 import { SHARE_WARNING_SEEN_KEY, ShareDialog } from './ShareDialog';
 import { ShareMark } from './ShareMark';
 import { createShareStore, useShareForTerminal } from './shareStore';
+import { useGuestCalls } from './guestCalls';
+import { useShareStrings } from './strings';
 import { setShareTabs, type Approvals } from './shareUi';
 import { setAgentPresenceHost, type AgentPresence } from '../../terminal/agentPresence';
 import { dropInputBox, markInputBox, markLeftover } from '../../terminal/inputBox';
@@ -208,6 +210,11 @@ const STATES: Record<string, State> = {
   'chat, paused': { view: { shares: pausedWithPeople }, chats },
 
   // Why requests stand still. The button that clears the box needs a real terminal.
+  'bar, guests called': {
+    view: { shares: withPeople({ allowRequests: true, question: 1 }) },
+    // After the first state is there: a call about a share that is not known yet is dropped.
+    after: (api) => { setTimeout(() => [minsu, jiyoung].forEach(({ id }) => api.nudge('share-t1', id)), 1_500); },
+  },
   'bar, text of a guest left in the input box': {
     view: { shares: withPeople({ allowRequests: true }) },
     after: () => markLeftover('t1', jiyoung.name, Date.now()),
@@ -250,6 +257,7 @@ function Preview() {
     return { api, store: createShareStore(api) };
   };
   const [{ api, store }, setHost] = useState(() => make(state));
+  useGuestCalls(store, useShareStrings(language), { toast() {}, notify() {} });
   const { bg, text, accent } = THEMES[theme];
   const style = { '--bg-color': bg, '--text-color': text, '--accent-color': accent, height: '100vh', background: bg, color: text } as CSSProperties;
 

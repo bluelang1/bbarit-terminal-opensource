@@ -335,6 +335,19 @@ async fn what_one_guest_writes_to_the_host_no_other_guest_sees() {
     let mut three = join_common(&common, 3, "Juno").await;
     let three_id = welcome(&mut three).await[0]["you"].as_str().unwrap().to_string();
 
+    // A call goes to the window, while the agent waits for an answer and the share is live.
+    let blocked = crate::share::Status { state: crate::share::StatusKind::Blocked, kind: None };
+    assert!(rig.host.registry.publish_status("t1", Some(blocked)));
+    for expected in [json!({ "t": "nudge", "ok": true, "wait": 30 }), json!({ "t": "nudge", "ok": false, "wait": 30 })] {
+        say(&mut two, json!({ "t": "nudge" })).await;
+        let answer = read_until(&mut two, |m| m["t"] == "nudge").await;
+        assert_eq!(answer.last(), Some(&expected));
+    }
+    let author = json!({ "id": two_id, "name": "mina (2)", "invite": "common" });
+    let call = json!({ "shareId": share, "terminalId": "t1", "question": 1, "author": author });
+    rig.until("the call", |r| locked(&r.told).contains(&call)).await;
+    assert_eq!(locked(&rig.told).iter().filter(|n| **n == call).count(), 1);
+
     // Typing is about a request, so it counts only while those are taken.
     rig.allow(share, true).unwrap();
     say(&mut two, json!({ "t": "typing", "on": true })).await;

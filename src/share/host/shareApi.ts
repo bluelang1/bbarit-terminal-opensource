@@ -108,6 +108,10 @@ export interface SharedTab {
   allowRequests: boolean;
   requestsFrom: RequestsFrom;
   allowChat: boolean;
+  /** Guests may call the host while the agent waits for an answer. */
+  allowNudge: boolean;
+  /** While the agent waits for an answer: the number of that question. */
+  question?: number;
   /** Without those who were removed. */
   participants: ShareParticipant[];
   common: CommonInvite | null;
@@ -298,6 +302,12 @@ export interface ShareApi {
    */
   allowRequests(args: { shareId: string; on: boolean; who?: RequestsFrom }): Promise<void>;
   allowChat(args: { shareId: string; on: boolean }): Promise<void>;
+  allowNudge(args: { shareId: string; on: boolean }): Promise<void>;
+  /**
+   * A guest calls the host, because the agent waits for an answer. For the main window only. The server has
+   * checked already that it waits, and that nobody calls too often. `question` as in SharedTab.
+   */
+  onNudge(fn: (call: { shareId: string; terminalId: string; question: number; author: Pick<ShareParticipant, 'id' | 'name' | 'invite'> }) => void): Promise<() => void>;
   /**
    * Lets new people in again after somebody was removed or blocked, with the same token: who has it
    * can come back as somebody else. A new token opens it too, and keeps them out.
@@ -436,6 +446,8 @@ function toSharedTab(v: unknown): SharedTab | null {
     // Only a clear yes lets anybody type.
     allowRequests: v.allowRequests === true,
     allowChat: v.allowChat !== false,
+    allowNudge: v.allowNudge !== false,
+    question: typeof v.question === 'number' ? v.question : undefined,
     participants: list(v.participants, toParticipant),
     common: isObject(v.common)
       ? {
@@ -601,6 +613,13 @@ export const tauriShareApi: ShareApi = {
   setHostName: (args) => invoke('share_set_host_name', args),
   allowRequests: (args) => invoke('share_allow_requests', args),
   allowChat: (args) => invoke('share_allow_chat', args),
+  allowNudge: (args) => invoke('share_allow_nudge', args),
+  onNudge: (fn) => listenTo('share-nudge', (v) => {
+    if (!isObject(v) || !isObject(v.author) || !text(v.shareId) || !text(v.terminalId) || !text(v.author.id)) return null;
+    if (typeof v.question !== 'number') return null;
+    const { id, name, invite } = v.author;
+    return { shareId: text(v.shareId), terminalId: text(v.terminalId), question: v.question, author: { id: text(id), name: text(name), invite: inviteKind(invite) } };
+  }, fn),
   commonOpen: (args) => invoke('share_common_open', args),
   onChatReload: (fn) => listenTo('share-chat', (v) => (isObject(v) && v.reload === true && text(v.shareId)
     ? { shareId: text(v.shareId) }

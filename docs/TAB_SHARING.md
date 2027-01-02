@@ -261,6 +261,36 @@ after the restart may not be enough. Look at the box first: Enter sends what is 
 
 What Ctrl+U and Ctrl+C do to the text was measured in Claude Code 2.1.358, and in no other agent.
 
+### When a guest calls you
+
+While the agent waits for an approval or an answer, only you can go on. Every guest, also one who only
+watches, then reads "The host has to answer a question in the terminal" and can press **Call the host**.
+
+- They read it once the question has been open for 1.5 seconds. A dialog that the app approves by itself is
+  gone before that.
+- The app shows one notice with the guest's name and the tab; click it to go there. More calls about the same
+  question go into the same notice with a count; the next question starts a new one. A name that the guest
+  chose says so. The notice goes away when the question is answered.
+- While no window of the app has the focus, the system shows a notification too, if your settings for
+  waiting agents allow it, with the sound you chose there. It names the tab, but not the guest. No window
+  comes forward by itself.
+- Until the question is answered, the bar below the terminal is amber and says who waits and how often they
+  called, **N connected** has a dot, and the share mark beside the tab's name (a green ring) is a green bell. Its
+  tooltip says the same.
+- The list of participants says "called just now" for a minute, or until the question is answered.
+- **A tab in a window of its own:** the notice and the bell appear in the main window only, and the bar
+  in the tab's own window does not change, so you may miss a call while you work in another window of the
+  app; no notification of the system comes then either. A click on it leads to
+  the tab's place in the main window, where a button shows the other window. Such a tab has no list of
+  participants, so there is no "called just now" either.
+- A call types nothing and answers nothing.
+- Each guest can call once in 30 seconds, and all guests of the tab together three times a minute. The page
+  counts down. A guest whose input you blocked cannot call.
+- **Allow calls** in the row below the terminal turns it off for this share: guests still read why
+  everything stopped, without the button. It is on at first and, like **Allow chat**, **not saved**: after a
+  restart of the app calls are on again as soon as you start the share again.
+- An agent that does not report its state to the app never shows this to guests.
+
 ### Blocking and removing somebody
 
 Press **N connected** in the row below the terminal for the list of participants.
@@ -655,6 +685,7 @@ Commands of the app's windows for this part:
 | `share_common_create`, `share_common_secret`, `share_common_set_max`, `share_common_open`, `share_common_off` | the common invite. `create` on one that exists makes a new token; `open` keeps the token. `create`, `off` and opening a closed one set `requestsFrom` from `all` to `personal` |
 | `share_allow_chat`, `share_chat_send`, `share_chat_list` | chat |
 | `share_chat_react` | sets the host's reaction to a message or takes it back (`on`). Returns nothing: the change comes as an event. Fails with `messageGone` and `reactionsFull`, besides the errors of `share_chat_send` |
+| `share_allow_nudge`, event `share-nudge` | guests who call the host (limits in `nudge.rs`, notice in `guestCalls.tsx`) |
 
 Events: `share-request` and `share-request-withdrawn` (main window only), `share-typing`, and `share-chat`
 (with `reaction` instead of `item` for a reaction, and with `reload: true` when some were missed).

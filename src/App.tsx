@@ -25684,6 +25684,7 @@ Office project scaffold created by BBARIT Terminal.
             window.clearTimeout(taskToastTimersRef.current[id]);
             taskToastTimersRef.current[id] = window.setTimeout(() => dismissTaskToast(id), 10_000);
           }}
+          dismissToast={dismissTaskToast}
           notify={(title, body) => sendAgentOsNotification(title, body, agentSettings)}
           typing={{
             readTail: (id, rows = 12) => readTerminalTail(id, rows),

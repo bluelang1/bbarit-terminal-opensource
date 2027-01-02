@@ -25,6 +25,9 @@ mod orders;
 #[path = "reactions.rs"]
 mod reactions;
 pub use orders::{GuestOrder, OrderKind};
+#[path = "nudge.rs"]
+mod nudge;
+pub use nudge::Nudge;
 
 /// Requests of one guest that wait for an answer or for their turn.
 pub const MAX_WAITING: usize = 3;
@@ -67,6 +70,8 @@ impl Default for Patience {
 pub struct Perm {
     pub request: bool,
     pub chat: bool,
+    /// To call the host, whenever the agent waits for an answer.
+    pub nudge: bool,
 }
 
 /// Everybody who was let in, by the same id for as long as the share exists.
@@ -190,12 +195,14 @@ pub(super) struct Room {
     reacted: Bucket,
     chats: Chats,
     pub orders: orders::Orders,
+    nudges: nudge::Nudges,
 }
 
 impl Default for Room {
     fn default() -> Self {
         Self {
             orders: orders::Orders::default(),
+            nudges: nudge::Nudges::default(),
             requests: None,
             stops: 0,
             allow_chat: true,
@@ -588,7 +595,11 @@ impl Registry {
             let Some(person) = room.person(&guest.participant) else {
                 continue;
             };
-            let perm = Perm { request: !*paused && room.may_ask(&person.id), chat: room.allow_chat && !person.muted };
+            let perm = Perm {
+                request: !*paused && room.may_ask(&person.id),
+                chat: room.allow_chat && !person.muted,
+                nudge: !*paused && room.may_nudge(&person.id),
+            };
             super::registry::replace_if_new(&guest.perm, perm);
             super::registry::replace_if_new(&guest.people, people.clone());
             let others = typing.iter().filter(|id| **id != guest.participant).cloned().collect();

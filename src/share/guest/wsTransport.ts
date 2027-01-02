@@ -225,6 +225,7 @@ export function createWsTransport({ url, tokens, identity, createSocket = u => n
       return id;
     },
     order: (what, ref) => send({ t: what, ref }),
+    nudge: () => send({ t: 'nudge' }),
     setTyping,
   };
 }

@@ -83,6 +83,7 @@ pub fn setup(app: &AppHandle, terminals: Arc<PtySelection>) {
                     News::Order(order) => windows.emit_to(MAIN_WINDOW, "share-request-order", order),
                     News::Typing(typing) => windows.emit("share-typing", typing),
                     News::Chat(chat) => windows.emit("share-chat", chat),
+                    News::Nudge(nudge) => windows.emit_to(MAIN_WINDOW, "share-nudge", nudge),
                 };
             }),
         },
@@ -221,6 +222,12 @@ fn requests_from(who: Option<String>) -> Result<RequestsFrom, ShareError> {
 #[tauri::command(async)]
 pub fn share_allow_chat(host: Host<'_>, share_id: String, on: bool) -> Result<(), ShareError> {
     host.allow_chat(&id(share_id, "shareId")?, on)
+}
+
+/// Whether guests may call the host while the agent waits for an answer.
+#[tauri::command(async)]
+pub fn share_allow_nudge(host: Host<'_>, share_id: String, on: bool) -> Result<(), ShareError> {
+    host.allow_nudge(&id(share_id, "shareId")?, on)
 }
 
 #[tauri::command]

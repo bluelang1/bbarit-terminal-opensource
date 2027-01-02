@@ -179,7 +179,8 @@ function collabMessages(): unknown[] {
   while (others.length < writers) others.push({ id: `p${others.length + 2}`, name: names[others.length % 5] });
   const count = numberParam('chats');
   return [
-    { t: 'perm', request: params.get('requests') === 'on', chat: params.get('chat') !== 'off' },
+    // ?calls=off (with ?status=blocked): the host does not want to be called
+    { t: 'perm', request: params.get('requests') === 'on', chat: params.get('chat') !== 'off', nudge: params.get('calls') !== 'off' },
     { ...people, list: [name ? { id: 'p1', name, common: true } : people.list[0], ...others] },
     { ...typing, ids: others.slice(0, writers).map(({ id }) => id) },
     params.get('chats') === 'sample' ? { t: 'chats', items: sampleMessages() } : count === undefined ? chats :{ t: 'chats', items: messages(count) },
@@ -229,6 +230,8 @@ async function operate() {
     await pause();
     if (react === 'panel') find('.share-react-more')?.click();
   }
+  // ?call=1 (with ?status=blocked): the host is called, once the banner is there
+  if (params.has('call')) setTimeout(() => find('.share-needed button')?.click(), 2_000);
   const draft = numberParam('draft');
   if (draft) write('가나다 '.repeat(draft).slice(0, draft));
 }
@@ -350,6 +353,10 @@ function fakeTransport(): ShareTransport {
       return id;
     },
     setTyping() {},
+    nudge() {
+      setTimeout(() => send(fixture.server.nudge), 20);
+      return true;
+    },
   };
 }
 

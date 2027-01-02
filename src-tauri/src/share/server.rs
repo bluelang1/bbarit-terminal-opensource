@@ -767,6 +767,7 @@ impl Inbound {
                 registry.react(*guest, &id, &reference, &emoji, on);
             }
             Ok(ClientMsg::Typing { on }) => registry.typing(*guest, on),
+            Ok(ClientMsg::Nudge {}) => registry.nudge(*guest),
             Ok(ClientMsg::Cancel { reference }) if is_message_id(&reference) => {
                 registry.order(*guest, OrderKind::Cancel, &reference);
             }
@@ -1088,8 +1089,8 @@ impl Wire<'_> {
     }
 
     async fn say_perm(&mut self, guest: &mut Guest) -> Result<(), Stop> {
-        let Perm { request, chat } = *guest.perm.borrow_and_update();
-        self.say(ServerMsg::Perm { request, chat }).await
+        let Perm { request, chat, nudge } = *guest.perm.borrow_and_update();
+        self.say(ServerMsg::Perm { request, chat, nudge }).await
     }
 
     async fn say_people(&mut self, guest: &mut Guest) -> Result<(), Stop> {
@@ -1485,7 +1486,7 @@ mod tests {
         async fn event(&mut self) -> ShareEvent {
             loop {
                 let event = timeout(PATIENCE, self.events.recv()).await.expect("no event").unwrap();
-                if event != ShareEvent::Changed {
+                if !matches!(event, ShareEvent::Changed | ShareEvent::Asks) {
                     return event;
                 }
             }
@@ -1625,7 +1626,7 @@ mod tests {
             json!({ "t": "status", "status": { "state": "blocked", "kind": "permission" } })
         );
         assert_eq!(message(&mut client).await, json!({ "t": "history", "items": [] }));
-        assert_eq!(message(&mut client).await, json!({ "t": "perm", "request": false, "chat": true }));
+        assert_eq!(message(&mut client).await, json!({ "t": "perm", "request": false, "chat": true, "nudge": true }));
         let mina = json!({ "id": invite.invite_id, "name": "Mina" });
         assert_eq!(message(&mut client).await, json!({ "t": "people", "list": [mina] }));
         assert_eq!(message(&mut client).await, json!({ "t": "chats", "items": [] }));

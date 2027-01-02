@@ -21,6 +21,7 @@ import {
 } from './guestTerminal';
 import { historyTime } from './historyList';
 import { HistoryPanel, type PanelTab } from './HistoryPanel';
+import { HostNeeded } from './HostNeeded';
 import { guestKey } from './keys';
 import {
   DEFAULT_HISTORY, DEFAULT_STYLE, HEADER_SHRINKS_AFTER, historyOpenAtFirst, historyWidth, layoutFor, loadPrefs, maxHistory, MIN_HISTORY,
@@ -136,7 +137,17 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   /** When the picture last changed, taken when it stops being live. 0 = there is none. */
   const [lastUpdate, setLastUpdate] = useState(0);
   const live = state.phase === 'live';
-  const collab = useCollab(transport, strings, hello, history, live);
+  /** An approval or a question is open in the terminal. Only the host can answer it. */
+  const asksHost = live && status?.state === 'blocked';
+  // Not at once: some dialogs the host's app approves by itself, and those are gone within this time.
+  const [asksLong, setAsksLong] = useState(false);
+  useEffect(() => {
+    if (!asksHost) return;
+    const timer = setTimeout(() => setAsksLong(true), 1_500);
+    return () => { clearTimeout(timer); setAsksLong(false); };
+  }, [asksHost]);
+  const needsHost = asksHost && asksLong;
+  const collab = useCollab(transport, strings, hello, history, live, needsHost);
   const { receive, phaseChanged, readRoom, canRequest } = collab;
   const [drafts, setDrafts] = useState(NO_DRAFTS);
   const setDraft = (place: keyof Drafts, next: Draft) => setDrafts(old => ({ ...old, [place]: next }));
@@ -157,7 +168,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const panelWidth = historyWidth(prefs.historyWidth, size.width);
   // Not measured (yet): treated as a large view.
   const minFont = minFontFor(size.height || Infinity);
-  const roomAbove = roomAboveFor(layout);
+  const roomAbove = roomAboveFor(layout, needsHost);
   const frameRef = useRef({ minFont, roomAbove });
   frameRef.current = { minFont, roomAbove };
   const [compact, setCompact] = useState(false);
@@ -515,14 +526,17 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
             )}
           </div>
         </main>
-        <RequestBox
-          key={asksToken ? 'outside' : 'inside'} // who comes in next starts with a box that was never open
-          strings={strings} hidden={askHidden} live={live} allowed={canRequest} me={collab.me} rows={collab.rows} writers={collab.writers}
-          line={collab.line} orders={collab.orders} onOrder={collab.order}
-          draft={drafts.request} onDraft={next => setDraft('request', next)} onSend={sendRequest} fieldRef={requestRef}
-          onLeave={() => areaRef.current?.focus()} onWriting={on => transport.setTyping(on)}
-          onPutBack={row => { fill(row.text); collab.dismissRequest(row); }} onDismiss={row => collab.dismissRequest(row)}
-        />
+        <div className="share-foot">
+          <HostNeeded waiting={needsHost} call={collab.call} onCall={collab.callHost} strings={strings} />
+          <RequestBox
+            key={asksToken ? 'outside' : 'inside'} // who comes in next starts with a box that was never open
+            strings={strings} hidden={askHidden} live={live} allowed={canRequest} me={collab.me} rows={collab.rows} writers={collab.writers}
+            line={collab.line} orders={collab.orders} onOrder={collab.order}
+            draft={drafts.request} onDraft={next => setDraft('request', next)} onSend={sendRequest} fieldRef={requestRef}
+            onLeave={() => areaRef.current?.focus()} onWriting={on => transport.setTyping(on)}
+            onPutBack={row => { fill(row.text); collab.dismissRequest(row); }} onDismiss={row => collab.dismissRequest(row)}
+          />
+        </div>
         <div className="share-tools" ref={toolsRef} hidden={toolsHidden}>
           {layout !== 'short' && (
             <button {...toggle} className="share-history-toggle">

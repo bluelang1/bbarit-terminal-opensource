@@ -7,6 +7,7 @@ import {
   chatDisconnected, EMPTY_CHAT, markRead, withChat, withChatAnswer, withChats, withOutgoing, withoutOutgoing, withoutRefusedReaction,
   withReacting, withReactionAnswer, withReactionChange, type ChatLog,
 } from './chat';
+import type { HostCall } from './HostNeeded';
 import { orderText } from './LineList';
 import { personText } from './Names';
 import { reasonOf, stateName } from './RequestBox';
@@ -18,8 +19,8 @@ import type { ShareState, ShareTransport } from './transport';
 
 type Hello = Extract<ServerMsg, { t: 'hello' }>;
 type Queue = Extract<ServerMsg, { t: 'queue' }>;
-type Perm = { request: boolean; chat: boolean };
-type CollabMsg = Extract<ServerMsg, { t: 'hello' | 'queue' | 'perm' | 'people' | 'typing' | 'result' | 'chats' | 'chat' | 'reaction' }>;
+type Perm = { request: boolean; chat: boolean; nudge?: boolean };
+type CollabMsg = Extract<ServerMsg, { t: 'hello' | 'queue' | 'perm' | 'people' | 'typing' | 'result' | 'nudge' | 'chats' | 'chat' | 'reaction' }>;
 
 const NOTHING_ALLOWED: Perm = { request: false, chat: false };
 const NO_ORDERS: Orders = {};
@@ -30,7 +31,10 @@ const ORDER_NOTE_FOR = 6_000;
 /** Longer texts are not read out whole. */
 const SPOKEN_CHARS = 200;
 
-export function useCollab(transport: ShareTransport, strings: GuestStrings, hello: Hello | null, history: HistoryItem[], live: boolean) {
+/** `waiting`: the agent waits for an answer of the host. */
+export function useCollab(
+  transport: ShareTransport, strings: GuestStrings, hello: Hello | null, history: HistoryItem[], live: boolean, waiting: boolean,
+) {
   /** null = this server never said anything about it. */
   const [perm, setPerm] = useState<Perm | null>(null);
   const [people, setPeople] = useState<Person[] | null>(null);
@@ -38,6 +42,7 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
   const [sent, setSent] = useState<SentRequest[]>([]);
   const [queue, setQueue] = useState<Queue | null>(null);
   const [orders, setOrders] = useState<Orders>(NO_ORDERS);
+  const [call, setCall] = useState<HostCall | null>(null);
   const [chat, setChat] = useState<ChatLog>(EMPTY_CHAT);
   /** For the live region: `n` makes the same words new again. */
   const [spoken, setSpoken] = useState({ n: 0, text: '' });
@@ -67,7 +72,7 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
         setOrders(NO_ORDERS);
         break;
       case 'queue': setQueue(msg); break;
-      case 'perm': setPerm({ request: msg.request, chat: msg.chat }); break;
+      case 'perm': setPerm({ request: msg.request, chat: msg.chat, nudge: msg.nudge }); break;
       case 'people': setPeople(msg.list); break;
       case 'typing': setTyping(msg.ids); break;
       case 'result':
@@ -83,6 +88,12 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
         if (on && item && item.room === shownRoom.current && item.from.id === youRef.current && by.id !== youRef.current) {
           speak(stringsRef.current.reacted(personText(by, false, stringsRef.current), emoji));
         }
+        break;
+      }
+      case 'nudge': {
+        const until = Date.now() + msg.wait * 1_000;
+        // A late answer to a press about the last question says nothing about the next one.
+        setCall(old => ({ called: msg.ok && old === 'asked', until }));
         break;
       }
       case 'chats': setChat(old => withChats(old, msg.items, youRef.current)); break;
@@ -102,6 +113,8 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
     // What waits, and what became of the last click, only a new connection can tell.
     setQueue(null);
     setOrders(NO_ORDERS);
+    // The server still counts the time since the last call.
+    setCall(old => (old === 'asked' ? null : old));
     if (phase === 'token' || phase === 'name') {
       // Nobody who is asked for a token again keeps what others wrote.
       youRef.current = null;
@@ -109,6 +122,7 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
       setPeople(null);
       setTyping([]);
       setSent([]);
+      setCall(null);
       setChat(EMPTY_CHAT);
       setSpoken(({ n }) => ({ n: n + 1, text: '' }));
       return;
@@ -117,6 +131,18 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
     setSent(afterDisconnect);
     setChat(chatDisconnected);
   }, []);
+
+  // The host was not called to the next question, but the time still runs.
+  useEffect(() => {
+    if (!waiting) setCall(old => (old === 'asked' ? null : old?.called ? { ...old, called: false } : old));
+  }, [waiting]);
+  // Said once, when the answer comes.
+  useEffect(() => {
+    if (!waiting || !call || call === 'asked') return;
+    const left = Math.ceil((call.until - Date.now()) / 1_000);
+    const { called, callWait } = stringsRef.current;
+    if (left > 0) speak(call.called ? called(left) : callWait(left));
+  }, [call, speak]);
 
   const you = hello?.you ?? null;
   // What this guest has cancelled is gone at once: the line and the history come later. A row that the
@@ -190,6 +216,8 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
   // A server without `queue` or `react` in its greeting would end the connection for these messages.
   const takesOrders = canRequest && hello?.queue === true && transport.order !== undefined;
   const takesReactions = live && perm?.chat === true && hello?.react === true && transport.react !== undefined;
+  // And one that says nothing of `nudge` for that one.
+  const takesCalls = live && waiting && perm?.nudge === true && transport.nudge !== undefined;
   return {
     /** undefined: this guest can only see those of others. */
     react: takesReactions ? (ref: string, emoji: string, on: boolean) => {
@@ -197,7 +225,7 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
       if (id) setChat(old => withReacting(old, { id, ref, emoji, on }));
     } : undefined,
     reactionProblem: reactionProblem(),
-    receive, phaseChanged, perm, chat, spoken, rows, you, line, orders,
+    receive, phaseChanged, perm, chat, spoken, rows, you, line, orders, call,
     /** Known only while connected. */
     people: hereNow,
     // The host can take a self-chosen name away while the guest is here: the list is newer.
@@ -205,6 +233,11 @@ export function useCollab(transport: ShareTransport, strings: GuestStrings, hell
     canRequest,
     canChat: live && perm?.chat === true,
     writers: (live ? typing : []).flatMap(id => (id === you ? [] : people?.find(person => person.id === id) ?? [])),
+    /** Calls the host. Does nothing while it is too early. undefined: that cannot be asked for. */
+    callHost: takesCalls ? () => {
+      if (call === 'asked' || (call && Date.now() < call.until)) return;
+      if (transport.nudge?.()) setCall('asked');
+    } : undefined,
     /** Takes an own waiting request back, or wants it typed now. undefined: neither can be asked for. */
     order: takesOrders ? (what: 'cancel' | 'send', ref: string) => {
       if (transport.order?.(what, ref)) setOrders(old => ({ ...old, [ref]: { what, state: 'asked' } }));

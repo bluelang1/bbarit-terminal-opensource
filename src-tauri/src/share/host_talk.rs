@@ -166,6 +166,10 @@ impl ShareHost {
         Ok(self.registry.allow_chat(share_id, on)?)
     }
 
+    pub fn allow_nudge(&self, share_id: &str, on: bool) -> Result<(), ShareError> {
+        Ok(self.registry.allow_nudge(share_id, on)?)
+    }
+
     /// The window's answer to a request. False: too late, it must never be typed.
     pub fn answer_request(&self, request_id: &str, refused: Option<RefusedReason>) -> bool {
         self.registry.answer_request(request_id, refused)

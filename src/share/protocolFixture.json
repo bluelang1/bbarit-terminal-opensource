@@ -14,10 +14,11 @@
       ]
     },
     "queue": { "t": "queue", "ids": ["rq2", "rq3"], "head": { "ref": "rq2", "authorCanSend": true } },
-    "perm": { "t": "perm", "request": true, "chat": true },
+    "perm": { "t": "perm", "request": true, "chat": true, "nudge": true },
     "people": { "t": "people", "list": [{ "id": "p1", "name": "민수" }, { "id": "p2", "name": "지영", "common": true }] },
     "typing": { "t": "typing", "ids": ["p2"] },
     "result": { "t": "result", "id": "c1", "ok": false, "reason": "queue-full" },
+    "nudge": { "t": "nudge", "ok": true, "wait": 30 },
     "chats": {
       "t": "chats",
       "items": [
@@ -36,6 +37,7 @@
     "end": { "t": "end", "reason": "ended" }
   },
   "client": {
+    "nudge": { "t": "nudge" },
     "auth": { "t": "auth", "v": 2, "token": "tok-of-t1", "guest": "guest-key-of-g1-aaaaaaaaaa", "name": "민수" },
     "request": { "t": "request", "id": "c1", "text": "커버리지도 같이 봐줘" },
     "chat": { "t": "chat", "id": "c2", "room": "host", "text": "잠깐 통화 가능하세요?" },

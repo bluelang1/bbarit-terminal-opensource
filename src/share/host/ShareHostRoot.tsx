@@ -8,6 +8,7 @@ import { noteAgentPresenceElsewhere } from '../../terminal/agentPresence';
 import type { EndReason } from '../protocol';
 import type { InstallHost } from './CloudflaredInstall';
 import { startCollabQueue, type CollabTyping } from './collabQueueHost';
+import { useGuestCalls } from './guestCalls';
 import { shareError, type ShareNotice } from './shareApi';
 import { ShareConfirm } from './ShareConfirm';
 import { ShareDialog } from './ShareDialog';
@@ -44,6 +45,8 @@ export interface ShareHostRootProps {
   hostName: string;
   onHostNameChange(name: string): void;
   toast(toast: ShareToast): void;
+  /** Takes a toast away, if it is still there. */
+  dismissToast?(id: string): void;
   /** A notification of the system. */
   notify(title: string, body: string): void;
   /** For the requests of guests. Without it nobody takes them, and the server tells the guests so. */
@@ -92,6 +95,8 @@ export function ShareHostRoot(props: ShareHostRootProps) {
     toast({ id: `share-chat:${shareId}`, terminalId: share.terminalId, title: texts.chatNews, text: share.tabName });
     windowIsAway().then((away) => { if (away) notify(texts.chatNews, share.tabName); }).catch(() => {});
   }), [store]);
+
+  useGuestCalls(store, s, props);
 
   const shownName = hostName.trim() || s.hostFallback;
   useSharePublisher({ hostName: shownName, store });

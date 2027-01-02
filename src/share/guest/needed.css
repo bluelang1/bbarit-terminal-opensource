@@ -1,0 +1,59 @@
+/* The banner of HostNeeded.tsx, above the request box, in every look and layout. */
+
+/* It and the request box share one place. */
+.share-foot { grid-area: ask; min-width: 0; }
+.share-needed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  box-sizing: border-box;
+}
+.share-needed > p { flex: 1 1 180px; margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.share-needed[data-shown] {
+  margin-top: 14px;
+  padding: 7px 8px 7px 14px;
+  border: 3px solid var(--share-edge);
+  border-radius: var(--share-round);
+  background: var(--share-yellow);
+  color: #111;
+}
+.share-needed-note { font-size: 13px; font-variant-numeric: tabular-nums; }
+/* Not the yellow of the other main buttons: the banner has that. The calm style keeps its own. */
+.share-guest .share-needed button { background: var(--share-card); color: var(--share-ink); }
+.share-guest .share-needed button[aria-disabled="true"] { opacity: 0.6; box-shadow: none; cursor: default; transform: none; }
+
+[data-layout="tall"] .share-needed[data-shown] { margin: 0; padding: 6px 10px; border-width: 0 0 3px; border-radius: 0; }
+
+/* The terminal has all of the height, and the question is at its bottom: under the small header. */
+[data-layout="short"] .share-foot { z-index: 2; }
+[data-layout="short"] .share-needed[data-shown] {
+  position: absolute;
+  top: calc(52px + env(safe-area-inset-top));
+  right: calc(8px + env(safe-area-inset-right));
+  max-width: calc(100% - 16px);
+  margin: 0;
+  padding: 3px 4px 3px 12px;
+}
+[data-layout="short"][data-open] .share-needed[data-shown] {
+  right: calc(8px + env(safe-area-inset-right) + min(340px, 50%));
+  max-width: calc(100% - 16px - min(340px, 50%));
+}
+[data-layout="short"] .share-needed > p { flex-basis: auto; }
+
+.share-guest[data-style="calm"] .share-needed[data-shown] {
+  border-width: 1px;
+  border-color: var(--share-warning);
+  background: var(--share-card);
+  color: var(--share-ink);
+}
+.share-guest[data-style="calm"] .share-needed > p { font-weight: 600; }
+.share-guest[data-style="calm"][data-layout="tall"] .share-needed[data-shown] { border-width: 1px 0; }
+.share-guest[data-style="calm"] .share-needed-note { color: var(--share-muted); }
+.share-guest[data-style="calm"] .share-needed button[aria-disabled="true"] {
+  border: 1px dashed var(--share-line);
+  background: transparent;
+  color: var(--share-muted);
+  opacity: 1;
+  filter: none;
+}
