@@ -1,7 +1,8 @@
 // The chat as this page knows it: what the server sent, what is on its way, what was not read yet.
 
 import { cleanChat } from '../emojiText';
-import { MAX_ROOM_CHATS, type ChatItem, type ChatRoom, type RefusedReason, type ServerMsg } from '../protocol';
+import { MAX_ROOM_CHATS, type ChatItem, type ChatRoom, type ReactionChange, type RefusedReason, type ServerMsg } from '../protocol';
+import { applyReaction, type PendingReaction } from '../reactions/reactions';
 
 export interface OutgoingChat {
   id: string;
@@ -13,17 +14,25 @@ export interface OutgoingChat {
   failed?: { reason?: RefusedReason } | 'lost';
 }
 
+/** A reaction, or taking one back, without a yes of the server. */
+export interface OutgoingReaction extends PendingReaction {
+  id: string;
+  /** The server said no: a word of the protocol, or '' when it gave none. */
+  refused?: string;
+}
+
 export interface ChatLog {
   /** Oldest first, both rooms. */
   items: readonly ChatItem[];
   /** Ids. */
   unread: ReadonlySet<string>;
   outgoing: readonly OutgoingChat[];
+  reacting: readonly OutgoingReaction[];
   /** The server has sent the whole list once: what comes from now on is new. */
   loaded: boolean;
 }
 
-export const EMPTY_CHAT: ChatLog = { items: [], unread: new Set(), outgoing: [], loaded: false };
+export const EMPTY_CHAT: ChatLog = { items: [], unread: new Set(), outgoing: [], reacting: [], loaded: false };
 
 /** The whole list, after every connection. What was missed in between is unread. */
 export function withChats(log: ChatLog, items: readonly ChatItem[], you: string | null): ChatLog {
@@ -34,6 +43,7 @@ export function withChats(log: ChatLog, items: readonly ChatItem[], you: string 
   // would be shown as lost.
   const isSame = (delivered: string, sent: string) => delivered.trim() === cleanChat(sent).trim();
   return {
+    ...log,
     items,
     unread: new Set(unread.map(({ id }) => id)),
     // The answer was lost, the message was not.
@@ -74,7 +84,29 @@ export function withChatAnswer(log: ChatLog, { id, ok, reason }: Extract<ServerM
   return { ...log, outgoing: log.outgoing.map(message => (message.id === id ? { ...message, failed } : message)) };
 }
 
+/** Never unread, and nothing for a message that is not here. */
+export function withReactionChange(log: ChatLog, change: ReactionChange): ChatLog {
+  const items = applyReaction(log.items, change);
+  return items === log.items ? log : { ...log, items };
+}
+
+/** The reason of an older one is over with it. */
+export const withReacting = (log: ChatLog, reaction: OutgoingReaction): ChatLog =>
+  ({ ...log, reacting: [...log.reacting.filter(({ refused }) => refused === undefined), reaction] });
+
+/** What was taken has come as a `reaction` before; what was not goes back, and leaves its reason. */
+export function withReactionAnswer(log: ChatLog, { id, ok, reason }: Extract<ServerMsg, { t: 'result' }>): ChatLog {
+  const asked = log.reacting.find(reaction => reaction.id === id);
+  if (!asked) return log;
+  const others = log.reacting.filter(reaction => reaction !== asked && (ok || reaction.refused === undefined));
+  return { ...log, reacting: ok ? others : [...others, { ...asked, refused: reason ?? '' }] };
+}
+
+export const withoutRefusedReaction = (log: ChatLog, id: string): ChatLog =>
+  ({ ...log, reacting: log.reacting.filter(reaction => reaction.id !== id) });
+
+/** Reactions are not marked as lost: the list of the next connection shows what became of them. */
 export function chatDisconnected(log: ChatLog): ChatLog {
-  if (log.outgoing.every(({ failed }) => failed)) return log;
-  return { ...log, outgoing: log.outgoing.map(message => (message.failed ? message : { ...message, failed: 'lost' as const })) };
+  if (log.reacting.length === 0 && log.outgoing.every(({ failed }) => failed)) return log;
+  return { ...log, reacting: [], outgoing: log.outgoing.map(message => (message.failed ? message : { ...message, failed: 'lost' as const })) };
 }

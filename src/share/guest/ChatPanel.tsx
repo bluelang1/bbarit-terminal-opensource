@@ -5,12 +5,16 @@
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { layoutChat, timeLineText } from '../chatLayout';
 import { MAX_CHAT_CHARS, type ChatRoom } from '../protocol';
+import { MessageReactions, ReactionPlace } from '../reactions/MessageReactions';
+import { useHeldScroll } from '../reactions/useHeldScroll';
+import { useReactions } from '../reactions/useReactions';
+import { copyText } from './browser';
 import { unreadIn, type ChatLog, type OutgoingChat } from './chat';
 import { ChatText } from './ChatText';
 import { Composer } from './Composer';
 import type { Draft } from './draft';
 import { historyTime } from './historyList';
-import { PersonName } from './Names';
+import { PersonName, personText } from './Names';
 import { EmptyBubble } from './Stamp';
 import type { GuestStrings } from './strings';
 
@@ -36,11 +40,16 @@ export interface ChatPanelProps {
   onLeave(): void;
   onPutBack(message: OutgoingChat): void;
   onDismiss(message: OutgoingChat): void;
+  /** Not set: reactions can only be seen. */
+  onReact?(ref: string, emoji: string, on: boolean): void;
+  /** Why the last one was refused. */
+  reactionProblem?: string | null;
   fieldRef: RefObject<HTMLTextAreaElement | null>;
 }
 
 export function ChatPanel({
-  strings, visible, live, allowed, log, you, me, room, onRoom, draft, onDraft, onSend, onLeave, onPutBack, onDismiss, fieldRef,
+  strings, visible, live, allowed, log, you, me, room, onRoom, draft, onDraft, onSend, onLeave, onPutBack, onDismiss, onReact, reactionProblem,
+  fieldRef,
 }: ChatPanelProps) {
   const noteId = useId();
   const listRef = useRef<HTMLOListElement>(null);
@@ -58,12 +67,27 @@ export function ChatPanel({
   const count = `${last?.id} ${outgoing.length}`;
   const mineLast = outgoing.some(message => !message.failed) || last?.from.id === you;
 
+  const reactions = useReactions({
+    items, room, listRef,
+    me: you === null ? null : { id: you, name: me?.name ?? '', ...(me?.common ? { common: true } : {}) },
+    canReact: open && visible && onReact !== undefined,
+    pending: log.reacting.filter(({ refused }) => refused === undefined),
+    onReact: (ref, emoji, on) => onReact?.(ref, emoji, on),
+    onCopy: copyText,
+    problem: reactionProblem,
+    strings: strings.reactions, emojiStrings: strings.emoji,
+    nameText: (person, isYou) => personText(person, isYou, strings),
+    renderName: person => <PersonName {...person} strings={strings} hint={false} />,
+  });
+
   const toEnd = () => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
     atEnd.current = true;
     setBelow(false);
   };
+  // A reaction makes an old message higher. It never pulls a reader down, not even to a message of one's own.
+  useHeldScroll(listRef, atEnd);
   useLayoutEffect(() => {
     if (!visible) return;
     const shown = `${room} ${visible}`;
@@ -101,7 +125,9 @@ export function ChatPanel({
               <div className={starts && !mine ? 'share-chat-head' : 'share-spoken'}>
                 <PersonName {...item.from} you={mine} strings={strings} /> <time className="share-spoken">{historyTime(item.at)}</time>
               </div>
-              <div className="share-chat-text" title={new Date(item.at).toLocaleString()}><ChatText text={item.text} /></div>
+              <MessageReactions reactions={reactions} item={item} mine={mine}>
+                <div className="share-chat-text" title={new Date(item.at).toLocaleString()}><ChatText text={item.text} /></div>
+              </MessageReactions>
             </li>
           ))}
           {outgoing.map((message, i) => {
@@ -134,6 +160,7 @@ export function ChatPanel({
       )}
       <div className="share-chat-foot">
         {below && <button type="button" className="share-new-below" onClick={toEnd}><span aria-hidden="true">↓ </span>{strings.newMessages}</button>}
+        <ReactionPlace reactions={reactions} />
         {opened && (
           <Composer
             label={strings.chatLabel[room]} placeholder={strings.chatLabel[room]} max={MAX_CHAT_CHARS} describedBy={noteId}

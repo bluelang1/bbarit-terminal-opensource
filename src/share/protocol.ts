@@ -11,10 +11,11 @@ export type Status = { state: AgentState; kind?: string };
 export type RequestState = 'queued' | 'sent' | 'refused';
 
 /**
- * Why a request or a chat message was refused. `not-allowed`: the host does not allow it, or muted
+ * Why a request, a chat message or a reaction was refused. `not-allowed`: the host does not allow it, or muted
  * this guest. `blocked`: the agent waits for an approval. `typing`: the host kept typing.
  * `no-writer`: the host's app could not take or type it. `cancelled`: the share paused or ended, or
- * the host switched requests off, while it waited. `queue-full`: this guest has 3 waiting already.
+ * the host switched requests off, while it waited. `queue-full`: this guest has 3 waiting already; of a
+ * `react`: the message, its room or this guest has all the reactions there can be.
  */
 export type RefusedReason =
   | 'not-allowed' | 'blocked' | 'typing' | 'no-writer' | 'cancelled' | 'queue-full' | 'no-agent'
@@ -48,13 +49,23 @@ export interface Person { id: string; name: string; common?: true }
 /** `all`: everybody in the share. `host`: only the host and the guest who gets this message. */
 export type ChatRoom = 'all' | 'host';
 
+/** Who wrote a message or reacted to one, with the name of that moment. The host's id is the word "host". */
+export interface ChatAuthor { id: string; name: string; host?: true; common?: true }
+
+/** One emoji on a message, and everybody who chose it, in the order they did. */
+export interface Reaction { emoji: string; by: ChatAuthor[] }
+
+/** One person reacted to the message `ref`, or took it back. */
+export interface ReactionChange { ref: string; emoji: string; on: boolean; by: ChatAuthor }
+
 export interface ChatItem {
   id: string;
   at: number;
   room: ChatRoom;
-  /** The host's id is the word "host". */
-  from: { id: string; name: string; host?: true; common?: true };
+  from: ChatAuthor;
   text: string;
+  /** In the order of their first use. Left out when there are none. */
+  reactions?: Reaction[];
 }
 
 /**
@@ -68,7 +79,11 @@ export type EndReason = 'ended' | 'revoked' | 'replaced' | 'closing' | 'slow' | 
 export type ServerMsg =
   /** `guest`: the name everybody sees, as the server made it. `you`: this guest's participant id. */
   // `queue`: this server takes `cancel` and `send`. One without it would end the connection for them.
-  | { t: 'hello'; v: 2; guest: string; host: string; tab: string; cli: string; you: string; common?: true; queue?: true }
+  // `react`: the same for `react`.
+  | {
+    t: 'hello'; v: 2; guest: string; host: string; tab: string; cli: string; you: string;
+    common?: true; queue?: true; react?: true;
+  }
   /**
    * The requests that wait, in the order of the line, by their id in `history`. `head`: the first of
    * them, and whether the host's app would take a `send` of its author now.
@@ -95,15 +110,19 @@ export type ServerMsg =
   /** Who else writes a request now. */
   | { t: 'typing'; ids: string[] }
   /**
-   * The answer to one `request` or `chat` of this guest. `ref`: its id in `history` or in the chat. A request
+   * The answer to one `request`, `chat` or `react` of this guest. `ref`: its id in `history` or in the chat, for
+   * `react` that of the message. A request
    * that was taken gets a second one when it is over: yes, it was sent, or no. `history` may have no row of
    * it. Or to a
-   * `cancel` or `send`: then `id` is the `ref` of that, and only then the reason can be a LineReason.
+   * `cancel` or `send`: then `id` is the `ref` of that. The reason can be a LineReason only then, and
+   * `gone` for a `react`.
    */
   | { t: 'result'; id: string; ok: boolean; reason?: RefusedReason | LineReason; ref?: string }
   /** All messages this guest may see, oldest first. */
   | { t: 'chats'; items: ChatItem[] }
   | { t: 'chat'; item: ChatItem }
+  /** To everybody who may see the message, before the `result` of who did it. The message may be gone here. */
+  | ({ t: 'reaction' } & ReactionChange)
   | { t: 'end'; reason: EndReason };
 
 export type ClientMsg =
@@ -111,6 +130,11 @@ export type ClientMsg =
   | { t: 'auth'; v: 2; token: string; guest?: string; name?: string }
   | { t: 'request'; id: string; text: string }
   | { t: 'chat'; id: string; room: ChatRoom; text: string }
+  /**
+   * `on` says how it should be, so the same one twice changes nothing. Only after a `hello` with `react`.
+   * `ref`: the id of the message. `emoji`: isSingleEmoji in emojiText.ts.
+   */
+  | { t: 'react'; id: string; ref: string; emoji: string; on: boolean }
   | { t: 'typing'; on: boolean }
   /** Calls the host, who has to answer the agent. Only after a `perm` with `nudge`. */
   | { t: 'nudge' }
@@ -122,7 +146,8 @@ export type ClientMsg =
 
 /**
  * Why a `cancel` or a `send` was refused by the host's app. `tooLate`: it went in, or is going in now.
- * `notHead`: another one is before it. `notNow`: something is in the way. `gone`: it does not wait.
+ * `notHead`: another one is before it. `notNow`: something is in the way. `gone`: it does not wait. That is
+ * also the answer to a `react` when the message is not kept any more, or not for this guest to see.
  */
 export type LineReason = 'tooLate' | 'notHead' | 'notNow' | 'gone';
 
@@ -164,7 +189,10 @@ const REFUSED_REASONS: readonly string[] = [
   'not-allowed', 'blocked', 'typing', 'no-writer', 'cancelled', 'queue-full', 'no-agent', 'invalid', 'too-long', 'rate',
 ];
 const LINE_REASONS: readonly string[] = ['tooLate', 'notHead', 'notNow', 'gone'] satisfies LineReason[];
-/** Of a request or a chat message: what only a `cancel` or a `send` is answered with is left out. */
+/**
+ * Of a request or a chat message: what only a `cancel`, a `send` or a `react` is answered with is left out.
+ * Not for a `react`, whose `gone` it would lose.
+ */
 export const refusedReason = (reason: RefusedReason | LineReason | undefined): RefusedReason | undefined => (
   reason !== undefined && REFUSED_REASONS.includes(reason) ? reason as RefusedReason : undefined);
 /** A larger grid is not a real terminal, and allocating it would hang the page. */
@@ -223,29 +251,42 @@ function parsePerson(v: unknown): Person | null {
   return { id, name, ...(common ? { common } : {}) };
 }
 
-function parseChatItem(v: unknown): ChatItem | null {
-  if (!isObject(v) || !isObject(v.from)) return null;
-  const { id, at, room, text } = v;
-  if (!isString(id) || !isString(text) || !isTime(at) || (room !== 'all' && room !== 'host')) return null;
-  const { id: sender, name, host, common } = v.from;
+function parseAuthor(v: unknown): ChatAuthor | null {
+  if (!isObject(v)) return null;
+  const { id, name, host, common } = v;
   if (!isString(name) || !isOptionalBoolean(host) || !isOptionalBoolean(common)) return null;
   // The mark and the id of the host belong together.
-  if (host ? sender !== HOST_ID : !isGuestId(sender)) return null;
-  return {
-    id, at, room, text,
-    from: { id: sender as string, name, ...(host ? { host } : {}), ...(common ? { common } : {}) },
-  };
+  if (host ? id !== HOST_ID : !isGuestId(id)) return null;
+  return { id: id as string, name, ...(host ? { host } : {}), ...(common ? { common } : {}) };
+}
+
+function parseReaction(v: unknown): Reaction | null {
+  if (!isObject(v) || !isString(v.emoji) || v.emoji === '') return null;
+  const by = parseList(v.by, parseAuthor);
+  return by?.length ? { emoji: v.emoji, by } : null;
+}
+
+function parseChatItem(v: unknown): ChatItem | null {
+  if (!isObject(v)) return null;
+  const { id, at, room, text } = v;
+  if (!isString(id) || !isString(text) || !isTime(at) || (room !== 'all' && room !== 'host')) return null;
+  const from = parseAuthor(v.from);
+  if (!from) return null;
+  // Reactions this page cannot read must not hide what was said.
+  const reactions = parseList(v.reactions, parseReaction);
+  return { id, at, room, text, from, ...(reactions?.length ? { reactions } : {}) };
 }
 
 function parseFields(m: Fields): ServerMsg | null {
   switch (m.t) {
     case 'hello': {
-      const { guest, host, tab, cli, you, common, queue } = m;
+      const { guest, host, tab, cli, you, common, queue, react } = m;
       if (m.v !== PROTOCOL_VERSION) return null;
       if (!isString(guest) || !isString(host) || !isString(tab) || !isString(cli)) return null;
-      if (!isGuestId(you) || !isOptionalBoolean(common) || !isOptionalBoolean(queue)) return null;
+      if (!isGuestId(you) || !isOptionalBoolean(common) || !isOptionalBoolean(queue) || !isOptionalBoolean(react)) return null;
       return {
-        t: 'hello', v: PROTOCOL_VERSION, guest, host, tab, cli, you, ...(common ? { common } : {}), ...(queue ? { queue } : {}),
+        t: 'hello', v: PROTOCOL_VERSION, guest, host, tab, cli, you,
+        ...(common ? { common } : {}), ...(queue ? { queue } : {}), ...(react ? { react } : {}),
       };
     }
     case 'queue': {
@@ -306,6 +347,12 @@ function parseFields(m: Fields): ServerMsg | null {
     case 'chat': {
       const item = parseChatItem(m.item);
       return item && { t: 'chat', item };
+    }
+    case 'reaction': {
+      const { ref, emoji, on } = m;
+      const by = parseAuthor(m.by);
+      if (!isString(ref) || !isString(emoji) || emoji === '' || typeof on !== 'boolean' || !by) return null;
+      return { t: 'reaction', ref, emoji, on, by };
     }
     case 'end':
       return isString(m.reason) && END_REASONS.includes(m.reason) ? { t: 'end', reason: m.reason as EndReason } : null;

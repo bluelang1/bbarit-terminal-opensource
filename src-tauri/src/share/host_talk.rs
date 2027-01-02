@@ -33,6 +33,9 @@ impl From<TalkError> for ShareError {
             TalkError::ChatOff => (ErrorCode::ChatOff, "chat is off in this share"),
             TalkError::Text(TextFault::Invalid) => (ErrorCode::TextInvalid, "the text is empty or has control characters"),
             TalkError::Text(TextFault::TooLong) => (ErrorCode::TextTooLong, "the text is too long"),
+            TalkError::NoEmoji => (ErrorCode::Invalid, "a reaction is one emoji"),
+            TalkError::MessageGone => (ErrorCode::MessageGone, "this message is not kept any more"),
+            TalkError::ReactionsFull => (ErrorCode::ReactionsFull, "there is no room for more reactions"),
             TalkError::Random => (ErrorCode::Internal, "the system gave no random bytes"),
         };
         Self::new(code, message)
@@ -241,6 +244,11 @@ impl ShareHost {
     /// `to`: one guest; `None` for everybody.
     pub fn chat(&self, share_id: &str, to: Option<&str>, text: &str) -> Result<HostChatItem, ShareError> {
         Ok(self.registry.host_chat(share_id, to, text)?)
+    }
+
+    /// `on` says how it should be. The change comes back as news, like everybody else's.
+    pub fn react(&self, share_id: &str, message: &str, emoji: &str, on: bool) -> Result<(), ShareError> {
+        Ok(self.registry.host_react(share_id, message, emoji, on)?)
     }
 
     pub fn chats(&self, share_id: &str) -> Result<Vec<HostChatItem>, ShareError> {

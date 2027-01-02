@@ -16,7 +16,9 @@
 // ?name=민수 (2)      this guest's name, self-chosen
 // ?chats=40|sample   number of messages (0 = none), or one of each kind   ?unread=3  more that come after them
 // ?say=sent,failed,sending   messages this guest writes, and what becomes of them (with ?panel=chat)
-// ?panel=chat|history|closed   ?room=host   what is open at first   ?emoji=open  its panel (with ?panel=chat)
+// ?react=row|panel|names   ?at=s5   what is open at that message of ?chats=sample; a reaction to s0 is refused.
+//                    In the console: shareSend({ t: 'reaction', ref: 's1', emoji: '👍', on: true, by: { id: 'p3', name: '서준' } })
+// ?panel=chat|history|closed  ?room=host   what is open at first   ?emoji=open  its panel (with ?panel=chat)
 // ?theme=system|light|dark   ?style=calm|comic   ?terminal=match|dark|light   stored like a choice of the guest
 // ?menu=settings
 
@@ -141,8 +143,27 @@ function sampleMessages() {
     [10, jiyoung, `https://한국.example/reports/${'2026-12-login-api/'.repeat(5)}index.html?tab=summary&sort=desc#top`],
     [9, host, '좋아요. 토큰 만료 시간을 테스트에서 고정하고, 비밀번호가 틀렸을 때의 응답 본문도 같이 확인해 주세요. 스냅샷은 쓰지 말고 값으로 비교하는 편이 나중에 읽기 쉽습니다.'],
     [8, jiyoung, `긴단어${'가나다라'.repeat(12)}`],
+    [7, host, Array.from({ length: 24 }, (_, i) => `${i + 1}. 확인할 것 ${'이 있습니다 '.repeat(i % 4)}`).join('\n')],
+    [2, me, '네, 순서대로 볼게요'],
   ];
-  return lines.map(([minutesAgo, from, text], i) => ({ id: `s${i}`, at: Date.now() - minutesAgo * 60_000, room: 'all', from, text }));
+  const seojun = { id: 'p3', name: '서준' };
+  const long = [{ id: 'p4', name: '아주 긴 이름을 스스로 적은 손님입니다', common: true }, { id: 'p5', name: 'Bartholomew Featherstonehaugh', common: true }];
+  /** By the number of the message: one name, two, five people, own ones, long names, many kinds, a long message. */
+  const reactions: Record<number, [emoji: string, by: object[]][]> = {
+    1: [['👍', [jiyoung]]],
+    2: [['❤️', [host, jiyoung]]],
+    3: [['👍', [host, seojun, me, ...long]], ['😂', [seojun]]],
+    4: [['🙏', [me]]],
+    5: [['😮', [host, me]]],
+    6: [['👍', long]],
+    9: [...'👍 😂 😮 😢 🙏 🎉 🔥 👀 💯 🚀 ✅ 🤔 👏 🙌 😎'.split(' ')].map((emoji, i) => [emoji, i % 5 === 0 ? [me, seojun, host] : [seojun]]),
+    11: [['👀', [jiyoung, me]], ['✅', [seojun]]],
+    12: [['👍', [host]]],
+  };
+  return lines.map(([minutesAgo, from, text], i) => ({
+    id: `s${i}`, at: Date.now() - minutesAgo * 60_000, room: 'all', from, text,
+    ...(reactions[i] ? { reactions: reactions[i].map(([emoji, by]) => ({ emoji, by })) } : {}),
+  }));
 }
 
 /** What a server would send about requests, chat and people. */
@@ -199,6 +220,16 @@ async function operate() {
     await pause();
   }
   if (params.get('emoji') === 'open') find('.share-emoji-toggle')?.click();
+  const react = params.get('react');
+  if (react) {
+    const message = `.share-react[data-ref="${params.get('at') ?? 's5'}"]`;
+    find(message)?.scrollIntoView({ block: 'center' });
+    await pause();
+    if (react === 'names') find(`${message} .share-pill`)?.focus();
+    else find(`${message} .share-react-button`)?.click();
+    await pause();
+    if (react === 'panel') find('.share-react-more')?.click();
+  }
   // ?call=1 (with ?status=blocked): the host is called, once the banner is there
   if (params.has('call')) setTimeout(() => find('.share-needed button')?.click(), 2_000);
   const draft = numberParam('draft');
@@ -216,6 +247,7 @@ function fakeTransport(): ShareTransport {
     const msg = parseServerMsg(JSON.stringify(value));
     if (msg && msg.t !== 'end') listener?.onMessage(msg);
   };
+  Object.assign(window, { shareSend: send });
   const live = () => {
     clearInterval(timer);
     listener?.onState({ phase: 'live' });
@@ -303,6 +335,20 @@ function fakeTransport(): ShareTransport {
         }
         send({ t: 'result', id, ok: true, ref: `own-${id}` });
         send({ t: 'chat', item: { id: `own-${id}`, at: Date.now(), room, text, from: { id: 'p1', name: params.get('name') ?? '민수' } } });
+      }, 400);
+      return id;
+    },
+    react(ref, emoji, on) {
+      const id = `c${++sent}`;
+      setTimeout(() => {
+        // The first message of ?chats=sample is one the server has forgotten.
+        if (ref === 's0') {
+          send({ t: 'result', id, ok: false, reason: 'gone' });
+          return;
+        }
+        const name = params.get('name');
+        send({ t: 'reaction', ref, emoji, on, by: { id: 'p1', name: name ?? '민수', ...(name ? { common: true } : {}) } });
+        send({ t: 'result', id, ok: true, ref });
       }, 400);
       return id;
     },

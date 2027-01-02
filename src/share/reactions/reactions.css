@@ -1,0 +1,211 @@
+/* Reactions at chat messages, in the guest page (both styles) and in the app. Colours are those around
+   them, as in emoji.css. The class is written several times, so that the buttons do not get the look of
+   the other buttons in a chat of the guest page, which are words with a line under them. */
+
+.share-react, .share-react-place {
+  --react-back: var(--share-card, var(--bg-color, #1e1e2e));
+  --react-ink: var(--share-ink, var(--text-color, #cdd6f4));
+  --react-line: var(--share-line, var(--share-edge, var(--border-color, #6c6e76)));
+  --react-fill: var(--share-fill, rgba(127, 127, 127, 0.28));
+  --react-mine: var(--share-fill, var(--share-yellow, rgba(127, 127, 127, 0.28)));
+  --react-mine-ink: var(--react-ink);
+  /* The ink, where an accent could be too close to what is behind it. */
+  --react-mine-line: var(--share-accent, var(--react-ink));
+  --react-focus: var(--share-focus, var(--accent-color, #89b4fa));
+}
+/* The bubble with its button and its pills: the row and the names are placed in here. */
+.share-react {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  min-width: 0;
+}
+.share-react[data-own] { align-items: flex-end; }
+.share-react-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+.share-react[data-own] > .share-react-line { flex-direction: row-reverse; }
+/* The bubble is as wide as it would be without this. */
+.share-react-hold { display: contents; }
+.share-react[data-picking] .share-chat-text { outline: 2px dashed var(--react-focus); outline-offset: 2px; }
+
+/* ---------- the button ---------- */
+.share-react.share-react.share-react.share-react button {
+  box-sizing: border-box;
+  flex: none;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  border: 1px solid transparent;
+  background: none;
+  box-shadow: none;
+  color: var(--react-ink);
+  font-weight: 400;
+  text-decoration: none;
+  transform: none;
+  cursor: pointer;
+}
+.share-react.share-react.share-react.share-react button:focus-visible { outline: 2px solid var(--react-focus); outline-offset: 1px; }
+.share-react.share-react.share-react.share-react button.share-react-button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 14px;
+  opacity: 0;
+}
+.share-react.share-react.share-react.share-react:hover button.share-react-button,
+.share-react.share-react.share-react.share-react button.share-react-button:is(:focus-visible, [aria-expanded="true"]) { opacity: 1; }
+.share-react.share-react.share-react.share-react button.share-react-button:is(:hover, [aria-expanded="true"]) { background: var(--react-fill); }
+:is(.share-react-button, .share-pill-add) svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- the row ---------- */
+.share-react-row {
+  position: absolute;
+  z-index: 4;
+  bottom: calc(100% + 4px);
+  left: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  width: max-content;
+  max-width: 100%;
+  outline: none;
+  padding: 1px;
+  border: 1px solid var(--react-line);
+  border-radius: 8px;
+  background: var(--react-back);
+  color: var(--react-ink);
+}
+.share-react[data-own] > .share-react-row { right: 0; left: auto; }
+.share-react.share-react.share-react.share-react button.share-react-quick {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 6px;
+  font: 22px/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
+.share-react.share-react.share-react.share-react button.share-react-more { font: 400 22px/1 system-ui, sans-serif; }
+.share-react.share-react.share-react.share-react button.share-react-copy { flex: 1 0 auto; height: 40px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
+.share-react.share-react.share-react.share-react :is(button.share-react-quick, button.share-react-copy):hover { background: var(--react-fill); }
+.share-react.share-react.share-react.share-react button.share-react-quick[aria-pressed="true"] {
+  border: 2px solid var(--react-mine-line);
+  background: var(--react-mine);
+}
+.share-react.share-react.share-react.share-react button.share-react-quick[aria-disabled] { background: none; cursor: default; filter: grayscale(1); opacity: 0.45; }
+.share-react-why { flex-basis: 100%; width: 0; margin: 2px 8px 5px; font-size: 12px; line-height: 1.4; }
+
+/* ---------- the pills ---------- */
+.share-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 78%;
+  margin: 3px 0 4px;
+}
+.share-react[data-own] > .share-pills { justify-content: flex-end; }
+.share-react.share-react.share-react.share-react button.share-pill {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-color: var(--react-line);
+  border-radius: 12px;
+  background: var(--react-back);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: start;
+  white-space: nowrap;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.share-react.share-react.share-react.share-react button.share-pill[data-mine] {
+  padding: 1px 7px;
+  border: 2px solid var(--react-mine-line);
+  background: var(--react-mine);
+  color: var(--react-mine-ink);
+}
+.share-react.share-react.share-react.share-react button.share-pill:not([data-mine], [aria-disabled]):hover { background: var(--react-fill); }
+.share-react.share-react.share-react.share-react button.share-pill[aria-disabled] { cursor: default; }
+/* A brief moment, until the server has said yes. */
+.share-react.share-react.share-react.share-react button.share-pill[data-pending] { border-style: dashed; opacity: 0.8; }
+.share-pill[data-new] { animation: share-pill-in 150ms ease-out; }
+@keyframes share-pill-in { from { scale: 0.4; opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .share-pill[data-new] { animation: none; } }
+/* Somebody can join pictures to one that is drawn as several. */
+.share-pill-emoji {
+  max-width: 2.4em;
+  overflow: hidden;
+  font: 15px/18px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
+.share-pill-count { font-weight: 600; font-variant-numeric: tabular-nums; }
+/* After the last pill, as high as they are. */
+.share-react.share-react.share-react.share-react button.share-pill-add {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  min-height: 24px;
+  padding: 0;
+  border-color: var(--react-line);
+  border-radius: 12px;
+  background: var(--react-back);
+}
+.share-react.share-react.share-react.share-react button.share-pill-add:is(:hover, [aria-expanded="true"]) { background: var(--react-fill); }
+.share-pill-add svg { width: 16px; height: 16px; }
+
+/* ---------- the names ---------- */
+.share-react-names {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: max-content;
+  max-width: min(280px, 100%);
+  padding: 6px 10px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--react-line);
+  border-radius: 8px;
+  background: var(--react-back);
+  color: var(--react-ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.share-react-names ul { min-width: 0; margin: 0; padding: 0; list-style: none; }
+/* One person per line: a comma that somebody wrote into a name cannot pass for two people. */
+.share-react-names li { display: block; overflow-wrap: anywhere; }
+.share-react-names .share-name { font-weight: 600; }
+
+/* ---------- above the field ---------- */
+.share-react-note { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.share-react-note:not(:empty) { margin-bottom: 6px; }
+
+/* ---------- a finger ---------- */
+/* The button is there for screen readers and a keyboard. A long press opens the row, and must not select
+   the words at the same time: the row can copy them. */
+@media (hover: none) {
+  .share-react.share-react.share-react.share-react button.share-react-button:not(:focus-visible) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .share-react[data-can] .share-chat-text { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  .share-react.share-react.share-react.share-react :is(button.share-pill, button.share-pill-add) { min-height: 32px; border-radius: 16px; }
+  .share-react.share-react.share-react.share-react button.share-pill-add { width: 40px; }
+}

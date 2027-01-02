@@ -66,7 +66,7 @@ pub enum RequestState {
     Refused,
 }
 
-/// Why a request was not typed, or a chat message not passed on.
+/// Why a request was not typed, or a chat message or a reaction not passed on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RefusedReason {
@@ -80,13 +80,15 @@ pub enum RefusedReason {
     NoWriter,
     /// The share paused or ended, or requests were switched off, while it waited.
     Cancelled,
-    /// This guest has enough requests waiting.
+    /// This guest has enough requests waiting. Of a `react`: the message, its room or this guest has
+    /// all the reactions there can be.
     QueueFull,
     NoAgent,
     Invalid,
     TooLong,
     Rate,
-    /// These four answer a `cancel` or a `send`, and nothing else. It went in, or is going in now.
+    /// These four answer a `cancel` or a `send`, and the last one a `react` too; nothing else. It went
+    /// in, or is going in now.
     #[serde(rename = "tooLate")]
     TooLate,
     /// Another request is before it.
@@ -95,7 +97,8 @@ pub enum RefusedReason {
     /// Something is in the way that a click does not end.
     #[serde(rename = "notNow")]
     NotNow,
-    /// It is not in the line.
+    /// It is not in the line. Of a `react`: the message is not kept any more, or not for this guest to
+    /// see, which is not told apart.
     #[serde(rename = "gone")]
     Gone,
 }
@@ -170,6 +173,7 @@ pub enum ChatRoom {
     Host,
 }
 
+/// Who wrote a message, or reacted to one. The name is the one of that moment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatAuthor {
     /// A participant's, or "host".
@@ -181,6 +185,32 @@ pub struct ChatAuthor {
     pub common: Option<bool>,
 }
 
+/// One emoji on a chat message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reaction {
+    pub emoji: String,
+    /// Everybody who chose it, in the order they did. Never empty.
+    pub by: Vec<ChatAuthor>,
+}
+
+/// One person reacted to a message, or took it back.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionChange {
+    /// The message.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub emoji: String,
+    pub on: bool,
+    pub by: ChatAuthor,
+}
+
+/// Without what somebody chose.
+impl std::fmt::Debug for ReactionChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReactionChange").field("ref", &self.reference).field("on", &self.on).finish_non_exhaustive()
+    }
+}
+
 /// A message between people. Never typed anywhere.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatItem {
@@ -189,6 +219,9 @@ pub struct ChatItem {
     pub room: ChatRoom,
     pub from: ChatAuthor,
     pub text: String,
+    /// In the order of their first use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<Reaction>,
 }
 
 /// Without what somebody wrote.
@@ -241,6 +274,9 @@ pub enum ServerMsg {
         /// an unknown message ends the connection.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         queue: Option<bool>,
+        /// The same for `react`. A field added to that later needs a mark of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        react: Option<bool>,
     },
     Snapshot { cols: u16, rows: u16, decset: Vec<u16>, data: String },
     Out { data: String },
@@ -264,7 +300,7 @@ pub enum ServerMsg {
         ok: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<RefusedReason>,
-        /// Our id of it.
+        /// Our id of it; for `react` that of the message.
         #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
         reference: Option<String>,
     },
@@ -273,6 +309,8 @@ pub enum ServerMsg {
     Nudge { ok: bool, wait: u32 },
     Chats { items: Vec<ChatItem> },
     Chat { item: ChatItem },
+    /// To everybody who may see the message, and before the `result` of who did it.
+    Reaction(ReactionChange),
     End { reason: EndReason },
 }
 
@@ -292,6 +330,14 @@ pub enum ClientMsg {
     },
     Request { id: String, text: String },
     Chat { id: String, room: ChatRoom, text: String },
+    /// `on` says how it should be, so the same one twice changes nothing. `ref`: our id of the message.
+    React {
+        id: String,
+        #[serde(rename = "ref")]
+        reference: String,
+        emoji: String,
+        on: bool,
+    },
     Typing { on: bool },
     /// Calls the host, who has to answer the agent. With braces, or serde would let other fields by.
     Nudge {},
@@ -332,11 +378,11 @@ mod tests {
         check::<ServerMsg>(
             &fixture["server"],
             &[
-                "chat", "chats", "end", "hello", "history", "nudge", "out", "people", "perm", "queue", "result",
-                "size", "snapshot", "status", "typing",
+                "chat", "chats", "end", "hello", "history", "nudge", "out", "people", "perm", "queue", "reaction",
+                "result", "size", "snapshot", "status", "typing",
             ],
         );
-        check::<ClientMsg>(&fixture["client"], &["auth", "cancel", "chat", "nudge", "request", "send", "typing"]);
+        check::<ClientMsg>(&fixture["client"], &["auth", "cancel", "chat", "nudge", "react", "request", "send", "typing"]);
         assert!(serde_json::from_str::<ClientMsg>(r#"{"t":"nudge","text":"x"}"#).is_err());
         let older = serde_json::from_str(r#"{"t":"perm","request":true,"chat":true}"#).unwrap();
         assert_eq!(ServerMsg::Perm { request: true, chat: true, nudge: false }, older);
@@ -387,6 +433,11 @@ mod tests {
             r#"{"t":"input","text":"ls"}"#,
             r#"{"t":"cancel","ref":"rq1","by":"host"}"#,
             r#"{"t":"send","id":"rq1"}"#,
+            r#"{"t":"react","id":"c1","ref":"m1","emoji":"👍","on":true,"name":"Host"}"#,
+            r#"{"t":"react","id":"c1","ref":"m1","emoji":"👍","on":true,"by":{"id":"host","name":"Host"}}"#,
+            r#"{"t":"react","id":"c1","ref":"m1","emoji":"👍"}"#,
+            r#"{"t":"react","id":"c1","ref":"m1","emoji":"👍","on":"yes"}"#,
+            r#"{"t":"react","ref":"m1","emoji":"👍","on":true}"#,
         ] {
             assert!(serde_json::from_str::<ClientMsg>(bad).is_err(), "{bad}");
         }
@@ -396,9 +447,17 @@ mod tests {
     fn debug_output_does_not_quote_anybody() {
         let (text, name) = ("private words".to_string(), "Mina".to_string());
         let from = ChatAuthor { id: "p1".into(), name, host: None, common: None };
-        let chat = ChatItem { id: "m1".into(), at: 1, room: ChatRoom::Host, from, text: text.clone() };
+        let reactions = vec![Reaction { emoji: "👍".into(), by: vec![from.clone()] }];
+        let change = ReactionChange { reference: "m2".into(), emoji: "👍".into(), on: true, by: from.clone() };
+        let chat = ChatItem { id: "m1".into(), at: 1, room: ChatRoom::Host, from, text: text.clone(), reactions };
         let history = HistoryItem { id: "r1".into(), text, ..HistoryItem::default() };
-        let printed = format!("{:?} {:?}", ServerMsg::Chat { item: chat }, ServerMsg::History { items: vec![history] });
-        assert!(printed.contains("m1") && printed.contains("r1") && !printed.contains("private"), "{printed}");
+        let printed = format!(
+            "{:?} {:?} {:?}",
+            ServerMsg::Chat { item: chat },
+            ServerMsg::History { items: vec![history] },
+            ServerMsg::Reaction(change)
+        );
+        assert!(["m1", "r1", "m2"].iter().all(|id| printed.contains(id)), "{printed}");
+        assert!(["private", "👍", "Mina"].iter().all(|word| !printed.contains(word)), "{printed}");
     }
 }

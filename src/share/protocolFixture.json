@@ -1,6 +1,6 @@
 {
   "server": {
-    "hello": { "t": "hello", "v": 2, "guest": "민수", "host": "희성", "tab": "Claude", "cli": "claude", "you": "p1", "queue": true },
+    "hello": { "t": "hello", "v": 2, "guest": "민수", "host": "희성", "tab": "Claude", "cli": "claude", "you": "p1", "queue": true, "react": true },
     "snapshot": { "t": "snapshot", "cols": 120, "rows": 40, "decset": [1049, 2004], "data": "\u001b[1mhello\u001b[0m\r\n" },
     "out": { "t": "out", "data": "안녕\r\n" },
     "size": { "t": "size", "cols": 100, "rows": 30 },
@@ -22,11 +22,18 @@
     "chats": {
       "t": "chats",
       "items": [
-        { "id": "m1", "at": 1766556400000, "room": "all", "from": { "id": "host", "name": "희성", "host": true }, "text": "잠시 뒤에 시작합니다" },
+        {
+          "id": "m1", "at": 1766556400000, "room": "all", "from": { "id": "host", "name": "희성", "host": true }, "text": "잠시 뒤에 시작합니다",
+          "reactions": [
+            { "emoji": "👍", "by": [{ "id": "p2", "name": "지영", "common": true }, { "id": "host", "name": "희성", "host": true }] },
+            { "emoji": "❤️", "by": [{ "id": "p1", "name": "민수" }] }
+          ]
+        },
         { "id": "m2", "at": 1766556460000, "room": "host", "from": { "id": "p1", "name": "민수" }, "text": "잠깐 통화 가능하세요?" }
       ]
     },
     "chat": { "t": "chat", "item": { "id": "m3", "at": 1766556520000, "room": "all", "from": { "id": "p2", "name": "지영", "common": true }, "text": "안녕하세요" } },
+    "reaction": { "t": "reaction", "ref": "m3", "emoji": "👍", "on": true, "by": { "id": "p2", "name": "지영", "common": true } },
     "end": { "t": "end", "reason": "ended" }
   },
   "client": {
@@ -34,6 +41,7 @@
     "auth": { "t": "auth", "v": 2, "token": "tok-of-t1", "guest": "guest-key-of-g1-aaaaaaaaaa", "name": "민수" },
     "request": { "t": "request", "id": "c1", "text": "커버리지도 같이 봐줘" },
     "chat": { "t": "chat", "id": "c2", "room": "host", "text": "잠깐 통화 가능하세요?" },
+    "react": { "t": "react", "id": "c7", "ref": "m3", "emoji": "👍", "on": true },
     "typing": { "t": "typing", "on": true },
     "cancel": { "t": "cancel", "ref": "rq3" },
     "send": { "t": "send", "ref": "rq2" }

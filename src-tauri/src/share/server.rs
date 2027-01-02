@@ -763,6 +763,9 @@ impl Inbound {
         match serde_json::from_str(text) {
             Ok(ClientMsg::Request { id, text }) if is_message_id(&id) => registry.request(*guest, &id, &text),
             Ok(ClientMsg::Chat { id, room, text }) if is_message_id(&id) => registry.chat(*guest, &id, room, &text),
+            Ok(ClientMsg::React { id, reference, emoji, on }) if is_message_id(&id) && is_message_id(&reference) => {
+                registry.react(*guest, &id, &reference, &emoji, on);
+            }
             Ok(ClientMsg::Typing { on }) => registry.typing(*guest, on),
             Ok(ClientMsg::Nudge {}) => registry.nudge(*guest),
             Ok(ClientMsg::Cancel { reference }) if is_message_id(&reference) => {
@@ -1199,6 +1202,7 @@ async fn show_terminal(
         you: guest.who.participant_id.clone(),
         common: guest.who.common.then_some(true),
         queue: Some(true),
+        react: Some(true),
     })
     .await?;
 
@@ -1610,7 +1614,7 @@ mod tests {
             message(&mut client).await,
             json!({
                 "t": "hello", "v": 2, "guest": "Mina", "host": "Host", "tab": "api", "cli": "claude",
-                "you": invite.invite_id, "queue": true,
+                "you": invite.invite_id, "queue": true, "react": true,
             })
         );
         assert_eq!(

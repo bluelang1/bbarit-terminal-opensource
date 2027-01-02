@@ -126,6 +126,19 @@ describe('createWsTransport', () => {
       expect(sent()).toEqual([request, message, mark, nudge]);
     });
 
+    it('is a reaction with an id of the same count, and none without a connection', () => {
+      const { transport, goLive, sent, close } = setup();
+      const { react } = fixture.client;
+      const send = () => transport.react!(react.ref, react.emoji, react.on);
+      expect(send()).toBeNull();
+      goLive();
+      for (let i = 1; i < 7; i++) transport.sendChat('all', 'x');
+      expect(send()).toBe(react.id);
+      expect(sent().at(-1)).toEqual(react);
+      close();
+      expect(send()).toBeNull();
+    });
+
     it('waits for the greeting, and is refused without a connection', () => {
       const { transport, last, sent, close, goLive } = setup();
       const tryAll = () => {

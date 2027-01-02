@@ -272,12 +272,15 @@
   font-weight: 700;
 }
 /* A colour that nobody can write into a name. */
-.share-chat-head .share-host-mark {
+:is(.share-chat-head, .share-react) .share-host-mark {
   padding: 0 4px;
   border-radius: 5px 7px 4px 6px;
   background: var(--share-cyan);
   color: #111;
 }
+/* The comic look of the reactions: thick lines, and the ink of its bright fills. */
+.share-guest:not([data-style="calm"]) .share-react { --react-mine-ink: #111; --react-mine-line: var(--share-edge); }
+.share-guest:not([data-style="calm"]) :is(.share-react-row, .share-react-names) { border-width: 2.5px; border-radius: var(--share-round-2); }
 /* The bubble. */
 .share-chat-text {
   box-sizing: border-box;

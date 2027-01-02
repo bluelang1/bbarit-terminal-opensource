@@ -11,7 +11,7 @@
 
 use super::registry::{cut, now_ms, random_id, Entry, Inner, Live, Registry, ShareEvent, MAX_CONNECTS, MAX_NAME_CHARS};
 use super::words::{clean_chat_text, clean_text, name_key, Bucket, TextFault, MAX_CHAT_CHARS, MAX_REQUEST_CHARS};
-use super::{ChatAuthor, ChatItem, ChatRoom, EndReason, Person, RefusedReason, ServerMsg};
+use super::{ChatAuthor, ChatItem, ChatRoom, EndReason, Person, Reaction, RefusedReason, ServerMsg};
 use chats::Chats;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 mod chats;
 #[path = "orders.rs"]
 mod orders;
+#[path = "reactions.rs"]
+mod reactions;
 pub use orders::{GuestOrder, OrderKind};
 #[path = "nudge.rs"]
 mod nudge;
@@ -95,6 +97,8 @@ pub(super) struct Participant {
     /// Own requests taken back within the last [`CANCEL_WINDOW`].
     cancelled: VecDeque<Instant>,
     chats: Bucket,
+    /// Of their own: they never use up messages.
+    reactions: Bucket,
     typed: Bucket,
     typing_until: Option<Instant>,
 }
@@ -116,6 +120,7 @@ impl Participant {
             orders: Bucket::new(5, 60),
             cancelled: VecDeque::new(),
             chats: Bucket::new(5, 60),
+            reactions: Bucket::new(10, 60),
             typed: Bucket::new(2, 120),
             typing_until: None,
         }
@@ -186,6 +191,8 @@ pub(super) struct Room {
     pub newcomers: Bucket,
     /// Messages of all guests together.
     talked: Bucket,
+    /// And their reactions.
+    reacted: Bucket,
     chats: Chats,
     pub orders: orders::Orders,
     nudges: nudge::Nudges,
@@ -204,6 +211,7 @@ impl Default for Room {
             typing_told: Vec::new(),
             newcomers: Bucket::new(10, 10),
             talked: Bucket::new(20, 600),
+            reacted: Bucket::new(40, 600),
             chats: Chats::default(),
         }
     }
@@ -253,12 +261,19 @@ pub struct HostChatItem {
     pub peer: Option<String>,
     pub from: ChatAuthor,
     pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<Reaction>,
 }
 
 impl std::fmt::Debug for HostChatItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HostChatItem").field("id", &self.id).field("room", &self.room).finish_non_exhaustive()
     }
+}
+
+/// The host as the one who wrote a message or reacted to one.
+fn host_author(name: &str) -> ChatAuthor {
+    ChatAuthor { id: "host".into(), name: name.to_string(), host: Some(true), common: None }
 }
 
 impl HostChatItem {
@@ -269,6 +284,7 @@ impl HostChatItem {
             room: if self.room == HostRoom::All { ChatRoom::All } else { ChatRoom::Host },
             from: self.from.clone(),
             text: self.text.clone(),
+            reactions: self.reactions.clone(),
         }
     }
 }
@@ -297,6 +313,12 @@ pub enum TalkError {
     NoParticipant,
     ChatOff,
     Text(TextFault),
+    /// A reaction that is not one emoji.
+    NoEmoji,
+    /// The message is not kept any more.
+    MessageGone,
+    /// It takes no more reactions, or its room does not.
+    ReactionsFull,
     /// The OS gave no random bytes.
     Random,
 }
@@ -530,11 +552,12 @@ fn post(live: &BTreeMap<u64, Live>, connection: u64, msg: ServerMsg) {
     }
 }
 
-fn deliver(live: &BTreeMap<u64, Live>, share_id: &str, item: &HostChatItem) {
-    let to = |l: &Live| l.share_id == share_id && item.peer.as_ref().is_none_or(|peer| *peer == l.participant);
+/// To everybody in the group room, or to the guest at the other end of a 1:1.
+fn deliver(live: &BTreeMap<u64, Live>, share_id: &str, peer: Option<&str>, msg: &ServerMsg) {
+    let to = |l: &Live| l.share_id == share_id && peer.is_none_or(|peer| peer == l.participant);
     let guests: Vec<_> = live.iter().filter(|(_, l)| to(l)).map(|(connection, _)| *connection).collect();
     for connection in guests {
-        post(live, connection, ServerMsg::Chat { item: item.for_guest() });
+        post(live, connection, msg.clone());
     }
 }
 
@@ -1065,7 +1088,7 @@ impl Registry {
                 return Err(RefusedReason::Rate);
             }
             let id = random_id::<12>().map_err(|_| RefusedReason::Invalid)?;
-            Ok(HostChatItem { id, at: now_ms(), room: place, peer, from, text })
+            Ok(HostChatItem { id, at: now_ms(), room: place, peer, from, text, reactions: Vec::new() })
         })();
         match checked {
             Err(reason) => post(live, connection, refusal(asked_as.to_string(), reason)),
@@ -1078,7 +1101,7 @@ impl Registry {
 
     fn pass_on(&self, entry: &mut Entry, live: &BTreeMap<u64, Live>, item: HostChatItem) {
         let share_id = &entry.share.share_id;
-        deliver(live, share_id, &item);
+        deliver(live, share_id, item.peer.as_deref(), &ServerMsg::Chat { item: item.for_guest() });
         entry.room.keep(item.clone());
         self.emit(ShareEvent::Chat { share_id: share_id.clone(), item });
     }
@@ -1103,7 +1126,8 @@ impl Registry {
             at: now_ms(),
             room: if to.is_some() { HostRoom::Direct } else { HostRoom::All },
             peer: to.map(str::to_string),
-            from: ChatAuthor { id: "host".into(), name: host_name.clone(), host: Some(true), common: None },
+            from: host_author(host_name),
+            reactions: Vec::new(),
         };
         self.pass_on(entry, live, item.clone());
         Ok(item)

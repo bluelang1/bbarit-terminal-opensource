@@ -218,6 +218,12 @@ export function createWsTransport({ url, tokens, identity, createSocket = u => n
       lastId++;
       return id;
     },
+    react(ref, emoji, on) {
+      const id = `c${lastId + 1}`;
+      if (!send({ t: 'react', id, ref, emoji, on })) return null;
+      lastId++;
+      return id;
+    },
     order: (what, ref) => send({ t: what, ref }),
     nudge: () => send({ t: 'nudge' }),
     setTyping,

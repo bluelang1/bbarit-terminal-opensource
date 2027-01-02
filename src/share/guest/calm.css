@@ -295,7 +295,7 @@
 .share-guest[data-style="calm"] .share-people li { border-bottom: 1px solid var(--share-line); }
 .share-guest[data-style="calm"] .share-people li:last-child { border-bottom: 0; }
 .share-guest[data-style="calm"] .share-chat-when { font-weight: 400; }
-.share-guest[data-style="calm"] .share-chat-head .share-host-mark {
+.share-guest[data-style="calm"] :is(.share-chat-head, .share-react) .share-host-mark {
   padding: 0 4px;
   border: 1px solid var(--share-accent);
   border-radius: 2px;

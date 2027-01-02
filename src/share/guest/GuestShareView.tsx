@@ -408,7 +408,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
   const chatShown = hasChat && tab === 'chat';
   const chatVisible = chatShown && historyOpen && !asksToken;
   const { items: chatItems } = collab.chat;
-  useEffect(() => { if (chatVisible) readRoom(room); }, [chatVisible, room, chatItems, readRoom]);
+  useEffect(() => { readRoom(chatVisible ? room : null); }, [chatVisible, room, chatItems, readRoom]);
   const unread = (['all', 'host'] as const).reduce((n, name) => n + (chatVisible && name === room ? 0 : unreadIn(collab.chat, name)), 0);
   // On a phone the chat covers the terminal: two fields under each other would be mixed up. On its
   // side the box is in the panel, like everything else.
@@ -640,6 +640,7 @@ export function GuestShareView({ transport, strings, theme, onColorTheme }: Gues
                 chatRef.current?.focus();
               }}
               onDismiss={message => collab.dismissChat(message.id)}
+              onReact={collab.react} reactionProblem={collab.reactionProblem}
             />
           ) : null}
         />

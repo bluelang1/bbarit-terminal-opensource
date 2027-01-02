@@ -705,6 +705,255 @@ fn each_room_keeps_its_newest_messages() {
     assert_eq!(*mina.killed.borrow(), Some(EndReason::Slow));
 }
 
+use crate::share::ReactionChange;
+
+fn author(guest: &Guest) -> ChatAuthor {
+    let common = guest.who.common.then_some(true);
+    ChatAuthor { id: guest.who.participant_id.clone(), name: guest.who.name.clone(), host: None, common }
+}
+
+/// The first message of the share: each emoji with the names of its people.
+fn pills(desk: &Desk) -> Vec<(String, Vec<String>)> {
+    let first = desk.registry.chats(&desk.share_id).unwrap().remove(0);
+    first.reactions.into_iter().map(|r| (r.emoji, r.by.into_iter().map(|p| p.name).collect())).collect()
+}
+
+fn pill(emoji: &str, names: &[&str]) -> (String, Vec<String>) {
+    (emoji.to_string(), names.iter().map(|name| name.to_string()).collect())
+}
+
+#[test]
+fn a_reaction_goes_to_exactly_those_who_may_see_the_message() {
+    let desk = desk();
+    let (mut mina, mut juno) = (desk.invited("Mina"), desk.join(1, "Juno"));
+    let mut sora = desk.join(2, "Sora");
+    let say = |to: Option<&str>| desk.registry.host_chat(&desk.share_id, to, "hi").unwrap().id;
+    let (all, own) = (say(None), say(Some(&juno.who.participant_id)));
+    for guest in [&mut mina, &mut juno, &mut sora] {
+        letters(guest);
+    }
+    let mut events = desk.registry.subscribe();
+    let mut news = || {
+        let change = |event| if let ShareEvent::Reaction { change, .. } = event { Some(change) } else { None };
+        std::iter::from_fn(|| events.try_recv().ok()).filter_map(change).collect::<Vec<_>>()
+    };
+    let react = |guest: &Guest, message: &str, emoji: &str, on| {
+        desk.registry.react(guest.connection, "c1", message, emoji, on);
+    };
+    let change = |message: &str, emoji: &str, on, by| {
+        ReactionChange { reference: message.to_string(), emoji: emoji.to_string(), on, by }
+    };
+    let fine = |message: &str| done("c1".into(), message.to_string());
+
+    // The change first, then the answer to who made it.
+    react(&juno, &all, "❤", true);
+    let told = change(&all, "❤", true, author(&juno));
+    assert_eq!((told.by.name.as_str(), told.by.common), ("Juno", Some(true)));
+    assert_eq!(letters(&mut juno), [ServerMsg::Reaction(told.clone()), fine(&all)]);
+    for guest in [&mut mina, &mut sora] {
+        assert_eq!(letters(guest), [ServerMsg::Reaction(told.clone())]);
+    }
+    assert_eq!(news(), [told]);
+
+    // It is so already, or never was: fine, and nobody is told.
+    react(&juno, &all, "❤\u{fe0f}", true);
+    react(&mina, &all, "❤", false);
+    assert_eq!((letters(&mut juno), letters(&mut mina)), (vec![fine(&all)], vec![fine(&all)]));
+    assert!(letters(&mut sora).is_empty() && news().is_empty());
+
+    // The form that came first is the one everybody gets.
+    react(&mina, &all, "❤\u{fe0f}", true);
+    let told = change(&all, "❤", true, author(&mina));
+    assert_eq!(told.by.common, None);
+    assert_eq!(letters(&mut mina), [ServerMsg::Reaction(told.clone()), fine(&all)]);
+    assert_eq!((letters(&mut juno), letters(&mut sora)), (vec![ServerMsg::Reaction(told.clone())], vec![ServerMsg::Reaction(told)]));
+    news();
+
+    // In a 1:1 nobody else hears of it, and nobody else can.
+    react(&juno, &own, "👍", true);
+    let told = change(&own, "👍", true, author(&juno));
+    assert_eq!(letters(&mut juno), [ServerMsg::Reaction(told.clone()), fine(&own)]);
+    assert_eq!(news(), [told]);
+    assert!(letters(&mut mina).is_empty() && letters(&mut sora).is_empty());
+    for (message, on) in [(own.as_str(), true), (own.as_str(), false), ("no-such-message", true)] {
+        react(&mina, message, "👍", on);
+        assert_eq!(letters(&mut mina), [refusal("c1".into(), RefusedReason::Gone)], "no hint that it is there");
+    }
+    assert!(letters(&mut juno).is_empty() && news().is_empty());
+
+    // The host in both rooms.
+    let host = |message: &str, emoji: &str, on| desk.registry.host_react(&desk.share_id, message, emoji, on);
+    let by = ChatAuthor { id: "host".into(), name: "Host".into(), host: Some(true), common: None };
+    host(&own, "😮", true).unwrap();
+    assert_eq!(letters(&mut juno), [ServerMsg::Reaction(change(&own, "😮", true, by.clone()))]);
+    host(&all, "❤", true).unwrap();
+    host(&all, "❤", true).unwrap();
+    for guest in [&mut mina, &mut juno, &mut sora] {
+        assert_eq!(letters(guest), [ServerMsg::Reaction(change(&all, "❤", true, by.clone()))]);
+    }
+    assert_eq!(news().len(), 2);
+    assert_eq!((host(&all, "x", true), host("gone", "👍", true)), (Err(TalkError::NoEmoji), Err(TalkError::MessageGone)));
+
+    // Who comes later, or again, gets them with the messages.
+    let late = desk.join(3, "Late").chats.clone();
+    let everybody = vec![author(&juno), author(&mina), by.clone()];
+    assert_eq!((late.len(), &late[0].reactions), (1, &vec![Reaction { emoji: "❤".into(), by: everybody }]));
+    let again = desk.join(1, "Juno");
+    let own_ones: Vec<_> = again.chats[1].reactions.iter().map(|r| r.emoji.as_str()).collect();
+    assert_eq!(own_ones, ["👍", "😮"]);
+    react(&juno, &all, "👍", true);
+    assert!(letters(&mut juno).is_empty() && news().is_empty(), "this connection was replaced");
+    react(&again, &all, "❤", false);
+    assert_eq!(news(), [change(&all, "❤", false, author(&again))]);
+    assert_eq!(pills(&desk), [pill("❤", &["Mina", "Host"])]);
+}
+
+#[test]
+fn who_may_not_write_may_not_react_or_take_back() {
+    let desk = desk();
+    let (mut mina, mut juno) = (desk.invited("Mina"), desk.join(1, "Juno"));
+    let id = juno.who.participant_id.clone();
+    let message = desk.registry.host_chat(&desk.share_id, None, "hi").unwrap().id;
+    let private = desk.registry.host_chat(&desk.share_id, Some(&id), "hi").unwrap().id;
+    let react = |guest: &Guest, emoji: &str, on| desk.registry.react(guest.connection, "r", &message, emoji, on);
+    let host = |message: &str| desk.registry.host_react(&desk.share_id, message, "👍", true);
+    react(&juno, "👍", true);
+    letters(&mut mina);
+    letters(&mut juno);
+
+    desk.registry.mute(&desk.share_id, &id, true).unwrap();
+    react(&juno, "👍", false);
+    react(&juno, "❤", true);
+    assert_eq!(answers(&mut juno), [no("r", RefusedReason::NotAllowed), no("r", RefusedReason::NotAllowed)]);
+    assert!(letters(&mut mina).is_empty());
+    assert_eq!(pills(&desk), [pill("👍", &["Juno"])], "a block takes nothing away");
+    desk.registry.mute(&desk.share_id, &id, false).unwrap();
+    react(&juno, "👍", false);
+    assert_eq!((answers(&mut juno), pills(&desk).len()), (vec![yes("r")], 0));
+
+    letters(&mut mina);
+    desk.registry.allow_chat(&desk.share_id, false).unwrap();
+    react(&mina, "👍", true);
+    assert_eq!(answers(&mut mina), [no("r", RefusedReason::NotAllowed)]);
+    assert_eq!(host(&message), Err(TalkError::ChatOff));
+    desk.registry.allow_chat(&desk.share_id, true).unwrap();
+
+    desk.registry.kick(&desk.share_id, &id).unwrap();
+    assert_eq!(host(&private), Err(TalkError::NoParticipant));
+    host(&message).unwrap();
+    letters(&mut mina);
+
+    desk.registry.pause(&desk.share_id);
+    react(&mina, "👍", true);
+    assert!(letters(&mut mina).is_empty());
+    assert_eq!(host(&message), Err(TalkError::Paused));
+    assert_eq!(pills(&desk), [pill("👍", &["Host"])], "kept through a pause");
+    desk.registry.end(&desk.share_id);
+    assert_eq!(host(&message), Err(TalkError::NoShare));
+}
+
+#[test]
+fn reactions_have_rates_of_their_own() {
+    let desk = desk();
+    let start = Instant::now();
+    let message = desk.registry.host_chat(&desk.share_id, None, "hi").unwrap().id;
+    let react = |guest: &Guest, emoji: &str, on, seconds| {
+        desk.registry.react_at(guest.connection, "r", &message, emoji, on, start + Duration::from_secs(seconds));
+    };
+    let mut mina = desk.invited("Mina");
+    for n in 0..12 {
+        // The rate comes before a look at the emoji. What changes nothing counts too.
+        react(&mina, if n < 11 { "👍" } else { "x" }, true, 0);
+    }
+    let told = answers(&mut mina);
+    assert_eq!(told[..10], vec![yes("r"); 10]);
+    assert_eq!(told[10..], [no("r", RefusedReason::Rate), no("r", RefusedReason::Rate)]);
+    for emoji in ["x", "👍👍", "🇰🇷"] {
+        react(&mina, emoji, true, 3);
+    }
+    react(&mina, "👍", false, 3);
+    let told = answers(&mut mina);
+    assert_eq!(told[..3], vec![no("r", RefusedReason::Invalid); 3]);
+    assert_eq!(told[3..], [no("r", RefusedReason::Rate)]);
+    for n in 0..5 {
+        desk.registry.chat_at(mina.connection, &format!("c{n}"), ChatRoom::All, "hi", start);
+    }
+    assert!(answers(&mut mina).iter().all(|(_, reason)| reason.is_none()), "messages have places of their own");
+
+    // All guests together.
+    let desk = self::desk();
+    let message = desk.registry.host_chat(&desk.share_id, None, "hi").unwrap().id;
+    let mut guests: Vec<_> = (0..5).map(|n| desk.join(n, "Guest")).collect();
+    let mut react = |n: usize, times: usize, seconds| {
+        for _ in 0..times {
+            let now = start + Duration::from_secs(seconds);
+            desk.registry.react_at(guests[n].connection, "r", &message, "👍", true, now);
+        }
+        answers(&mut guests[n]).iter().filter(|(_, reason)| reason.is_none()).count()
+    };
+    assert_eq!([0, 1, 2, 3].map(|n| react(n, 10, 0)), [10; 4]);
+    assert_eq!(react(4, 1, 0), 0);
+    assert_eq!((react(4, 10, 1), react(0, 1, 1)), (10, 0), "ten more a second");
+    desk.registry.host_react(&desk.share_id, &message, "👍", true).unwrap();
+    desk.registry.chat_at(guests[0].connection, "c1", ChatRoom::All, "hi", start);
+    assert_eq!(answers(&mut guests[0]), [yes("c1")]);
+}
+
+#[test]
+fn a_guest_is_told_when_there_are_too_many_reactions() {
+    const SIX: [&str; 6] = ["👍", "❤", "😂", "😮", "😢", "🙏"];
+    let desk = desk();
+    let mut mina = desk.invited("Mina");
+    let start = Instant::now();
+    let messages: Vec<_> = (0..18).map(|_| desk.registry.host_chat(&desk.share_id, None, "hi").unwrap().id).collect();
+    letters(&mut mina);
+    let mut told = Vec::new();
+    for n in 0..102 {
+        let now = start + Duration::from_secs(n as u64);
+        desk.registry.react_at(mina.connection, "r", &messages[n / 6], SIX[n % 6], true, now);
+        told.append(&mut answers(&mut mina));
+    }
+    assert_eq!(told[..100], vec![yes("r"); 100]);
+    assert_eq!(told[100..], [no("r", RefusedReason::QueueFull), no("r", RefusedReason::QueueFull)]);
+    let host = |emoji: &str| desk.registry.host_react(&desk.share_id, &messages[0], emoji, true);
+    assert!(SIX.iter().all(|emoji| host(emoji).is_ok()));
+    assert_eq!(host("🎉"), Err(TalkError::ReactionsFull));
+}
+
+#[test]
+fn reactions_stay_when_somebody_leaves_and_are_still_his_when_he_is_back() {
+    let desk = desk();
+    let (mina, juno) = (desk.invited("Mina"), desk.join(1, "Juno"));
+    let message = desk.registry.host_chat(&desk.share_id, None, "hi").unwrap().id;
+    let react = |guest: &Guest, emoji: &str, on| desk.registry.react(guest.connection, "r", &message, emoji, on);
+    react(&mina, "👍", true);
+    react(&juno, "👍", true);
+    react(&juno, "❤", true);
+    let before = [pill("👍", &["Mina", "Juno"]), pill("❤", &["Juno"])];
+    let id = juno.who.participant_id.clone();
+    drop(juno);
+    assert_eq!(pills(&desk), before);
+    // His name goes to the host. What he reacted keeps the one of then.
+    desk.registry.set_host_name("Juno");
+    let mut juno = desk.join(1, "Juno");
+    assert_eq!((&juno.who.participant_id, juno.who.name.as_str()), (&id, "Juno (2)"));
+    assert_eq!(pills(&desk), before);
+    react(&juno, "❤", false);
+    assert_eq!(answers(&mut juno), [yes("r")]);
+    react(&juno, "😮", true);
+    let after = [pill("👍", &["Mina", "Juno"]), pill("😮", &["Juno (2)"])];
+    assert_eq!(pills(&desk), after);
+
+    // Another browser is somebody else, whatever name he takes.
+    let other = desk.join(2, "Juno (2)");
+    react(&other, "😮", false);
+    assert_eq!(pills(&desk), after);
+
+    desk.registry.kick(&desk.share_id, &id).unwrap();
+    assert!(desk.registry.revoke(&desk.share_id, &mina.who.participant_id));
+    assert_eq!(pills(&desk), after, "like what he said");
+}
+
 #[test]
 fn the_same_key_is_the_same_person() {
     let desk = desk();

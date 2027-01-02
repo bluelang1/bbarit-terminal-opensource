@@ -364,6 +364,8 @@ pub enum ShareEvent {
     /// The participants who are writing a request now.
     Typing { share_id: String, ids: Vec<String> },
     Chat { share_id: String, item: HostChatItem },
+    /// Somebody reacted to a chat message, or took it back.
+    Reaction { share_id: String, change: super::ReactionChange },
     /// A guest calls the host to the tab. For the main window, which shows it.
     Nudge(super::talk::Nudge),
     /// The agent of a share began or stopped waiting for an answer: read [`Registry::states`] again.
