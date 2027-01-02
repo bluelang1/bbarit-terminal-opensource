@@ -170,16 +170,17 @@ describe('PromptLibraryPanel History tab', () => {
     expect(tab('history')).toBeNull();
   });
 
-  it('labels the project tab with the project name, or the folder name without one', () => {
+  it('gives the project tab one fixed label, and names the project (or its folder) in the tip', () => {
     const ui = (name?: string) => <PromptLibraryPanel isOpen onClose={() => {}} onSend={() => {}} projectPath="/w/app" projectName={name} />;
-    const { rerender } = render(ui('My project'));
-    expect(tab('project')?.textContent).toBe('My project');
-    expect(tab('project')?.getAttribute('title')).toBe('promptLib.tabTip.project');
+    const { rerender } = render(ui('My project with a very long name'));
+    expect(tab('project')?.textContent).toBe('promptLib.project.tab');
+    expect(tab('project')?.getAttribute('title')).toBe('My project with a very long name\npromptLib.tabTip.project');
     expect(tab('all')?.getAttribute('title')).toBe('promptLib.tabTip.all');
     rerender(ui('  '));
-    expect(tab('project')?.textContent).toBe('app');
+    expect(tab('project')?.textContent).toBe('promptLib.project.tab');
+    expect(tab('project')?.getAttribute('title')).toBe('app\npromptLib.tabTip.project');
     rerender(ui());
-    expect(tab('project')?.textContent).toBe('app');
+    expect(tab('project')?.getAttribute('title')).toBe('app\npromptLib.tabTip.project');
   });
 
   it('remembers the History tab but falls back where there is none', () => {

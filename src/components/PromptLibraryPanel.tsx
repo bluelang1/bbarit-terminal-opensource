@@ -368,7 +368,8 @@ export function PromptLibraryPanel({
           ›
         </button>
         {(projectPath || hasHistory || share || onOpenApprovalRequest) && (
-          <div style={{ display: 'flex', gap: 2, marginLeft: 4, minWidth: 0 }}>
+          // Narrow panel: the tabs scroll sideways instead of being cut off; the bar itself is not drawn.
+          <div style={{ display: 'flex', gap: 2, marginLeft: 4, minWidth: 0, overflowX: 'auto', scrollbarWidth: 'none' }}>
             {([...(projectPath ? ['project', 'all'] as const : []), ...(hasHistory ? ['history'] as const : []), ...(share ? ['chat'] as const : []), ...(onOpenApprovalRequest ? ['approvals'] as const : [])]).map(scope => {
               const active = filterScope === scope;
               const count = scope === 'approvals' ? approvalRequests.length : scope === 'chat' ? chatUnread : 0;
@@ -378,16 +379,25 @@ export function PromptLibraryPanel({
                   data-prompt-tab={scope}
                   ref={scope === 'approvals' ? approvalsTabRef : undefined}
                   aria-pressed={active}
-                  title={scope === 'approvals' ? (approvalsShortcut ? `${t('promptLib.approvals.tab')} (${approvalsShortcut})` : undefined) : scope === 'chat' ? t('share.host.chatTip') : t(`promptLib.tabTip.${scope}`)}
-                  onClick={() => selectTab(scope)}
+                  title={scope === 'approvals' ? (approvalsShortcut ? `${t('promptLib.approvals.tab')} (${approvalsShortcut})` : undefined)
+                    // The label is the same for every project, so the name of this one is in the tip.
+                    : scope === 'project' ? `${projectName?.trim() || getPathLabel(projectPath)}\n${t('promptLib.tabTip.project')}`
+                    : scope === 'chat' ? t('share.host.chatTip')
+                    : t(`promptLib.tabTip.${scope}`)}
+                  onClick={event => {
+                    // A tab that was half out of sight comes in whole (jsdom has no scrollIntoView).
+                    event.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+                    selectTab(scope);
+                  }}
                   style={{
+                    flexShrink: 0,
                     background: active ? 'rgba(255,255,255,0.15)' : 'none',
                     border: 'none', cursor: 'pointer', padding: '2px 6px', borderRadius: 'var(--brutal-radius)',
                     color: active ? '#fff' : 'rgba(255,255,255,0.4)',
                     fontSize: 10, fontWeight: active ? 600 : 400, whiteSpace: 'nowrap',
                   }}
                 >
-                  {scope === 'project' ? (projectName?.trim() || getPathLabel(projectPath)) : scope === 'all' ? t('settings.common.all') : scope === 'history' ? t('promptLib.history.tab') : scope === 'chat' ? t('share.host.chat') : t('promptLib.approvals.tab')}
+                  {scope === 'project' ? t('promptLib.project.tab') : scope === 'all' ? t('settings.common.all') : scope === 'history' ? t('promptLib.history.tab') : scope === 'chat' ? t('share.host.chat') : t('promptLib.approvals.tab')}
                   {count > 0 && (
                     <span style={{ marginLeft: 4, padding: '0 4px', borderRadius: 6, background: '#f59e0b', color: '#000', fontWeight: 700 }}>{count}</span>
                   )}
